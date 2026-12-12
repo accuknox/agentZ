@@ -100,6 +100,9 @@ type ClientInterface interface {
 	// DeleteAgentEntry request
 	DeleteAgentEntry(ctx context.Context, agentName AgentNamePath, params *DeleteAgentEntryParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// WakeAgent request
+	WakeAgent(ctx context.Context, agentName AgentNamePath, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// GetDelegatedCatalog request
 	GetDelegatedCatalog(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -241,6 +244,18 @@ func (c *Client) CreateAgentDirectory(ctx context.Context, agentName AgentNamePa
 
 func (c *Client) DeleteAgentEntry(ctx context.Context, agentName AgentNamePath, params *DeleteAgentEntryParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteAgentEntryRequest(c.Server, agentName, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) WakeAgent(ctx context.Context, agentName AgentNamePath, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewWakeAgentRequest(c.Server, agentName)
 	if err != nil {
 		return nil, err
 	}
@@ -821,6 +836,40 @@ func NewDeleteAgentEntryRequest(server string, agentName AgentNamePath, params *
 	}
 
 	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewWakeAgentRequest generates requests for WakeAgent
+func NewWakeAgentRequest(server string, agentName AgentNamePath) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "agentName", runtime.ParamLocationPath, agentName)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/agent/%s/wake", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -2478,6 +2527,9 @@ type ClientWithResponsesInterface interface {
 	// DeleteAgentEntryWithResponse request
 	DeleteAgentEntryWithResponse(ctx context.Context, agentName AgentNamePath, params *DeleteAgentEntryParams, reqEditors ...RequestEditorFn) (*DeleteAgentEntryResp, error)
 
+	// WakeAgentWithResponse request
+	WakeAgentWithResponse(ctx context.Context, agentName AgentNamePath, reqEditors ...RequestEditorFn) (*WakeAgentResp, error)
+
 	// GetDelegatedCatalogWithResponse request
 	GetDelegatedCatalogWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetDelegatedCatalogResp, error)
 
@@ -2652,6 +2704,29 @@ func (r DeleteAgentEntryResp) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r DeleteAgentEntryResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type WakeAgentResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON403      *Forbidden
+	JSON500      *InternalError
+}
+
+// Status returns HTTPResponse.Status
+func (r WakeAgentResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r WakeAgentResp) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -3454,6 +3529,15 @@ func (c *ClientWithResponses) DeleteAgentEntryWithResponse(ctx context.Context, 
 	return ParseDeleteAgentEntryResp(rsp)
 }
 
+// WakeAgentWithResponse request returning *WakeAgentResp
+func (c *ClientWithResponses) WakeAgentWithResponse(ctx context.Context, agentName AgentNamePath, reqEditors ...RequestEditorFn) (*WakeAgentResp, error) {
+	rsp, err := c.WakeAgent(ctx, agentName, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseWakeAgentResp(rsp)
+}
+
 // GetDelegatedCatalogWithResponse request returning *GetDelegatedCatalogResp
 func (c *ClientWithResponses) GetDelegatedCatalogWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*GetDelegatedCatalogResp, error) {
 	rsp, err := c.GetDelegatedCatalog(ctx, reqEditors...)
@@ -3920,6 +4004,39 @@ func ParseDeleteAgentEntryResp(rsp *http.Response) (*DeleteAgentEntryResp, error
 			return nil, err
 		}
 		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseWakeAgentResp parses an HTTP response from a WakeAgentWithResponse call
+func ParseWakeAgentResp(rsp *http.Response) (*WakeAgentResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &WakeAgentResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError

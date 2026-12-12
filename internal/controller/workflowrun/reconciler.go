@@ -165,11 +165,23 @@ func (r *Reconciler) waitForSession(ctx context.Context, run *agentzv1alpha1.Wor
 	if err := r.Get(ctx, key, agent); err != nil && !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
+	// The result goes to a conversation of the Agent, so wake it rather than
+	// wait for someone else to.
 	ready := apimeta.FindStatusCondition(agent.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
-	if ready != nil && ready.Reason == agentzv1alpha1.ReasonAsleep {
-		return ctrl.Result{RequeueAfter: time.Minute}, nil
+	if ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking) {
+		resp, err := r.GatewayClient.WakeAgentWithResponse(ctx, run.Spec.AgentName, gwreq.RequestEditor(r.TokenPath, run.Namespace))
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("wake agent: %w", err)
+		}
+		if resp.StatusCode() != http.StatusNoContent {
+			return ctrl.Result{}, fmt.Errorf("wake agent returned status %d", resp.StatusCode())
+		}
+		return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
 	}
 	settled, err := r.sessionSettled(ctx, run)
+	if errors.Is(err, workflow.ErrSessionNotFound) {
+		return ctrl.Result{}, nil
+	}
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -396,6 +408,9 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 	// Read the session before the steps, and the steps past the cache, so a
 	// batch submitted just before the session settled keeps the run open.
 	done, err := r.sessionSettled(ctx, run)
+	if errors.Is(err, workflow.ErrSessionNotFound) {
+		return ctrl.Result{}, r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonFailed, sessionDeleted)
+	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
 	}
@@ -530,6 +545,9 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	// interrupt until the session settles.
 	running := gatewayapi.OpencodeJobStatusRunning
 	jobs, err := workflow.SessionJobs(ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID, &running, editor)
+	if errors.Is(err, workflow.ErrSessionNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -543,6 +561,9 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		}
 	}
 	settled, err := r.sessionSettled(ctx, run)
+	if errors.Is(err, workflow.ErrSessionNotFound) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -559,6 +580,9 @@ func (r *Reconciler) recordTokens(ctx context.Context, run *agentzv1alpha1.Workf
 		return ctrl.Result{}, nil
 	}
 	settled, err := r.sessionSettled(ctx, run)
+	if errors.Is(err, workflow.ErrSessionNotFound) {
+		settled, err = true, nil
+	}
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
 	}

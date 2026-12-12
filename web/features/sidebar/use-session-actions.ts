@@ -2,7 +2,11 @@ import { useMutation, useQueryClient } from "@tanstack/react-query"
 import { use, useRef, useState } from "react"
 import { toast } from "sonner"
 import { threadStateOptions } from "@/features/chat/thread"
-import { sessionInfoQueryOptions, removeSessionState } from "@/features/chat/use-opencode-chat"
+import {
+  chatGoneToastId,
+  sessionInfoQueryOptions,
+  removeSessionState,
+} from "@/features/chat/use-opencode-chat"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import {
   updateChatSession,
@@ -21,6 +25,9 @@ export function useSessionActions(session: ChatSession, pinned: boolean) {
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const queryClient = useQueryClient()
   async function onDeleted() {
+    toast.success("Chat deleted", {
+      id: chatGoneToastId(workspaceId, session.agent_name, session.session_id),
+    })
     await removeSessionState(queryClient, session.agent_name, workspaceId, session.session_id)
     await removeChatSessionFromCache(queryClient, workspaceId, session)
     const channel = new BroadcastChannel(`chatSessionDeletion:${workspaceId}`)
@@ -30,7 +37,6 @@ export function useSessionActions(session: ChatSession, pinned: boolean) {
       source: chatDeletionSource,
     } satisfies Pick<ChatSession, "agent_name" | "session_id"> & { source: string })
     channel.close()
-    toast.success("Chat deleted")
     setConfirmingDelete(false)
 
     void queryClient.invalidateQueries({ queryKey: chatSessionKeys.workspace(workspaceId) })

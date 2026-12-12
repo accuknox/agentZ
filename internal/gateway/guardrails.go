@@ -99,7 +99,7 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 	}
 	item := &api.GuardrailConnection{}
 	if r.Method != http.MethodPost {
-		err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, item)
+		err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, item)
 		if err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get guardrail provider", err))
 			return
@@ -210,18 +210,11 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 		data := map[string]any{}
 		switch spec.Provider {
 		case "AccuKnox", "OpenAI", "Webhook":
-			var token string
-			if credentials.ApiKey != nil {
-				token = *credentials.ApiKey
-			}
-			if credentials.Token != nil {
-				token = *credentials.Token
-			}
-			if strings.TrimSpace(token) == "" {
+			if credentials.ApiKey == nil || strings.TrimSpace(*credentials.ApiKey) == "" {
 				apiutil.WriteError(w, r, apiutil.BadRequest("a nonempty API key or bearer token is required", errBadRequest))
 				return
 			}
-			data["token"] = token
+			data["token"] = *credentials.ApiKey
 		case "Bedrock":
 			missingAccessKey := credentials.AccessKeyId == nil ||
 				strings.TrimSpace(*credentials.AccessKeyId) == ""
@@ -423,7 +416,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 	}
 	item := &api.GuardrailPolicy{}
 	if r.Method != http.MethodPost {
-		err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, item)
+		err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, item)
 		if err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get guardrail policy", err))
 			return
@@ -620,7 +613,7 @@ func (s *Service) serveGuardrailSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	tenant := &api.Tenant{}
-	err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{
+	err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{
 		Name: api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID),
 	}, tenant)
 	if err != nil {

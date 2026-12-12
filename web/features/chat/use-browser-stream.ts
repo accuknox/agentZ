@@ -92,7 +92,7 @@ export function useBrowserStream({
         if (abort.signal.aborted) return
         const url = new URL(endpoint, base)
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-        const params = new URLSearchParams({ tabId: tabId ?? "", viewer, frameWindow: "6" })
+        const params = new URLSearchParams({ tabId: tabId ?? "", viewer })
         let size = captureSize(canvas.current)
         if (size) {
           params.set("captureWidth", String(size.captureWidth))
@@ -175,7 +175,7 @@ export function useBrowserStream({
               const message = receiveEvent(event.data)
               if (!message) return
               lastState = event.data
-              if (message.supportsCaptureSize && canvas.current && !stopSizing) {
+              if (canvas.current && !stopSizing) {
                 let settle: ReturnType<typeof setTimeout>
                 const observer = new ResizeObserver(() => {
                   clearTimeout(settle)

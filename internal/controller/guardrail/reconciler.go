@@ -147,12 +147,8 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 		}
 		// Revisions remain available to projections until connection deletion.
 		// Deleting a failed rotation never changes the active key's history.
-		paths := []string{path}
 		for _, key := range keys.Data.Keys {
-			paths = append(paths, path+"/"+key)
-		}
-		for _, key := range paths {
-			err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, key)
+			err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, path+"/"+key)
 			if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
 				return ctrl.Result{}, fmt.Errorf("delete guardrail credential metadata: %w", err)
 			}

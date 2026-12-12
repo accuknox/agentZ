@@ -221,6 +221,66 @@ func TestProxyAuthenticatesAsAgent(t *testing.T) {
 	}
 }
 
+// TestProxyRereadsRotatedPassword replays a request OpenCode refused under a
+// rotated password, and never passes the refusal on as the caller's own 401.
+func TestProxyRereadsRotatedPassword(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     io.Reader
+		accepted string
+		status   int
+		attempts int
+	}{
+		{name: "replayable", accepted: "agent-password", status: http.StatusOK, attempts: 2},
+		{name: "streamed body", body: strings.NewReader("{}"), accepted: "agent-password", status: http.StatusBadGateway, attempts: 1},
+		{name: "still refused", accepted: "unknown", status: http.StatusBadGateway, attempts: 2},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			attempts := 0
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				if _, password, _ := r.BasicAuth(); password != test.accepted {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"data":[],"cursor":{}}`))
+			}))
+			defer upstream.Close()
+			target, err := url.Parse(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := proxyTestService(t, target.Host, "agent-uid")
+			resolved, err := service.kube.resolver.resolveAgent(t.Context(), testWorkspaceNS, "coder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.agents.passwords = map[string]openCodeCredential{
+				target.Host: {agent: resolved.Agent, password: "rotated-away"},
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/opencode/coder/api/session/ses_test/message", test.body)
+			request = request.WithContext(context.WithValue(request.Context(), authContextKey{}, requestAuth{
+				actorType:       requestActorSystem,
+				workspaceID:     testWorkspaceID,
+				tenantNamespace: testWorkspaceNS,
+			}))
+			router := chi.NewRouter()
+			router.HandleFunc(opencodePrefix+"/{agentName}/*", service.handleOpenCodeProxy)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+
+			if response.Code != test.status || attempts != test.attempts {
+				t.Fatalf("status = %d after %d attempts, want %d after %d: %s", response.Code, attempts, test.status, test.attempts, response.Body)
+			}
+			if got := service.agents.cached(resolved); got != "agent-password" {
+				t.Fatalf("cached password = %q, want the Secret's", got)
+			}
+		})
+	}
+}
+
 func proxyTestService(t *testing.T, target, controller string) *Service {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -419,6 +479,13 @@ func (q *metadataQueries) GatewaySessionMetadata(_ context.Context, arg gatewayd
 	q.request = arg
 	session := q.stored[0]
 	return []gatewaydb.GatewaySessionMetadataRow{{SessionID: session.SessionID, Title: session.Title, SourceCreatedAt: session.SourceCreatedAt, SourceUpdatedAt: session.SourceUpdatedAt}}, nil
+}
+
+func TestSessionTitleBeforeFirstTurn(t *testing.T) {
+	params := sessionParams("ws", "agent", gatewaydb.ChatSessionKindChat, gatewayapi.OpencodeSessionInfo{})
+	if params.Title != "New chat" {
+		t.Fatalf("untitled session = %q, want New chat", params.Title)
+	}
 }
 
 func TestSessionGetAndUnchangedListReuseMetadata(t *testing.T) {

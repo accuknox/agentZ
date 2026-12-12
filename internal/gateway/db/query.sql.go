@@ -1385,32 +1385,26 @@ func (q *Queries) GatewayCreateEventTrailEvent(ctx context.Context, arg GatewayC
 }
 
 const gatewayCreateWorkspace = `-- name: GatewayCreateWorkspace :exec
-WITH created AS (
-  INSERT INTO workspaces(
-    id,
-    organization_id,
-    name,
-    slug,
-    namespace,
-    type,
-    state,
-    provisioning_attempt
-  )
-  VALUES (
-    $1,
-    $2,
-    $3,
-    $4,
-    $5,
-    $6,
-    'provisioning',
-    1
-  )
-  RETURNING id, organization_id, name, slug, namespace, type, state, provisioning_attempt, failure_reason, deleted_at, created_at, updated_at
+INSERT INTO workspaces(
+  id,
+  organization_id,
+  name,
+  slug,
+  namespace,
+  type,
+  state,
+  provisioning_attempt
 )
-INSERT INTO workspace_slug_history(organization_id, workspace_id, slug)
-SELECT organization_id, id, slug
-FROM created
+VALUES (
+  $1,
+  $2,
+  $3,
+  $4,
+  $5,
+  $6,
+  'provisioning',
+  1
+)
 `
 
 type GatewayCreateWorkspaceParams struct {
@@ -9064,12 +9058,9 @@ WITH actor_roles AS (
 )
 SELECT
   workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at
-FROM workspace_slug_history
-JOIN workspaces
-  ON workspaces.id = workspace_slug_history.workspace_id
-  AND workspaces.organization_id = workspace_slug_history.organization_id
-WHERE workspace_slug_history.organization_id = $1
-  AND workspace_slug_history.slug = $2
+FROM workspaces
+WHERE workspaces.organization_id = $1
+  AND workspaces.slug = $2
   AND workspaces.deleted_at IS NULL
   AND EXISTS (
     SELECT 1

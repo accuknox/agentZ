@@ -329,7 +329,7 @@ export const cancelWorkflowRun = <ThrowOnError extends boolean = false>(
 /**
  * Set a WorkflowRun terminal status.
  *
- * Marks a running WorkflowRun as succeeded or failed. Repeating the status a finished run already has succeeds. Any other change to a finished run conflicts.
+ * Marks a running WorkflowRun as succeeded or failed. Only the run's own session can call it. Repeating the status a finished run already has succeeds. Any other change to a finished run conflicts.
  *
  */
 export const patchWorkflowRunStatus = <ThrowOnError extends boolean = false>(
@@ -352,7 +352,7 @@ export const patchWorkflowRunStatus = <ThrowOnError extends boolean = false>(
 /**
  * Set a WorkflowRun node status.
  *
- * Records the progress of one node of a running WorkflowRun. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
+ * Records the progress of one node of a running WorkflowRun. Only the run's own session can call it. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
  *
  */
 export const patchWorkflowRunNodeStatus = <ThrowOnError extends boolean = false>(

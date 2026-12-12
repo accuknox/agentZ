@@ -51,6 +51,9 @@ func ValidateConnection(spec api.GuardrailConnectionSpec) error {
 	if strings.TrimSpace(spec.DisplayName) == "" {
 		return errors.New("provider display name is required")
 	}
+	if (spec.SecretName == "") != (spec.CredentialRevision == "") {
+		return errors.New("guardrail credentials require both a secret name and a revision")
+	}
 	switch spec.Provider {
 	case "AccuKnox", "Webhook":
 		u, err := url.Parse(spec.Endpoint)

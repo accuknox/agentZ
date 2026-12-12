@@ -38,7 +38,6 @@ type Querier interface {
 	WorkflowLockAgent(ctx context.Context, arg WorkflowLockAgentParams) (string, error)
 	WorkflowLockDefinitions(ctx context.Context, arg WorkflowLockDefinitionsParams) ([]WorkflowLockDefinitionsRow, error)
 	WorkflowSetLock(ctx context.Context, arg WorkflowSetLockParams) error
-	WorkflowStageNames(ctx context.Context, arg WorkflowStageNamesParams) ([]WorkflowStageNamesRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

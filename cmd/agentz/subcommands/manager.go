@@ -830,7 +830,6 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		ManagerServiceAccountNamespace: cfg.managerServiceAccountNamespace,
 		GatewayServiceAccountName:      cfg.gatewayServiceAccountName,
 		GatewayServiceAccountNamespace: cfg.gatewayServiceAccountNamespace,
-		DefaultDashboardQuota:          defDashboardQuota,
 		Tiers:                          resourcesConfig.Tiers,
 	}
 	workspaceReconciler := &workspacecontroller.Reconciler{

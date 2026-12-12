@@ -21,7 +21,7 @@ import { toast } from "sonner"
 import { v4 as uuidv4 } from "uuid"
 import { uploadChatAttachments } from "./attachments"
 import { sessionDrafts, type SessionDraft } from "./drafts"
-import { updateSessionInfo } from "./use-opencode-chat"
+import { updateSessionInfo, useSessionRemoved } from "./use-opencode-chat"
 
 export type CreateSession = (input: {
   text: string
@@ -50,10 +50,10 @@ type PreparedInput = { sessionID: string; body: ChatInputRequest }
 function chatInputsOptions(workspaceId: string, agentName: string, sessionID?: string) {
   return queryOptions({
     queryKey: ["chatInputs", workspaceId, agentName, sessionID] as const,
-    enabled: Boolean(sessionID),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!sessionID) throw new Error("Chat has not been created")
       const result = await listChatInputs({
+        signal,
         baseUrl: await getGatewayBaseURL(),
         headers: { "X-AgentZ-Workspace-ID": workspaceId },
         path: { agentName, sessionId: sessionID },
@@ -89,7 +89,8 @@ export function useOpencodeSend(
   const [pending, setPending] = useState<PendingSubmission[]>([])
   const options = chatInputsOptions(workspaceId, agentName, resolvedSessionID)
   const queueKey = options.queryKey
-  const queue = useQuery(options)
+  const removed = useSessionRemoved(agentName, workspaceId, resolvedSessionID)
+  const queue = useQuery({ ...options, enabled: Boolean(resolvedSessionID) && !removed })
   const owner = queryClient.getQueryCache().find({ queryKey: queueKey, exact: true })
   const abort = useMutation({
     mutationKey: ["chatStop", workspaceId, agentName, resolvedSessionID],

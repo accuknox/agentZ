@@ -299,27 +299,20 @@ func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 	}
 }
 
-func TestValidatorRatchetsStoredResources(t *testing.T) {
+func TestValidatorRejectsStoredCPULimitOnSpecUpdate(t *testing.T) {
 	t.Parallel()
-	limits := func(memory string) corev1.ResourceList {
-		return corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse(memory)}
+	stored := quotaAgent(workspaceNS, "agent")
+	stored.Spec.Resources = corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("800Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("800Mi"), corev1.ResourceCPU: resource.MustParse("500m")},
 	}
-	stored := quotaAgent(workspaceNS, "legacy")
-	stored.Spec.Resources = corev1.ResourceRequirements{Requests: limits("800Mi"), Limits: limits("800Mi")}
 	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
-
 	edited := stored.DeepCopy()
-	edited.Spec.Instruction = "stored before CPU limits were forbidden"
-	if _, err := validator.ValidateUpdate(t.Context(), stored, edited); err != nil {
-		t.Fatalf("ValidateUpdate() with unchanged resources: %v", err)
-	}
-
-	resized := stored.DeepCopy()
-	resized.Spec.Resources.Limits = limits("1Gi")
-	_, err := validator.ValidateUpdate(t.Context(), stored, resized)
+	edited.Spec.Instruction = "updated"
+	_, err := validator.ValidateUpdate(t.Context(), stored, edited)
 	var status *apierrors.StatusError
 	if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
-		t.Fatalf("ValidateUpdate() with changed resources = %v, want Invalid", err)
+		t.Fatalf("ValidateUpdate() with unchanged CPU limit = %v, want Invalid", err)
 	}
 	if causes := status.ErrStatus.Details.Causes; len(causes) != 1 || causes[0].Field != "spec.resources.limits[cpu]" {
 		t.Fatalf("causes = %v, want spec.resources.limits[cpu]", causes)

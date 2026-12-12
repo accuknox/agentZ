@@ -47,6 +47,8 @@ let artifactBytes = 0
 // Playwright rejects in-memory uploads at or above 50 MiB.
 const maxUploadBytes = 50_000_000
 const maxUploadRequestBytes = maxUploadBytes + 1024 * 1024
+// A small window keeps a network round trip from blocking every frame.
+const frameWindow = 6
 const presets: BrowserPreset[] = [
   { id: "iphone-se", label: "iPhone SE", width: 375, height: 667 },
   { id: "iphone-xr", label: "iPhone XR", width: 414, height: 896 },
@@ -142,7 +144,6 @@ interface Recording {
 
 interface Viewer {
   socket: WebSocket
-  frameWindow: number
   captureWidth: number
   captureHeight: number
   inFlight: number[]
@@ -345,7 +346,7 @@ function sendFrame(viewer: Viewer, frame: Buffer) {
   // Leave room for a large frame when the window is empty. Otherwise cap
   // both the number and size of frames a slow viewer has yet to consume.
   if (
-    viewer.inFlight.length >= viewer.frameWindow ||
+    viewer.inFlight.length >= frameWindow ||
     (viewer.inFlight.length && viewer.inFlightBytes + frame.length > 512 * 1024)
   ) {
     viewer.pending = frame
@@ -574,13 +575,7 @@ async function attach(
     if (name !== "agentzPointer" || !tab.control.viewer) return
     const view = tab.viewers.get(tab.control.viewer)
     const pointer = payload === "1"
-    if (
-      !view ||
-      view.frameWindow === 1 ||
-      view.pointer === pointer ||
-      view.socket.readyState !== WebSocket.OPEN
-    )
-      return
+    if (!view || view.pointer === pointer || view.socket.readyState !== WebSocket.OPEN) return
     view.pointer = pointer
     const hint: BrowserCursorHint = { type: "cursor", pointer }
     view.socket.send(JSON.stringify(hint))
@@ -1430,14 +1425,8 @@ server.on("upgrade", async (req, socket, head) => {
   }
   sockets.handleUpgrade(req, socket, head, (ws) => {
     tab.viewers.get(viewer)?.socket.close(4409, "Viewer reconnected")
-    // Legacy viewers receive one frame at a time. The current UI opts in to
-    // a small window so a network round trip doesn't block every frame.
     const view: Viewer = {
       socket: ws,
-      frameWindow: Math.max(
-        1,
-        Math.min(6, Math.trunc(Number(url.searchParams.get("frameWindow"))) || 1)
-      ),
       captureWidth:
         zBrowserInput.shape.captureWidth.safeParse(Number(url.searchParams.get("captureWidth")))
           .data ?? 2560,
@@ -1458,7 +1447,7 @@ server.on("upgrade", async (req, socket, head) => {
       if (ws.readyState !== WebSocket.OPEN) return
       const canOperate = tab.control.viewer === viewer
       if (!canOperate) view.pointer = undefined
-      if (canOperate && view.frameWindow > 1 && !tab.tracksPointer) {
+      if (canOperate && !tab.tracksPointer) {
         tab.tracksPointer = true
         void trackPointer(tab).catch(() => {})
       }
@@ -1466,7 +1455,6 @@ server.on("upgrade", async (req, socket, head) => {
         type: "state",
         state: state(tab, !canOperate),
         canOperate,
-        supportsCaptureSize: true,
       })
       // Static pages still need traffic so viewers can detect a broken link.
       if (message === previous && Date.now() - published < 5000) return

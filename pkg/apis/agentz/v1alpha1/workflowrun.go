@@ -154,8 +154,8 @@ type WorkflowRunSpec struct {
 	Model *WorkflowRunModel `json:"model,omitempty"`
 
 	// Definition freezes the workflow graph the run executes, captured at creation.
-	// +optional
-	Definition *apiextensionsv1.JSON `json:"definition,omitempty"`
+	// +required
+	Definition apiextensionsv1.JSON `json:"definition"`
 
 	// AgentName identifies the target AgentZ Agent.
 	// +kubebuilder:validation:MinLength=1

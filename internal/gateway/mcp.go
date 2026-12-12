@@ -286,7 +286,7 @@ func (s *Service) ReauthenticateMCPConnection(w http.ResponseWriter, r *http.Req
 		return
 	}
 	conn := &agentzv1alpha1.MCPConnection{}
-	err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, conn)
+	err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, conn)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get MCP connection", err))
 		return
@@ -316,7 +316,7 @@ func (s *Service) ReauthenticateMCPConnection(w http.ResponseWriter, r *http.Req
 	// Kubernetes generation changes on spec edits, including secret revisions.
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		latest := &agentzv1alpha1.MCPConnection{}
-		err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKeyFromObject(conn), latest)
+		err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKeyFromObject(conn), latest)
 		if err != nil {
 			return err
 		}

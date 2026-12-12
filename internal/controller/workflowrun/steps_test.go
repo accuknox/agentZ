@@ -31,6 +31,9 @@ type notification struct {
 // OpenCode does.
 func (a *v2Agent) SessionSyntheticWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, body gatewayapi.SessionSyntheticJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionSyntheticResp, error) {
 	a.synthetics++
+	if a.deleted {
+		return &gatewayapi.SessionSyntheticResp{HTTPResponse: reply(http.StatusNotFound)}, nil
+	}
 	admitted := slices.ContainsFunc(a.notifications, func(n notification) bool { return *n.body.Id == *body.Id })
 	if !admitted {
 		a.notifications = append(a.notifications, notification{session: sessionID, body: body})

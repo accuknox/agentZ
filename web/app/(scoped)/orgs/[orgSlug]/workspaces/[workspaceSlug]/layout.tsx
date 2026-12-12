@@ -4,10 +4,8 @@ import { PageSelectionProvider } from "@/components/page-selection"
 import { getSelectionHistory } from "@/data/page-selection"
 import { CodingActivity } from "@/features/coding/coding-activity"
 import { Suspense } from "react"
-import type { Route } from "next"
 import type { Metadata } from "next"
-import { headers } from "next/headers"
-import { permanentRedirect, redirect } from "next/navigation"
+import { redirect } from "next/navigation"
 import { AppShellSkeleton } from "@/components/scope-transition"
 import {
   AdministrationLayout,
@@ -130,18 +128,6 @@ async function WorkspaceContent({
   }
   if (result.kind !== "ready") {
     return missingRoute(`/orgs/${orgSlug}/workspaces/${workspaceSlug}`)
-  }
-
-  const requestHeaders = await headers()
-  const requestedPath =
-    requestHeaders.get("x-agentz-pathname") ?? `/orgs/${orgSlug}/workspaces/${workspaceSlug}`
-  const requestedURL = new URL(requestedPath, "http://agentz.local")
-  if (result.retired) {
-    const prefix = `/orgs/${orgSlug}/workspaces/${workspaceSlug}`
-    const canonical =
-      `/orgs/${result.scope.organization.slug}/workspaces/${result.workspace.slug}` as const
-    requestedURL.pathname = `${canonical}${requestedURL.pathname.slice(prefix.length)}`
-    permanentRedirect(`${requestedURL.pathname}${requestedURL.search}` as Route)
   }
 
   const root = `/orgs/${result.scope.organization.slug}/workspaces/${result.workspace.slug}`

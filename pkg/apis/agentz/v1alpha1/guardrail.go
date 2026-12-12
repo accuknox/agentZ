@@ -182,11 +182,7 @@ func init() {
 	SchemeBuilder.Register(&GuardrailConnection{}, &GuardrailConnectionList{}, &GuardrailPolicy{}, &GuardrailPolicyList{})
 }
 
-// CredentialPath identifies the active OpenBao key, including legacy connections.
+// CredentialPath identifies the active OpenBao key.
 func (c *GuardrailConnection) CredentialPath() string {
-	path := c.Namespace + "/guardrail-connections/" + c.Name
-	if c.Spec.CredentialRevision != "" {
-		path += "/" + c.Spec.CredentialRevision
-	}
-	return path
+	return c.Namespace + "/guardrail-connections/" + c.Name + "/" + c.Spec.CredentialRevision
 }

@@ -642,10 +642,22 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, mapGatewayStoreError("update workspace lifecycle", err))
 		return
 	}
-	previous, previousErr := q.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+	previous, err := q.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
 		ID:             workspaceID,
 		OrganizationID: tenant.Spec.OrganizationID,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
+		return
+	}
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get workspace lifecycle: %w", err)))
+		return
+	}
+	if previous.ProvisioningAttempt == req.ProvisioningAttempt && previous.State == state {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	changed, err := q.GatewayTransitionWorkspaceProvisioning(r.Context(), gatewaydb.GatewayTransitionWorkspaceProvisioningParams{
 		State:               state,
 		FailureReason:       reason,
@@ -659,22 +671,6 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if changed == 0 {
-		if errors.Is(previousErr, pgx.ErrNoRows) {
-			apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
-			return
-		}
-		if previousErr != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get workspace lifecycle: %w", previousErr)))
-			return
-		}
-		if previous.ProvisioningAttempt == req.ProvisioningAttempt && previous.State == state {
-			if err := tx.Commit(r.Context()); err != nil {
-				apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit idempotent workspace lifecycle: %w", err)))
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
 		err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
 			organizationID: tenant.Spec.OrganizationID,
 			workspaceID:    workspaceID,
@@ -708,10 +704,6 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 			"Workspace provisioning attempt is stale",
 			errors.New("workspace lifecycle compare-and-set failed"),
 		))
-		return
-	}
-	if previousErr != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("read previous workspace lifecycle: %w", previousErr)))
 		return
 	}
 	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
@@ -857,7 +849,7 @@ func (s *Service) ensureWorkspaceResource(ctx context.Context, row gatewaydb.Wor
 	}
 	key := ctrlclient.ObjectKey{Name: row.Namespace}
 	var workspace agentzv1alpha1.Workspace
-	err = s.kube.client.Get(ctx, key, &workspace)
+	err = s.kube.authorityReader().Get(ctx, key, &workspace)
 	if apierrors.IsNotFound(err) {
 		selected, err := s.workspaceResourceSelection(ctx, row.ID, row.OrganizationID)
 		if err != nil {

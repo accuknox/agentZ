@@ -254,7 +254,7 @@ func TestEvaluationParallelRuns(t *testing.T) {
 					t.Fatalf("attempt %d: created %d runs, limit %d", attempt, len(runs.Items), concurrency)
 				}
 				for _, run := range runs.Items {
-					if run.Spec.TimeoutSeconds != 37 || run.Spec.Definition == nil || run.Spec.Model == nil {
+					if run.Spec.TimeoutSeconds != 37 || len(run.Spec.Definition.Raw) == 0 || run.Spec.Model == nil {
 						t.Fatalf("run settings not preserved: %+v", run.Spec)
 					}
 				}

@@ -12,7 +12,7 @@ export type SessionDraft = {
   scope: string
   projectId: CodingProject["id"]
   agentName: string
-  createdAt?: number
+  createdAt: number
   sessionID?: SessionInfo["id"]
   checkout: string
   model?: CodingTextRequest["model"]
@@ -67,7 +67,7 @@ function publish(scope: string) {
       if (!message.text.trim() && !message.files.length) return []
       return draft.submission ? { ...draft, message } : draft
     })
-    .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
+    .sort((a, b) => b.createdAt - a.createdAt)
   // Active message changes don't publish at all. Other changes are infrequent:
   // navigation, metadata edits, cross-tab updates, promotion and discard.
   if (rows.length !== previous.length || rows.some((row, index) => row !== previous[index])) {
@@ -113,32 +113,9 @@ async function openDrafts(): ReturnType<typeof openDB<DraftDatabase>> {
     })
   }
   database ??= openDB<DraftDatabase>("agentz-coding-drafts", 4, {
-    upgrade(db, version, _nextVersion, tx) {
-      void tx.done.catch(() => {})
+    upgrade(db) {
       db.createObjectStore("discarded")
-      if (version >= 3) return
-      if (version === 0) {
-        db.createObjectStore("drafts", { keyPath: ["scope", "id"] }).createIndex("scope", "scope")
-        return
-      }
-      // Re-key existing drafts once, because route IDs alone are not unique across
-      // users or workspaces. Later loads still use only the scope index.
-      void tx
-        .objectStore("drafts")
-        .getAll()
-        .then((rows) => {
-          db.deleteObjectStore("drafts")
-          const store = db.createObjectStore("drafts", { keyPath: ["scope", "id"] })
-          store.createIndex("scope", "scope")
-          return Promise.all(rows.map((row) => store.put(row)))
-        })
-        .catch(() => {
-          try {
-            tx.abort()
-          } catch {
-            // A failed request can already have aborted the upgrade.
-          }
-        })
+      db.createObjectStore("drafts", { keyPath: ["scope", "id"] }).createIndex("scope", "scope")
     },
     blocking() {
       void database?.then((db) => db.close())

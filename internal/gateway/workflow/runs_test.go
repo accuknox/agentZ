@@ -30,7 +30,13 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 				Namespace:         "tenant",
 				CreationTimestamp: metav1.NewTime(now.Add(-age)),
 			},
-			Spec: agentzv1alpha1.WorkflowRunSpec{AgentName: "agent", WorkflowName: "triage"},
+			Spec: agentzv1alpha1.WorkflowRunSpec{
+				AgentName:    "agent",
+				WorkflowName: "triage",
+				Definition: apiextensionsv1.JSON{
+					Raw: []byte(`{"nodes":[{"name":"fetch"},{"name":"branch"},{"name":"report"},{"name":"notify"}]}`),
+				},
+			},
 		}
 		mutate(run)
 		return run
@@ -46,20 +52,20 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
 				{Name: "branch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSkipped},
 				{Name: "report", Phase: agentzv1alpha1.WorkflowRunNodePhaseFailed},
+				{Name: "notify", Phase: agentzv1alpha1.WorkflowRunNodePhaseCanceled},
 			}
 		}),
 		run("triage-hook", 2*time.Minute, func(run *agentzv1alpha1.WorkflowRun) {
 			run.Annotations = map[string]string{agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: "key-1"}
 			run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
-				{Name: "gather", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
-				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning},
+				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
+				{Name: "branch", Phase: agentzv1alpha1.WorkflowRunNodePhaseUnacked},
+				{Name: "report", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning},
 			}
 		}),
 		run("triage-eval", time.Minute, func(run *agentzv1alpha1.WorkflowRun) {
 			run.Labels = map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: "evaluation-1"}
-			run.Spec.Definition = &apiextensionsv1.JSON{
-				Raw: []byte(`{"nodes":[{"name":"fetch"},{"name":"report"}]}`),
-			}
+			run.Spec.Definition.Raw = []byte(`{"nodes":[{"name":"fetch"},{"name":"report"}]}`)
 			run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
 				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
 			}
@@ -70,9 +76,6 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		}),
 	).Build()
 
-	stages := Stages{
-		{AgentName: "agent", WorkflowName: "triage"}: {"fetch", "branch", "report", "notify"},
-	}
 	list := func(params gatewayapi.ListWorkflowRunsParams) []gatewayapi.WorkflowRunSummary {
 		t.Helper()
 		runs, _, err := ListRuns(t.Context(), k8s, "tenant", "agent", "triage", params, 50, 0, nil)
@@ -81,7 +84,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		}
 		items := make([]gatewayapi.WorkflowRunSummary, len(runs))
 		for i, run := range runs {
-			items[i] = RunSummary(run, stages)
+			items[i] = RunSummary(run)
 		}
 		return items
 	}
@@ -107,8 +110,8 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 	counts := []gatewayapi.WorkflowRunStageCounts{
 		{Total: 4},
 		{Total: 2, Succeeded: 1},
-		{Total: 5, Running: 1, Succeeded: 1},
-		{Total: 4, Succeeded: 1, Failed: 1, Skipped: 1},
+		{Total: 4, Running: 1, Succeeded: 1, Unacked: 1},
+		{Total: 4, Succeeded: 1, Failed: 1, Skipped: 1, Canceled: 1},
 	}
 	for i, want := range counts {
 		if got := all[i].StageCounts; got != want {
@@ -163,7 +166,7 @@ func TestLatestRunsPicksNewestVisibleRunPerWorkflow(t *testing.T) {
 	runs, err := LatestRuns(t.Context(), k8s, "tenant", map[string]map[string]int64{
 		"a": {"chat": 2},
 		"b": {},
-	}, nil)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,7 +221,7 @@ func TestCancelRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	detail := RunDetail(canceled, nil)
+	detail := RunDetail(canceled)
 	canceledBy := detail.CanceledBy != nil && detail.CanceledBy.Id == "ada"
 	status := detail.Status == gatewayapi.WorkflowRunStatusCanceled &&
 		detail.Reason == gatewayapi.WorkflowRunReasonCanceled
@@ -252,7 +255,7 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			AgentName:    "agent",
 			WorkflowName: "triage",
-			Definition: &apiextensionsv1.JSON{
+			Definition: apiextensionsv1.JSON{
 				Raw: []byte(`{"nodes":[{"name":"classify"},{"name":"escalate"},{"name":"reply"}]}`),
 			},
 		},
@@ -261,7 +264,7 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
 	ctx := t.Context()
 	patch := func(node string, phase gatewayapi.WorkflowRunNodePatchPhase) error {
-		return PatchRunNodeStatus(ctx, nil, k8s, "tenant", "agent", "triage", "triage-1", node,
+		return PatchRunNodeStatus(ctx, k8s, "tenant", "agent", "triage", "triage-1", node,
 			gatewayapi.PatchWorkflowRunNodeStatusRequest{Phase: phase}, "")
 	}
 
@@ -295,7 +298,7 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	detail := RunDetail(current, nil)
+	detail := RunDetail(current)
 	phases := make([]string, 0, len(detail.NodeStatuses))
 	for _, node := range detail.NodeStatuses {
 		phases = append(phases, node.Name+":"+string(node.Phase))
@@ -422,14 +425,14 @@ func TestRunDetailOrchestratorTokens(t *testing.T) {
 		run := &agentzv1alpha1.WorkflowRun{
 			Status: agentzv1alpha1.WorkflowRunStatus{OrchestratorTokens: recorded},
 		}
-		if got := RunDetail(run, nil).OrchestratorTokens; got != nil {
+		if got := RunDetail(run).OrchestratorTokens; got != nil {
 			t.Fatalf("orchestrator tokens = %d, want none", *got)
 		}
 	}
 	run := &agentzv1alpha1.WorkflowRun{
 		Status: agentzv1alpha1.WorkflowRunStatus{OrchestratorTokens: new(int64(1200))},
 	}
-	if got := RunDetail(run, nil).OrchestratorTokens; got == nil || *got != 1200 {
+	if got := RunDetail(run).OrchestratorTokens; got == nil || *got != 1200 {
 		t.Fatalf("orchestrator tokens = %v, want 1200", got)
 	}
 }
@@ -473,7 +476,7 @@ func TestRunDetailOrchestratorTokensPending(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			pending := RunDetail(&agentzv1alpha1.WorkflowRun{Status: tt.status}, nil).OrchestratorTokensPending
+			pending := RunDetail(&agentzv1alpha1.WorkflowRun{Status: tt.status}).OrchestratorTokensPending
 			if (pending != nil) != tt.pending || (pending != nil && !*pending) {
 				t.Fatalf("orchestrator tokens pending = %v, want %v", pending, tt.pending)
 			}

@@ -275,7 +275,7 @@ func databaseOrganizationResourceKind(resource gatewaydb.PermissionResource) (ag
 
 func (s *Service) updateWorkspaceResourceSelection(ctx context.Context, row gatewaydb.Workspace, selected agentzv1alpha1.SelectedOrganizationResources) error {
 	workspace := &agentzv1alpha1.Workspace{}
-	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: row.Namespace}, workspace)
+	err := s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKey{Name: row.Namespace}, workspace)
 	if err != nil {
 		return fmt.Errorf("get Workspace resource selection: %w", err)
 	}

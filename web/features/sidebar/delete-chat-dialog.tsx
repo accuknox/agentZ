@@ -1,7 +1,9 @@
 import { LoadingButton } from "@/components/interior/loading-button"
 import { CalendarClock, Trash2, CircleAlert } from "lucide-react"
+import { useQueryClient } from "@tanstack/react-query"
 import { useActionState } from "react"
 
+import { deleteChatSession } from "@/features/chat/session-deletion"
 import { deleteAgentSessionAction } from "@/features/chat/actions"
 import type { FormState } from "@/data/types"
 import { Button } from "@/components/ui/button"
@@ -28,15 +30,17 @@ export default function DeleteChatDialog({
   onOpenChange: (open: boolean) => void
   onDeleted: () => Promise<void>
 }) {
+  const queryClient = useQueryClient()
   const [pendingState, action, isPending] = useActionState<FormState, FormData>(
     async (state, formData) => {
       if (session.state.locked)
         return { error: { code: "thread_locked", message: "Unlock this chat before deleting it" } }
-      const result = await deleteAgentSessionAction(
-        session.agent_name,
+      const result = await deleteChatSession(
+        queryClient,
         workspaceId,
-        state,
-        formData
+        session.agent_name,
+        session.session_id,
+        () => deleteAgentSessionAction(session.agent_name, workspaceId, state, formData)
       )
       if (!result.success) return result
 

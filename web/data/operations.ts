@@ -807,7 +807,7 @@ export async function analyzeDestructiveImpact(
       ...effects.members.map<DestructiveImpactItem>((member) => ({
         detail: `${member.email}; every Team-derived permission is removed.`,
         group: "Access loss" as const,
-        href: { pathname: `/orgs/${orgSlug}/access/${member.memberId}` },
+        href: { pathname: `/orgs/${orgSlug}/users/${member.memberId}/access` },
         id: `member:${member.memberId}`,
         label: member.name,
         severity: "critical" as const,
@@ -815,10 +815,7 @@ export async function analyzeDestructiveImpact(
       ...effects.losses.map<DestructiveImpactItem>((loss) => ({
         detail: `${loss.name} loses their final role-derived access path.`,
         group: "Access loss" as const,
-        href: {
-          pathname: `/orgs/${orgSlug}/access/${loss.memberId}`,
-          query: { scope: loss.workspaceId },
-        },
+        href: { pathname: `/orgs/${orgSlug}/users/${loss.memberId}/access` },
         id: `workspace-loss:${loss.userId}:${loss.workspaceId}`,
         label: loss.workspace,
         severity: "critical" as const,
@@ -950,7 +947,7 @@ export async function analyzeDestructiveImpact(
       ...members.map<DestructiveImpactItem>((member) => ({
         detail: `${member.email}; other direct and Team Roles may preserve access.`,
         group: "Access loss" as const,
-        href: { pathname: `/orgs/${orgSlug}/access/${member.id}` },
+        href: { pathname: `/orgs/${orgSlug}/users/${member.id}/access` },
         id: `member:${member.id}`,
         label: member.name,
         severity: "critical" as const,
@@ -1108,7 +1105,7 @@ export async function analyzeDestructiveImpact(
       ...members.map<DestructiveImpactItem>((member) => ({
         detail: `${member.email}; direct Workspace Role access is revoked.`,
         group: "Access loss" as const,
-        href: { pathname: `/orgs/${orgSlug}/access/${member.id}` },
+        href: { pathname: `/orgs/${orgSlug}/users/${member.id}/access` },
         id: `member:${member.id}`,
         label: member.name,
         severity: "critical" as const,

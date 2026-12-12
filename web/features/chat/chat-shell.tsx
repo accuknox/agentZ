@@ -9,7 +9,7 @@ import { useRouter } from "@bprogress/next/app"
 import { useEffect, useState, type ReactNode } from "react"
 import { usePathname, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
-import { sessionInfoQueryOptions } from "./use-opencode-chat"
+import { chatGoneToastId, sessionInfoQueryOptions } from "./use-opencode-chat"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
@@ -22,6 +22,7 @@ import { codingGitOptions, codingThreadOptions } from "@/lib/coding/review"
 import { toast } from "sonner"
 import { nanoid } from "nanoid"
 import { workflowRunPath } from "@/lib/workflow-routes"
+import { useSessionDeletion } from "./session-deletion"
 import { threadStateOptions } from "./thread"
 
 type ChatShellProps = Pick<
@@ -210,15 +211,16 @@ export function ChatShell({
     url.searchParams.set("draft", activeDraftId)
     window.history.replaceState(null, "", `${url.pathname}${url.search}`)
   }, [activeDraftId, agentName, coding, draftKey, draftPath, pathname])
+  const deletion = useSessionDeletion(workspaceId, agentName, activeSessionId)
   // The Agent's own copy is current, but only the gateway answers while it sleeps.
   const sessionTitle = useQuery({
     ...sessionInfoQueryOptions(agentName, workspaceId, activeSessionId ?? ""),
-    enabled: Boolean(activeSessionId) && agent?.status === "IDLE",
+    enabled: Boolean(activeSessionId) && agent?.status === "IDLE" && !deletion,
     select: (session) => (session === null ? null : session?.title),
   })
   const { data: workflowRun } = useQuery({
     ...sessionInfoQueryOptions(agentName, workspaceId, activeSessionId ?? ""),
-    enabled: Boolean(activeSessionId) && agent?.status === "IDLE",
+    enabled: Boolean(activeSessionId) && agent?.status === "IDLE" && !deletion,
     // The controller tags every workflow run session with its workflow and run.
     select: (session) => {
       const metadata = session?.metadata
@@ -232,6 +234,7 @@ export function ChatShell({
   })
   const savedTitle = useQuery({
     ...threadStateOptions(workspaceId, agentName, activeSessionId ?? "", actor?.user.id ?? ""),
+    enabled: Boolean(activeSessionId && actor) && sessionTitle.data !== null && !deletion,
     select: (state) => state && state.title,
   })
 
@@ -239,15 +242,14 @@ export function ChatShell({
     (sessionTitle.data === null && !sessionTitle.isFetching) ||
     (savedTitle.data === null && !savedTitle.isFetching)
   useEffect(() => {
-    if (!activeSessionId || !gone) return
-    toast("This chat is no longer available", {
-      id: `chat-unavailable:${workspaceId}:${agentName}:${activeSessionId}`,
-    })
+    if (!activeSessionId || !gone || deletion === "deleting") return
+    const id = chatGoneToastId(workspaceId, agentName, activeSessionId)
+    if (!deletion) toast("This chat is no longer available", { id })
     router.replace(
       `${workspacePath}/sessions/new?${new URLSearchParams({ agent: agentName, draft: nanoid() })}`,
       { showProgress: false }
     )
-  }, [activeSessionId, agentName, router, gone, workspaceId, workspacePath])
+  }, [activeSessionId, agentName, deletion, router, gone, workspaceId, workspacePath])
 
   const chatTitle = activeSessionId
     ? (sessionTitle.data ?? savedTitle.data ?? (activeSessionId === sessionId ? title : "Chat"))

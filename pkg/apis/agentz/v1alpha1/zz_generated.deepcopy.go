@@ -22,8 +22,7 @@ package v1alpha1
 
 import (
 	"github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
-	v1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -2489,11 +2488,7 @@ func (in *WorkflowRunSpec) DeepCopyInto(out *WorkflowRunSpec) {
 		*out = new(WorkflowRunModel)
 		**out = **in
 	}
-	if in.Definition != nil {
-		in, out := &in.Definition, &out.Definition
-		*out = new(apiextensionsv1.JSON)
-		(*in).DeepCopyInto(*out)
-	}
+	in.Definition.DeepCopyInto(&out.Definition)
 	in.Inputs.DeepCopyInto(&out.Inputs)
 	if in.ScheduleRef != nil {
 		in, out := &in.ScheduleRef, &out.ScheduleRef

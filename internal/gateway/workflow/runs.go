@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -139,12 +138,8 @@ func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns, runName, us
 	})
 }
 
-// RunDefinition returns the workflow a run executes: its frozen copy, or the
-// saved definition.
-func RunDefinition(ctx context.Context, pool *pgxpool.Pool, run *agentzv1alpha1.WorkflowRun) (gatewayapi.Workflow, error) {
-	if run.Spec.Definition == nil {
-		return Get(ctx, pool, run.Namespace, run.Spec.AgentName, run.Spec.WorkflowName)
-	}
+// RunDefinition returns the frozen workflow a run executes.
+func RunDefinition(run *agentzv1alpha1.WorkflowRun) (gatewayapi.Workflow, error) {
 	var definition gatewayapi.Workflow
 	if err := json.Unmarshal(run.Spec.Definition.Raw, &definition); err != nil {
 		return gatewayapi.Workflow{}, fmt.Errorf("decode frozen workflow: %w", err)
@@ -153,7 +148,7 @@ func RunDefinition(ctx context.Context, pool *pgxpool.Pool, run *agentzv1alpha1.
 }
 
 // PatchRunNodeStatus updates one workflow run node phase.
-func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, ns, agtName, wfName, runName, nodeName string, req gatewayapi.PatchWorkflowRunNodeStatusRequest, msg string) error {
+func PatchRunNodeStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, runName, nodeName string, req gatewayapi.PatchWorkflowRunNodeStatusRequest, msg string) error {
 	key := types.NamespacedName{Namespace: ns, Name: runName}
 	phase := agentzv1alpha1.WorkflowRunNodePhase(req.Phase)
 
@@ -180,7 +175,7 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 			return node.Name == nodeName
 		})
 		if target < 0 {
-			definition, err := RunDefinition(ctx, pool, current)
+			definition, err := RunDefinition(current)
 			if err != nil {
 				return err
 			}
@@ -307,7 +302,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 	if existing.Spec.AgentName != agtName || existing.Spec.WorkflowName != wfName {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
-	return RunSummary(existing, nil), nil
+	return RunSummary(existing), nil
 }
 
 // ListWebhookTriggers lists distinct webhook trigger rows for one agent.
@@ -415,7 +410,7 @@ type Key struct {
 
 // LatestRuns returns the newest run of each workflow, for the agents in destinations.
 // destinations maps each agent to its chat sessions, as in ListRuns.
-func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64, stages Stages) (map[Key]gatewayapi.WorkflowRunSummary, error) {
+func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64) (map[Key]gatewayapi.WorkflowRunSummary, error) {
 	list := &agentzv1alpha1.WorkflowRunList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, err
@@ -434,7 +429,7 @@ func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, des
 	}
 	runs := make(map[Key]gatewayapi.WorkflowRunSummary, len(latest))
 	for key, run := range latest {
-		runs[key] = RunSummary(run, stages)
+		runs[key] = RunSummary(run)
 	}
 	return runs, nil
 }
@@ -485,16 +480,16 @@ func createRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1al
 	if err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), run); err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
-	return RunSummary(run, nil), nil
+	return RunSummary(run), nil
 }
 
 // RunSummary projects one run for lists.
-func RunSummary(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.WorkflowRunSummary {
+func RunSummary(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSummary {
 	summary := gatewayapi.WorkflowRunSummary{
 		Name:           run.Name,
 		WorkflowName:   run.Spec.WorkflowName,
 		TriggerType:    workflowRunTriggerType(run),
-		StageCounts:    stageCounts(run, stages),
+		StageCounts:    stageCounts(run),
 		TimeoutSeconds: run.Spec.TimeoutSeconds,
 		Status:         workflowRunStatus(run.Status.Phase),
 		Reason:         workflowRunReason(run),
@@ -521,7 +516,7 @@ func RunSummary(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.Workf
 }
 
 // RunDetail projects an already authorized run without fetching a second snapshot.
-func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.WorkflowRunDetail {
+func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 	inputs := gatewayapi.JSONValue{}
 	raw := run.Spec.Inputs.Raw
 	if len(raw) == 0 {
@@ -529,7 +524,7 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.Workfl
 	}
 	_ = inputs.UnmarshalJSON(raw)
 
-	summary := RunSummary(run, stages)
+	summary := RunSummary(run)
 	detail := gatewayapi.WorkflowRunDetail{
 		Name:            summary.Name,
 		AgentName:       run.Spec.AgentName,
@@ -670,24 +665,15 @@ func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.Workflow
 	return gatewayapi.WorkflowRunTriggerTypeManual
 }
 
-// stageCounts counts the run's progress through the stages of the workflow it
-// executes: its frozen copy, else the saved one plus the stages it reported
-// that an edit has since dropped.
-func stageCounts(run *agentzv1alpha1.WorkflowRun, saved Stages) gatewayapi.WorkflowRunStageCounts {
-	stages := saved[Key{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}]
-	if run.Spec.Definition != nil {
-		var frozen gatewayapi.Workflow
-		_ = json.Unmarshal(run.Spec.Definition.Raw, &frozen)
-		stages = make([]string, len(frozen.Nodes))
-		for i, node := range frozen.Nodes {
-			stages[i] = node.Name
-		}
+// stageCounts counts the run's progress through the stages of its frozen
+// workflow.
+func stageCounts(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunStageCounts {
+	var frozen struct {
+		Nodes []struct{} `json:"nodes"`
 	}
-	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(stages))}
+	_ = json.Unmarshal(run.Spec.Definition.Raw, &frozen)
+	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(frozen.Nodes))}
 	for _, node := range run.Status.Nodes {
-		if !slices.Contains(stages, node.Name) {
-			counts.Total++
-		}
 		switch node.Phase {
 		case agentzv1alpha1.WorkflowRunNodePhaseRunning:
 			counts.Running++
@@ -697,6 +683,10 @@ func stageCounts(run *agentzv1alpha1.WorkflowRun, saved Stages) gatewayapi.Workf
 			counts.Failed++
 		case agentzv1alpha1.WorkflowRunNodePhaseSkipped:
 			counts.Skipped++
+		case agentzv1alpha1.WorkflowRunNodePhaseUnacked:
+			counts.Unacked++
+		case agentzv1alpha1.WorkflowRunNodePhaseCanceled:
+			counts.Canceled++
 		}
 	}
 	return counts

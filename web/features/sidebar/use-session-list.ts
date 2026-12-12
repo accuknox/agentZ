@@ -14,6 +14,7 @@ import { toast } from "sonner"
 import type { ProjectActions } from "@/features/coding/projects"
 import { sessionDrafts, useSessionDrafts, type SessionDraft } from "@/features/chat/drafts"
 import { useHasVisibleChat } from "@/features/chat/display"
+import { watchedSessionQueries } from "@/features/chat/session-deletion"
 import { chatSessionWatchOptions } from "@/features/chat/thread"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
 import { removeSessionState } from "@/features/chat/use-opencode-chat"
@@ -306,11 +307,9 @@ export function useSessionList({
         (query.queryKey[1] === "sessionInfo" || query.queryKey[1] === "sessionMessages"),
       refetchType: "none",
     })
-    void queryClient.invalidateQueries({
-      predicate: (query) =>
-        (query.queryKey[0] === "chatInputs" || query.queryKey[0] === "chatBackground") &&
-        query.queryKey[1] === workspaceId,
-    })
+    void queryClient.invalidateQueries(
+      watchedSessionQueries(queryClient, workspaceId, "chatInputs", "chatBackground")
+    )
     // Invalidation alone deduplicates an initial request without cached data.
     // Cancel it first so a response from before the event cannot win the race.
     void queryClient

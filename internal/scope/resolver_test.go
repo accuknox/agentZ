@@ -70,12 +70,12 @@ func TestNamespace(t *testing.T) {
 		},
 		{
 			name:    "organisation resource stays in its organisation",
-			objects: []client.Object{orgNamespace},
+			objects: []client.Object{orgNamespace.DeepCopy()},
 			current: testOrg, scope: api.ResourceScopeOrganisation, want: testOrg,
 		},
 		{
 			name:    "organisation namespaces cannot reach workspace resources",
-			objects: []client.Object{orgNamespace},
+			objects: []client.Object{orgNamespace.DeepCopy()},
 			current: testOrg, scope: api.ResourceScopeWorkspace,
 		},
 		{

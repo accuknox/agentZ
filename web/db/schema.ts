@@ -521,29 +521,6 @@ export const workspaceInheritedResources = pgTable(
   ]
 )
 
-export const workspaceSlugHistory = pgTable(
-  "workspace_slug_history",
-  {
-    organizationId: text("organization_id")
-      .notNull()
-      .references(() => organizations.id, { onDelete: "restrict" }),
-    workspaceId: text("workspace_id")
-      .notNull()
-      .references(() => workspaces.id, { onDelete: "restrict" }),
-    slug: text("slug").notNull(),
-    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-  },
-  (table) => [
-    primaryKey({ columns: [table.organizationId, table.slug] }),
-    index("workspace_slug_history_workspace_idx").on(table.workspaceId),
-    foreignKey({
-      columns: [table.workspaceId, table.organizationId],
-      foreignColumns: [workspaces.id, workspaces.organizationId],
-      name: "workspace_slug_history_workspace_organization_fk",
-    }).onDelete("restrict"),
-  ]
-)
-
 export const roleScopes = pgTable(
   "role_scopes",
   {

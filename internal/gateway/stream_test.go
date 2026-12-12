@@ -19,26 +19,34 @@ import (
 
 type streamQueries struct {
 	gatewaydb.Querier
-	expiry time.Time
-	logout time.Time
+	expiry    time.Time
+	loggedOut bool
 }
 
 func (q *streamQueries) GatewayGetBrowserSessionExpiry(context.Context, gatewaydb.GatewayGetBrowserSessionExpiryParams) (time.Time, error) {
-	if !q.logout.IsZero() && !time.Now().Before(q.logout) {
+	if q.loggedOut {
 		return time.Time{}, pgx.ErrNoRows
 	}
 	return q.expiry, nil
 }
 
+func TestStreamRefusesEndedSession(t *testing.T) {
+	t.Parallel()
+	s := &Service{db: database{queries: &streamQueries{loggedOut: true}}}
+	s.streams.resetAuthority(t.Context())
+	auth := requestAuth{authority: s.streams.authority.Load(), claims: &gatewayClaims{BrowserSessionID: "session", UserID: "user"}}
+	_, _, apiErr := s.authorizeStream(context.WithValue(t.Context(), authContextKey{}, auth))
+	if apiErr == nil || apiErr.Status != http.StatusUnauthorized {
+		t.Fatalf("authorizeStream() error = %v, want 401", apiErr)
+	}
+}
+
 func TestStreamAuthorization(t *testing.T) {
-	for _, cause := range []string{"session notification", "logout", "expiry", "permission change", "listener loss", "client disconnect"} {
+	for _, cause := range []string{"session notification", "expiry", "permission change", "listener loss", "client disconnect"} {
 		t.Run(cause, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				start := time.Now()
 				q := &streamQueries{expiry: start.Add(time.Minute)}
-				if cause == "logout" {
-					q.logout = start.Add(time.Second)
-				}
 				s := &Service{
 					db:  database{queries: q},
 					ctx: t.Context(),
@@ -68,8 +76,6 @@ func TestStreamAuthorization(t *testing.T) {
 					default:
 					}
 					s.streams.revocations.publish(fmt.Sprintf("%x", sha256.Sum256([]byte("session"))))
-				case "logout":
-					want = 15 * time.Second
 				case "expiry":
 					want = time.Minute
 				case "permission change":

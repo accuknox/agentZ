@@ -315,6 +315,30 @@
                 Entrypoint = [ "opencode" ];
               };
             };
+            # Runs the OpenCode v1 to v2 migration Jobs (hack/migrations/opencode-v2)
+            # offline on Agent volumes. The agent image holds no OpenCode of its own.
+            opencodeMigrationImage = pkgs.dockerTools.buildLayeredImage {
+              name = "public.ecr.aws/k9v9d5v2/agentz/opencode-migration";
+              tag = "latest";
+              contents = [ opencode pkgs.bash pkgs.coreutils ];
+              fakeRootCommands = ''
+                mkdir -p etc home/agentz tmp
+                printf '%s\n' 'root:x:0:0::/root:/bin/bash' 'agentz:x:1000:1000::/home/agentz:/bin/bash' >etc/passwd
+                printf '%s\n' 'root:x:0:' 'agentz:x:1000:' >etc/group
+                chown 1000:1000 home/agentz
+                chmod 1777 tmp
+              '';
+              config = {
+                User = "1000:1000";
+                WorkingDir = "/tmp";
+                Env = [
+                  "HOME=/home/agentz"
+                  "PATH=/bin"
+                  "OPENCODE_DISABLE_MODELS_FETCH=1"
+                  "OPENCODE_DISABLE_PROJECT_CONFIG=1"
+                ];
+              };
+            };
             builderImage = pkgs.dockerTools.buildLayeredImage {
               name = "public.ecr.aws/k9v9d5v2/agentz/builder";
               tag = "latest";

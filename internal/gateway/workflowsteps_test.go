@@ -74,7 +74,7 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			AgentName:    "helper",
 			WorkflowName: "triage",
-			Definition: &apiextensionsv1.JSON{
+			Definition: apiextensionsv1.JSON{
 				Raw: []byte(`{"nodes":[{"name":"collect"},{"name":"report"}],"edges":[]}`),
 			},
 		},
@@ -453,7 +453,8 @@ type runRequest struct {
 }
 
 // TestRunAccess lets any session of the run's Agent, and people who may use
-// it, read the run's steps, and only the run's own session orchestrate them.
+// it, read the run's steps, and only the run's own session orchestrate them
+// and report the run's progress.
 func TestRunAccess(t *testing.T) {
 	t.Parallel()
 	requests := []runRequest{
@@ -463,6 +464,8 @@ func TestRunAccess(t *testing.T) {
 		{http.MethodPost, "steps/receive", `{"step_ids":["steps-0.a"]}`},
 		{http.MethodPost, "batches/steps-0/cancel", ""},
 		{http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`},
+		{http.MethodPatch, "nodes/collect/status", `{"phase":"Running"}`},
+		{http.MethodPatch, "status", `{"phase":"Failed"}`},
 	}
 	other := requestAuth{
 		actorType:       requestActorSystem,

@@ -509,7 +509,7 @@ components:
         minLength: 1
         type: string
     WorkspaceSlugPath:
-      description: Current or historical Workspace slug.
+      description: Workspace slug.
       in: path
       name: workspaceSlug
       required: true
@@ -2149,8 +2149,6 @@ components:
           type: boolean
         state:
           $ref: '#/components/schemas/BrowserTab'
-        supportsCaptureSize:
-          type: boolean
         type:
           enum:
           - state
@@ -5498,9 +5496,6 @@ components:
           type: string
           writeOnly: true
         sessionToken:
-          type: string
-          writeOnly: true
-        token:
           type: string
           writeOnly: true
       type: object
@@ -24235,8 +24230,12 @@ components:
     WorkflowRunStageCounts:
       additionalProperties: false
       description: |
-        Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
+        Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
       properties:
+        canceled:
+          format: int32
+          minimum: 0
+          type: integer
         failed:
           format: int32
           minimum: 0
@@ -24257,12 +24256,18 @@ components:
           format: int32
           minimum: 0
           type: integer
+        unacked:
+          format: int32
+          minimum: 0
+          type: integer
       required:
       - total
       - running
       - succeeded
       - failed
       - skipped
+      - unacked
+      - canceled
       type: object
     WorkflowRunStatus:
       enum:
@@ -24853,13 +24858,6 @@ paths:
         schema:
           maxLength: 2048
           type: string
-      - description: Maximum outstanding preview frames. Values above one enable cursor hints.
-        in: query
-        name: frameWindow
-        schema:
-          maximum: 6
-          minimum: 1
-          type: integer
       - description: Initial preview width in display pixels.
         in: query
         name: captureWidth
@@ -43767,7 +43765,7 @@ paths:
   /api/workflow/{agentName}/{workflowName}/run/{runName}/definition:
     get:
       description: |
-        Returns the workflow frozen into the run, such as an evaluation's candidate. Otherwise returns the saved workflow the run reads.
+        Returns the workflow frozen into the run when it was created, such as an evaluation's candidate, regardless of later edits.
       operationId: getWorkflowRunDefinition
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -43855,10 +43853,11 @@ paths:
   /api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status:
     patch:
       description: |
-        Records the progress of one node of a running WorkflowRun. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
+        Records the progress of one node of a running WorkflowRun. Only the run's own session can call it. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
       operationId: patchWorkflowRunNodeStatus
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - description: Workflow name scoped to an agent.
         in: path
         name: workflowName
@@ -43945,10 +43944,11 @@ paths:
   /api/workflow/{agentName}/{workflowName}/run/{runName}/status:
     patch:
       description: |
-        Marks a running WorkflowRun as succeeded or failed. Repeating the status a finished run already has succeeds. Any other change to a finished run conflicts.
+        Marks a running WorkflowRun as succeeded or failed. Only the run's own session can call it. Repeating the status a finished run already has succeeds. Any other change to a finished run conflicts.
       operationId: patchWorkflowRunStatus
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - description: Workflow name scoped to an agent.
         in: path
         name: workflowName
@@ -44748,7 +44748,7 @@ paths:
   /api/workspace/slug/{workspaceSlug}:
     get:
       description: |
-        Resolves current and historical slugs inside the active Organisation without exposing inaccessible Workspace identity.
+        Resolves a slug inside the active Organisation without exposing inaccessible Workspace identity.
       operationId: resolveWorkspaceSlug
       parameters:
       - $ref: '#/components/parameters/WorkspaceSlugPath'
@@ -44758,7 +44758,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Workspace'
-          description: Accessible Workspace and canonical slug.
+          description: Accessible Workspace.
         "401":
           $ref: '#/components/responses/Unauthorized'
         "404":

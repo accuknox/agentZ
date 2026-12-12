@@ -47,7 +47,7 @@ const run: WorkflowRunDetail = {
   message: "",
   created_at: "2026-11-30T00:00:00Z",
   node_statuses: [{ name: "collect", phase: "Running", message: "" }],
-  stage_counts: { total: 1, running: 1, succeeded: 0, failed: 0, skipped: 0 },
+  stage_counts: { total: 1, running: 1, succeeded: 0, failed: 0, skipped: 0, unacked: 0, canceled: 0 },
 }
 
 function batch(id: string, created_at: string): RunBatch {

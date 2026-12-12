@@ -350,10 +350,7 @@ export const PromptInput = ({
         files: submitted.map(({ id: _id, ...file }) => file),
       }
       if (clearOnSubmit) {
-        if (textarea) {
-          textarea.value = ""
-          textarea.style.removeProperty("height")
-        }
+        if (textarea) textarea.value = ""
         setHasText(false)
         replaceItems([])
         onMessageChange?.({ requestID: requestID.current, text: "", files: [] })
@@ -467,7 +464,6 @@ export const PromptInputTextarea = ({
   ref,
   onChange,
   onBlur,
-  onInput,
   onKeyDown,
   className,
   disabled,
@@ -496,15 +492,6 @@ export const PromptInputTextarea = ({
       element.focus()
     })
   }, [isMobile])
-
-  const resizeTextarea = useCallback((element?: HTMLTextAreaElement | null) => {
-    const node = element ?? textareaRef.current
-    if (!node || CSS.supports("field-sizing", "content")) return
-    // Older browsers need an imperative fallback; sizing never changes React
-    // layout state or the control row's geometry.
-    node.style.setProperty("height", "auto")
-    node.style.setProperty("height", `${node.scrollHeight}px`)
-  }, [])
 
   const setTextareaRef = useCallback(
     (node: HTMLTextAreaElement | null) => {
@@ -583,18 +570,6 @@ export const PromptInputTextarea = ({
     [attachments]
   )
 
-  const handleInput = useCallback<NonNullable<PromptInputTextareaProps["onInput"]>>(
-    (event) => {
-      resizeTextarea(event.currentTarget)
-      onInput?.(event)
-    },
-    [onInput, resizeTextarea]
-  )
-
-  useEffect(() => {
-    resizeTextarea()
-  }, [resizeTextarea])
-
   useEffect(() => {
     focusTextarea()
   }, [focusTextarea])
@@ -628,7 +603,6 @@ export const PromptInputTextarea = ({
       onChange={onChange}
       onCompositionEnd={() => setIsComposing(false)}
       onCompositionStart={() => setIsComposing(true)}
-      onInput={handleInput}
       onKeyDown={handleKeyDown}
       onPaste={handlePaste}
       placeholder={placeholder}

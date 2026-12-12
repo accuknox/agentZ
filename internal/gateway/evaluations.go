@@ -714,7 +714,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 					AgentName:      job.AgentName,
 					WorkflowName:   job.WorkflowName,
 					Model:          model,
-					Definition:     &apiextensionsv1.JSON{Raw: definition},
+					Definition:     apiextensionsv1.JSON{Raw: definition},
 					Inputs:         apiextensionsv1.JSON{Raw: inputs},
 					TimeoutSeconds: result.Request.TimeoutSeconds,
 				},
@@ -747,7 +747,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 		if !run.Status.Phase.Terminal() {
 			continue
 		}
-		detail := workflow.RunDetail(&run, nil)
+		detail := workflow.RunDetail(&run)
 		execution.Run = &detail
 		execution.RunReason = new(detail.Message)
 		if run.Status.SessionID == "" {

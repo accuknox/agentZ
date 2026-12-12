@@ -2,7 +2,7 @@ import { Suspense, type ReactNode } from "react"
 import { EventsChart } from "@/components/events-chart"
 import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
 import { dayjs } from "@/lib/format"
-import { notFound, redirect } from "next/navigation"
+import { notFound } from "next/navigation"
 import { z } from "zod"
 import { AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -76,12 +76,11 @@ export function GuardrailsPage(props: GuardrailsPageProps) {
   const section = view[0] ?? defaultSection
   if (!["policies", "providers", "events", "settings"].includes(section) || view.length > 2)
     notFound()
-  if (section !== "policies" && section !== "events" && view.length > 1) notFound()
+  if (section !== "policies" && view.length > 1) notFound()
   const scope = { workspaceId }
 
   if (section === "events") {
     if (!eventCapabilities.read) return <AdministrationState kind="forbidden" />
-    if (view[1]) redirect(`${basePath}/events?event=${encodeURIComponent(view[1])}`)
     const input = eventSearchSchema.safeParse(searchParams)
     if (!input.success)
       return (

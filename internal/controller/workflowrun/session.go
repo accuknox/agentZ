@@ -238,7 +238,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 }
 
 func sessionRequest(run *agentzv1alpha1.WorkflowRun, sandbox *agentzv1alpha1.Sandbox) gatewayapi.SessionCreateJSONRequestBody {
-	permission := sessionPermissions(run, sandbox.Spec.MCPConnectionRefs)
+	permission := sessionPermissions(sandbox.Spec.MCPConnectionRefs)
 
 	// OpenCode reports a child session's completion into its parent as a
 	// subagent result unless the child is an automation run (ses_aut_ prefix).
@@ -396,10 +396,6 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 		inputs = string(run.Spec.Inputs.Raw)
 	}
 
-	var definition string
-	if run.Spec.Definition != nil {
-		definition = string(run.Spec.Definition.Raw)
-	}
 	var prompt strings.Builder
 	err := promptTemplate.Execute(&prompt, promptTemplateData{
 		AgentName:    run.Spec.AgentName,
@@ -407,7 +403,7 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 		RunName:      run.Name,
 		Directory:    path.Join(agentHome, runDirectory(run)),
 		InputsJSON:   inputs,
-		Definition:   definition,
+		Definition:   string(run.Spec.Definition.Raw),
 	})
 	if err != nil {
 		return gatewayapi.SessionPromptJSONRequestBody{}, fmt.Errorf("render session prompt: %w", err)
@@ -427,7 +423,7 @@ func promptID(run *agentzv1alpha1.WorkflowRun) string {
 // sessionPermissions is the OpenCode v2 ruleset a workflow run session applies
 // on top of its Agent's rules. Each rule names a v2 tool (the rule's
 // Permission), a resource pattern and an effect. The last matching rule wins.
-func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.MCPConnectionRef) gatewayapi.OpencodePermissionRuleset {
+func sessionPermissions(refs []agentzv1alpha1.MCPConnectionRef) gatewayapi.OpencodePermissionRuleset {
 	rule := func(tool string, effect gatewayapi.OpencodePermissionEffect) gatewayapi.OpencodePermissionRule {
 		return gatewayapi.OpencodePermissionRule{Action: tool, Resource: "*", Effect: effect}
 	}
@@ -441,9 +437,7 @@ func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.M
 		// A run ends itself with set_workflowrun_status and never starts runs.
 		rule("start_workflow_run", gatewayapi.Deny),
 		rule("cancel_workflow_run", gatewayapi.Deny),
-	}
-	if run.Spec.Definition != nil {
-		rules = append(rules, rule("get_workflow", gatewayapi.Deny))
+		rule("get_workflow", gatewayapi.Deny),
 	}
 	// Nobody can answer consent prompts during an unattended run.
 	for _, ref := range refs {
@@ -456,8 +450,13 @@ func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.M
 	return rules
 }
 
+// sessionDeleted explains a run whose session was deleted before it reported
+// an outcome.
+const sessionDeleted = "The workflow session was deleted before the run finished."
+
 // sessionSettled reports whether the run's session and the background work
-// it started have finished.
+// it started have finished. A deleted session returns
+// workflow.ErrSessionNotFound.
 func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (bool, error) {
 	if run.Status.SessionID == "" {
 		return false, nil
@@ -509,6 +508,9 @@ func failureMessage(outcome *gatewayapi.OpencodeSessionMessageIdle) string {
 // "" when it has not, or cannot be read.
 func (r *Reconciler) settledFailure(ctx context.Context, run *agentzv1alpha1.WorkflowRun) string {
 	settled, err := r.sessionSettled(ctx, run)
+	if errors.Is(err, workflow.ErrSessionNotFound) {
+		return sessionDeleted
+	}
 	if err != nil || !settled {
 		return ""
 	}

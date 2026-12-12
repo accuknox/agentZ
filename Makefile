@@ -76,8 +76,8 @@ generate:
 		output:rbac:artifacts:config=deploy/kustomize/rbac \
 		output:webhook:artifacts:config=deploy/kustomize/webhook \
 		output:crd:artifacts:config=deploy/kustomize/crd/bases
-	cp deploy/kustomize/crd/bases/*.yaml deploy/helm/charts/manager/crds/
 	$(YAMLFMT) deploy/kustomize
+	cp deploy/kustomize/crd/bases/*.yaml deploy/helm/charts/manager/crds/
 	cd web && bun run gen:openapi-client
 	cd opencode/config && bun run gen:openapi-client
 

@@ -226,18 +226,10 @@ func (s *streamHub) resetAuthority(ctx context.Context) {
 	}
 }
 
-// authorizeStream binds browser streams to their live login session. Legacy
+// authorizeStream binds browser streams to their live login session. Other
 // bearers retain their expiry. Authority changes reconnect all streams.
 func (s *Service) authorizeStream(ctx context.Context) (context.Context, context.CancelFunc, *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
-	checkSession := func(ctx context.Context) (time.Time, error) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		return s.db.queries.GatewayGetBrowserSessionExpiry(ctx, gatewaydb.GatewayGetBrowserSessionExpiryParams{
-			ID:     auth.claims.BrowserSessionID,
-			UserID: auth.claims.UserID,
-		})
-	}
 	deadline := auth.apiKeyExpiry
 	if auth.claims != nil && auth.claims.ExpiresAt != nil {
 		deadline = auth.claims.ExpiresAt.Time
@@ -248,7 +240,12 @@ func (s *Service) authorizeStream(ctx context.Context) (context.Context, context
 		// Subscribe before reading the session so a concurrent logout cannot be missed.
 		revoked = make(chan struct{}, 1)
 		s.streams.revocations.subscribe(ctx, fmt.Sprintf("%x", sha256.Sum256([]byte(auth.claims.BrowserSessionID))), revoked)
-		expiry, err := checkSession(ctx)
+		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		expiry, err := s.db.queries.GatewayGetBrowserSessionExpiry(checkCtx, gatewaydb.GatewayGetBrowserSessionExpiryParams{
+			ID:     auth.claims.BrowserSessionID,
+			UserID: auth.claims.UserID,
+		})
+		cancel()
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, nil, apiutil.Unauthorized("Browser session has expired", err)
@@ -269,26 +266,11 @@ func (s *Service) authorizeStream(ctx context.Context) (context.Context, context
 	}
 	stop := context.AfterFunc(auth.authority.ctx, cancel)
 	if browser {
-		// Keep the periodic check as a fallback during rolling upgrades.
 		go func() {
-			ticker := time.NewTicker(15 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-revoked:
-					cancel()
-					return
-				case <-ticker.C:
-					if _, err := checkSession(ctx); err != nil {
-						if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
-							slog.ErrorContext(ctx, "revalidate stream session", "error", err)
-						}
-						cancel()
-						return
-					}
-				}
+			select {
+			case <-ctx.Done():
+			case <-revoked:
+				cancel()
 			}
 		}()
 	}

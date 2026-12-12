@@ -50,7 +50,6 @@ export const zGuardrailCredentials = z.object({
   accessKeyId: z.string().optional(),
   secretAccessKey: z.string().optional(),
   sessionToken: z.string().optional(),
-  token: z.string().optional(),
   googleCredentialsJson: z.string().optional(),
 })
 
@@ -1122,7 +1121,6 @@ export const zBrowserViewerState = z.object({
   type: z.enum(["state"]),
   state: zBrowserTab,
   canOperate: z.boolean(),
-  supportsCaptureSize: z.boolean().optional(),
 })
 
 export const zBrowserStreamEvent = z.union([
@@ -1877,7 +1875,7 @@ export const zEvaluationJudgment = z.object({
 export const zWorkflowRunTriggerType = z.enum(["Schedule", "Webhook", "Evaluation", "Manual"])
 
 /**
- * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
+ * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
  *
  */
 export const zWorkflowRunStageCounts = z.object({
@@ -1898,6 +1896,14 @@ export const zWorkflowRunStageCounts = z.object({
     .gte(0)
     .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
   skipped: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  unacked: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  canceled: z
     .int()
     .gte(0)
     .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
@@ -4961,7 +4967,7 @@ export const zInheritedResourceTypePath = zInheritedResourceType
 export const zResourceScopeQuery = zResourceScope
 
 /**
- * Current or historical Workspace slug.
+ * Workspace slug.
  */
 export const zWorkspaceSlugPath = z.string().min(1).max(128)
 
@@ -5480,7 +5486,7 @@ export const zCreateWorkspaceResponse = zWorkspace
 export const zListWorkspaceMemberCandidatesResponse2 = zListWorkspaceMemberCandidatesResponse
 
 /**
- * Accessible Workspace and canonical slug.
+ * Accessible Workspace.
  */
 export const zResolveWorkspaceSlugResponse = zWorkspace
 

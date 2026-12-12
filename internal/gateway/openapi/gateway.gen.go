@@ -4383,10 +4383,9 @@ type BrowserTabOwner string
 
 // BrowserViewerState defines model for BrowserViewerState.
 type BrowserViewerState struct {
-	CanOperate          bool                   `json:"canOperate"`
-	State               BrowserTab             `json:"state"`
-	SupportsCaptureSize *bool                  `json:"supportsCaptureSize,omitempty"`
-	Type                BrowserViewerStateType `json:"type"`
+	CanOperate bool                   `json:"canOperate"`
+	State      BrowserTab             `json:"state"`
+	Type       BrowserViewerStateType `json:"type"`
 }
 
 // BrowserViewerStateType defines model for BrowserViewerState.Type.
@@ -5733,7 +5732,6 @@ type GuardrailCredentials struct {
 	GoogleCredentialsJson *string `json:"googleCredentialsJson,omitempty"`
 	SecretAccessKey       *string `json:"secretAccessKey,omitempty"`
 	SessionToken          *string `json:"sessionToken,omitempty"`
-	Token                 *string `json:"token,omitempty"`
 }
 
 // GuardrailDiscoveredResource defines model for GuardrailDiscoveredResource.
@@ -15337,7 +15335,7 @@ type WorkflowRunDetail struct {
 	ScheduleName *WorkflowScheduleName `json:"schedule_name,omitempty"`
 	SessionId    *string               `json:"session_id,omitempty"`
 
-	// StageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
+	// StageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
 	StageCounts    WorkflowRunStageCounts `json:"stage_counts"`
 	StartedAt      *time.Time             `json:"started_at,omitempty"`
 	Status         WorkflowRunStatus      `json:"status"`
@@ -15377,13 +15375,15 @@ type WorkflowRunNodeStatus struct {
 // WorkflowRunReason Why the run is in its current status. `message` explains it in words.
 type WorkflowRunReason string
 
-// WorkflowRunStageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
+// WorkflowRunStageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
 type WorkflowRunStageCounts struct {
+	Canceled  int32 `json:"canceled"`
 	Failed    int32 `json:"failed"`
 	Running   int32 `json:"running"`
 	Skipped   int32 `json:"skipped"`
 	Succeeded int32 `json:"succeeded"`
 	Total     int32 `json:"total"`
+	Unacked   int32 `json:"unacked"`
 }
 
 // WorkflowRunStatus defines model for WorkflowRunStatus.
@@ -15405,7 +15405,7 @@ type WorkflowRunSummary struct {
 	// ScheduleName WorkflowSchedule resource name.
 	ScheduleName *WorkflowScheduleName `json:"schedule_name,omitempty"`
 
-	// StageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
+	// StageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
 	StageCounts    WorkflowRunStageCounts `json:"stage_counts"`
 	StartedAt      *time.Time             `json:"started_at,omitempty"`
 	Status         WorkflowRunStatus      `json:"status"`
@@ -15813,9 +15813,6 @@ type PreviewMutableSkillImportParams struct {
 type StreamBrowserParams struct {
 	Viewer *string `form:"viewer,omitempty" json:"viewer,omitempty"`
 	TabId  *string `form:"tabId,omitempty" json:"tabId,omitempty"`
-
-	// FrameWindow Maximum outstanding preview frames. Values above one enable cursor hints.
-	FrameWindow *int `form:"frameWindow,omitempty" json:"frameWindow,omitempty"`
 
 	// CaptureWidth Initial preview width in display pixels.
 	CaptureWidth *int `form:"captureWidth,omitempty" json:"captureWidth,omitempty"`
@@ -17413,6 +17410,18 @@ type SubmitStepsParams struct {
 
 // CancelStepBatchParams defines parameters for CancelStepBatch.
 type CancelStepBatchParams struct {
+	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
+	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
+}
+
+// PatchWorkflowRunNodeStatusParams defines parameters for PatchWorkflowRunNodeStatus.
+type PatchWorkflowRunNodeStatusParams struct {
+	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
+	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
+}
+
+// PatchWorkflowRunStatusParams defines parameters for PatchWorkflowRunStatus.
+type PatchWorkflowRunStatusParams struct {
 	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
 	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
 }

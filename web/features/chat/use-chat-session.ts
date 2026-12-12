@@ -18,7 +18,7 @@ import { type ChatDraft } from "./chat-input"
 import { sessionDrafts } from "./drafts"
 import { useFileWorkspace } from "./file-workspace-store"
 import { chatSessionWatchOptions, threadStateOptions } from "./thread"
-import { useOpencodeChat } from "./use-opencode-chat"
+import { useOpencodeChat, useSessionRemoved } from "./use-opencode-chat"
 
 export type ChatHistory = {
   messages: SessionMessageInfo[]
@@ -101,13 +101,15 @@ export function useBackgroundTasks(
   resolvedSessionID: string | undefined,
   coding: boolean
 ) {
+  const removed = useSessionRemoved(agentName, workspaceId, resolvedSessionID)
   const background = useQuery(
     queryOptions({
       queryKey: ["chatBackground", workspaceId, agentName, resolvedSessionID],
-      enabled: Boolean(resolvedSessionID) && !coding,
-      queryFn: async () => {
+      enabled: Boolean(resolvedSessionID) && !coding && !removed,
+      queryFn: async ({ signal }) => {
         if (!resolvedSessionID) throw new Error("Chat has not been created")
         const result = await listChatBackground({
+          signal,
           baseUrl: await getGatewayBaseURL(),
           headers: { "X-AgentZ-Workspace-ID": workspaceId },
           path: { agentName, sessionId: resolvedSessionID },
@@ -175,8 +177,10 @@ export function useChatHistory(
 ) {
   const live = readiness.kind === "idle"
   const threadUserId = userId ?? ""
+  const removed = useSessionRemoved(agentName, workspaceId, sessionId)
   const thread = useQuery({
     ...threadStateOptions(workspaceId, agentName, sessionId ?? "", threadUserId),
+    enabled: Boolean(sessionId && userId) && !removed,
     // Cached transcripts show only after a fresh access check from this open.
     refetchOnMount: "always",
   })

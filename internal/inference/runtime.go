@@ -54,8 +54,8 @@ var retryableResponse agentgatewayv1alpha1.CELExpression
 // SupersededCredentialsAnnotation retains old paths until runtime synchronization.
 const SupersededCredentialsAnnotation = "agentz.accuknox.com/superseded-credentials"
 
-// CredentialPath resolves a credential revision. An empty revision preserves
-// the legacy path until the provider is reauthenticated.
+// CredentialPath resolves a credential revision. Providers start without one
+// and gain one on their first credential rotation.
 func CredentialPath(namespace, name string, kind agentzv1alpha1.InferenceProviderKind, revision string) string {
 	dir := credentialPathDir
 	if kind.IsSubscription() {

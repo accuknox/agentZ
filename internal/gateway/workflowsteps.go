@@ -54,7 +54,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteError(w, r, apiutil.Conflict(reason, nil))
 		return
 	}
-	definition, err := workflow.RunDefinition(ctx, s.db.pool, run)
+	definition, err := workflow.RunDefinition(run)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow definition", err))
 		return
@@ -201,10 +201,6 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		if apiErr != nil {
 			return nil, apiErr
 		}
-		stages, err := workflow.RunStages(r.Context(), s.db.pool, run)
-		if err != nil {
-			return nil, apiutil.RequestFailed(err)
-		}
 		s.kube.resolver.runs.notify(r.Context(), run.Namespace, func(changed *agentzv1alpha1.WorkflowRun) bool {
 			return changed.Name == runName
 		}, wake)
@@ -240,7 +236,7 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 				Batches: []gatewayapi.RunBatch{},
 				Steps:   []gatewayapi.RunStep{},
 			}
-			details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(current, stages)}
+			details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(current)}
 			if err := s.resolveCanceledBy(ctx, details); err != nil {
 				return 0, err
 			}

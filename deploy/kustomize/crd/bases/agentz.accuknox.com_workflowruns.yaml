@@ -130,6 +130,7 @@ spec:
                 type: string
             required:
             - agentName
+            - definition
             - workflowName
             type: object
           status:

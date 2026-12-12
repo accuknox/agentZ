@@ -411,16 +411,16 @@ func (s *Service) deleteScopedResource(w http.ResponseWriter, r *http.Request, a
 func patchScopedResource[T any, P interface {
 	*T
 	ctrlclient.Object
-}](ctx context.Context, c ctrlclient.Client, access resourceAccess, name string, edit func(P)) (P, error) {
+}](ctx context.Context, kube *kubeClients, access resourceAccess, name string, edit func(P)) (P, error) {
 	key := ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}
 	var updated P
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		updated = P(new(T))
-		if err := c.Get(ctx, key, updated); err != nil {
+		if err := kube.authorityReader().Get(ctx, key, updated); err != nil {
 			return err
 		}
 		edit(updated)
-		return c.Update(ctx, updated)
+		return kube.client.Update(ctx, updated)
 	})
 	return updated, err
 }

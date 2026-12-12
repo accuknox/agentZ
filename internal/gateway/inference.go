@@ -22,6 +22,7 @@ import (
 	"golang.org/x/oauth2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -39,6 +40,37 @@ const (
 	oauthTicketPathDir  = "inference-provider-oauth-tickets"
 	oauthTicketLifetime = 15 * time.Minute
 )
+
+func inferenceVersion(obj metav1.Object) string {
+	return fmt.Sprintf("%s:%d", obj.GetUID(), obj.GetGeneration())
+}
+
+var errInferenceChanged = apiutil.Conflict("inference configuration changed since it was loaded", nil)
+
+// Only repeat the Kubernetes write. Credential revisions and OAuth tickets
+// are prepared once against the original spec.
+func updateInferenceSpec[T any, P interface {
+	*T
+	ctrlclient.Object
+}](ctx context.Context, kube *kubeClients, current P, version string, edit func(P)) error {
+	key := ctrlclient.ObjectKeyFromObject(current)
+	attempted := false
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if attempted {
+			var latest T
+			if err := kube.authorityReader().Get(ctx, key, P(&latest)); err != nil {
+				return err
+			}
+			*current = latest
+		}
+		if inferenceVersion(current) != version {
+			return errInferenceChanged
+		}
+		edit(current)
+		attempted = true
+		return kube.client.Update(ctx, current)
+	})
+}
 
 type inferenceOAuthTicketRecord struct {
 	ProviderName    string                          `json:"providerName,omitempty"`
@@ -267,12 +299,13 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 	var resourceVersion string
 	if providerName != "" {
 		provider := &agentzv1alpha1.InferenceProvider{}
-		err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: ns, Name: providerName}, provider)
+		err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{Namespace: ns, Name: providerName}, provider)
 		if err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get inference provider", err))
 			return
 		}
-		if req.ResourceVersion == nil || *req.ResourceVersion != provider.ResourceVersion {
+		resourceVersion = inferenceVersion(provider)
+		if req.ResourceVersion == nil || *req.ResourceVersion != resourceVersion {
 			apiutil.WriteError(w, r, apiutil.Conflict("provider changed. Reload before retrying", nil))
 			return
 		}
@@ -280,7 +313,6 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 			writeProviderInputError(w, r, &inference.InputError{Field: "kind", Message: "provider kind is immutable"})
 			return
 		}
-		resourceVersion = provider.ResourceVersion
 	}
 
 	kind := agentzv1alpha1.InferenceProviderKind(req.Kind)
@@ -662,11 +694,11 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 	}
 	current := &agentzv1alpha1.InferenceProvider{}
 	key := ctrlclient.ObjectKey{Namespace: ns, Name: providerName}
-	if err := s.kube.client.Get(r.Context(), key, current); err != nil {
+	if err := s.kube.authorityReader().Get(r.Context(), key, current); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get inference provider", err))
 		return
 	}
-	if current.ResourceVersion != req.ResourceVersion {
+	if inferenceVersion(current) != req.ResourceVersion {
 		apiutil.WriteError(w, r, apiutil.Conflict(
 			"provider changed since it was loaded",
 			apierrors.NewConflict(
@@ -678,7 +710,7 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 		return
 	}
 	desired := providerFromInput(ns, current.Name, input)
-	desired.ResourceVersion = current.ResourceVersion
+	desired.UID, desired.Generation = current.UID, current.Generation
 	desired.Spec.CredentialRevision = current.Spec.CredentialRevision
 	desired.Spec.ResourceAudit = agentzv1alpha1.ResourceAudit{
 		CreatedByUserID:      current.Spec.CreatedByUserID,
@@ -777,20 +809,21 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 	if !oldNoAuth && newNoAuth {
 		access.eventAction = "remove_credentials"
 	}
-	current.Spec = desired.Spec
-	if current.Annotations == nil {
-		current.Annotations = map[string]string{}
-	}
-	if credentialChanged {
-		// Persist cleanup with the spec so controller delays cannot remove
-		// the source still referenced by the live ExternalSecret.
-		key := inference.SupersededCredentialsAnnotation
-		current.Annotations[key] += "\n" + oldPath
-	}
-	current.Annotations[providerUpdatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
 	eventRecorded = true
-	if err := s.kube.client.Update(r.Context(), current); err != nil {
-		if rotate && (apierrors.IsConflict(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err)) {
+	err = updateInferenceSpec(r.Context(), &s.kube, current, req.ResourceVersion, func(provider *agentzv1alpha1.InferenceProvider) {
+		provider.Spec = desired.Spec
+		if provider.Annotations == nil {
+			provider.Annotations = map[string]string{}
+		}
+		if credentialChanged {
+			// Persist cleanup with the spec so controller delays cannot remove
+			// the source still referenced by the live ExternalSecret.
+			provider.Annotations[inference.SupersededCredentialsAnnotation] += "\n" + oldPath
+		}
+		provider.Annotations[providerUpdatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+	})
+	if err != nil {
+		if rotate && (errors.Is(err, errInferenceChanged) || apierrors.IsConflict(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err)) {
 			cleanupErr := s.baoKV.DeleteMetadata(context.WithoutCancel(r.Context()), path)
 			if cleanupErr != nil {
 				slog.ErrorContext(r.Context(), "clean up rejected provider credentials", "err", cleanupErr)
@@ -1217,7 +1250,7 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 	out := gatewayapi.InferenceProvider{
 		Scope:           resourceScope(access.workspaceID),
 		Id:              provider.Name,
-		ResourceVersion: provider.ResourceVersion,
+		ResourceVersion: inferenceVersion(provider),
 		DisplayName:     provider.Spec.DisplayName,
 		CatalogProvider: provider.Spec.CatalogProvider,
 		Models:          modelsToAPI(provider.Spec.Models),
@@ -1401,7 +1434,7 @@ func (s *Service) consumeInferenceOAuthTicket(ctx context.Context, namespace, ra
 	identityMismatch := ticket.TenantID != auth.claims.OrganizationID || ticket.UserID != auth.claims.UserID
 	kindMismatch := ticket.Subscription.Kind != provider.Spec.Kind
 	targetMismatch := ticket.ProviderName != "" &&
-		(ticket.ProviderName != provider.Name || ticket.ResourceVersion != provider.ResourceVersion)
+		(ticket.ProviderName != provider.Name || ticket.ResourceVersion != inferenceVersion(provider))
 	if secretMismatch || expired || identityMismatch || kindMismatch || targetMismatch {
 		return inference.SubscriptionRecord{}, "", invalid
 	}

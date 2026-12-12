@@ -43,15 +43,12 @@ func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInt
 // SessionSettled reports whether an OpenCode session and the background work
 // it started have finished. A job reports back by waking its session, which
 // marks it active at once, so reading jobs before the session cannot miss
-// work in flight. A deleted session runs nothing.
+// work in flight. A deleted session returns ErrSessionNotFound.
 //
 // Inbox items of a settled session wait for its next wake. OpenCode admits
 // the notices of background work a restart stopped without one.
 func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, editors ...gatewayapi.RequestEditorFn) (bool, error) {
 	jobs, err := SessionJobs(ctx, opencode, agent, session, nil, editors...)
-	if errors.Is(err, ErrSessionNotFound) {
-		return true, nil
-	}
 	if err != nil || len(jobs) > 0 {
 		return false, err
 	}
@@ -70,7 +67,7 @@ func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponses
 		return false, fmt.Errorf("get session: %w", err)
 	}
 	if info.JSON404 != nil {
-		return true, nil
+		return false, fmt.Errorf("get session %s: %w", session, ErrSessionNotFound)
 	}
 	if info.JSON200 == nil {
 		return false, fmt.Errorf("get session returned status %d", info.StatusCode())

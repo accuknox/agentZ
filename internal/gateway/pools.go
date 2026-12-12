@@ -186,11 +186,11 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 	}
 	current := &agentzv1alpha1.InferencePool{}
 	key := ctrlclient.ObjectKey{Namespace: access.namespace, Name: poolName}
-	if err := s.kube.client.Get(r.Context(), key, current); err != nil {
+	if err := s.kube.authorityReader().Get(r.Context(), key, current); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get inference pool", err))
 		return
 	}
-	if current.ResourceVersion != req.ResourceVersion {
+	if inferenceVersion(current) != req.ResourceVersion {
 		apiutil.WriteError(w, r, apiutil.Conflict(
 			"pool changed since it was loaded",
 			apierrors.NewConflict(agentzv1alpha1.Resource("inferencepools"), current.Name, fmt.Errorf("resource version does not match")),
@@ -213,12 +213,14 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 		writeInferenceIssues(w, r, issues)
 		return
 	}
-	current.Spec = desired.Spec
-	if current.Annotations == nil {
-		current.Annotations = map[string]string{}
-	}
-	current.Annotations[poolUpdatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
-	if err := s.kube.client.Update(r.Context(), current); err != nil {
+	err = updateInferenceSpec(r.Context(), &s.kube, current, req.ResourceVersion, func(pool *agentzv1alpha1.InferencePool) {
+		pool.Spec = desired.Spec
+		if pool.Annotations == nil {
+			pool.Annotations = map[string]string{}
+		}
+		pool.Annotations[poolUpdatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+	})
+	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("update inference pool", err))
 		return
 	}
@@ -408,7 +410,7 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 	out := gatewayapi.InferencePool{
 		Id:                pool.Name,
 		DisplayName:       pool.Spec.DisplayName,
-		ResourceVersion:   pool.ResourceVersion,
+		ResourceVersion:   inferenceVersion(pool),
 		AutomaticFailover: pool.Spec.AutomaticFailover,
 		Members:           members,
 		State:             state,

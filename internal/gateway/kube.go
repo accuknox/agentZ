@@ -138,8 +138,9 @@ func newKubeClients(ctx context.Context, target string) (kubeClients, ctrlcache.
 	}, kubeCache, nil
 }
 
-// A watch can lag a revocation on another replica. Read authority and
-// credential bindings from the API server when admitting a request.
+// A watch can lag a revocation on another replica, or a write this replica
+// just made. Read authority and credential bindings when admitting a request,
+// and objects a request reads to modify, from the API server.
 func (k *kubeClients) authorityReader() ctrlclient.Reader {
 	if k.live != nil {
 		return k.live

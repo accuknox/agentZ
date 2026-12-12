@@ -186,23 +186,21 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, workspace *agentzv1alpha
 	return ctrl.Result{}, r.reconcileStatus(ctx, workspace, state)
 }
 
+// reconcileStatus reports readiness before recording it, so a terminal status
+// means the gateway already holds the same state.
 func (r *Reconciler) reconcileStatus(ctx context.Context, workspace *agentzv1alpha1.Workspace, state agentzv1alpha1.WorkspaceState) error {
+	if state != agentzv1alpha1.WorkspaceStateProvisioning {
+		return nil
+	}
 	attempt := workspace.Spec.ProvisioningAttempt
-	if state == agentzv1alpha1.WorkspaceStateFailed {
-		failureReason := "workspace infrastructure provisioning failed"
-		degraded := apimeta.FindStatusCondition(workspace.Status.Conditions, agentzv1alpha1.WorkspaceConditionDegraded)
-		if degraded != nil && degraded.Message != "" {
-			failureReason = degraded.Message
-		}
-		return r.reportLifecycleState(ctx, workspace, attempt, gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed, &failureReason)
+	if err := r.reportLifecycleState(ctx, workspace, attempt, gatewayapi.UpdateWorkspaceLifecycleRequestStateReady, nil); err != nil {
+		return err
 	}
-	if state != agentzv1alpha1.WorkspaceStateReady {
-		err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateReady, agentzv1alpha1.WorkspaceReasonInfrastructureReady, "workspace infrastructure is ready")
-		if err != nil {
-			return fmt.Errorf("mark workspace ready: %w", err)
-		}
+	err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateReady, agentzv1alpha1.WorkspaceReasonInfrastructureReady, "workspace infrastructure is ready")
+	if err != nil {
+		return fmt.Errorf("mark workspace ready: %w", err)
 	}
-	return r.reportLifecycleState(ctx, workspace, attempt, gatewayapi.UpdateWorkspaceLifecycleRequestStateReady, nil)
+	return nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -401,12 +399,15 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 
 func (r *Reconciler) failWorkspace(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, reason, message string, cause error) (ctrl.Result, error) {
 	logf.FromContext(ctx).Error(cause, "workspace namespace provisioning failed", "workspace", workspace.Name, "attempt", attempt)
+	state := gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed
+	if err := r.reportLifecycleState(ctx, workspace, attempt, state, &message); err != nil {
+		return ctrl.Result{}, err
+	}
 	err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateFailed, reason, message)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("mark workspace failed: %w", err)
 	}
-	state := gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed
-	return ctrl.Result{}, r.reportLifecycleState(ctx, workspace, attempt, state, &message)
+	return ctrl.Result{}, nil
 }
 
 func (r *Reconciler) reportLifecycleState(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, state gatewayapi.UpdateWorkspaceLifecycleRequestState, failureReason *string) error {

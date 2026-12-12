@@ -1433,7 +1433,7 @@ export const listWorkspaceMemberCandidates = <ThrowOnError extends boolean = fal
 /**
  * Resolve an accessible Workspace slug.
  *
- * Resolves current and historical slugs inside the active Organisation without exposing inaccessible Workspace identity.
+ * Resolves a slug inside the active Organisation without exposing inaccessible Workspace identity.
  *
  */
 export const resolveWorkspaceSlug = <ThrowOnError extends boolean = false>(
@@ -3575,7 +3575,7 @@ export const getWorkflowRun = <ThrowOnError extends boolean = false>(
 /**
  * Get the workflow a run executes.
  *
- * Returns the workflow frozen into the run, such as an evaluation's candidate. Otherwise returns the saved workflow the run reads.
+ * Returns the workflow frozen into the run when it was created, such as an evaluation's candidate, regardless of later edits.
  *
  */
 export const getWorkflowRunDefinition = <ThrowOnError extends boolean = false>(
@@ -3629,7 +3629,7 @@ export const deliverWorkflowSession = <ThrowOnError extends boolean = false>(
 /**
  * Set a WorkflowRun terminal status.
  *
- * Marks a running WorkflowRun as succeeded or failed. Repeating the status a finished run already has succeeds. Any other change to a finished run conflicts.
+ * Marks a running WorkflowRun as succeeded or failed. Only the run's own session can call it. Repeating the status a finished run already has succeeds. Any other change to a finished run conflicts.
  *
  */
 export const patchWorkflowRunStatus = <ThrowOnError extends boolean = false>(
@@ -3652,7 +3652,7 @@ export const patchWorkflowRunStatus = <ThrowOnError extends boolean = false>(
 /**
  * Set a WorkflowRun node status.
  *
- * Records the progress of one node of a running WorkflowRun. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
+ * Records the progress of one node of a running WorkflowRun. Only the run's own session can call it. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
  *
  */
 export const patchWorkflowRunNodeStatus = <ThrowOnError extends boolean = false>(

@@ -1244,32 +1244,26 @@ WHERE id = sqlc.arg(organization_id)
 FOR UPDATE;
 
 -- name: GatewayCreateWorkspace :exec
-WITH created AS (
-  INSERT INTO workspaces(
-    id,
-    organization_id,
-    name,
-    slug,
-    namespace,
-    type,
-    state,
-    provisioning_attempt
-  )
-  VALUES (
-    sqlc.arg(id),
-    sqlc.arg(organization_id),
-    sqlc.arg(name),
-    sqlc.arg(slug),
-    sqlc.arg(namespace),
-    sqlc.arg(type),
-    'provisioning',
-    1
-  )
-  RETURNING *
+INSERT INTO workspaces(
+  id,
+  organization_id,
+  name,
+  slug,
+  namespace,
+  type,
+  state,
+  provisioning_attempt
 )
-INSERT INTO workspace_slug_history(organization_id, workspace_id, slug)
-SELECT organization_id, id, slug
-FROM created;
+VALUES (
+  sqlc.arg(id),
+  sqlc.arg(organization_id),
+  sqlc.arg(name),
+  sqlc.arg(slug),
+  sqlc.arg(namespace),
+  sqlc.arg(type),
+  'provisioning',
+  1
+);
 
 -- name: GatewayGetWorkspace :one
 SELECT workspaces.*
@@ -1465,12 +1459,9 @@ WITH actor_roles AS (
 )
 SELECT
   sqlc.embed(workspaces)
-FROM workspace_slug_history
-JOIN workspaces
-  ON workspaces.id = workspace_slug_history.workspace_id
-  AND workspaces.organization_id = workspace_slug_history.organization_id
-WHERE workspace_slug_history.organization_id = sqlc.arg(organization_id)
-  AND workspace_slug_history.slug = sqlc.arg(slug)
+FROM workspaces
+WHERE workspaces.organization_id = sqlc.arg(organization_id)
+  AND workspaces.slug = sqlc.arg(slug)
   AND workspaces.deleted_at IS NULL
   AND EXISTS (
     SELECT 1

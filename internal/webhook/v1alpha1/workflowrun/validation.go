@@ -48,7 +48,7 @@ func (v *Validator) ValidateCreate(_ context.Context, run *agentzv1alpha1.Workfl
 		return nil, apierrors.NewInvalid(gk, run.Name, fields)
 	}
 	definitionPath := field.NewPath("spec", "definition")
-	if run.Spec.Definition == nil {
+	if len(run.Spec.Definition.Raw) == 0 {
 		fields := field.ErrorList{field.Required(definitionPath, "frozen workflow is required")}
 		return nil, apierrors.NewInvalid(gk, run.Name, fields)
 	}

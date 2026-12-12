@@ -4,8 +4,6 @@ import (
 	"slices"
 	"testing"
 
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -20,13 +18,6 @@ func effect(rules gatewayapi.OpencodePermissionRuleset, action string) gatewayap
 	return ""
 }
 
-type permissionCase struct {
-	name   string
-	run    *agentzv1alpha1.WorkflowRun
-	action string
-	want   gatewayapi.OpencodePermissionEffect
-}
-
 // TestSessionPermissions checks what a workflow run session may do on top of the Agent's rules.
 func TestSessionPermissions(t *testing.T) {
 	t.Parallel()
@@ -37,25 +28,22 @@ func TestSessionPermissions(t *testing.T) {
 			{Name: "list_issues"},
 		},
 	}}
-	frozen := &agentzv1alpha1.WorkflowRun{
-		Spec: agentzv1alpha1.WorkflowRunSpec{
-			Definition: &apiextensionsv1.JSON{Raw: []byte(`{}`)},
-		},
-	}
-	plain := &agentzv1alpha1.WorkflowRun{}
 	allow, deny := gatewayapi.Allow, gatewayapi.Deny
-	tests := []permissionCase{
-		{"no questions", plain, "question", deny},
-		{"no runs started from a run", plain, "start_workflow_run", deny},
-		{"saved definition readable", plain, "get_workflow", ""},
-		{"frozen definition only", frozen, "get_workflow", deny},
-		{"consented MCP tool preapproved", plain, "github_create_issue", allow},
-		{"other MCP tool untouched", plain, "github_list_issues", ""},
+	tests := []struct {
+		name   string
+		action string
+		want   gatewayapi.OpencodePermissionEffect
+	}{
+		{"no questions", "question", deny},
+		{"no runs started from a run", "start_workflow_run", deny},
+		{"frozen definition only", "get_workflow", deny},
+		{"consented MCP tool preapproved", "github_create_issue", allow},
+		{"other MCP tool untouched", "github_list_issues", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := effect(sessionPermissions(tt.run, refs), tt.action); got != tt.want {
+			if got := effect(sessionPermissions(refs), tt.action); got != tt.want {
 				t.Fatalf("%s = %q, want %q", tt.action, got, tt.want)
 			}
 		})

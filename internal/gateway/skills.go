@@ -246,7 +246,7 @@ func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName 
 	}
 	storagePath := s.cfg.SkillStore.StoragePath(ns, skillName, req.Version)
 
-	updated, err := patchScopedResource(r.Context(), s.kube.client, access, skillName, func(current *agentzv1alpha1.Skill) {
+	updated, err := patchScopedResource(r.Context(), &s.kube, access, skillName, func(current *agentzv1alpha1.Skill) {
 		current.Spec.Version = req.Version
 		current.Spec.StoragePath = storagePath
 		current.Spec.LastModifiedByUserID = access.userID
@@ -948,7 +948,7 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			item := &agentzv1alpha1.Skill{}
 			key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
-			if err := s.kube.client.Get(ctx, key, item); err != nil {
+			if err := s.kube.authorityReader().Get(ctx, key, item); err != nil {
 				return err
 			}
 			item.Spec.Description = plan.tree.Description
@@ -1022,7 +1022,7 @@ func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string,
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			item := &agentzv1alpha1.Skill{}
 			key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
-			if err := s.kube.client.Get(ctx, key, item); err != nil {
+			if err := s.kube.authorityReader().Get(ctx, key, item); err != nil {
 				return err
 			}
 			expectedPath := s.cfg.SkillStore.StoragePath(namespace, plan.tree.Name, plan.version)

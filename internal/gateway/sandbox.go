@@ -301,7 +301,7 @@ func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 		return
 	}
 
-	updated, err := patchScopedResource(r.Context(), s.kube.client, access, name, func(sandbox *agentzv1alpha1.Sandbox) {
+	updated, err := patchScopedResource(r.Context(), &s.kube, access, name, func(sandbox *agentzv1alpha1.Sandbox) {
 		sandbox.Spec.Packages = req.Packages
 		sandbox.Spec.AllowedHosts = allowedHosts
 		sandbox.Spec.MCPConnectionRefs = mcpConnectionRefs

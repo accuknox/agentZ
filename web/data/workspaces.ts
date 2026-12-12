@@ -105,7 +105,6 @@ export const resolveWorkspace = cache(async (orgSlug: string, workspaceSlug: str
 
   return {
     kind: "ready" as const,
-    retired: workspace.data.slug !== workspaceSlug,
     scope,
     workspace: workspace.data,
   }

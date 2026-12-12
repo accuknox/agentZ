@@ -565,7 +565,7 @@ export const getWorkflowRunDefinitionQueryKey = (options: Options<GetWorkflowRun
 /**
  * Get the workflow a run executes.
  *
- * Returns the workflow frozen into the run, such as an evaluation's candidate. Otherwise returns the saved workflow the run reads.
+ * Returns the workflow frozen into the run when it was created, such as an evaluation's candidate, regardless of later edits.
  *
  */
 export const getWorkflowRunDefinitionOptions = (options: Options<GetWorkflowRunDefinitionData>) =>

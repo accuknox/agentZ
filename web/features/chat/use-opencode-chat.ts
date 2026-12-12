@@ -27,6 +27,7 @@ import { useCallback, useEffectEvent, useEffect, useMemo, useRef, useState } fro
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { follow } from "@/lib/stream"
 import { opencodeErrorMessage, opencodeUnavailable } from "@/lib/opencode/errors"
+import { sessionReads, useSessionDeletion, sessionDeletion } from "./session-deletion"
 import { chatCache } from "./cache"
 import { browserQueryOptions } from "./browser-query"
 
@@ -519,16 +520,11 @@ export async function removeSessionState(
   sessionID: string
 ) {
   const info = sessionInfoQueryOptions(agentName, workspaceId, sessionID)
+  const isRead = sessionReads(workspaceId, agentName, sessionID)
   const matches = (query: Query) => {
+    if (isRead(query)) return true
     const key = query.queryKey
-    if (key[0] === "opencode")
-      return key[2] === workspaceId && key[3] === agentName && key[4] === sessionID
-    if (
-      key[0] === "chatInputs" ||
-      key[0] === "chatPreview" ||
-      key[0] === "chatQuestionDraft" ||
-      key[0] === "chatBackground"
-    )
+    if (key[0] === "chatPreview" || key[0] === "chatQuestionDraft")
       return key[1] === workspaceId && key[2] === agentName && key[3] === sessionID
     return (
       (key[0] === "chatDraft" || key[0] === "chatScroll" || key[0] === "chatPreparedInput") &&
@@ -545,6 +541,25 @@ export async function removeSessionState(
   })
   await chatCache.clear([workspaceId, agentName, sessionID])
 }
+
+// A removed chat's view stays mounted until navigation lands, so its gateway
+// reads observe the tombstone to avoid refetching a deleted session.
+export function useSessionRemoved(
+  agentName: string,
+  workspaceId: string,
+  sessionID: string | undefined
+) {
+  const { data } = useQuery({
+    ...sessionInfoQueryOptions(agentName, workspaceId, sessionID ?? ""),
+    enabled: false,
+    select: (info) => info === null,
+  })
+  const deletion = useSessionDeletion(workspaceId, agentName, sessionID)
+  return data === true || !!deletion
+}
+
+export const chatGoneToastId = (workspaceId: string, agentName: string, sessionID: string) =>
+  `chat-gone:${workspaceId}:${agentName}:${sessionID}`
 
 // reconcileHistory preserves page boundaries while folding live messages back
 // into cached history. Removed turns cannot reappear on return.
@@ -597,7 +612,8 @@ export async function updateSessionInfo(
 export function sessionDiffQueryOptions(agentName: string, workspaceId: string, sessionID: string) {
   return queryOptions({
     queryKey: ["opencode", "sessionDiff", workspaceId, agentName, sessionID] as const,
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal, client: queryClient }) => {
+      if (sessionDeletion(queryClient, workspaceId, agentName, sessionID)) return null
       const client = await createAgentOpencodeClient(agentName, workspaceId)
       try {
         const diffs = await client.session.diff({ sessionID, context: 0 }, { signal })
@@ -749,8 +765,10 @@ export function useOpencodeChat(
   workspaceId: string,
   sessionID: string | undefined,
   userID: string | undefined,
-  { live, accessConfirmed }: { live: boolean; accessConfirmed: boolean }
+  { live: agentLive, accessConfirmed }: { live: boolean; accessConfirmed: boolean }
 ) {
+  const deletion = useSessionDeletion(workspaceId, agentName, sessionID)
+  const live = agentLive && !deletion
   const queryClient = useQueryClient()
   const [liveStore, setLiveStore] = useState<{ store: ChatStore; version: object }>()
   // Several event batches can arrive before React renders. Each builds on the last.
@@ -821,7 +839,7 @@ export function useOpencodeChat(
   const hitlStore = hitl.data ?? emptyHitlStore
 
   const flushEvents = useEffectEvent((events: OpenCodeEvent[]) => {
-    if (!sessionID) return
+    if (!sessionID || sessionDeletion(queryClient, workspaceId, agentName, sessionID)) return
 
     const storeEvents: OpenCodeEvent[] = []
     let refreshSession = false
@@ -956,6 +974,7 @@ export function useOpencodeChat(
   useEffect(() => {
     if (!sessionID || !directory || !live) return
 
+    const deleting = () => sessionDeletion(queryClient, workspaceId, agentName, sessionID)
     const sessionKey = sessionInfoQueryOptions(agentName, workspaceId, sessionID).queryKey.slice(
       0,
       -1
@@ -973,7 +992,7 @@ export function useOpencodeChat(
     }
 
     function lost(down: boolean) {
-      if (!down) return
+      if (!down || deleting()) return
       flushQueue()
       void queryClient.invalidateQueries({ queryKey: sessionKey, refetchType: "none" })
       void refetchSession()
@@ -993,6 +1012,7 @@ export function useOpencodeChat(
       for await (const event of events) {
         if (signal.aborted) return
         if (event.type === "server.connected") {
+          if (deleting()) continue
           flushQueue()
           void queryClient.invalidateQueries({ queryKey: diffKey })
           await Promise.all([refetchSession(), refetchHistory(), refetchHitl(), refetchStatus()])

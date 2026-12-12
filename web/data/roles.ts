@@ -469,33 +469,17 @@ async function workspaceActor(
 ) {
   const actor = await actorOf(orgSlug, false)
   if (!actor) return
-  const { workspaces, workspaceSlugHistory: history } = schema
-  const db = getDB()
-  const [workspace] = await db
+  const { workspaces } = schema
+  const [workspace] = await getDB()
     .select({ id: workspaces.id, name: workspaces.name, slug: workspaces.slug })
     .from(workspaces)
     .where(
       and(
         eq(workspaces.organizationId, actor.organization.id),
-        isNull(workspaces.deletedAt),
-        or(
-          eq(workspaces.slug, workspaceSlug),
-          exists(
-            db
-              .select({ id: history.workspaceId })
-              .from(history)
-              .where(
-                and(
-                  eq(history.organizationId, workspaces.organizationId),
-                  eq(history.workspaceId, workspaces.id),
-                  eq(history.slug, workspaceSlug)
-                )
-              )
-          )
-        )
+        eq(workspaces.slug, workspaceSlug),
+        isNull(workspaces.deletedAt)
       )
     )
-    .orderBy(desc(eq(workspaces.slug, workspaceSlug)))
     .limit(1)
   if (!workspace) {
     return
@@ -823,10 +807,7 @@ async function previewRole(
     ...effects.losses.map((loss) => ({
       detail: `${loss.name} loses their final role-derived access path.`,
       group: "Access loss",
-      href: {
-        pathname: `/orgs/${scope.actor.organization.slug}/access/${loss.memberId}`,
-        query: { scope: loss.workspaceId },
-      },
+      href: { pathname: `/orgs/${scope.actor.organization.slug}/users/${loss.memberId}/access` },
       id: `workspace-loss:${loss.userId}:${loss.workspaceId}`,
       label: loss.workspace,
       severity: "critical" as const,

@@ -40,6 +40,17 @@ func effect(rules []gatewayapi.OpencodePermissionRule, action, resource string) 
 	return gatewayapi.Ask
 }
 
+func TestRejectUploadedBrowserTool(t *testing.T) {
+	agt := &agentzv1alpha1.Agent{}
+	agt.Spec.Tools = []agentzv1alpha1.AgentTool{{Name: "preview_open"}}
+	for _, enabled := range []bool{false, true} {
+		agt.Spec.Browser.Enabled = enabled
+		if _, _, err := renderOpencodeConfig(agt, sandboxConfig{}); err == nil {
+			t.Fatalf("accepted reserved tool name with browser enabled = %t", enabled)
+		}
+	}
+}
+
 // TestToolPermissions keeps trusted scripts executable while protecting Plan mode.
 func TestToolPermissions(t *testing.T) {
 	t.Parallel()

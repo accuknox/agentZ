@@ -379,7 +379,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	modify := s.openCodeModifyResponse(r.Context(), route, target, auth, access.workspaceID, agentName)
 	proxy := &httputil.ReverseProxy{
 		BufferPool: &proxyBuffers,
-		Transport:  s.agents.http.Transport,
+		Transport:  openCodeTransport{next: s.agents.http.Transport, s: s},
 		Rewrite: func(preq *httputil.ProxyRequest) {
 			preq.Out.URL.Scheme = target.Scheme
 			preq.Out.URL.Host = target.Host
@@ -422,6 +422,10 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			if errors.Is(proxyErr, errOpenCodeRefused) {
+				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, "Agent refused the gateway's credential. Retry shortly", proxyErr))
+				return
+			}
 			if dialErr, ok := errors.AsType[*net.OpError](proxyErr); ok && dialErr.Op == "dial" {
 				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, "Agent is not reachable", proxyErr))
 				return
@@ -460,13 +464,13 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 	req.Header.Set("Accept", "text/event-stream")
 	client := *s.agents.http
 	client.Timeout = 0
+	client.Transport = openCodeTransport{next: client.Transport, s: s}
 	resp, err := client.Do(req)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "event_failed", "Could not connect to agent events", err))
 		return
 	}
 	defer resp.Body.Close()
-	s.agents.forgetPassword(resp)
 	if resp.StatusCode != http.StatusOK {
 		w.WriteHeader(resp.StatusCode)
 		io.Copy(w, resp.Body)
@@ -715,7 +719,6 @@ func attributeMessage(metadata *map[string]any, auth requestAuth, inputID string
 // openCodeModifyResponse persists native mutations without changing their wire contracts.
 func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRouteMatch, upstream *url.URL, auth requestAuth, workspaceID, agentName string) func(*http.Response) error {
 	return func(resp *http.Response) error {
-		s.agents.forgetPassword(resp)
 		stripOpenCodeCORSHeaders(resp)
 		if resp.StatusCode == http.StatusSwitchingProtocols {
 			if resp.Request.Header.Get("Sec-WebSocket-Protocol") == "agentz.pty" {
@@ -999,8 +1002,8 @@ func sessionParams(workspaceID, agentName string, kind gatewaydb.ChatSessionKind
 		parentID = pgtype.Text{String: *session.ParentID, Valid: true}
 	}
 	created := time.UnixMilli(int64(session.Time.Created)).UTC()
-	// v2 titles a session only after its first turn, so keep v1's placeholder.
-	title := "New session - " + created.Format("2006-01-02T15:04:05.000Z")
+	// OpenCode titles a session only after its first turn.
+	title := "New chat"
 	if session.Title != nil && strings.TrimSpace(*session.Title) != "" {
 		title = *session.Title
 	}
@@ -1145,13 +1148,13 @@ func matchOpenCodeRoute(method, path string) (*opencodeRouteMatch, bool) {
 
 // openCodeCredential is the cached OpenCode password of one Agent.
 type openCodeCredential struct {
-	agent    types.UID
+	agent    *agentzv1alpha1.Agent
 	password string
 }
 
 // openCodeTarget addresses an Agent's OpenCode server as its Basic auth user.
-// Passwords are cached by server address until the server refuses one. The
-// Agent UID tells a recreated Agent apart.
+// Passwords are cached by server address and reread when the server refuses
+// one. The Agent UID tells a recreated Agent apart.
 func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName string) (*url.URL, error) {
 	resolved, err := s.kube.resolver.resolveAgent(ctx, namespace, agentName)
 	if err != nil {
@@ -1169,91 +1172,126 @@ func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName strin
 }
 
 func (a *agentConnections) password(ctx context.Context, reader ctrlclient.Reader, resolved *resolvedAgent) (string, error) {
+	if cached := a.cached(resolved); cached != "" {
+		return cached, nil
+	}
+	return a.load(ctx, reader, resolved, "")
+}
+
+func (a *agentConnections) cached(resolved *resolvedAgent) string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cached := a.passwords[resolved.Target]
+	if cached.agent == nil || cached.agent.UID != resolved.Agent.UID {
+		return ""
+	}
+	return cached.password
+}
+
+// load reads the Agent's password from its Secret, unless the cache already
+// holds one other than refused.
+func (a *agentConnections) load(ctx context.Context, reader ctrlclient.Reader, resolved *resolvedAgent, refused string) (string, error) {
 	agent := resolved.Agent
-	lookup := func() string {
+	result := a.loads.DoChan(resolved.Target+"/"+string(agent.UID), func() (any, error) {
+		if cached := a.cached(resolved); cached != "" && cached != refused {
+			return cached, nil
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		var secret corev1.Secret
+		key := types.NamespacedName{
+			Namespace: agent.Namespace,
+			Name:      agent.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+		}
+		if err := reader.Get(ctx, key, &secret); err != nil {
+			return nil, fmt.Errorf("get OpenCode credential: %w", err)
+		}
+		password := string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])
+		if !metav1.IsControlledBy(&secret, agent) || password == "" {
+			return nil, errors.New("OpenCode credential is not ready")
+		}
 		a.mu.Lock()
-		defer a.mu.Unlock()
-		cached := a.passwords[resolved.Target]
-		if cached.agent != agent.UID {
-			return ""
+		if a.passwords == nil {
+			a.passwords = make(map[string]openCodeCredential)
 		}
-		return cached.password
-	}
-	password := lookup()
-	if password == "" {
-		result := a.loads.DoChan(resolved.Target+"/"+string(agent.UID), func() (any, error) {
-			if cached := lookup(); cached != "" {
-				return cached, nil
-			}
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-			defer cancel()
-			var secret corev1.Secret
-			key := types.NamespacedName{
-				Namespace: agent.Namespace,
-				Name:      agent.Name + agentzv1alpha1.OpenCodeSecretSuffix,
-			}
-			if err := reader.Get(ctx, key, &secret); err != nil {
-				return nil, fmt.Errorf("get OpenCode credential: %w", err)
-			}
-			password := string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])
-			if !metav1.IsControlledBy(&secret, agent) || password == "" {
-				return nil, errors.New("OpenCode credential is not ready")
-			}
-			a.mu.Lock()
-			if a.passwords == nil {
-				a.passwords = make(map[string]openCodeCredential)
-			}
-			a.passwords[resolved.Target] = openCodeCredential{agent: agent.UID, password: password}
-			a.mu.Unlock()
-			return password, nil
-		})
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case value := <-result:
-			if value.Err != nil {
-				return "", value.Err
-			}
-			password = value.Val.(string)
+		a.passwords[resolved.Target] = openCodeCredential{agent: agent, password: password}
+		a.mu.Unlock()
+		return password, nil
+	})
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case value := <-result:
+		if value.Err != nil {
+			return "", value.Err
 		}
+		return value.Val.(string), nil
 	}
-	return password, nil
 }
 
-// forgetPassword drops the cached password an OpenCode server
-// refused, so the next call rereads the Agent's Secret.
-func (s *agentConnections) forgetPassword(resp *http.Response) {
-	if resp.StatusCode != http.StatusUnauthorized {
-		return
+// errOpenCodeRefused reports an OpenCode server that refused the gateway's
+// password for its Agent. The caller's own credential was accepted, so this is
+// never the caller's 401.
+var errOpenCodeRefused = errors.New("OpenCode refused the Agent password")
+
+// refreshPassword rereads the password of the Agent served at host after the
+// server refused it.
+func (a *agentConnections) refreshPassword(ctx context.Context, reader ctrlclient.Reader, host, refused string) (string, error) {
+	a.mu.Lock()
+	agent := a.passwords[host].agent
+	a.mu.Unlock()
+	if agent == nil {
+		return "", errors.New("no cached password to refresh")
 	}
-	s.mu.Lock()
-	delete(s.passwords, resp.Request.URL.Host)
-	s.mu.Unlock()
+	return a.load(ctx, reader, &resolvedAgent{Target: host, Agent: agent}, refused)
 }
 
-// openCodeTransport forgets a password its OpenCode server refuses.
+// openCodeTransport answers a refused Agent password by rereading the Agent's
+// Secret, which rotation may have changed, and replaying the request once.
+// A request it cannot replay, or a second refusal, fails with
+// errOpenCodeRefused.
 type openCodeTransport struct {
 	next http.RoundTripper
 	s    *Service
 }
 
-// RoundTrip forwards req and forgets the password when the server rejects it.
+// RoundTrip forwards req and retries it once with a reread password.
 func (t openCodeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.next.RoundTrip(req)
-	if err == nil {
-		t.s.agents.forgetPassword(resp)
+	next := cmp.Or[http.RoundTripper](t.next, http.DefaultTransport)
+	resp, err := next.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
 	}
-	return resp, err
+	resp.Body.Close()
+	_, refused, _ := req.BasicAuth()
+	password, err := t.s.agents.refreshPassword(req.Context(), t.s.kube.client, req.URL.Host, refused)
+	if err != nil {
+		return nil, errors.Join(errOpenCodeRefused, err)
+	}
+	replayable := req.Body == nil || req.Body == http.NoBody || req.GetBody != nil
+	if !replayable {
+		return nil, errOpenCodeRefused
+	}
+	retry := req.Clone(req.Context())
+	if req.GetBody != nil {
+		if retry.Body, err = req.GetBody(); err != nil {
+			return nil, err
+		}
+	}
+	retry.SetBasicAuth(opencodeUser, password)
+	resp, err = next.RoundTrip(retry)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		return resp, err
+	}
+	resp.Body.Close()
+	return nil, errOpenCodeRefused
 }
 
 // openCodeClient calls the agent at target through the generated gateway
 // routes, which mirror the native ones under the agent prefix.
 func (s *Service) openCodeClient(target *url.URL, agentName string, httpClient *http.Client) (*gatewayapi.ClientWithResponses, error) {
 	client := *httpClient
-	client.Transport = openCodeTransport{
-		next: cmp.Or[http.RoundTripper](client.Transport, http.DefaultTransport),
-		s:    s,
-	}
+	client.Transport = openCodeTransport{next: client.Transport, s: s}
 	stripPrefix := func(_ context.Context, req *http.Request) error {
 		req.URL.Path = strings.TrimPrefix(req.URL.Path, opencodePrefix+"/"+agentName)
 		return nil

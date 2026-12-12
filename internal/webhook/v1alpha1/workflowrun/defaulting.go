@@ -54,7 +54,7 @@ func (d *Defaulter) Default(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	if err != nil {
 		return err
 	}
-	if request.Operation != admissionv1.Create || run.Spec.Definition != nil {
+	if request.Operation != admissionv1.Create || len(run.Spec.Definition.Raw) != 0 {
 		return nil
 	}
 	definition, err := workflow.Load(
@@ -70,6 +70,6 @@ func (d *Defaulter) Default(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	if err != nil {
 		return err
 	}
-	run.Spec.Definition = &apiextensionsv1.JSON{Raw: raw}
+	run.Spec.Definition = apiextensionsv1.JSON{Raw: raw}
 	return nil
 }

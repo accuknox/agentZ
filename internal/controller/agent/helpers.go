@@ -240,15 +240,11 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	plan := agent
 	plan.Permissions = slices.Clone(skills)
 	browserNames := tool.BrowserNames()
-	legacyBrowserTools := make(map[string]bool)
 	for _, t := range agt.Spec.Tools {
-		plan.Permissions = append(plan.Permissions, deny(t.Name, "*"))
 		if slices.Contains(browserNames, t.Name) {
-			if agt.Spec.Browser.Enabled {
-				return nil, nil, fmt.Errorf("rename uploaded tool %q before enabling browser use", t.Name)
-			}
-			legacyBrowserTools[t.Name] = true
+			return nil, nil, fmt.Errorf("uploaded tool %q uses a reserved browser tool name", t.Name)
 		}
+		plan.Permissions = append(plan.Permissions, deny(t.Name, "*"))
 	}
 	// Plan can observe and navigate. Editing pages, evaluating scripts and
 	// answering dialogs require execution mode, as other mutation tools do.
@@ -323,9 +319,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 		"journal":                  !general || !agt.Spec.Memory.Enabled,
 	}
 	for _, name := range browserNames {
-		if !legacyBrowserTools[name] {
-			disabled[name] = !agt.Spec.Browser.Enabled
-		}
+		disabled[name] = !agt.Spec.Browser.Enabled
 	}
 	for _, name := range slices.Sorted(maps.Keys(disabled)) {
 		if disabled[name] {

@@ -32,6 +32,7 @@ import {
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
 import { PresenceAvatars } from "@/components/interior/presence-avatars"
+import { sessionDeletion } from "@/features/chat/session-deletion"
 import {
   sessionInfoQueryOptions,
   sessionMessagesQueryOptions,
@@ -250,7 +251,11 @@ function SessionCardView({
               const agent = queryClient
                 .getQueryData(watchAgentsQueryOptions(workspaceId).queryKey)
                 ?.find((agent) => agent.name === session.agent_name)
-              if (agent?.status !== "IDLE") return
+              if (
+                agent?.status !== "IDLE" ||
+                sessionDeletion(queryClient, workspaceId, session.agent_name, session.session_id)
+              )
+                return
               void queryClient
                 .fetchQuery(
                   sessionInfoQueryOptions(session.agent_name, workspaceId, session.session_id)

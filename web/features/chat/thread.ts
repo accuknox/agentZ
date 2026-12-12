@@ -9,6 +9,7 @@ import {
   watchChatSessions,
   type WatchChatSessionsEvent,
 } from "@/lib/gateway/client"
+import { watchedSessionQueries } from "./session-deletion"
 
 export function threadStateOptions(
   workspaceId: string,
@@ -45,10 +46,8 @@ export function chatSessionWatchOptions(workspaceId: string, userId: string) {
       reducer: (revision) => revision + 1,
       streamFn: async function* ({ signal, client, queryKey }) {
         const changed = (restarted: boolean) => {
-          const state = ["chatSessionState", workspaceId]
-          void client
-            .cancelQueries({ queryKey: state })
-            .then(() => client.invalidateQueries({ queryKey: state }))
+          const state = watchedSessionQueries(client, workspaceId, "chatSessionState")
+          void client.cancelQueries(state).then(() => client.invalidateQueries(state))
           if (restarted)
             void client.invalidateQueries({
               queryKey: watchAgentsQueryOptions(workspaceId).queryKey,

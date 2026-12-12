@@ -70,7 +70,6 @@ type Reconciler struct {
 	ManagerServiceAccountNamespace string
 	GatewayServiceAccountName      string
 	GatewayServiceAccountNamespace string
-	DefaultDashboardQuota          agentzv1alpha1.DashboardQuota
 	Tiers                          resources.Tiers
 }
 
@@ -93,14 +92,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, nil
 		}
 		return ctrl.Result{}, fmt.Errorf("get tenant: %w", err)
-	}
-	if tenant.Spec.DashboardQuota == nil {
-		base := tenant.DeepCopy()
-		tenant.Spec.DashboardQuota = r.DefaultDashboardQuota.DeepCopy()
-		if err := r.Patch(ctx, &tenant, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("migrate Tenant dashboard quota: %w", err)
-		}
-		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 	return r.reconcileSpec(ctx, &tenant)
 }

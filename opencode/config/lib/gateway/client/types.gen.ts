@@ -594,7 +594,7 @@ export type WorkflowRunSummary = {
 export type WorkflowRunName = string
 
 /**
- * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
+ * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
  *
  */
 export type WorkflowRunStageCounts = {
@@ -603,6 +603,8 @@ export type WorkflowRunStageCounts = {
   succeeded: number
   failed: number
   skipped: number
+  unacked: number
+  canceled: number
 }
 
 /**
@@ -1017,7 +1019,7 @@ export type InheritedResourceTypePath = InheritedResourceType
 export type ResourceScopeQuery = ResourceScope
 
 /**
- * Current or historical Workspace slug.
+ * Workspace slug.
  */
 export type WorkspaceSlugPath = string
 
@@ -1960,6 +1962,13 @@ export type CancelWorkflowRunResponse = CancelWorkflowRunResponses[keyof CancelW
 
 export type PatchWorkflowRunStatusData = {
   body: PatchWorkflowRunStatusRequest
+  headers: {
+    /**
+     * The OpenCode session the run's Agent acts from. It must be the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID": string
+  }
   path: {
     /**
      * Agent name.
@@ -2026,6 +2035,13 @@ export type PatchWorkflowRunStatusResponse =
 
 export type PatchWorkflowRunNodeStatusData = {
   body: PatchWorkflowRunNodeStatusRequest
+  headers: {
+    /**
+     * The OpenCode session the run's Agent acts from. It must be the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID": string
+  }
   path: {
     /**
      * Agent name.

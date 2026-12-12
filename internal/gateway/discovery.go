@@ -128,7 +128,7 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 		apiutil.WriteError(w, r, apiutil.BadRequest("Select a supported resource kind and canonical parent for this provider.", errBadRequest))
 		return
 	}
-	if s.baoKV == nil || connection.Spec.SecretName == "" {
+	if s.baoKV == nil || connection.Spec.SecretName == "" || connection.Spec.CredentialRevision == "" {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "credentials_unavailable",
 			"Save provider credentials before browsing resources.", nil))
 		return

@@ -83,33 +83,6 @@ func ListSummaries(ctx context.Context, pool *pgxpool.Pool, tenantNamespace stri
 	return workflows, nil
 }
 
-// Stages holds the stage names of saved workflows, in order.
-type Stages map[Key][]string
-
-// SavedStages reads the stage names of the agents' saved workflows.
-func SavedStages(ctx context.Context, pool *pgxpool.Pool, ns string, agentNames ...string) (Stages, error) {
-	rows, err := workflowdb.New(pool).WorkflowStageNames(ctx, workflowdb.WorkflowStageNamesParams{
-		TenantNamespace: ns,
-		AgentNames:      agentNames,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list workflow stages: %w", err)
-	}
-	stages := make(Stages, len(rows))
-	for _, row := range rows {
-		stages[Key{AgentName: row.AgentName, WorkflowName: row.WorkflowName}] = row.NodeNames
-	}
-	return stages, nil
-}
-
-// RunStages reads the saved stages one run counts, none when its definition is frozen.
-func RunStages(ctx context.Context, pool *pgxpool.Pool, run *agentzv1alpha1.WorkflowRun) (Stages, error) {
-	if run.Spec.Definition != nil {
-		return nil, nil
-	}
-	return SavedStages(ctx, pool, run.Namespace, run.Spec.AgentName)
-}
-
 // Create stores a workflow and its graph.
 func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, tenantNamespace, agtName string, req gatewayapi.CreateWorkflowRequest) (workflowdb.Workflow, error) {
 	tx, err := pool.Begin(ctx)

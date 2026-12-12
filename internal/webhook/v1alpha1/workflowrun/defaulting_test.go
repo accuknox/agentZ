@@ -12,7 +12,6 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -21,7 +20,6 @@ import (
 
 type freezeCase struct {
 	name      string
-	operation admissionv1.Operation
 	existing  []byte
 	want      []string
 	wantCalls int32
@@ -50,17 +48,14 @@ func TestDefaultFreezesSavedWorkflowOnCreate(t *testing.T) {
 	tests := []freezeCase{
 		{
 			name:      "create freezes saved graph",
-			operation: admissionv1.Create,
 			want:      []string{"collect", "report"},
 			wantCalls: 1,
 		},
 		{
 			name:      "create keeps evaluation snapshot",
-			operation: admissionv1.Create,
 			existing:  frozen,
 			want:      []string{"evaluated"},
 		},
-		{name: "update leaves legacy run unfrozen", operation: admissionv1.Update},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -70,22 +65,14 @@ func TestDefaultFreezesSavedWorkflowOnCreate(t *testing.T) {
 			run.Name = "run"
 			run.Spec.AgentName = "agent"
 			run.Spec.WorkflowName = "triage"
-			if tt.existing != nil {
-				run.Spec.Definition = &apiextensionsv1.JSON{Raw: tt.existing}
-			}
+			run.Spec.Definition.Raw = tt.existing
 
-			if err := defaulter.Default(requestContext(t, tt.operation), run); err != nil {
+			if err := defaulter.Default(requestContext(t, admissionv1.Create), run); err != nil {
 				t.Fatalf("Default() error = %v", err)
 			}
 
 			if calls.Load() != tt.wantCalls {
 				t.Fatalf("gateway calls = %d, want %d", calls.Load(), tt.wantCalls)
-			}
-			if tt.want == nil {
-				if run.Spec.Definition != nil {
-					t.Fatalf("Definition = %s, want nil", run.Spec.Definition.Raw)
-				}
-				return
 			}
 			var got gatewayapi.Workflow
 			if err := json.Unmarshal(run.Spec.Definition.Raw, &got); err != nil {
@@ -118,8 +105,8 @@ func TestDefaultRejectsRunWhenWorkflowCannotBeFrozen(t *testing.T) {
 	if err := defaulter.Default(requestContext(t, admissionv1.Create), run); err == nil {
 		t.Fatal("Default() succeeded for a missing workflow")
 	}
-	if run.Spec.Definition != nil {
-		t.Fatalf("Definition = %s, want nil", run.Spec.Definition.Raw)
+	if len(run.Spec.Definition.Raw) != 0 {
+		t.Fatalf("Definition = %s, want none", run.Spec.Definition.Raw)
 	}
 }
 

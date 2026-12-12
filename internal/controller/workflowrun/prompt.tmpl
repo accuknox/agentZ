@@ -1,6 +1,6 @@
 Execute the workflow {{printf "%q" .WorkflowName}} for agent {{printf "%q" .AgentName}} end to end, one node at a time, with the inputs below. Do not ask for clarification.
 
-{{if .Definition}}Follow the frozen workflow definition below. Do not load a different one.{{else}}Load the workflow definition with get_workflow.{{end}} When a node lists preferred skills, load each one your system context offers with the skill tool before that node, and follow it: it holds the logic verified when the workflow was authored. Skip any that fails to load.
+Follow the frozen workflow definition below. Do not load a different one. When a node lists preferred skills, load each one your system context offers with the skill tool before that node, and follow it: it holds the logic verified when the workflow was authored. Skip any that fails to load.
 
 Report progress with set_workflowrun_status:
 - mode "node", phase "Running" before executing a node, then "Succeeded" or "Failed" after it.
@@ -19,9 +19,9 @@ Inputs JSON:
 
 {{.InputsJSON}}
 
-{{if .Definition}}Frozen workflow JSON:
+Frozen workflow JSON:
 
 {{.Definition}}
-{{end}}
+
 If this run reports into a conversation, its OpenCode session is handed back for inspection.
 Write the useful outcome, evidence, and artifact paths in this session before the terminal status call.

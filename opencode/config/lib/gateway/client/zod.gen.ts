@@ -666,7 +666,7 @@ export const zWorkflowRunName = z
   .regex(/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/)
 
 /**
- * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
+ * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
  *
  */
 export const zWorkflowRunStageCounts = z.object({
@@ -687,6 +687,14 @@ export const zWorkflowRunStageCounts = z.object({
     .gte(0)
     .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
   skipped: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  unacked: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  canceled: z
     .int()
     .gte(0)
     .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
@@ -1079,7 +1087,7 @@ export const zInheritedResourceTypePath = zInheritedResourceType
 export const zResourceScopeQuery = zResourceScope
 
 /**
- * Current or historical Workspace slug.
+ * Workspace slug.
  */
 export const zWorkspaceSlugPath = z.string().min(1).max(128)
 
@@ -1503,6 +1511,10 @@ export const zCancelWorkflowRunResponse = z.void()
 
 export const zPatchWorkflowRunStatusBody = zPatchWorkflowRunStatusRequest
 
+export const zPatchWorkflowRunStatusHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
+})
+
 export const zPatchWorkflowRunStatusPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -1515,6 +1527,10 @@ export const zPatchWorkflowRunStatusPath = z.object({
 export const zPatchWorkflowRunStatusResponse = z.void()
 
 export const zPatchWorkflowRunNodeStatusBody = zPatchWorkflowRunNodeStatusRequest
+
+export const zPatchWorkflowRunNodeStatusHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
+})
 
 export const zPatchWorkflowRunNodeStatusPath = z.object({
   agentName: zAgentName,

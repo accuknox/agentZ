@@ -157,7 +157,6 @@ export default (ctx: Plugin.Context) =>
         headers: { "Idempotency-Key": `${context.messageID}:${key}` },
         body,
         signal: context.signal,
-        throwOnError: false,
       })
       if (!result.data) {
         throw gatewayError(`Publishing to ${dashboard_name}/${widget_name}`, result.error)

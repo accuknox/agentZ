@@ -1,8 +1,6 @@
-import { zGuardrailError, zGuardrailRejection } from "@/lib/gateway/client/zod.gen"
 import type { GuardrailError } from "@/lib/gateway/client"
 
 import { ClientError, type SessionStructuredError } from "@opencode/client"
-import { z } from "zod"
 
 function describeGuardrailError({ code, message, guardrail: context }: GuardrailError) {
   if (code === "guardrail_unavailable" || context.reason === "checker_error") {
@@ -26,6 +24,33 @@ function describeGuardrailError({ code, message, guardrail: context }: Guardrail
   return { body: context.message, guardrail: true, label }
 }
 
+const guardrailScopes = new Set(["instructions", "conversation", "toolArguments", "toolResults"])
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+function guardrailError(value: unknown): GuardrailError | undefined {
+  const error = record(value)
+  const context = record(error?.guardrail)
+  if (
+    !error ||
+    !context ||
+    (error.code !== "content_policy_violation" && error.code !== "guardrail_unavailable") ||
+    typeof error.message !== "string" ||
+    (context.phase !== "request" && context.phase !== "response") ||
+    typeof context.message !== "string" ||
+    !Array.isArray(context.scopes) ||
+    !context.scopes.every((scope) => guardrailScopes.has(scope)) ||
+    (context.matchedScope !== undefined && !guardrailScopes.has(context.matchedScope as string))
+  ) {
+    return undefined
+  }
+  return error as GuardrailError
+}
+
 // Provider bodies and messages are often plain text rather than JSON.
 function json(text: string): unknown {
   try {
@@ -43,14 +68,11 @@ export function opencodeErrorMessage(error: unknown, fallback: string): string {
     : fallback
 }
 
-const unexpectedStatus = z.object({ status: z.number() })
-
 // Declared OpenCode errors (bad request, unauthorized, not found) and a
 // gateway denial mean the caller cannot read the session. Anything else is
 // transient. OpenCode clients only report the status of undeclared responses.
 export function opencodeUnavailable(error: unknown): boolean {
-  if (error instanceof ClientError)
-    return unexpectedStatus.safeParse(error.cause).data?.status === 403
+  if (error instanceof ClientError) return record(error.cause)?.status === 403
   return error instanceof Error
 }
 
@@ -150,8 +172,8 @@ export function describeMessageError(error: SessionStructuredError): {
 
   // The inference gateway rejects a request with a GuardrailRejection body.
   if (error.response) {
-    const rejection = zGuardrailRejection.safeParse(json(error.response.body))
-    if (rejection.success) return describeGuardrailError(rejection.data.error)
+    const rejection = guardrailError(record(json(error.response.body))?.error)
+    if (rejection) return describeGuardrailError(rejection)
   }
   if (error.type.startsWith("provider.")) {
     const failure = error.status === 404 ? providerNotFound : providerFailures.get(error.type)
@@ -165,7 +187,7 @@ export function describeMessageError(error: SessionStructuredError): {
   }
 
   // A rejected stream carries the GuardrailError serialized in its message.
-  const streamed = zGuardrailError.safeParse(json(error.message))
-  if (streamed.success) return describeGuardrailError(streamed.data)
+  const streamed = guardrailError(json(error.message))
+  if (streamed) return describeGuardrailError(streamed)
   return { body: error.message || "An unexpected error occurred", label: "Session error" }
 }

@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -31,12 +32,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	agentzfake "github.com/accuknox/agentz/pkg/controller/clientset/versioned/fake"
 )
 
 const (
@@ -247,7 +248,7 @@ func TestSandboxEnvironmentFollowsCurrentCondition(t *testing.T) {
 			svc := sandboxTestService(t, queries)
 			sandbox := &agentzv1alpha1.Sandbox{}
 			key := ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "organization-sandbox"}
-			if err := svc.k8sClient.Get(t.Context(), key, sandbox); err != nil {
+			if err := svc.kube.client.Get(t.Context(), key, sandbox); err != nil {
 				t.Fatal(err)
 			}
 			if tt.condition != nil {
@@ -257,7 +258,7 @@ func TestSandboxEnvironmentFollowsCurrentCondition(t *testing.T) {
 					tt.condition.ObservedGeneration--
 				}
 				sandbox.Status.Conditions = []metav1.Condition{*tt.condition}
-				if err := svc.k8sClient.Update(t.Context(), sandbox); err != nil {
+				if err := svc.kube.client.Update(t.Context(), sandbox); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -365,7 +366,7 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 			// The generated context key is a string constant owned by oapi-codegen.
 			ctx = context.WithValue(ctx, gatewayapi.GatewayBearerScopes, []string{scope}) //nolint:staticcheck
 
-			_, apiErr := svc.resolveSandboxAccess(ctx, "", "organization-sandbox", tt.operation)
+			_, apiErr := svc.resolveScopedAccess(ctx, "", "organization-sandbox", tt.operation)
 			if tt.wantStatus == 0 && apiErr != nil {
 				t.Fatalf("error = %#v, want authorized", apiErr)
 			}
@@ -435,10 +436,11 @@ func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *
 		},
 	}
 	access := resourceAccess{
-		claims:      gatewayClaims{OrganizationID: testOrganizationID, UserID: testUserID},
-		effective:   effective,
-		namespace:   testWorkspaceNS,
-		workspaceID: testWorkspaceID,
+		userID:         testUserID,
+		organizationID: testOrganizationID,
+		effective:      effective,
+		namespace:      testWorkspaceNS,
+		workspaceID:    testWorkspaceID,
 	}
 	fields, err := svc.validateSandboxDependencies(ctx, access, sandbox)
 	if err != nil {
@@ -474,8 +476,20 @@ func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 			},
 		},
 	}
-	client := agentzfake.NewSimpleClientset(agt, sandbox)
-	svc := &Service{resolver: &resolver{client: client}}
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	var sandboxWrites atomic.Int32
+	client := interceptor.NewClient(fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt, sandbox).Build(), interceptor.Funcs{
+		Update: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.UpdateOption) error {
+			if _, ok := obj.(*agentzv1alpha1.Sandbox); ok {
+				sandboxWrites.Add(1)
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	svc := &Service{kube: kubeClients{client: client}}
 
 	warning, apiErr := svc.updateSecretSandboxHosts(context.Background(), testWorkspaceNS, agt.Name, "user-2", []string{"api.example.com"})
 	if apiErr != nil {
@@ -484,10 +498,8 @@ func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 	if warning == nil || warning.Code != gatewayapi.InheritedSandboxNotUpdated {
 		t.Fatalf("updateSecretSandboxHosts() warning = %#v, want inherited sandbox warning", warning)
 	}
-	for _, action := range client.Actions() {
-		if action.GetResource().Resource == "sandboxes" {
-			t.Fatalf("inherited sandbox action = %s, want none", action.GetVerb())
-		}
+	if n := sandboxWrites.Load(); n != 0 {
+		t.Fatalf("inherited sandbox was written %d times, want none", n)
 	}
 }
 
@@ -563,8 +575,8 @@ func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 		},
 	}
 	return &Service{
-		queries:   queries,
-		k8sClient: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(),
+		db:   database{queries: queries},
+		kube: kubeClients{client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()},
 	}
 }
 

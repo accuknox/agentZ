@@ -2,9 +2,9 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -47,26 +47,24 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	cursor, cursorSet, apiErr := decodeCursorPageToken[workspacePageCursor](params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	cursor, cursorSet, ok := decodeWorkspacePageToken(w, r, params.PageToken)
-	if !ok {
-		return
-	}
-	effective, err := authorization.New(s.queries).Resolve(r.Context(), authorization.Subject{
+	effective, err := authorization.New(s.db.queries).Resolve(r.Context(), authorization.Subject{
 		UserID:         claims.UserID,
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("resolve workspace authority: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve workspace authority: %w", err)))
 		return
 	}
 	organizationScope := authorization.Scope{OrganizationID: claims.OrganizationID}
 	rows, err := s.workspaceAccessPage(r.Context(), claims, cursor, cursorSet, limit+1)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	var next string
@@ -97,30 +95,28 @@ func (s *Service) ListWorkspaceMemberCandidates(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	allowed, err := s.queries.GatewayIsActiveSuperadmin(r.Context(), gatewaydb.GatewayIsActiveSuperadminParams{
+	allowed, err := s.db.queries.GatewayIsActiveSuperadmin(r.Context(), gatewaydb.GatewayIsActiveSuperadminParams{
 		UserID:         claims.UserID,
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("authorize workspace member list: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("authorize workspace member list: %w", err)))
 		return
 	}
 	if !allowed {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
+		apiutil.WriteError(w, r, apiutil.Forbidden(
 			"Superadmin authority is required",
 			errors.New("workspace member list requires Superadmin authority"),
 		))
 		return
 	}
 
-	rows, err := s.queries.GatewayListWorkspaceAdminCandidates(r.Context(), gatewaydb.GatewayListWorkspaceAdminCandidatesParams{
+	rows, err := s.db.queries.GatewayListWorkspaceAdminCandidates(r.Context(), gatewaydb.GatewayListWorkspaceAdminCandidatesParams{
 		OrganizationID: claims.OrganizationID,
 		ActorUserID:    claims.UserID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list workspace admin candidates: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list workspace admin candidates: %w", err)))
 		return
 	}
 	members := make([]gatewayapi.WorkspaceMemberCandidate, 0, len(rows))
@@ -147,18 +143,13 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req gatewayapi.CreateWorkspaceRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	if req.Name == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			gatewayapi.FieldError{Field: "name", Message: "must not be blank"},
-		))
+		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: "name", Message: "must not be blank"}))
 		return
 	}
 
@@ -176,9 +167,9 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	workspaceSlug += "-" + workspaceUUID[:8]
 	namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, id)
 
-	tx, err := s.db.Begin(r.Context())
+	tx, err := s.db.pool.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin create workspace: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin create workspace: %w", err)))
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
@@ -193,7 +184,7 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("authorize workspace create: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("authorize workspace create: %w", err)))
 		return
 	}
 	if !allowed {
@@ -209,16 +200,14 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("commit denied workspace create: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit denied workspace create: %w", err)))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
+		apiutil.WriteError(w, r, apiutil.Forbidden(
 			"Superadmin authority is required",
 			errors.New("workspace creation requires Superadmin authority"),
 		))
@@ -234,7 +223,7 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	fields, err := s.validateOrganizationResourceSelection(r.Context(), claims.OrganizationID, selected)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(fields) > 0 {
@@ -247,20 +236,14 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 			result:         gatewaydb.EventTrailResultFailed,
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("commit failed workspace create event trail: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit failed workspace create event trail: %w", err)))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"selected Organisation resources are invalid",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("selected Organisation resources are invalid", errBadRequest, fields...))
 		return
 	}
 
@@ -278,7 +261,7 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	err = insertWorkspaceResourceSelection(r.Context(), q, id, claims.OrganizationID, selected)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	role, err := q.GatewayCreateWorkspaceAdminRole(r.Context(), gatewaydb.GatewayCreateWorkspaceAdminRoleParams{
@@ -286,7 +269,7 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("create Workspace Admin role: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("create Workspace Admin role: %w", err)))
 		return
 	}
 	assigned, err := q.GatewayAssignWorkspaceAdmins(r.Context(), gatewaydb.GatewayAssignWorkspaceAdminsParams{
@@ -296,12 +279,12 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:    pgtype.Text{String: id, Valid: true},
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("assign Workspace Admins: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("assign Workspace Admins: %w", err)))
 		return
 	}
 	if assigned != int64(len(req.AdminMemberIds)) {
 		_ = tx.Rollback(r.Context())
-		err = createWorkspaceEventTrail(r.Context(), s.queries, workspaceEventTrail{
+		err = createWorkspaceEventTrail(r.Context(), s.db.queries, workspaceEventTrail{
 			organizationID: claims.OrganizationID,
 			workspaceID:    id,
 			actorType:      gatewaydb.EventTrailActorUser,
@@ -313,19 +296,12 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnprocessableEntity,
-			"invalid_request",
-			"one or more Workspace Admins are not eligible",
-			errors.New("workspace admin selection changed"),
-			gatewayapi.FieldError{
-				Field:   "admin_member_ids",
-				Message: "contains an ineligible member",
-			},
-		))
+		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusUnprocessableEntity, "invalid_request",
+			"one or more Workspace Admins are not eligible", errors.New("workspace admin selection changed"),
+			"admin_member_ids", "contains an ineligible member"))
 		return
 	}
 	projected, err := q.GatewayProjectMemberRoleTransports(r.Context(), gatewaydb.GatewayProjectMemberRoleTransportsParams{
@@ -333,11 +309,11 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("project Workspace Admin roles: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("project Workspace Admin roles: %w", err)))
 		return
 	}
 	if projected != assigned {
-		apiutil.WriteInternalError(w, r, errors.New("projected Workspace Admin count changed"))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(errors.New("projected Workspace Admin count changed")))
 		return
 	}
 	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
@@ -355,33 +331,33 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("commit workspace create: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit workspace create: %w", err)))
 		return
 	}
 
-	row, err := s.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+	row, err := s.db.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
 		ID:             id,
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("read created workspace: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("read created workspace: %w", err)))
 		return
 	}
 	if err := s.ensureWorkspaceResource(r.Context(), row); err != nil {
 		reason := fmt.Sprintf("create Workspace resource: %v", err)
 		row, err = s.failWorkspaceProvisioning(r.Context(), row, reason)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
 	capabilities, err := s.resolveResourceCapabilities(r.Context(), claims, row.ID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusCreated, workspaceView(row, int64(len(req.AdminMemberIds)), true, capabilities))
@@ -394,16 +370,25 @@ func (s *Service) GetWorkspace(w http.ResponseWriter, r *http.Request, workspace
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	rows, err := s.workspaceAccess(r.Context(), claims)
+	s.writeAccessibleWorkspace(w, r, claims, workspaceID)
+}
+
+func (s *Service) writeAccessibleWorkspace(w http.ResponseWriter, r *http.Request, claims gatewayClaims, workspaceID string) {
+	rows, err := s.db.queries.GatewayListAccessibleWorkspaces(r.Context(), gatewaydb.GatewayListAccessibleWorkspacesParams{
+		OrganizationID: claims.OrganizationID,
+		UserID:         claims.UserID,
+		SelectedID:     pgtype.Text{String: workspaceID, Valid: true},
+		PageSize:       1,
+	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	for _, row := range rows {
 		if row.Workspace.ID == workspaceID {
 			capabilities, err := s.resolveResourceCapabilities(r.Context(), claims, row.Workspace.ID)
 			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
 			apiutil.WriteJSON(w, http.StatusOK, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
@@ -415,71 +400,45 @@ func (s *Service) GetWorkspace(w http.ResponseWriter, r *http.Request, workspace
 
 // WatchExternalAgents streams revisions while the caller retains external-use authority.
 func (s *Service) WatchExternalAgents(w http.ResponseWriter, r *http.Request, _ gatewayapi.WatchExternalAgentsParams) {
-	claims, apiErr := externalWorkspaceClaims(r.Context())
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	checkAccess := func() *apiutil.APIError {
-		if claims.WorkspaceID == "" {
-			return resourceForbidden(errors.New("select a workspace"))
-		}
-		_, _, apiErr := s.resolveResourceScope(r.Context(), claims, claims.WorkspaceID, "external agents")
+	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
+		claims, apiErr := externalWorkspaceClaims(r.Context())
 		if apiErr != nil {
-			return apiErr
+			return nil, apiErr
 		}
-		capabilities, err := s.resolveResourceCapabilities(r.Context(), claims, claims.WorkspaceID)
-		if err != nil {
-			return apiutil.NewError(http.StatusInternalServerError, "internal_error", "request failed", err)
-		}
-		if !capabilities.externalAgent.Read {
-			return resourceForbidden(errors.New("external use permission is required"))
-		}
-		return nil
-	}
-	if apiErr := checkAccess(); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		apiutil.WriteInternalError(w, r, errors.New("streaming is unavailable"))
-		return
-	}
-	events, release := s.externalAgentEvents.subscribe(claims.WorkspaceID)
-	defer release()
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case revision := <-events:
-			if checkAccess() != nil {
-				return
+		checkAccess := func(ctx context.Context) *apiutil.APIError {
+			if claims.WorkspaceID == "" {
+				return resourceForbidden(errors.New("select a workspace"))
 			}
-			body, err := json.Marshal(gatewayapi.WatchExternalAgentsEvent{Revision: strconv.FormatUint(revision, 10)})
+			_, _, apiErr := s.resolveResourceScope(ctx, claims.OrganizationID, claims.WorkspaceID, "external agents")
+			if apiErr != nil {
+				return apiErr
+			}
+			capabilities, err := s.resolveResourceCapabilities(ctx, claims, claims.WorkspaceID)
 			if err != nil {
-				return
+				return apiutil.RequestFailed(err)
 			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", body); err != nil {
-				return
+			if !capabilities.externalAgent.Read {
+				return resourceForbidden(errors.New("external use permission is required"))
 			}
-			flusher.Flush()
-		case <-ticker.C:
-			if checkAccess() != nil {
-				return
-			}
-			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
+			return nil
 		}
-	}
+		if apiErr := checkAccess(r.Context()); apiErr != nil {
+			return nil, apiErr
+		}
+		s.streams.externalAgents.subscribe(r.Context(), claims.WorkspaceID, wake)
+		send := invalidations(func(revision string) any {
+			return gatewayapi.WatchExternalAgentsEvent{Revision: revision}
+		})
+		return &stream{
+			update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+				if checkAccess(ctx) != nil {
+					return 0, io.EOF
+				}
+				return send(ctx, out)
+			},
+			recheck: checkAccess,
+		}, nil
+	})
 }
 
 // ResolveWorkspaceSlug handles GET /api/workspace/slug/{workspaceSlug}.
@@ -489,7 +448,7 @@ func (s *Service) ResolveWorkspaceSlug(w http.ResponseWriter, r *http.Request, w
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	resolved, err := s.queries.GatewayResolveWorkspaceSlug(r.Context(), gatewaydb.GatewayResolveWorkspaceSlugParams{
+	resolved, err := s.db.queries.GatewayResolveWorkspaceSlug(r.Context(), gatewaydb.GatewayResolveWorkspaceSlugParams{
 		OrganizationID: claims.OrganizationID,
 		Slug:           workspaceSlug,
 		UserID:         claims.UserID,
@@ -499,26 +458,10 @@ func (s *Service) ResolveWorkspaceSlug(w http.ResponseWriter, r *http.Request, w
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("resolve workspace slug: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve workspace slug: %w", err)))
 		return
 	}
-	rows, err := s.workspaceAccess(r.Context(), claims)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	for _, row := range rows {
-		if row.Workspace.ID == resolved.Workspace.ID {
-			capabilities, err := s.resolveResourceCapabilities(r.Context(), claims, row.Workspace.ID)
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-			apiutil.WriteJSON(w, http.StatusOK, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
-			return
-		}
-	}
-	apiutil.WriteError(w, r, workspaceNotFound(workspaceSlug))
+	s.writeAccessibleWorkspace(w, r, claims, resolved.Workspace.ID)
 }
 
 // RetryWorkspace handles POST /api/workspace/{workspaceId}/retry.
@@ -528,9 +471,9 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	tx, err := s.db.Begin(r.Context())
+	tx, err := s.db.pool.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin retry workspace: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin retry workspace: %w", err)))
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
@@ -545,7 +488,7 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("authorize workspace retry: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("authorize workspace retry: %w", err)))
 		return
 	}
 	current, getErr := q.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
@@ -562,32 +505,25 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 			result:         gatewaydb.EventTrailResultDenied,
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("commit denied workspace retry: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit denied workspace retry: %w", err)))
 			return
 		}
 		switch {
 		case !allowed:
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusForbidden,
-				"forbidden",
+			apiutil.WriteError(w, r, apiutil.Forbidden(
 				"Superadmin authority is required",
 				errors.New("workspace retry requires Superadmin authority"),
 			))
 		case errors.Is(getErr, pgx.ErrNoRows):
 			apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
 		case getErr != nil:
-			apiutil.WriteInternalError(w, r, fmt.Errorf("get workspace for retry: %w", getErr))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get workspace for retry: %w", getErr)))
 		default:
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"only failed Workspace provisioning can be retried",
-				errors.New("workspace is not failed"),
-			))
+			apiutil.WriteError(w, r, apiutil.Conflict("only failed Workspace provisioning can be retried", errors.New("workspace is not failed")))
 		}
 		return
 	}
@@ -599,16 +535,11 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("retry workspace provisioning: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("retry workspace provisioning: %w", err)))
 		return
 	}
 	if changed != 1 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
-			"Workspace provisioning state changed",
-			errors.New("workspace retry compare-and-set failed"),
-		))
+		apiutil.WriteError(w, r, apiutil.Conflict("Workspace provisioning state changed", errors.New("workspace retry compare-and-set failed")))
 		return
 	}
 	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
@@ -634,55 +565,37 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		},
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("commit workspace retry: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit workspace retry: %w", err)))
 		return
 	}
-	current, err = s.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+	current, err = s.db.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
 		ID:             workspaceID,
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("read retried workspace: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("read retried workspace: %w", err)))
 		return
 	}
 	if err := s.ensureWorkspaceResource(r.Context(), current); err != nil {
 		reason := fmt.Sprintf("update Workspace resource: %v", err)
 		current, err = s.failWorkspaceProvisioning(r.Context(), current, reason)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
-	rows, err := s.workspaceAccess(r.Context(), claims)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	for _, row := range rows {
-		if row.Workspace.ID == current.ID {
-			capabilities, err := s.resolveResourceCapabilities(r.Context(), claims, current.ID)
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-			apiutil.WriteJSON(w, http.StatusOK, workspaceView(current, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
-			return
-		}
-	}
-	apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
+	s.writeAccessibleWorkspace(w, r, claims, current.ID)
 }
 
 // UpdateWorkspaceLifecycle handles PATCH /api/workspace/{workspaceId}/lifecycle.
 func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Request, workspaceID gatewayapi.WorkspaceIDPath) {
 	auth, ok := requestAuthState(r.Context())
 	if !ok || auth.claims != nil || auth.tenantNamespace == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
+		apiutil.WriteError(w, r, apiutil.Forbidden(
 			"Workspace lifecycle is restricted to internal controllers",
 			errors.New("external caller cannot update workspace lifecycle"),
 		))
@@ -690,11 +603,12 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 	}
 	tenant, err := tenantObject(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	var req gatewayapi.UpdateWorkspaceLifecycleRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -702,9 +616,7 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 	reason := pgtype.Text{}
 	if req.State == gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed {
 		if req.FailureReason == nil || strings.TrimSpace(*req.FailureReason) == "" {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
+			apiutil.WriteError(w, r, apiutil.BadRequest(
 				"failure_reason is required for a failed Workspace",
 				errBadRequest,
 				gatewayapi.FieldError{
@@ -718,9 +630,9 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		reason = pgtype.Text{String: strings.TrimSpace(*req.FailureReason), Valid: true}
 	}
 
-	tx, err := s.db.Begin(r.Context())
+	tx, err := s.db.pool.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin workspace lifecycle update: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin workspace lifecycle update: %w", err)))
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
@@ -743,7 +655,7 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		ProvisioningAttempt: req.ProvisioningAttempt,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("transition workspace lifecycle: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("transition workspace lifecycle: %w", err)))
 		return
 	}
 	if changed == 0 {
@@ -752,12 +664,12 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if previousErr != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("get workspace lifecycle: %w", previousErr))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get workspace lifecycle: %w", previousErr)))
 			return
 		}
 		if previous.ProvisioningAttempt == req.ProvisioningAttempt && previous.State == state {
 			if err := tx.Commit(r.Context()); err != nil {
-				apiutil.WriteInternalError(w, r, fmt.Errorf("commit idempotent workspace lifecycle: %w", err))
+				apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit idempotent workspace lifecycle: %w", err)))
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -785,23 +697,21 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 			},
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("commit denied workspace lifecycle: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit denied workspace lifecycle: %w", err)))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
+		apiutil.WriteError(w, r, apiutil.Conflict(
 			"Workspace provisioning attempt is stale",
 			errors.New("workspace lifecycle compare-and-set failed"),
 		))
 		return
 	}
 	if previousErr != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("read previous workspace lifecycle: %w", previousErr))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("read previous workspace lifecycle: %w", previousErr)))
 		return
 	}
 	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
@@ -826,11 +736,11 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		},
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("commit workspace lifecycle: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit workspace lifecycle: %w", err)))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -839,35 +749,13 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 func externalWorkspaceClaims(ctx context.Context) (gatewayClaims, *apiutil.APIError) {
 	auth, ok := requestAuthState(ctx)
 	if !ok || auth.claims == nil {
-		return gatewayClaims{}, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing bearer claims",
-			errors.New("missing bearer claims"),
-		)
+		return gatewayClaims{}, apiutil.Unauthorized("missing bearer claims", errors.New("missing bearer claims"))
 	}
 	return *auth.claims, nil
 }
 
-func (s *Service) workspaceAccess(ctx context.Context, claims gatewayClaims) ([]gatewaydb.GatewayListAccessibleWorkspacesRow, error) {
-	var rows []gatewaydb.GatewayListAccessibleWorkspacesRow
-	var cursor workspacePageCursor
-	for {
-		page, err := s.workspaceAccessPage(ctx, claims, cursor, len(rows) > 0, 200)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, page...)
-		if len(page) < 200 {
-			return rows, nil
-		}
-		last := page[len(page)-1].Workspace
-		cursor = workspacePageCursor{Name: last.Name, ID: last.ID}
-	}
-}
-
 func (s *Service) workspaceAccessPage(ctx context.Context, claims gatewayClaims, cursor workspacePageCursor, cursorSet bool, limit int) ([]gatewaydb.GatewayListAccessibleWorkspacesRow, error) {
-	rows, err := s.queries.GatewayListAccessibleWorkspaces(ctx, gatewaydb.GatewayListAccessibleWorkspacesParams{
+	rows, err := s.db.queries.GatewayListAccessibleWorkspaces(ctx, gatewaydb.GatewayListAccessibleWorkspacesParams{
 		OrganizationID: claims.OrganizationID,
 		CursorSet:      cursorSet,
 		CursorName:     cursor.Name,
@@ -938,7 +826,7 @@ func (s *Service) requireWorkspaceFeatures(next http.Handler) http.Handler {
 		}
 		// SQL is authoritative while the controller reconciles the Workspace.
 		// A stale Kubernetes projection must not relax coding project privacy.
-		workspace, err := s.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+		workspace, err := s.db.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
 			ID:             workspaceID,
 			OrganizationID: organizationID,
 		})
@@ -952,12 +840,7 @@ func (s *Service) requireWorkspaceFeatures(next http.Handler) http.Handler {
 			path == "/api/dashboard" ||
 			strings.HasPrefix(path, "/api/agent/{agentName}/dashboard")
 		if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && disabledInCoding {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusForbidden,
-				"feature_disabled",
-				"workflows and dashboards are disabled in coding workspaces",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "workflows and dashboards are disabled in coding workspaces", nil))
 			return
 		}
 		ctx := context.WithValue(r.Context(), authContextKey{}, auth)
@@ -968,13 +851,13 @@ func (s *Service) requireWorkspaceFeatures(next http.Handler) http.Handler {
 func (s *Service) ensureWorkspaceResource(ctx context.Context, row gatewaydb.Workspace) error {
 	tenant := &agentzv1alpha1.Tenant{}
 	tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, row.OrganizationID)
-	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: tenantName}, tenant)
+	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: tenantName}, tenant)
 	if err != nil {
 		return err
 	}
 	key := ctrlclient.ObjectKey{Name: row.Namespace}
 	var workspace agentzv1alpha1.Workspace
-	err = s.k8sClient.Get(ctx, key, &workspace)
+	err = s.kube.client.Get(ctx, key, &workspace)
 	if apierrors.IsNotFound(err) {
 		selected, err := s.workspaceResourceSelection(ctx, row.ID, row.OrganizationID)
 		if err != nil {
@@ -1001,7 +884,7 @@ func (s *Service) ensureWorkspaceResource(ctx context.Context, row gatewaydb.Wor
 				SelectedOrganizationResources: selected,
 			},
 		}
-		return s.k8sClient.Create(ctx, &workspace)
+		return s.kube.client.Create(ctx, &workspace)
 	}
 	if err != nil {
 		return err
@@ -1023,11 +906,11 @@ func (s *Service) ensureWorkspaceResource(ctx context.Context, row gatewaydb.Wor
 	}
 	workspace.Spec.ProvisioningAttempt = row.ProvisioningAttempt
 	workspace.Spec.SelectedOrganizationResources = selected
-	return s.k8sClient.Update(ctx, &workspace)
+	return s.kube.client.Update(ctx, &workspace)
 }
 
 func (s *Service) recoverWorkspaceProvisioning(ctx context.Context) error {
-	rows, err := s.queries.GatewayListProvisioningWorkspaces(ctx)
+	rows, err := s.db.queries.GatewayListProvisioningWorkspaces(ctx)
 	if err != nil {
 		return fmt.Errorf("list provisioning workspaces: %w", err)
 	}
@@ -1046,7 +929,7 @@ func (s *Service) recoverWorkspaceProvisioning(ctx context.Context) error {
 }
 
 func (s *Service) failWorkspaceProvisioning(ctx context.Context, row gatewaydb.Workspace, reason string) (gatewaydb.Workspace, error) {
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		return gatewaydb.Workspace{}, fmt.Errorf("begin fail workspace provisioning: %w", err)
 	}
@@ -1092,7 +975,7 @@ func (s *Service) failWorkspaceProvisioning(ctx context.Context, row gatewaydb.W
 	if err := tx.Commit(ctx); err != nil {
 		return gatewaydb.Workspace{}, fmt.Errorf("commit failed workspace provisioning: %w", err)
 	}
-	current, err := s.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+	current, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
 		ID:             row.ID,
 		OrganizationID: row.OrganizationID,
 	})
@@ -1103,16 +986,7 @@ func (s *Service) failWorkspaceProvisioning(ctx context.Context, row gatewaydb.W
 }
 
 func createWorkspaceEventTrail(ctx context.Context, q gatewaydb.Querier, eventTrail workspaceEventTrail) error {
-	before, err := json.Marshal(eventTrail.before)
-	if err != nil {
-		return fmt.Errorf("encode workspace event trail before state: %w", err)
-	}
-	after, err := json.Marshal(eventTrail.after)
-	if err != nil {
-		return fmt.Errorf("encode workspace event trail after state: %w", err)
-	}
 	params := gatewaydb.GatewayCreateEventTrailEventParams{
-		ID:             "event-trail-" + uuid.NewString(),
 		OrganizationID: eventTrail.organizationID,
 		ActorType:      eventTrail.actorType,
 		TargetType:     gatewaydb.EventTrailTargetWorkspace,
@@ -1120,8 +994,6 @@ func createWorkspaceEventTrail(ctx context.Context, q gatewaydb.Querier, eventTr
 		Category:       "workspace",
 		Action:         eventTrail.action,
 		Result:         eventTrail.result,
-		Before:         before,
-		After:          after,
 	}
 	if eventTrail.actorID != "" {
 		params.ActorID = pgtype.Text{String: eventTrail.actorID, Valid: true}
@@ -1129,18 +1001,9 @@ func createWorkspaceEventTrail(ctx context.Context, q gatewaydb.Querier, eventTr
 	if eventTrail.workspaceID != "" {
 		params.WorkspaceID = pgtype.Text{String: eventTrail.workspaceID, Valid: true}
 	}
-	_, err = q.GatewayCreateEventTrailEvent(ctx, params)
-	if err != nil {
-		return fmt.Errorf("create workspace event trail event: %w", err)
-	}
-	return nil
+	return recordChange(ctx, q, params, eventTrail.before, eventTrail.after)
 }
 
 func workspaceNotFound(value string) *apiutil.APIError {
-	return apiutil.NewError(
-		http.StatusNotFound,
-		"workspace_not_found",
-		"Workspace was not found",
-		fmt.Errorf("workspace %q was not found", value),
-	)
+	return apiutil.NewError(http.StatusNotFound, "workspace_not_found", "Workspace was not found", fmt.Errorf("workspace %q was not found", value))
 }

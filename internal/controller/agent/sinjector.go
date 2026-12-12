@@ -19,7 +19,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"maps"
 	"time"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -28,14 +27,12 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -97,27 +94,14 @@ func sinjectorOpenBaoOptions(agt *agentzv1alpha1.Agent) SinjectorOpenBaoOptions 
 }
 
 func (r *Reconciler) reconcileServiceAccount(ctx context.Context, agt *agentzv1alpha1.Agent, name string, labels map[string]string) error {
-	current := &corev1.ServiceAccount{}
-	current.Name = name
-	current.Namespace = agt.Namespace
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
-		current.Labels = labels
-		current.Annotations = agt.Annotations
-		return ctrl.SetControllerReference(agt, current, r.Scheme)
-	})
-	if err != nil {
-		return fmt.Errorf("create or patch serviceaccount: %w", err)
-	}
-	return nil
+	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	return r.apply(ctx, agt, account, labels, func() error { return nil })
 }
 
 func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	role := &rbacv1.Role{}
-	role.Name = agt.Name + gatewayRoleNameSuffix
-	role.Namespace = agt.Namespace
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, role, func() error {
-		role.Labels = resourceLabels(agt)
-		role.Annotations = agt.Annotations
+	name := agt.Name + gatewayRoleNameSuffix
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	err := r.apply(ctx, agt, role, resourceLabels(agt), func() error {
 		role.Rules = []rbacv1.PolicyRule{{
 			APIGroups:     []string{agentzv1alpha1.SchemeGroupVersion.Group},
 			Resources:     []string{"agents"},
@@ -149,100 +133,44 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, agt *agentzv1al
 				"update-workflow-schedule",
 			},
 		}}
-		return ctrl.SetControllerReference(agt, role, r.Scheme)
+		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("create or patch gateway role: %w", err)
+		return err
 	}
-
-	binding := &rbacv1.RoleBinding{}
-	binding.Name = agt.Name + gatewayRoleNameSuffix
-	binding.Namespace = agt.Namespace
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, binding, func() error {
-		binding.Labels = resourceLabels(agt)
-		binding.Annotations = agt.Annotations
-		binding.RoleRef = rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "Role",
-			Name:     role.Name,
-		}
-		binding.Subjects = []rbacv1.Subject{{
-			Kind:      rbacv1.ServiceAccountKind,
-			Name:      agt.Name,
-			Namespace: agt.Namespace,
-		}}
-		return ctrl.SetControllerReference(agt, binding, r.Scheme)
+	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	return r.apply(ctx, agt, binding, resourceLabels(agt), func() error {
+		ctrlutil.BindRole(binding, name, agt.Name, agt.Namespace)
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("create or patch gateway rolebinding: %w", err)
-	}
-
-	return nil
 }
 
 func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	current := &corev1.Service{}
-	current.Name = sinjectorName(agt)
-	current.Namespace = agt.Namespace
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
-		current.Labels = sinjectorLabels(agt)
-		current.Annotations = agt.Annotations
-		current.Spec.Type = corev1.ServiceTypeClusterIP
-		current.Spec.Selector = sinjectorSelectorLabels(agt)
-		current.Spec.Ports = []corev1.ServicePort{{
+	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: agt.Namespace}}
+	return r.apply(ctx, agt, service, sinjectorLabels(agt), func() error {
+		service.Spec.Type = corev1.ServiceTypeClusterIP
+		service.Spec.Selector = sinjectorSelectorLabels(agt)
+		service.Spec.Ports = []corev1.ServicePort{{
 			Name:       "http",
 			Port:       4096,
 			TargetPort: intstr.FromInt32(4096),
 			Protocol:   corev1.ProtocolTCP,
 		}}
-		return ctrl.SetControllerReference(agt, current, r.Scheme)
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("create or patch sinjector service: %w", err)
-	}
-	return nil
 }
 
 func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32) error {
-	desired := r.buildSinjectorDeployment(agt, tier, replicas)
-	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
-		return fmt.Errorf("set controller reference: %w", err)
-	}
-
-	current := &appsv1.Deployment{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), current)
-	if err != nil {
-		if apierr.IsNotFound(err) {
-			if err := r.Create(ctx, desired); err != nil {
-				return fmt.Errorf("create sinjector deployment: %w", err)
-			}
-			return nil
-		}
-		return fmt.Errorf("get sinjector deployment: %w", err)
-	}
-	patch := client.MergeFrom(current.DeepCopy())
-	current.Spec = desired.Spec
-	if current.Labels == nil {
-		current.Labels = map[string]string{}
-	}
-	if current.Annotations == nil {
-		current.Annotations = map[string]string{}
-	}
-	maps.Copy(current.Labels, desired.Labels)
-	maps.Copy(current.Annotations, desired.Annotations)
-	if err := r.Patch(ctx, current, patch); err != nil {
-		return fmt.Errorf("patch sinjector deployment: %w", err)
+	if _, err := r.applyDeployment(ctx, agt, r.buildSinjectorDeployment(agt, tier, replicas)); err != nil {
+		return fmt.Errorf("create or patch sinjector deployment: %w", err)
 	}
 	return nil
 }
 
 func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	role := &rbacv1.Role{}
-	role.Name = sinjectorName(agt)
-	role.Namespace = agt.Namespace
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, role, func() error {
-		role.Labels = sinjectorLabels(agt)
-		role.Annotations = agt.Annotations
+	name := sinjectorName(agt)
+	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	err := r.apply(ctx, agt, role, sinjectorLabels(agt), func() error {
 		role.Rules = []rbacv1.PolicyRule{
 			{
 				APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
@@ -255,34 +183,16 @@ func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1
 				Verbs:     []string{"get", "update", "patch"},
 			},
 		}
-		return ctrl.SetControllerReference(agt, role, r.Scheme)
+		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("create or patch sinjector role: %w", err)
+		return err
 	}
-
-	binding := &rbacv1.RoleBinding{}
-	binding.Name = sinjectorName(agt)
-	binding.Namespace = agt.Namespace
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, binding, func() error {
-		binding.Labels = sinjectorLabels(agt)
-		binding.Annotations = agt.Annotations
-		binding.RoleRef = rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "Role",
-			Name:     role.Name,
-		}
-		binding.Subjects = []rbacv1.Subject{{
-			Kind:      rbacv1.ServiceAccountKind,
-			Name:      sinjectorName(agt),
-			Namespace: agt.Namespace,
-		}}
-		return ctrl.SetControllerReference(agt, binding, r.Scheme)
+	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	return r.apply(ctx, agt, binding, sinjectorLabels(agt), func() error {
+		ctrlutil.BindRole(binding, name, name, agt.Namespace)
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("create or patch sinjector rolebinding: %w", err)
-	}
-	return nil
 }
 
 func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, allowedHosts []string) error {
@@ -295,13 +205,9 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 	egress := buildHostEgressRules(uniqueHosts(hosts), uniqueHosts(dnsHosts))
 	egress = append(egress, openBaoEgressRule())
 	egress = append(egress, networkpolicy.KubeAPIServerEgress())
-	current := &ciliumv2.CiliumNetworkPolicy{}
-	current.Name = sinjectorName(agt)
-	current.Namespace = agt.Namespace
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
-		current.Labels = sinjectorLabels(agt)
-		current.Annotations = agt.Annotations
-		current.Spec = &ciliumapi.Rule{
+	policy := &ciliumv2.CiliumNetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: agt.Namespace}}
+	return r.apply(ctx, agt, policy, sinjectorLabels(agt), func() error {
+		policy.Spec = &ciliumapi.Rule{
 			EndpointSelector: ciliumapi.NewESFromLabels(
 				ciliumlabels.NewLabel("agentz.accuknox.com/sinjector", agt.Name, ciliumlabels.LabelSourceK8s),
 			),
@@ -322,12 +228,8 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 			}},
 			Egress: egress,
 		}
-		return ctrl.SetControllerReference(agt, current, r.Scheme)
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("create or patch cilium network policy: %w", err)
-	}
-	return nil
 }
 
 func openBaoEgressRule() ciliumapi.EgressRule {
@@ -368,76 +270,28 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 		"--ca-key-path", r.Config.SinjectorCAKeyPath,
 	}
 
+	name := sinjectorName(agt)
+	spec := ctrlutil.CredentialProxy(name, labels, sinjectorSelectorLabels(agt), replicas, tier.Placement, corev1.Container{
+		Name: "sinjector", Image: r.Config.ControllerImage, ImagePullPolicy: agt.Spec.ImagePullPolicy,
+		Args: args, Resources: *r.Config.TenantPods.Sinjector.DeepCopy(),
+		Ports:        []corev1.ContainerPort{{Name: "http", ContainerPort: 4096, Protocol: corev1.ProtocolTCP}},
+		VolumeMounts: []corev1.VolumeMount{{Name: sinjectorCAVolume, MountPath: sinjectorCAMountPath, ReadOnly: true}},
+	})
+	spec.Template.Annotations = agt.Annotations
+	spec.Template.Spec.PriorityClassName = tier.Agents.PriorityClassName
+	spec.Template.Spec.Volumes = []corev1.Volume{{
+		Name: sinjectorCAVolume,
+		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+			SecretName: r.Config.SinjectorCASecretName,
+			Items: []corev1.KeyToPath{
+				{Key: r.Config.SinjectorCASecretCertKey, Path: "tls.crt"},
+				{Key: r.Config.SinjectorCASecretKeyKey, Path: "tls.key"},
+			},
+		}},
+	}}
 	return &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        sinjectorName(agt),
-			Namespace:   agt.Namespace,
-			Labels:      labels,
-			Annotations: agt.Annotations,
-		},
-		Spec: appsv1.DeploymentSpec{
-			Replicas: &replicas,
-			Selector: &metav1.LabelSelector{
-				MatchLabels: sinjectorSelectorLabels(agt),
-			},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{
-					Labels:      maps.Clone(labels),
-					Annotations: agt.Annotations,
-				},
-				Spec: corev1.PodSpec{
-					ServiceAccountName:            sinjectorName(agt),
-					AutomountServiceAccountToken:  new(true),
-					TerminationGracePeriodSeconds: new(int64(5)),
-					PriorityClassName:             tier.Agents.PriorityClassName,
-					NodeSelector:                  tier.Placement.NodeSelector,
-					Tolerations:                   tier.Placement.Tolerations,
-					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot: new(true),
-						SeccompProfile: &corev1.SeccompProfile{
-							Type: corev1.SeccompProfileTypeRuntimeDefault,
-						},
-					},
-					Volumes: []corev1.Volume{{
-						Name: sinjectorCAVolume,
-						VolumeSource: corev1.VolumeSource{
-							Secret: &corev1.SecretVolumeSource{
-								SecretName: r.Config.SinjectorCASecretName,
-								Items: []corev1.KeyToPath{
-									{Key: r.Config.SinjectorCASecretCertKey, Path: "tls.crt"},
-									{Key: r.Config.SinjectorCASecretKeyKey, Path: "tls.key"},
-								},
-							},
-						},
-					}},
-					Containers: []corev1.Container{{
-						Name:            "sinjector",
-						Image:           r.Config.ControllerImage,
-						ImagePullPolicy: agt.Spec.ImagePullPolicy,
-						Args:            args,
-						Resources:       *r.Config.TenantPods.Sinjector.DeepCopy(),
-						Ports: []corev1.ContainerPort{{
-							Name:          "http",
-							ContainerPort: 4096,
-							Protocol:      corev1.ProtocolTCP,
-						}},
-						SecurityContext: &corev1.SecurityContext{
-							AllowPrivilegeEscalation: new(false),
-							ReadOnlyRootFilesystem:   new(true),
-							RunAsNonRoot:             new(true),
-							Capabilities: &corev1.Capabilities{
-								Drop: []corev1.Capability{"ALL"},
-							},
-						},
-						VolumeMounts: []corev1.VolumeMount{{
-							Name:      sinjectorCAVolume,
-							MountPath: sinjectorCAMountPath,
-							ReadOnly:  true,
-						}},
-					}},
-				},
-			},
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace, Labels: labels, Annotations: agt.Annotations},
+		Spec:       spec,
 	}
 }
 

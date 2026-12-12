@@ -122,7 +122,7 @@ func TestRetriedMCPConnectionCreateKeepsCredentials(t *testing.T) {
 		t.Fatalf("retried create returned %d, want 409", code)
 	}
 	conn := &agentzv1alpha1.MCPConnection{}
-	err = svc.k8sClient.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "tracker"}, conn)
+	err = svc.kube.client.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "tracker"}, conn)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -25,7 +25,6 @@ export default {
     const result = await cancelWorkflowRun({
       path: { agentName: agentName(), workflowName: workflow_name, runName: run_name },
       signal: context.signal,
-      throwOnError: false,
     })
     if (result.response?.status === 409) {
       return { content: `Run ${run_name} had already finished.` }

@@ -252,8 +252,6 @@ func (s *WorkspaceStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
 }
 
-// +genclient
-// +genclient:nonNamespaced
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster,shortName=workspace

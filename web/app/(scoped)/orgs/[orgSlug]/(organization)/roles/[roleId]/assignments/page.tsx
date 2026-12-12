@@ -2,7 +2,7 @@ import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getOrganizationRoleUsers } from "@/data/roles"
-import { RoleAssignments } from "../../role-assignments"
+import { RoleAssignments } from "@/features/roles/role-assignments"
 
 export const metadata = { title: "Assignments" }
 

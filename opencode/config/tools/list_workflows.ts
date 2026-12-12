@@ -16,7 +16,6 @@ export default {
     const result = await listWorkflowSummaries({
       path: { agentName: agentName() },
       signal: context.signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError("Listing workflows", result.error)

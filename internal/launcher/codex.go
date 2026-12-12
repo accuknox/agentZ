@@ -333,15 +333,8 @@ func (installed *installation) codexModels(ctx context.Context, approved gateway
 	}
 	catalog := codexCatalog{Models: []json.RawMessage{}}
 	first := ""
-	nativeResponses := func(api gatewayapi.DelegationAPICompatibility) bool {
-		return api.Api == gatewayapi.Responses && api.Support == gatewayapi.DelegationAPICompatibilitySupportNative
-	}
 	for _, selected := range approved.Models {
-		if selected.ModelInfo == nil || selected.ApiCompatibility == nil {
-			continue
-		}
-		supported := slices.ContainsFunc(*selected.ApiCompatibility, nativeResponses)
-		if !supported || !selected.ModelInfo.Capabilities.ToolCall {
+		if selected.ModelInfo == nil || !selected.ModelInfo.Capabilities.ToolCall || !supportsAPI(selected, gatewayapi.Responses, true) {
 			continue
 		}
 		var entry json.RawMessage

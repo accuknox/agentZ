@@ -26,7 +26,7 @@ export default (ctx: Plugin.Context) =>
       await context.progress({ title: `Cancel ${names.join(", ")}` })
       const results = await Promise.all(
         [...new Set(named.map((step) => step.batch_id))].map((batchId) =>
-          cancelStepBatch({ ...run, path: { ...run.path, batchId }, throwOnError: false })
+          cancelStepBatch({ ...run, path: { ...run.path, batchId } })
         )
       )
       const stopped: string[] = []

@@ -22,6 +22,25 @@ type resolvedSecret struct {
 	hosts []string
 }
 
+type requestSecrets struct {
+	secretResolver
+	values map[string]resolvedSecret
+}
+
+func (r *requestSecrets) resolve(ctx context.Context, name string) (resolvedSecret, error) {
+	if value, ok := r.values[name]; ok {
+		return value, nil
+	}
+	value, err := r.secretResolver.resolve(ctx, name)
+	if err == nil {
+		if r.values == nil {
+			r.values = make(map[string]resolvedSecret)
+		}
+		r.values[name] = value
+	}
+	return value, err
+}
+
 type placeholderOptions struct {
 	context string
 	path    bool

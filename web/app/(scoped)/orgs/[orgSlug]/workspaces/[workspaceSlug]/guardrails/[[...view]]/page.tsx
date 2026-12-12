@@ -3,8 +3,8 @@ import { Suspense } from "react"
 import { connection } from "next/server"
 import { RememberRoute } from "@/data/route-memory"
 import { AdministrationState } from "@/components/administration"
-import { GuardrailsPage } from "@/app/(app)/guardrails/guardrails-page"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { GuardrailsPage } from "@/features/guardrails/guardrails-page"
+import { resolveWorkspace } from "@/data/workspaces"
 
 type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/guardrails/[[...view]]">
 
@@ -20,7 +20,7 @@ export default function WorkspaceGuardrailsPage(props: Props) {
 async function WorkspaceGuardrails({ params, searchParams }: Props) {
   await connection()
   const { orgSlug, workspaceSlug, view } = await params
-  const result = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const result = await resolveWorkspace(orgSlug, workspaceSlug)
   if (result.kind === "error")
     return <RequestError title="Could not load this workspace" error={result.error} />
   if (result.kind !== "ready") return <AdministrationState kind="forbidden" />

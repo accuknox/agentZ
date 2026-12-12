@@ -2,10 +2,10 @@ import { RequestError } from "@/components/request-error"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { AdministrationState } from "@/components/administration"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { listAgentTools } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
-import { AgentTools, AgentToolsSkeleton } from "@/app/agent/agent-tools"
+import { AgentTools, AgentToolsSkeleton } from "@/features/agents/agent-tools"
 
 export const metadata = { title: "Tools" }
 
@@ -24,7 +24,7 @@ async function AgentToolsContent({
   params,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/tools">) {
   const { orgSlug, workspaceSlug, agentName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready") return missingRoute()

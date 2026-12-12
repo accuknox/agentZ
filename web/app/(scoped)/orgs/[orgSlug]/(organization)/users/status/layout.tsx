@@ -7,7 +7,7 @@ import {
 import { RouteTabs } from "@/components/route-tabs"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getMemberInvitationOptions } from "@/data/members"
-import { CreateInvitationDialog } from "../member-actions"
+import { CreateInvitationDialog } from "@/features/members/member-actions"
 
 type Props = LayoutProps<"/orgs/[orgSlug]/users/status">
 

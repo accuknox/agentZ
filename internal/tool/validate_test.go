@@ -45,7 +45,7 @@ func TestValidate(t *testing.T) {
 		{
 			"source size",
 			func(t *agentzv1alpha1.AgentTool) {
-				t.Script = strings.Repeat("é", 32769)
+				t.Script = strings.Repeat("\u00e9", 32769)
 			},
 		},
 		{

@@ -1,6 +1,5 @@
 "use client"
 
-import { motion, useReducedMotion } from "motion/react"
 import { cva, type VariantProps } from "class-variance-authority"
 import type { FieldError as FormFieldError } from "react-hook-form"
 import { CircleAlert } from "lucide-react"
@@ -182,7 +181,6 @@ function FieldError({
 }: React.ComponentProps<"div"> & {
   errors?: Array<Pick<FormFieldError, "message" | "types" | "root"> | undefined>
 }) {
-  const reduced = useReducedMotion()
   let content = children
   if (!content) {
     // React Hook Form stores collection rules under root.
@@ -219,16 +217,9 @@ function FieldError({
       {...props}
     >
       <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-      <motion.div
-        className="min-w-0"
-        initial={{ opacity: 0, y: 2 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={
-          reduced ? { duration: 0 } : { type: "spring", stiffness: 260, damping: 34, mass: 0.8 }
-        }
-      >
+      <div className="min-w-0 animate-in duration-200 fade-in-0 slide-in-from-top-[2px]">
         {content}
-      </motion.div>
+      </div>
     </div>
   )
 }

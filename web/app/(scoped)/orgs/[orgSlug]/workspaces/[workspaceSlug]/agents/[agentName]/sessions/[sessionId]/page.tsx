@@ -8,8 +8,8 @@ import {
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { Metadata } from "next"
 import { cache, Suspense } from "react"
-import { ChatFrame, ChatShell, ChatSkeleton } from "@/components/blocks/chat/chat-shell"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { ChatFrame, ChatShell, ChatSkeleton } from "@/features/chat/chat-shell"
+import { resolveWorkspace } from "@/data/workspaces"
 import { RequestError } from "@/components/request-error"
 
 type ChatPageParams = Promise<{
@@ -51,7 +51,7 @@ const loadChat = cache(
 
 export async function generateMetadata({ params }: ChatPageProps): Promise<Metadata> {
   const { agentName, orgSlug, sessionId, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   const chat =
     scope.kind === "ready"
       ? await loadChat(scope.workspace.id, scope.workspace.type, agentName, sessionId)
@@ -69,7 +69,7 @@ export default function ChatPage({ params }: ChatPageProps) {
 
 async function ChatPageContent({ params }: ChatPageProps) {
   const { agentName, orgSlug, sessionId, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return (
       <ChatFrame>

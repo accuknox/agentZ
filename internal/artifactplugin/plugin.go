@@ -26,7 +26,7 @@ import (
 	"google.golang.org/grpc"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/steps"
+	"github.com/accuknox/agentz/internal/steps"
 )
 
 const attempts = 5

@@ -134,7 +134,6 @@ type GuardrailPolicySpec struct {
 	Checks []GuardrailCheck `json:"checks"`
 }
 
-// +genclient
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=guardrailconnections
@@ -157,7 +156,6 @@ type GuardrailConnectionList struct {
 	Items           []GuardrailConnection `json:"items"`
 }
 
-// +genclient
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=guardrailpolicies

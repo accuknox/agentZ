@@ -36,7 +36,6 @@ export default (ctx: Plugin.Context) =>
         headers: { "Idempotency-Key": context.id },
         body: { delivery, inputs: runInputs(args), timeout_seconds },
         signal: context.signal,
-        throwOnError: false,
       })
       if (!result.data) {
         throw gatewayError(`Starting ${workflow_name}`, result.error)

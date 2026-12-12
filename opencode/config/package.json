@@ -3,7 +3,7 @@
   "scripts": {
     "lint": "eslint",
     "format": "prettier . --write",
-    "gen:openapi-client": "openapi-ts && prettier --write lib/gateway/client",
+    "gen:openapi-client": "openapi-ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

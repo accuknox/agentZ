@@ -1,13 +1,13 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { redirect } from "next/navigation"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { listAllAgentsCachedQuery } from "@/data/agent.queries"
 import { listCodingProjects } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { AdministrationPageHeader } from "@/components/administration"
-import { ProjectTableSkeleton } from "@/components/blocks/coding/project-table"
-import { Projects } from "@/components/blocks/coding/projects"
+import { ProjectTableSkeleton } from "@/features/coding/project-table"
+import { Projects } from "@/features/coding/projects"
 import { Skeleton } from "@/components/ui/skeleton"
 import { RequestError } from "@/components/request-error"
 
@@ -42,7 +42,7 @@ export default function ProjectsPage(props: Props) {
 
 async function ProjectsContent({ params, searchParams }: Props) {
   const [{ orgSlug, workspaceSlug }, search] = await Promise.all([params, searchParams])
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type !== "coding") return missingRoute()

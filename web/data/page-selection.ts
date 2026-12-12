@@ -18,13 +18,18 @@ import {
   type SelectionPage,
 } from "@/lib/page-selection"
 import { listAgentsCachedQuery, listAllAgentsCachedQuery } from "@/data/agent.queries"
-import { listTraceSessionFilterAction, listAppSessionsAction } from "@/data/lens.actions"
-import { listLensApps } from "@/lib/gateway/client"
+import {
+  listAppSessions,
+  listChatSessions,
+  listLensApps,
+  type ChatSession,
+  type ChatSessionShelf,
+} from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { LensSubject, TraceSessionFilterItem } from "@/data/types"
-import type { getWorkspaceScope } from "@/data/workspaces"
+import type { resolveWorkspace } from "@/data/workspaces"
 
-type WorkspaceScope = Extract<Awaited<ReturnType<typeof getWorkspaceScope>>, { kind: "ready" }>
+type WorkspaceScope = Extract<Awaited<ReturnType<typeof resolveWorkspace>>, { kind: "ready" }>
 
 export type ResolvedPageSelection = {
   workspaceId: string
@@ -215,7 +220,7 @@ async function resolveSelection(
   if (
     !isLens &&
     requested.agent_name &&
-    agentsResult.hasNextPage &&
+    agentsResult.nextPageToken &&
     !state.agents.some((agent) => agent.name === requested.agent_name)
   ) {
     const result = await listAgentsCachedQuery(
@@ -280,13 +285,20 @@ async function resolveSelection(
     }
     const rememberedSession =
       requested.app_client_id === app.client_id ? requested.session_id : undefined
-    const first = await listAppSessionsAction(app.client_id, workspaceId, { limit: 50 })
+    const client = getGatewayServerClient(workspaceId)
+    const first = await listAppSessions({
+      client,
+      path: { clientID: app.client_id },
+      query: { limit: 50 },
+    })
     if (first.error) return { ...state, error: first.error }
     const sessions = [...first.data.sessions]
     let selected = sessions.find((session) => session.session_id === rememberedSession)
     if (!selected && rememberedSession) {
-      const exact = await listAppSessionsAction(app.client_id, workspaceId, {
-        session_id: rememberedSession,
+      const exact = await listAppSessions({
+        client,
+        path: { clientID: app.client_id },
+        query: { session_id: rememberedSession },
       })
       if (exact.error) return { ...state, error: exact.error }
       selected = exact.data.sessions[0]
@@ -320,7 +332,7 @@ async function resolveSelection(
       delete state.requested.session_id
       return state
     }
-    const result = await listTraceSessionFilterAction(agent.name, workspaceId)
+    const result = await listTraceSessionFilter(agent.name, workspaceId)
     if (result.error && page !== "lens/mcp") return { ...state, error: result.error }
     if (result.error?.code === "not_found" && page === "lens/mcp") {
       const exact = await listAgentsCachedQuery({ agent_name: [agent.name], limit: 1 }, workspaceId)
@@ -342,4 +354,42 @@ async function resolveSelection(
     state.selected.type = children.type === "webhook" ? "webhook" : "schedule"
   }
   return state
+}
+
+async function listTraceSessionFilter(agentName: string, workspaceId: string) {
+  const client = getGatewayServerClient(workspaceId)
+  const allShelves: ChatSessionShelf[] = ["pinned", "active", "snoozed", "archived"]
+  const shelves = await Promise.all(
+    allShelves.map(async (shelf) => {
+      const sessions: ChatSession[] = []
+      let pageToken: string | undefined
+      for (;;) {
+        const result = await listChatSessions({
+          client,
+          query: {
+            agent_name: agentName,
+            shelf,
+            include_workflow_runs: true,
+            include_filter_options: false,
+            limit: 50,
+            page_token: pageToken,
+          },
+        })
+        if (result.error) return { sessions, error: result.error }
+        sessions.push(...result.data.sessions)
+        if (!result.data.has_next_page) return { sessions, error: undefined }
+        pageToken = result.data.next_page_token
+      }
+    })
+  )
+  const error = shelves.find((shelf) => shelf.error)?.error
+  if (error) return { data: undefined, error }
+  const data: TraceSessionFilterItem[] = shelves
+    .flatMap((shelf) => shelf.sessions)
+    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+    .map((session) => ({
+      sessionId: session.session_id,
+      title: session.title || session.session_id,
+    }))
+  return { data, error: undefined }
 }

@@ -18,10 +18,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/guardrails"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -58,12 +59,8 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !connection.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, connection)
 	}
-	if !ctrlutil.ContainsFinalizer(connection, api.GuardrailConnectionFinalizer) {
-		patch := client.MergeFrom(connection.DeepCopy())
-		ctrlutil.AddFinalizer(connection, api.GuardrailConnectionFinalizer)
-		if err := r.Patch(ctx, connection, patch); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := ctrlutil.AddFinalizer(ctx, r.Client, connection, api.GuardrailConnectionFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 	err := guardrails.ValidateConnection(connection.Spec)
 	if err == nil {
@@ -96,7 +93,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 }
 
 func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *api.GuardrailConnection) (ctrl.Result, error) {
-	if !ctrlutil.ContainsFinalizer(connection, api.GuardrailConnectionFinalizer) {
+	if !controllerutil.ContainsFinalizer(connection, api.GuardrailConnectionFinalizer) {
 		return ctrl.Result{}, nil
 	}
 	selector := client.MatchingLabels{guardrails.ConnectionUIDLabel: string(connection.UID)}
@@ -161,12 +158,7 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 			}
 		}
 	}
-	patch := client.MergeFrom(connection.DeepCopy())
-	ctrlutil.RemoveFinalizer(connection, api.GuardrailConnectionFinalizer)
-	if err := r.Patch(ctx, connection, patch); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, connection, api.GuardrailConnectionFinalizer)
 }
 
 // SetupWithManager registers detector connection reconciliation.

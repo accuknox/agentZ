@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -70,69 +72,45 @@ func requestID(r *http.Request) string {
 	return uuid.UUID(b).String()
 }
 
-func validAgentName(w http.ResponseWriter, r *http.Request, name string, fields ...string) (string, bool) {
+func validAgentName(name string, fields ...string) (string, *apiutil.APIError) {
 	reserved := name == agentzv1alpha1.AgentNameMCPConnection
 	allowed := name != "" && !reserved && len(name) <= 32
 	if allowed && len(validation.IsDNS1123Label(name)) == 0 {
-		return name, true
+		return name, nil
 	}
 
 	field := "agent_name"
 	if len(fields) > 0 && fields[0] != "" {
 		field = fields[0]
 	}
-	apiutil.WriteError(w, r, apiutil.NewError(
-		http.StatusBadRequest, "invalid_request",
-		"request validation failed", errBadRequest,
-		gatewayapi.FieldError{Field: field, Message: "must be a valid agent name"},
-	))
-	return "", false
+	return "", invalidRequest(gatewayapi.FieldError{Field: field, Message: "must be a valid agent name"})
 }
 
-func validLimit(w http.ResponseWriter, r *http.Request, raw *gatewayapi.LimitQuery) (int, bool) {
-	limit := 50
-	if raw != nil {
-		limit = int(*raw)
-	}
-	if limit >= 1 && limit <= 200 {
-		return limit, true
-	}
-
-	apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest))
-	return 0, false
+func pageLimit(raw *gatewayapi.LimitQuery) int {
+	return int(ptr.Deref(raw, 50))
 }
 
-func validTraceID(w http.ResponseWriter, r *http.Request, raw string) ([]byte, bool) {
-	return validHexID(w, r, raw, "trace_id", 16)
+func validTraceID(raw string) ([]byte, *apiutil.APIError) {
+	return validHexID(raw, "trace_id", 16)
 }
 
-func validHexID(w http.ResponseWriter, r *http.Request, raw string, field string, size int) ([]byte, bool) {
+func validHexID(raw string, field string, size int) ([]byte, *apiutil.APIError) {
 	raw = strings.TrimSpace(raw)
 	out, err := hex.DecodeString(raw)
 	if err != nil || len(out) != size || raw != strings.ToLower(raw) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			gatewayapi.FieldError{
-				Field:   field,
-				Message: "must be a lowercase hexadecimal identifier",
-			},
-		))
-		return nil, false
+		return nil, invalidRequest(gatewayapi.FieldError{Field: field, Message: "must be a lowercase hexadecimal identifier"})
 	}
-	return out, true
+	return out, nil
 }
 
-func decodeOptionalTraceCursor(w http.ResponseWriter, r *http.Request, raw string, set bool) ([]byte, bool) {
+func decodeOptionalTraceCursor(raw string, set bool) ([]byte, *apiutil.APIError) {
 	if !set {
-		return nil, true
+		return nil, nil
 	}
-	return validTraceID(w, r, raw)
+	return validTraceID(raw)
 }
 
-func decodeObservabilityQuery(w http.ResponseWriter, r *http.Request, query observabilityQuery) (observabilityFilter, bool) {
+func decodeObservabilityQuery(query observabilityQuery) (observabilityFilter, *apiutil.APIError) {
 	filter := observabilityFilter{
 		after:  time.Unix(0, 0).UTC(),
 		before: time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
@@ -144,141 +122,79 @@ func decodeObservabilityQuery(w http.ResponseWriter, r *http.Request, query obse
 		filter.before = (*query.before).UTC()
 	}
 	if filter.after.After(filter.before) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request",
-			"event_time_after must be before or equal to event_time_before", errBadRequest,
-		))
-		return observabilityFilter{}, false
+		return observabilityFilter{}, apiutil.BadRequest("event_time_after must be before or equal to event_time_before", errBadRequest)
 	}
 	if query.action != nil {
 		filter.action = string(*query.action)
 		if filter.action != "Allowed" && filter.action != "Blocked" {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest, "invalid_request", "action must be Allowed or Blocked", errBadRequest,
-			))
-			return observabilityFilter{}, false
+			return observabilityFilter{}, apiutil.BadRequest("action must be Allowed or Blocked", errBadRequest)
 		}
 	}
-	return filter, true
+	return filter, nil
 }
 
-func decodeOffsetPageToken(w http.ResponseWriter, r *http.Request, token *gatewayapi.PageTokenQuery) (int, bool) {
+func decodeOffsetPageToken(token *gatewayapi.PageTokenQuery) (int, *apiutil.APIError) {
 	if token == nil || strings.TrimSpace(*token) == "" {
-		return 0, true
+		return 0, nil
 	}
 
 	raw := strings.TrimSpace(*token)
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		writeInvalidPageToken(w, r, err)
-		return 0, false
+		return 0, invalidPageToken(err)
 	}
 
 	offset, err := strconv.Atoi(string(decoded))
 	if err != nil || offset < 0 {
-		writeInvalidPageToken(w, r, errBadRequest)
-		return 0, false
+		return 0, invalidPageToken(errBadRequest)
 	}
-	return offset, true
-}
-
-func decodeTraceSessionPageToken(w http.ResponseWriter, r *http.Request, token *gatewayapi.PageTokenQuery) (traceSessionPageCursor, bool, bool) {
-	cursor, set, ok := decodeCursorPageToken[traceSessionPageCursor](w, r, token)
-	if !ok || !set {
-		return cursor, set, ok
-	}
-	if cursor.StartedAt.IsZero() || cursor.TraceID == "" {
-		writeInvalidPageToken(w, r, errBadRequest)
-		return traceSessionPageCursor{}, false, false
-	}
-	return cursor, true, true
-}
-
-func decodeSpanPageToken(w http.ResponseWriter, r *http.Request, token *gatewayapi.PageTokenQuery) (spanPageCursor, bool, bool) {
-	cursor, set, ok := decodeCursorPageToken[spanPageCursor](w, r, token)
-	if !ok || !set {
-		return cursor, set, ok
-	}
-	if cursor.StartTime.IsZero() || cursor.ID < 1 {
-		writeInvalidPageToken(w, r, errBadRequest)
-		return spanPageCursor{}, false, false
-	}
-	return cursor, true, true
-}
-
-func decodeEventPageToken(w http.ResponseWriter, r *http.Request, token *gatewayapi.PageTokenQuery) (eventPageCursor, bool, bool) {
-	cursor, set, ok := decodeCursorPageToken[eventPageCursor](w, r, token)
-	if !ok || !set {
-		return cursor, set, ok
-	}
-	if cursor.EventTime.IsZero() || cursor.ID < 1 {
-		writeInvalidPageToken(w, r, errBadRequest)
-		return eventPageCursor{}, false, false
-	}
-	return cursor, true, true
-}
-
-func decodeWorkspacePageToken(w http.ResponseWriter, r *http.Request, token *gatewayapi.PageTokenQuery) (workspacePageCursor, bool, bool) {
-	cursor, set, ok := decodeCursorPageToken[workspacePageCursor](w, r, token)
-	if !ok || !set {
-		return cursor, set, ok
-	}
-	if cursor.Name == "" || cursor.ID == "" {
-		writeInvalidPageToken(w, r, errBadRequest)
-		return workspacePageCursor{}, false, false
-	}
-	return cursor, true, true
-}
-
-func decodeAgentSharePageToken(w http.ResponseWriter, r *http.Request, token *gatewayapi.PageTokenQuery) (agentSharePageCursor, bool, bool) {
-	cursor, set, ok := decodeCursorPageToken[agentSharePageCursor](w, r, token)
-	if !ok || !set {
-		return cursor, set, ok
-	}
-	if cursor.CreatedAt.IsZero() || cursor.ID == "" {
-		writeInvalidPageToken(w, r, errBadRequest)
-		return agentSharePageCursor{}, false, false
-	}
-	return cursor, true, true
+	return offset, nil
 }
 
 type aggregatedEventPageCursor struct {
 	LastSeen time.Time `json:"last_seen"`
 }
 
-func decodeAggregatedEventPageToken(w http.ResponseWriter, r *http.Request, token *gatewayapi.PageTokenQuery) (aggregatedEventPageCursor, bool, bool) {
-	cursor, set, ok := decodeCursorPageToken[aggregatedEventPageCursor](w, r, token)
-	if !ok || !set {
-		return cursor, set, ok
-	}
-	if cursor.LastSeen.IsZero() {
-		writeInvalidPageToken(w, r, errBadRequest)
-		return aggregatedEventPageCursor{}, false, false
-	}
-	return cursor, true, true
+type pageCursor interface {
+	valid() bool
 }
 
-func decodeCursorPageToken[T any](w http.ResponseWriter, r *http.Request, token *gatewayapi.PageTokenQuery) (T, bool, bool) {
+func (c traceSessionPageCursor) valid() bool    { return !c.StartedAt.IsZero() && c.TraceID != "" }
+func (c spanPageCursor) valid() bool            { return !c.StartTime.IsZero() && c.ID >= 1 }
+func (c eventPageCursor) valid() bool           { return !c.EventTime.IsZero() && c.ID >= 1 }
+func (c workspacePageCursor) valid() bool       { return c.Name != "" && c.ID != "" }
+func (c agentSharePageCursor) valid() bool      { return !c.CreatedAt.IsZero() && c.ID != "" }
+func (c aggregatedEventPageCursor) valid() bool { return !c.LastSeen.IsZero() }
+
+func decodeCursorPageToken[T pageCursor](token *gatewayapi.PageTokenQuery) (T, bool, *apiutil.APIError) {
 	var cursor T
 	if token == nil || strings.TrimSpace(*token) == "" {
-		return cursor, false, true
+		return cursor, false, nil
 	}
 
 	raw := strings.TrimSpace(*token)
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
 	if err != nil {
-		writeInvalidPageToken(w, r, err)
-		return cursor, false, false
+		return cursor, false, invalidPageToken(err)
 	}
-	if err := json.Unmarshal(decoded, &cursor); err != nil {
-		writeInvalidPageToken(w, r, err)
-		return cursor, false, false
+	if err := json.Unmarshal(decoded, &cursor); err != nil || !cursor.valid() {
+		var zero T
+		return zero, false, invalidPageToken(cmp.Or(err, errBadRequest))
 	}
-	return cursor, true, true
+	return cursor, true, nil
 }
 
-func writeInvalidPageToken(w http.ResponseWriter, r *http.Request, err error) {
-	apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "page_token is invalid", err))
+func invalidPageToken(err error) *apiutil.APIError {
+	return apiutil.BadRequest("page_token is invalid", err)
+}
+
+func offsetPage[T any](items []T, offset, limit int) ([]T, string) {
+	start := min(offset, len(items))
+	end := min(start+limit, len(items))
+	if end < len(items) {
+		return items[start:end], encodeOffsetToken(end)
+	}
+	return items[start:end], ""
 }
 
 func encodeOffsetToken(offset int) string {

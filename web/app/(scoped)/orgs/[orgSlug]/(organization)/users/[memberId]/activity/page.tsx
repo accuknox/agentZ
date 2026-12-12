@@ -1,4 +1,4 @@
-import { UserDetail } from "../user-detail"
+import { UserDetail } from "@/features/members/user-detail"
 
 export default function UserActivityPage({
   params,

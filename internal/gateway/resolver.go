@@ -4,24 +4,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
-	ctrl "sigs.k8s.io/controller-runtime"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	clientset "github.com/accuknox/agentz/pkg/controller/clientset/versioned"
-	informers "github.com/accuknox/agentz/pkg/controller/informers/externalversions"
-	listersv1alpha1 "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
 
 type resolvedAgent struct {
@@ -29,146 +31,72 @@ type resolvedAgent struct {
 	Agent  *agentzv1alpha1.Agent
 }
 
-type agentWatchEventType string
-
-const (
-	agentWatchEventChanged agentWatchEventType = "changed"
-	agentWatchEventDeleted agentWatchEventType = "deleted"
-)
-
-type agentWatchEvent struct {
-	Type  agentWatchEventType
-	Agent *agentzv1alpha1.Agent
-}
-
-type workflowRunWatchEventType string
-
-const (
-	workflowRunWatchEventChanged workflowRunWatchEventType = "changed"
-	workflowRunWatchEventDeleted workflowRunWatchEventType = "deleted"
-)
-
-type workflowRunWatchEvent struct {
-	Type workflowRunWatchEventType
-	Run  *agentzv1alpha1.WorkflowRun
-}
-
-type secretWatchEventType string
-
-const (
-	secretWatchEventChanged secretWatchEventType = "changed"
-	secretWatchEventDeleted secretWatchEventType = "deleted"
-)
-
-type secretWatchEvent struct {
-	Type   secretWatchEventType
-	Secret *agentzv1alpha1.Secret
-}
-
-type mcpConnectionWatchEventType string
-
-const (
-	mcpConnectionWatchEventChanged mcpConnectionWatchEventType = "changed"
-	mcpConnectionWatchEventDeleted mcpConnectionWatchEventType = "deleted"
-)
-
-type mcpConnectionWatchEvent struct {
-	Type       mcpConnectionWatchEventType
-	Connection *agentzv1alpha1.MCPConnection
-}
-
+// resolver reads Agents from the gateway's Kubernetes cache, and tells
+// streams about changes to the objects they show.
 type resolver struct {
 	targetOverride string
-	client         clientset.Interface
-	agents         listersv1alpha1.AgentLister
-	secrets        listersv1alpha1.SecretLister
-	mcpConnections listersv1alpha1.MCPConnectionLister
-	schedules      listersv1alpha1.WorkflowScheduleLister
-	scheduleEvents chatSessionEvents
-	stopCh         chan struct{}
-	stopOnce       sync.Once
-	watchMu        sync.Mutex
-	agentWatchers  map[chan agentWatchEvent]struct{}
-	runWatchers    map[chan workflowRunWatchEvent]struct{}
-	secretWatchers map[chan secretWatchEvent]struct{}
-	mcpWatchers    map[chan mcpConnectionWatchEvent]struct{}
+	cache          ctrlclient.Reader
+	agents         broadcaster[*agentzv1alpha1.Agent]
+	runs           broadcaster[*agentzv1alpha1.WorkflowRun]
+	secrets        broadcaster[*agentzv1alpha1.Secret]
+	mcpConnections broadcaster[*agentzv1alpha1.MCPConnection]
+	providers      broadcaster[*agentzv1alpha1.InferenceProvider]
+	pools          broadcaster[*agentzv1alpha1.InferencePool]
+	sandboxes      broadcaster[*agentzv1alpha1.Sandbox]
+	scheduleEvents topicEvents
+	deletedAgents  chan types.NamespacedName
 }
 
-func newResolver(ctx context.Context, targetOverride string) (*resolver, error) {
-	cfg, err := ctrl.GetConfig()
-	if err != nil {
-		return nil, fmt.Errorf("load kube config: %w", err)
-	}
-
-	cs, err := clientset.NewForConfig(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("create agent clientset: %w", err)
-	}
-
-	factory := informers.NewSharedInformerFactoryWithOptions(cs, 30*time.Second)
-	agentInformer := factory.Agentz().V1alpha1().Agents()
-	workflowRunInformer := factory.Agentz().V1alpha1().WorkflowRuns()
-	scheduleInformer := factory.Agentz().V1alpha1().WorkflowSchedules()
-	secretInformer := factory.Agentz().V1alpha1().Secrets()
-	mcpInformer := factory.Agentz().V1alpha1().MCPConnections()
-
+// newResolver registers its watches with kube, which must sync before the
+// resolver serves.
+func newResolver(ctx context.Context, kube ctrlcache.Cache, targetOverride string) (*resolver, error) {
 	r := &resolver{
 		targetOverride: strings.TrimSpace(targetOverride),
-		client:         cs,
-		agents:         agentInformer.Lister(),
-		secrets:        secretInformer.Lister(),
-		mcpConnections: mcpInformer.Lister(),
-		schedules:      scheduleInformer.Lister(),
-		stopCh:         make(chan struct{}),
-		agentWatchers:  make(map[chan agentWatchEvent]struct{}),
-		runWatchers:    make(map[chan workflowRunWatchEvent]struct{}),
-		secretWatchers: make(map[chan secretWatchEvent]struct{}),
-		mcpWatchers:    make(map[chan mcpConnectionWatchEvent]struct{}),
+		cache:          kube,
+		deletedAgents:  make(chan types.NamespacedName, 256),
 	}
-	_, err = agentInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			r.broadcastAgentEvent(agentWatchEventChanged, informerObject[agentzv1alpha1.Agent](obj))
-		},
-		UpdateFunc: func(_, newObj any) {
-			r.broadcastAgentEvent(agentWatchEventChanged, informerObject[agentzv1alpha1.Agent](newObj))
-		},
+	err := errors.Join(
+		broadcast(ctx, kube, &r.agents),
+		broadcast(ctx, kube, &r.runs),
+		broadcast(ctx, kube, &r.secrets),
+		broadcast(ctx, kube, &r.mcpConnections),
+		broadcast(ctx, kube, &r.providers),
+		broadcast(ctx, kube, &r.pools),
+		broadcast(ctx, kube, &r.sandboxes),
+	)
+	if err != nil {
+		return nil, err
+	}
+	agents, err := kube.GetInformer(ctx, &agentzv1alpha1.Agent{})
+	if err != nil {
+		return nil, fmt.Errorf("watch Agents: %w", err)
+	}
+	_, err = agents.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		DeleteFunc: func(obj any) {
-			r.broadcastAgentEvent(agentWatchEventDeleted, informerObject[agentzv1alpha1.Agent](obj))
+			agent, ok := informerObject[*agentzv1alpha1.Agent](obj)
+			if !ok {
+				return
+			}
+			select {
+			case r.deletedAgents <- types.NamespacedName{Namespace: agent.Namespace, Name: agent.Name}:
+			default: // Periodic repair covers missed deletes without blocking watch delivery.
+			}
 		},
 	})
 	if err != nil {
-		r.Close()
-		return nil, fmt.Errorf("register agent informer handler: %w", err)
+		return nil, fmt.Errorf("register Agent deletion handler: %w", err)
 	}
-	_, err = workflowRunInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			r.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, informerObject[agentzv1alpha1.WorkflowRun](obj))
-		},
-		UpdateFunc: func(_, newObj any) {
-			r.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, informerObject[agentzv1alpha1.WorkflowRun](newObj))
-		},
-		DeleteFunc: func(obj any) {
-			r.broadcastWorkflowRunEvent(workflowRunWatchEventDeleted, informerObject[agentzv1alpha1.WorkflowRun](obj))
-		},
-	})
+	schedules, err := kube.GetInformer(ctx, &agentzv1alpha1.WorkflowSchedule{})
 	if err != nil {
-		r.Close()
-		return nil, fmt.Errorf("register workflow run informer handler: %w", err)
+		return nil, fmt.Errorf("watch WorkflowSchedules: %w", err)
 	}
 	// Coalesced invalidations follow the same cache that serves thread rows.
-	// Deletion handlers also receive tombstones after a missed watch event.
 	invalidateSchedule := func(obj any) {
-		key, err := cache.DeletionHandlingMetaNamespaceKeyFunc(obj)
-		if err != nil {
-			return
+		if schedule, ok := informerObject[*agentzv1alpha1.WorkflowSchedule](obj); ok {
+			r.scheduleEvents.publish(schedule.Namespace)
 		}
-		namespace, _, err := cache.SplitMetaNamespaceKey(key)
-		if err != nil {
-			return
-		}
-		r.scheduleEvents.publish(namespace)
 	}
-	_, err = scheduleInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	_, err = schedules.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: invalidateSchedule,
 		UpdateFunc: func(oldObj, newObj any) {
 			old := oldObj.(*agentzv1alpha1.WorkflowSchedule)
@@ -182,136 +110,27 @@ func newResolver(ctx context.Context, targetOverride string) (*resolver, error) 
 		DeleteFunc: invalidateSchedule,
 	})
 	if err != nil {
-		r.Close()
-		return nil, fmt.Errorf("register workflow schedule informer handler: %w", err)
-	}
-	_, err = secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			r.broadcastSecretEvent(secretWatchEventChanged, informerObject[agentzv1alpha1.Secret](obj))
-		},
-		UpdateFunc: func(_, newObj any) {
-			r.broadcastSecretEvent(secretWatchEventChanged, informerObject[agentzv1alpha1.Secret](newObj))
-		},
-		DeleteFunc: func(obj any) {
-			r.broadcastSecretEvent(secretWatchEventDeleted, informerObject[agentzv1alpha1.Secret](obj))
-		},
-	})
-	if err != nil {
-		r.Close()
-		return nil, fmt.Errorf("register secret informer handler: %w", err)
-	}
-	_, err = mcpInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
-		AddFunc: func(obj any) {
-			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventChanged, informerObject[agentzv1alpha1.MCPConnection](obj))
-		},
-		UpdateFunc: func(_, newObj any) {
-			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventChanged, informerObject[agentzv1alpha1.MCPConnection](newObj))
-		},
-		DeleteFunc: func(obj any) {
-			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventDeleted, informerObject[agentzv1alpha1.MCPConnection](obj))
-		},
-	})
-	if err != nil {
-		r.Close()
-		return nil, fmt.Errorf("register mcp connection informer handler: %w", err)
-	}
-	go func() {
-		select {
-		case <-ctx.Done():
-			r.Close()
-		case <-r.stopCh:
-		}
-	}()
-
-	factory.Start(r.stopCh)
-
-	ok := cache.WaitForCacheSync(
-		r.stopCh,
-		agentInformer.Informer().HasSynced,
-		workflowRunInformer.Informer().HasSynced,
-		scheduleInformer.Informer().HasSynced,
-		secretInformer.Informer().HasSynced,
-		mcpInformer.Informer().HasSynced,
-	)
-	if !ok {
-		r.Close()
-		return nil, fmt.Errorf("gateway informer cache did not sync")
+		return nil, fmt.Errorf("register WorkflowSchedule handler: %w", err)
 	}
 	return r, nil
 }
 
-// Close closes subscriber channels and signals the informers to stop.
-func (r *resolver) Close() {
-	if r == nil || r.stopCh == nil {
-		return
-	}
-	r.stopOnce.Do(func() {
-		r.watchMu.Lock()
-		unwatchAll(r.agentWatchers)
-		unwatchAll(r.runWatchers)
-		unwatchAll(r.secretWatchers)
-		unwatchAll(r.mcpWatchers)
-		r.watchMu.Unlock()
-		close(r.stopCh)
-	})
-}
-
-func (r *resolver) watchAgents() (<-chan agentWatchEvent, func()) {
-	return watch(&r.watchMu, r.agentWatchers)
-}
-
-func (r *resolver) watchWorkflowRuns() (<-chan workflowRunWatchEvent, func()) {
-	return watch(&r.watchMu, r.runWatchers)
-}
-
-func (r *resolver) watchSecrets() (<-chan secretWatchEvent, func()) {
-	return watch(&r.watchMu, r.secretWatchers)
-}
-
-func (r *resolver) watchMCPConnections() (<-chan mcpConnectionWatchEvent, func()) {
-	return watch(&r.watchMu, r.mcpWatchers)
-}
-
-func (r *resolver) broadcastAgentEvent(typ agentWatchEventType, agt *agentzv1alpha1.Agent) {
-	if agt == nil {
-		return
-	}
-	broadcast(&r.watchMu, r.agentWatchers, agentWatchEvent{Type: typ, Agent: agt.DeepCopy()})
-}
-
-func (r *resolver) broadcastWorkflowRunEvent(typ workflowRunWatchEventType, run *agentzv1alpha1.WorkflowRun) {
-	if run == nil {
-		return
-	}
-	broadcast(&r.watchMu, r.runWatchers, workflowRunWatchEvent{Type: typ, Run: run.DeepCopy()})
-}
-
-func (r *resolver) broadcastSecretEvent(typ secretWatchEventType, secret *agentzv1alpha1.Secret) {
-	if secret == nil {
-		return
-	}
-	broadcast(&r.watchMu, r.secretWatchers, secretWatchEvent{Type: typ, Secret: secret.DeepCopy()})
-}
-
-func (r *resolver) broadcastMCPConnectionEvent(typ mcpConnectionWatchEventType, conn *agentzv1alpha1.MCPConnection) {
-	if conn == nil {
-		return
-	}
-	broadcast(&r.watchMu, r.mcpWatchers, mcpConnectionWatchEvent{Type: typ, Connection: conn.DeepCopy()})
-}
-
 // getAgent reads an Agent's configuration. Traffic to its pod must use resolveAgent.
-func (r *resolver) getAgent(namespace, name string) (*agentzv1alpha1.Agent, error) {
-	agt, err := r.agents.Agents(namespace).Get(name)
-	if err != nil {
+func (r *resolver) getAgent(ctx context.Context, namespace, name string) (*agentzv1alpha1.Agent, error) {
+	agt := &agentzv1alpha1.Agent{}
+	err := r.cache.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, agt)
+	if apierrors.IsNotFound(err) {
 		return nil, errAgentNotFound
 	}
-	return agt.DeepCopy(), nil
+	if err != nil {
+		return nil, fmt.Errorf("get Agent %q: %w", name, err)
+	}
+	return agt, nil
 }
 
 // resolveAgent is the single gate for gateway traffic to an Agent pod.
-func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) (*resolvedAgent, error) {
-	agt, err := r.getAgent(namespace, agentName)
+func (r *resolver) resolveAgent(ctx context.Context, namespace, agentName string) (*resolvedAgent, error) {
+	agt, err := r.getAgent(ctx, namespace, agentName)
 	if err != nil {
 		return nil, err
 	}
@@ -327,6 +146,7 @@ func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) 
 // briefly for any request.
 func agentTransport() *http.Transport {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = 32
 	dial := transport.DialContext
 	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		for wait := 50 * time.Millisecond; ; wait *= 2 {
@@ -417,53 +237,117 @@ func agentStatusDetail(agt *agentzv1alpha1.Agent, status gatewayapi.AgentStatus)
 	return &since, &stage
 }
 
-// watch registers a watcher. Its cancel function is a no-op once broadcast or
-// Close has dropped the watcher.
-func watch[E any](mu *sync.Mutex, watchers map[chan E]struct{}) (<-chan E, func()) {
-	ch := make(chan E, 16)
-	mu.Lock()
-	watchers[ch] = struct{}{}
-	mu.Unlock()
-	return ch, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if _, ok := watchers[ch]; ok {
-			delete(watchers, ch)
-			close(ch)
+// change is the latest state of a watched object. The object is shared with
+// the cache and must not be modified.
+type change[T ctrlclient.Object] struct {
+	object  T
+	deleted bool
+}
+
+// broadcaster tells the streams watching a namespace about changes to its
+// objects of one kind.
+type broadcaster[T ctrlclient.Object] struct {
+	mu       sync.Mutex
+	watchers map[string]map[*watcher[T]]struct{}
+}
+
+// watcher coalesces the changes a stream wants. A burst signals wake once,
+// and only each object's latest change waits to be taken.
+type watcher[T ctrlclient.Object] struct {
+	match   func(T) bool
+	wake    chan<- struct{}
+	mu      sync.Mutex
+	changes map[string]change[T]
+}
+
+// broadcast publishes kube's changes to objects of b's kind.
+func broadcast[O any, T interface {
+	*O
+	ctrlclient.Object
+}](ctx context.Context, kube ctrlcache.Cache, b *broadcaster[T]) error {
+	informer, err := kube.GetInformer(ctx, T(new(O)))
+	if err != nil {
+		return fmt.Errorf("watch %T: %w", T(nil), err)
+	}
+	publish := func(obj any, deleted bool) {
+		if object, ok := informerObject[T](obj); ok {
+			b.publish(object, deleted)
 		}
+	}
+	_, err = informer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(obj any) { publish(obj, false) },
+		UpdateFunc: func(_, obj any) { publish(obj, false) },
+		DeleteFunc: func(obj any) { publish(obj, true) },
+	})
+	if err != nil {
+		return fmt.Errorf("register %T handler: %w", T(nil), err)
+	}
+	return nil
+}
+
+// notify signals wake on every change to a matching object in namespace
+// until ctx ends. A nil match matches every object.
+func (b *broadcaster[T]) notify(ctx context.Context, namespace string, match func(T) bool, wake chan<- struct{}) {
+	b.add(ctx, namespace, &watcher[T]{match: match, wake: wake})
+}
+
+// watch is notify for a stream that also takes the changes.
+func (b *broadcaster[T]) watch(ctx context.Context, namespace string, match func(T) bool, wake chan<- struct{}) *watcher[T] {
+	return b.add(ctx, namespace, &watcher[T]{match: match, wake: wake, changes: map[string]change[T]{}})
+}
+
+func (b *broadcaster[T]) add(ctx context.Context, namespace string, w *watcher[T]) *watcher[T] {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.watchers == nil {
+		b.watchers = map[string]map[*watcher[T]]struct{}{}
+	}
+	if b.watchers[namespace] == nil {
+		b.watchers[namespace] = map[*watcher[T]]struct{}{}
+	}
+	b.watchers[namespace][w] = struct{}{}
+	context.AfterFunc(ctx, func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.watchers[namespace], w)
+		if len(b.watchers[namespace]) == 0 {
+			delete(b.watchers, namespace)
+		}
+	})
+	return w
+}
+
+func (b *broadcaster[T]) publish(object T, deleted bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for w := range b.watchers[object.GetNamespace()] {
+		if w.match != nil && !w.match(object) {
+			continue
+		}
+		if w.changes != nil {
+			w.mu.Lock()
+			w.changes[object.GetName()] = change[T]{object: object, deleted: deleted}
+			w.mu.Unlock()
+		}
+		nudge(w.wake)
 	}
 }
 
-// unwatchAll ends every watcher's stream. Callers hold watchMu.
-func unwatchAll[E any](watchers map[chan E]struct{}) {
-	for ch := range watchers {
-		close(ch)
-	}
-	clear(watchers)
-}
-
-// broadcast hands evt to every watcher. A watcher that cannot keep up loses
-// its channel rather than an event. Its stream ends, and the client resyncs
-// from a fresh snapshot when it reconnects.
-func broadcast[E any](mu *sync.Mutex, watchers map[chan E]struct{}, evt E) {
-	mu.Lock()
-	defer mu.Unlock()
-	for ch := range watchers {
-		select {
-		case ch <- evt:
-		default:
-			delete(watchers, ch)
-			close(ch)
-		}
-	}
+// take returns the changes since the last take.
+func (w *watcher[T]) take() []change[T] {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	changes := slices.Collect(maps.Values(w.changes))
+	clear(w.changes)
+	return changes
 }
 
 // informerObject unwraps an informer event's object, including the tombstone
-// of a missed deletion. It is nil for any other type.
-func informerObject[T any](obj any) *T {
+// of a missed deletion.
+func informerObject[T any](obj any) (T, bool) {
 	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 		obj = tombstone.Obj
 	}
-	item, _ := obj.(*T)
-	return item
+	item, ok := obj.(T)
+	return item, ok
 }

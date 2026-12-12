@@ -29,7 +29,6 @@ export default {
       path: { agentName: agentName(), workflowName: workflow_name },
       query: { status, limit, page_token },
       signal: context.signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError(`Listing runs of ${workflow_name}`, result.error)

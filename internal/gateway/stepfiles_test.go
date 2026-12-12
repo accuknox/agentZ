@@ -12,12 +12,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/go-chi/chi/v5"
-	"gocloud.dev/blob/memblob"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,11 +34,87 @@ import (
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/steps"
+	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const runPrefix = "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/run-uid/"
+
+// memFiles is an in-memory step file bucket.
+type memFiles struct {
+	mu      sync.Mutex
+	objects map[string][]byte
+}
+
+func newMemFiles() *memFiles {
+	return &memFiles{objects: map[string][]byte{}}
+}
+
+func (m *memFiles) write(key, content string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.objects[key] = []byte(content)
+}
+
+func (m *memFiles) read(key string) ([]byte, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	content, ok := m.objects[key]
+	return content, ok
+}
+
+func (m *memFiles) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {
+	if _, ok := m.read(*in.Key); !ok {
+		return nil, &s3types.NotFound{}
+	}
+	return &s3.HeadObjectOutput{}, nil
+}
+
+func (m *memFiles) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+	content, ok := m.read(*in.Key)
+	if !ok {
+		return nil, &s3types.NoSuchKey{}
+	}
+	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(content))}, nil
+}
+
+func (m *memFiles) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+	content, err := io.ReadAll(in.Body)
+	if err != nil {
+		return nil, err
+	}
+	m.write(*in.Key, string(content))
+	return &s3.PutObjectOutput{}, nil
+}
+
+func (m *memFiles) DeleteObject(_ context.Context, in *s3.DeleteObjectInput, _ ...func(*s3.Options)) (*s3.DeleteObjectOutput, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.objects, *in.Key)
+	return &s3.DeleteObjectOutput{}, nil
+}
+
+func (m *memFiles) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	prefix, delimiter := aws.ToString(in.Prefix), aws.ToString(in.Delimiter)
+	out := &s3.ListObjectsV2Output{}
+	for _, key := range slices.Sorted(maps.Keys(m.objects)) {
+		rest, ok := strings.CutPrefix(key, prefix)
+		if !ok {
+			continue
+		}
+		if dir, _, nested := strings.Cut(rest, delimiter); delimiter != "" && nested {
+			dir = prefix + dir + delimiter
+			if !slices.ContainsFunc(out.CommonPrefixes, func(p s3types.CommonPrefix) bool { return *p.Prefix == dir }) {
+				out.CommonPrefixes = append(out.CommonPrefixes, s3types.CommonPrefix{Prefix: &dir})
+			}
+			continue
+		}
+		out.Contents = append(out.Contents, s3types.Object{Key: aws.String(key), Size: aws.Int64(int64(len(m.objects[key])))})
+	}
+	return out, nil
+}
 
 // batchOf compiles a batch of run and stores it with a UID, as Argo would
 // find it. done marks its steps Succeeded.
@@ -195,7 +275,7 @@ func TestStepArtifactAuthorizesThePod(t *testing.T) {
 		review.Status = reviews[review.Spec.Token]
 		return true, review, nil
 	})
-	g.svc.k8s = clientset
+	g.svc.kube.clientset = clientset
 	router := chi.NewRouter()
 	router.Post(steps.ArtifactRoute, g.svc.stepArtifact)
 
@@ -433,8 +513,8 @@ func TestOrchestratorArtifacts(t *testing.T) {
 func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
-	files := memblob.OpenBucket(nil)
-	g.svc.files = files
+	files := newMemFiles()
+	g.svc.storage.files = files
 	ctx := t.Context()
 	keep := runPrefix + "steps-a/x/outputs/report"
 	gone := []string{
@@ -443,12 +523,10 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 		"runs/org-gone/ws-gone/old-uid/uploads/data",
 	}
 	for _, key := range append([]string{keep, "org-x/immutable-skills/s/v1/SKILL.md"}, gone...) {
-		if err := files.WriteAll(ctx, key, []byte("x"), nil); err != nil {
-			t.Fatal(err)
-		}
+		files.write(key, "x")
 	}
 	created := "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/created-uid/uploads/data"
-	g.svc.k8sClient = interceptor.NewClient(g.k8s, interceptor.Funcs{
+	g.svc.kube.client = interceptor.NewClient(g.k8s, interceptor.Funcs{
 		List: func(ctx context.Context, c ctrlclient.WithWatch, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
 			if err := c.List(ctx, list, opts...); err != nil {
 				return err
@@ -464,19 +542,20 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 			if err := c.Create(ctx, run); err != nil {
 				return err
 			}
-			return files.WriteAll(ctx, created, []byte("x"), nil)
+			files.write(created, "x")
+			return nil
 		},
 	})
 	if err := g.svc.sweepStepFiles(ctx); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{keep, created, "org-x/immutable-skills/s/v1/SKILL.md"} {
-		if ok, _ := files.Exists(ctx, key); !ok {
+		if _, ok := files.read(key); !ok {
 			t.Fatalf("%s of a live run or another feature was deleted", key)
 		}
 	}
 	for _, key := range gone {
-		if ok, _ := files.Exists(ctx, key); ok {
+		if _, ok := files.read(key); ok {
 			t.Fatalf("%s of a deleted run survived", key)
 		}
 	}
@@ -515,9 +594,8 @@ func TestWorkerIdentity(t *testing.T) {
 		Status:     agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
 	}
 	svc := &Service{
-		k8sClient: newStepsGateway(t, helperAgent, tenant).k8s,
-		k8s:       clientset,
-		cfg:       Config{InternalK8sTokenAudience: "gateway-aud"},
+		kube: kubeClients{client: newStepsGateway(t, helperAgent, tenant).k8s, clientset: clientset},
+		cfg:  Config{InternalK8sTokenAudience: "gateway-aud"},
 	}
 	router := chi.NewRouter()
 	authenticate := func(w http.ResponseWriter, r *http.Request) {
@@ -604,15 +682,12 @@ func TestRunFileDownload(t *testing.T) {
 		{Name: "missing", Type: gatewayapi.StepOutputTypeFile},
 	}
 	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, outputs...))
-	stored := memblob.OpenBucket(nil)
+	stored := newMemFiles()
 	for _, key := range []string{"x/outputs/report", "x/outputs/tree", "x/main.log"} {
-		err := stored.WriteAll(t.Context(), runPrefix+gather.Name+"/"+key, []byte("x"), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		stored.write(runPrefix+gather.Name+"/"+key, "x")
 	}
-	// Downloads are signed for the public endpoint, never read through it.
-	g.svc.downloads, g.svc.files = g.svc.files, stored
+	g.svc.storage.files = stored
+	g.svc.cfg.FilesPublicEndpoint = "https://downloads.test"
 	step := `"step_id":"` + gather.Name + `.x"`
 
 	tests := []downloadCase{
@@ -658,7 +733,7 @@ func TestRunFileDownload(t *testing.T) {
 				return
 			}
 			signed := signedURL(t, []byte(body))
-			if signed.Host != "bucket.test" || signed.Path != "/agentz/"+runPrefix+gather.Name+"/"+tt.key {
+			if signed.Host != "downloads.test" || signed.Scheme != "https" || signed.Path != "/agentz/"+runPrefix+gather.Name+"/"+tt.key {
 				t.Fatalf("signed %s%s", signed.Host, signed.Path)
 			}
 			got := signed.Query().Get("response-content-disposition")
@@ -710,18 +785,15 @@ func TestSubmitStagesSkills(t *testing.T) {
 	queue := tenantQueue("4")
 	queue.Spec.ResourceGroups[1].Flavors[0].Name = "agentz-subagent"
 	g := newStepsGateway(t, helperAgent, helperQueue(), queue)
-	files := memblob.OpenBucket(nil)
-	g.svc.files = files
+	files := newMemFiles()
+	g.svc.storage.files = files
 	ctx := t.Context()
 	stored := map[string]string{
 		"SKILL.md":         "---\nname: pdf\n---\n",
 		"scripts/split.sh": "echo split",
 	}
 	for name, content := range stored {
-		err := files.WriteAll(ctx, "org-acme/immutable-skills/pdf/v3/"+name, []byte(content), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		files.write("org-acme/immutable-skills/pdf/v3/"+name, content)
 	}
 	templates := &wfv1.WorkflowTemplate{}
 	err := g.k8s.Get(ctx, ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "helper-steps"}, templates)
@@ -752,9 +824,9 @@ func TestSubmitStagesSkills(t *testing.T) {
 			t.Fatalf("submit = %d %s", code, body)
 		}
 	}
-	archive, err := files.ReadAll(ctx, runPrefix+key)
-	if err != nil {
-		t.Fatalf("staged skill: %v", err)
+	archive, ok := files.read(runPrefix + key)
+	if !ok {
+		t.Fatal("skill was not staged")
 	}
 	zr, err := gzip.NewReader(bytes.NewReader(archive))
 	if err != nil {

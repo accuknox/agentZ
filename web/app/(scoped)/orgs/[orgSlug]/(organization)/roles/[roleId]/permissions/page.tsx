@@ -2,7 +2,7 @@ import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getRoleEditorData } from "@/data/roles"
-import { RoleEditor } from "../../role-editor"
+import { RoleEditor } from "@/features/roles/role-editor"
 
 export const metadata = { title: "Permissions" }
 

@@ -1,0 +1,265 @@
+import { sandboxAllowedHostSchema } from "@/lib/validation/sandbox"
+import {
+  type GuardrailAssignment,
+  type SandboxInference,
+  type ResourceReference,
+} from "@/lib/gateway/client"
+import { LoadingButton } from "@/components/interior/loading-button"
+import type { Route } from "next"
+import { useRouter } from "@bprogress/next/app"
+import { zodResolver } from "@hookform/resolvers/zod"
+import { ArrowLeft, Box, CircleAlert, Plus, X } from "lucide-react"
+import * as React from "react"
+import { toast } from "sonner"
+import { useForm, useWatch } from "react-hook-form"
+import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Button } from "@/components/ui/button"
+import {
+  Field,
+  FieldDescription,
+  FieldError,
+  FieldGroup,
+  FieldLabel,
+  FieldLegend,
+  FieldSet,
+} from "@/components/ui/field"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupInput,
+} from "@/components/ui/input-group"
+import { saveSandboxAction, type SandboxActionScope } from "@/features/sandboxes/actions"
+import type { FormState } from "@/data/types"
+import {
+  type SandboxWizardMode,
+  allowedHostsStepSchema,
+  type SandboxIdentity,
+  type SelectedMcpConnectionRef,
+  type AllowedHostsStepValues,
+  type AllowedHostsDraft,
+  formIdByStep,
+  WizardNavigation,
+  StepActions,
+} from "./wizard-form"
+
+type AllowedHostsStepProps = {
+  guardrails: GuardrailAssignment
+  identity: SandboxIdentity
+  initialAllowedHosts: string[]
+  initialDraft: string
+  mcpConnectionRefs: SelectedMcpConnectionRef[]
+  packages: string[]
+  skills: ResourceReference[]
+  inference: SandboxInference
+  mode: SandboxWizardMode
+  scope: SandboxActionScope
+  onAllowedHostsChangeAction: (data: AllowedHostsDraft) => void
+}
+
+export function AllowedHostsStep({
+  guardrails,
+  identity,
+  initialAllowedHosts,
+  initialDraft,
+  mcpConnectionRefs,
+  packages,
+  skills,
+  inference,
+  mode,
+  scope,
+  onAllowedHostsChangeAction,
+}: AllowedHostsStepProps) {
+  const { onPrev } = React.use(WizardNavigation)!
+  const router = useRouter()
+  const [draft, setDraft] = React.useState(initialDraft)
+  const [draftError, setDraftError] = React.useState<string>()
+  const [state, setState] = React.useState<FormState>({})
+  const form = useForm<AllowedHostsStepValues>({
+    resolver: zodResolver(allowedHostsStepSchema),
+    defaultValues: {
+      allowedHosts: initialAllowedHosts,
+    },
+  })
+  const submitLabel = mode === "update" ? "Update sandbox" : "Create sandbox"
+  const pendingLabel = mode === "update" ? "Updating..." : "Creating..."
+  const hosts = useWatch({
+    control: form.control,
+    name: "allowedHosts",
+    defaultValue: initialAllowedHosts,
+  })
+  const { setError } = form
+  const allowedHostsError = form.formState.errors.allowedHosts
+  const hostFieldInvalid = Boolean(allowedHostsError) || Boolean(draftError)
+  const generalError =
+    state.error &&
+    (!state.error.errors?.length ||
+      state.error.errors.some((error) => error.field !== "allowedHosts"))
+      ? state.error
+      : undefined
+
+  React.useEffect(() => {
+    const messages = state.error?.errors
+      ?.filter((error) => error.field === "allowedHosts")
+      .map((error) => error.message)
+    if (!messages?.length) return
+    setError("allowedHosts", {
+      type: "server",
+      message: messages[0],
+      types: { server: messages },
+    })
+  }, [setError, state.error])
+
+  function setAllowedHostsState(nextHosts: string[], nextDraft: string) {
+    form.setValue("allowedHosts", nextHosts, {
+      shouldDirty: true,
+      shouldValidate: true,
+    })
+    onAllowedHostsChangeAction({
+      allowedHosts: nextHosts,
+      draft: nextDraft,
+    })
+  }
+
+  function addHost() {
+    const parsed = sandboxAllowedHostSchema.safeParse(draft)
+    if (!parsed.success) {
+      setDraftError(parsed.error.issues[0]?.message ?? "Host is invalid")
+      return
+    }
+
+    const nextHosts = Array.from(new Set([...hosts, parsed.data])).sort()
+    setAllowedHostsState(nextHosts, "")
+    setDraft("")
+    setDraftError(undefined)
+    form.clearErrors("allowedHosts")
+  }
+
+  const pending = form.formState.isSubmitting
+  const submitAction = form.handleSubmit(async ({ allowedHosts }) => {
+    if (draft.trim()) {
+      setDraftError("Add or clear the host before submitting")
+      return
+    }
+    const result = await saveSandboxAction(scope, mode, {
+      name: identity.name,
+      guardrails,
+      packages,
+      skills,
+      inference,
+      mcpConnectionRefs,
+      allowedHosts,
+    })
+    setState(result)
+    if (result.success) {
+      toast.success(mode === "update" ? "Sandbox updated" : "Sandbox created")
+      router.push(scope.basePath as Route)
+    }
+  })
+  return (
+    <form
+      id={formIdByStep.allowedHosts}
+      onSubmit={submitAction}
+      className="flex min-h-full w-full min-w-0 flex-col gap-5"
+      noValidate
+    >
+      <FieldSet>
+        <FieldLegend>Allowed hosts</FieldLegend>
+        <FieldDescription>
+          Add an exact domain or IP address, or an IPv4 or IPv6 CIDR range. `*.` matches one
+          subdomain label; `**.` matches any depth.
+        </FieldDescription>
+        <FieldGroup>
+          <Field data-invalid={hostFieldInvalid}>
+            <FieldLabel htmlFor="sandbox-form-allowed-host">Host</FieldLabel>
+            <InputGroup className="h-9">
+              <InputGroupInput
+                id="sandbox-form-allowed-host"
+                value={draft}
+                onChange={(event) => {
+                  const nextDraft = event.target.value
+                  setDraft(nextDraft)
+                  setDraftError(undefined)
+                  onAllowedHostsChangeAction({
+                    allowedHosts: hosts,
+                    draft: nextDraft,
+                  })
+                }}
+                onKeyDown={(event) => {
+                  if (event.key !== "Enter") return
+                  event.preventDefault()
+                  addHost()
+                }}
+                autoFocus
+                placeholder="api.github.com"
+                autoComplete="off"
+                aria-invalid={hostFieldInvalid}
+              />
+              <InputGroupAddon align="inline-end">
+                <InputGroupButton onClick={addHost} aria-label="Add allowed host">
+                  <Plus />
+                  Add
+                </InputGroupButton>
+              </InputGroupAddon>
+            </InputGroup>
+          </Field>
+          {hosts.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {hosts.map((host) => (
+                <Button
+                  key={host}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="max-w-full"
+                  onClick={() =>
+                    setAllowedHostsState(
+                      hosts.filter((item) => item !== host),
+                      draft
+                    )
+                  }
+                >
+                  <span className="min-w-0 truncate">{host}</span>
+                  <X data-icon="inline-end" />
+                </Button>
+              ))}
+            </div>
+          ) : null}
+          {draftError ? <FieldError errors={[{ message: draftError }]} /> : null}
+          {allowedHostsError ? (
+            <FieldError
+              errors={[allowedHostsError, ...hosts.map((_, index) => allowedHostsError[index])]}
+            />
+          ) : null}
+        </FieldGroup>
+      </FieldSet>
+      {generalError ? (
+        <Alert variant="destructive">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription>
+            <p className="font-medium">{generalError.message}</p>
+            {generalError.errors && generalError.errors.length > 0 ? (
+              <ul className="mt-2 flex list-disc flex-col gap-1 pl-5">
+                {generalError.errors.map((error) => (
+                  <li key={`${error.field}-${error.message}`}>
+                    {error.field}: {error.message}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      <StepActions>
+        <Button type="button" variant="secondary" onClick={onPrev} disabled={pending}>
+          <ArrowLeft data-icon="inline-start" />
+          Previous
+        </Button>
+        <LoadingButton pending={pending} type="submit">
+          <Box data-icon="inline-start" />
+          {pending ? pendingLabel : submitLabel}
+        </LoadingButton>
+      </StepActions>
+    </form>
+  )
+}

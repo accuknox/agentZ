@@ -1,13 +1,13 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { deleteWorkspaceAction } from "@/app/(scoped)/orgs/actions"
+import { deleteWorkspaceAction } from "@/features/workspaces/actions"
 import { AdministrationState } from "@/components/administration"
 import { DestructiveConfirmationDialog } from "@/components/destructive-confirmation-dialog"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getDestructiveImpact } from "@/data/operations"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { WorkspaceGeneralForm } from "./workspace-general-form"
+import { resolveWorkspace } from "@/data/workspaces"
+import { WorkspaceGeneralForm } from "@/features/workspaces/workspace-general-form"
 
 export const metadata = { title: "Summary" }
 
@@ -42,7 +42,7 @@ export default function ManageWorkspacePage(props: Props) {
 
 async function ManageWorkspace({ params }: Props) {
   const { orgSlug, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.scope.kind !== "ready" || !scope.scope.organization.superadmin) {

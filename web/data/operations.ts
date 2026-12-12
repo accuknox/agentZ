@@ -1,10 +1,11 @@
 import "server-only"
+import { assignmentMember, roleWorkspace, roleJoin, grantJoin } from "./role-queries"
+import { organizationActor, lockOrganizationForSuperadmin } from "./organizations"
 
 import { createHash, randomUUID } from "node:crypto"
 import type { UrlObject } from "node:url"
 import { and, asc, eq, exists, inArray, isNull, ne, not, notInArray, or } from "drizzle-orm"
 import { getDB, schema } from "@/db"
-import { resolveOrganizationSlug } from "@/data/organizations"
 import { dayjs } from "@/lib/format"
 
 export type DestructiveTarget =
@@ -141,27 +142,9 @@ async function findWorkspaceAccessLosses(
       userId: schema.members.userId,
     })
     .from(schema.memberRoleAssignments)
-    .innerJoin(
-      schema.members,
-      and(
-        eq(schema.members.id, schema.memberRoleAssignments.memberId),
-        eq(schema.members.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .innerJoin(
-      schema.roleScopes,
-      and(
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-        eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .leftJoin(
-      schema.permissionGrants,
-      and(
-        eq(schema.permissionGrants.roleId, schema.memberRoleAssignments.roleId),
-        eq(schema.permissionGrants.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
+    .innerJoin(schema.members, assignmentMember)
+    .innerJoin(schema.roleScopes, roleJoin(schema.memberRoleAssignments))
+    .leftJoin(schema.permissionGrants, grantJoin(schema.memberRoleAssignments))
     .where(
       and(
         eq(schema.memberRoleAssignments.organizationId, organizationId),
@@ -551,20 +534,8 @@ export async function analyzeDestructiveImpact(
             workspaceSlug: schema.workspaces.slug,
           })
           .from(schema.memberRoles)
-          .innerJoin(
-            schema.roleScopes,
-            and(
-              eq(schema.roleScopes.roleId, schema.memberRoles.roleId),
-              eq(schema.roleScopes.organizationId, schema.memberRoles.organizationId)
-            )
-          )
-          .leftJoin(
-            schema.workspaces,
-            and(
-              eq(schema.workspaces.id, schema.roleScopes.workspaceId),
-              eq(schema.workspaces.organizationId, schema.roleScopes.organizationId)
-            )
-          )
+          .innerJoin(schema.roleScopes, roleJoin(schema.memberRoles))
+          .leftJoin(schema.workspaces, roleWorkspace)
           .where(
             and(
               eq(schema.memberRoles.organizationId, organizationId),
@@ -575,13 +546,7 @@ export async function analyzeDestructiveImpact(
         db
           .selectDistinct({ workspaceId: schema.permissionGrants.workspaceId })
           .from(schema.memberRoles)
-          .innerJoin(
-            schema.permissionGrants,
-            and(
-              eq(schema.permissionGrants.roleId, schema.memberRoles.roleId),
-              eq(schema.permissionGrants.organizationId, schema.memberRoles.organizationId)
-            )
-          )
+          .innerJoin(schema.permissionGrants, grantJoin(schema.memberRoles))
           .where(
             and(
               eq(schema.memberRoles.organizationId, organizationId),
@@ -610,13 +575,7 @@ export async function analyzeDestructiveImpact(
               eq(schema.teamRoles.organizationId, schema.teams.organizationId)
             )
           )
-          .innerJoin(
-            schema.roleScopes,
-            and(
-              eq(schema.roleScopes.roleId, schema.teamRoles.roleId),
-              eq(schema.roleScopes.organizationId, schema.teamRoles.organizationId)
-            )
-          )
+          .innerJoin(schema.roleScopes, roleJoin(schema.teamRoles))
           .where(
             and(
               eq(schema.teams.organizationId, organizationId),
@@ -635,13 +594,7 @@ export async function analyzeDestructiveImpact(
               eq(schema.teamRoles.organizationId, schema.teams.organizationId)
             )
           )
-          .innerJoin(
-            schema.permissionGrants,
-            and(
-              eq(schema.permissionGrants.roleId, schema.teamRoles.roleId),
-              eq(schema.permissionGrants.organizationId, schema.teamRoles.organizationId)
-            )
-          )
+          .innerJoin(schema.permissionGrants, grantJoin(schema.teamRoles))
           .where(
             and(
               eq(schema.teams.organizationId, organizationId),
@@ -1047,13 +1000,7 @@ export async function analyzeDestructiveImpact(
         .innerJoin(schema.members, eq(schema.members.id, schema.memberRoles.memberId))
         .innerJoin(schema.users, eq(schema.users.id, schema.members.userId))
         .innerJoin(schema.roleScopes, eq(schema.roleScopes.roleId, schema.memberRoles.roleId))
-        .leftJoin(
-          schema.permissionGrants,
-          and(
-            eq(schema.permissionGrants.roleId, schema.memberRoles.roleId),
-            eq(schema.permissionGrants.organizationId, schema.memberRoles.organizationId)
-          )
-        )
+        .leftJoin(schema.permissionGrants, grantJoin(schema.memberRoles))
         .where(
           and(
             eq(schema.memberRoles.organizationId, organizationId),
@@ -1072,13 +1019,7 @@ export async function analyzeDestructiveImpact(
         .from(schema.teamRoles)
         .innerJoin(schema.teams, eq(schema.teams.id, schema.teamRoles.teamId))
         .innerJoin(schema.roleScopes, eq(schema.roleScopes.roleId, schema.teamRoles.roleId))
-        .leftJoin(
-          schema.permissionGrants,
-          and(
-            eq(schema.permissionGrants.roleId, schema.teamRoles.roleId),
-            eq(schema.permissionGrants.organizationId, schema.teamRoles.organizationId)
-          )
-        )
+        .leftJoin(schema.permissionGrants, grantJoin(schema.teamRoles))
         .where(
           and(
             eq(schema.teamRoles.organizationId, organizationId),
@@ -1262,8 +1203,8 @@ export async function analyzeDestructiveImpact(
 }
 
 export async function getDestructiveImpact(orgSlug: string, target: DestructiveTarget) {
-  const result = await resolveOrganizationSlug(orgSlug)
-  if (result.kind !== "ready" || !result.organization.superadmin) return
+  const result = await organizationActor(orgSlug)
+  if (!result) return
   return analyzeDestructiveImpact(getDB(), result.organization.id, orgSlug, target)
 }
 
@@ -1273,35 +1214,12 @@ export async function deleteWorkspace(
   confirmation: string,
   fingerprint: string
 ) {
-  const result = await resolveOrganizationSlug(orgSlug)
-  if (result.kind !== "ready" || !result.organization.superadmin) {
+  const result = await organizationActor(orgSlug)
+  if (!result) {
     return { error: "forbidden" as const }
   }
   return getDB().transaction(async (tx) => {
-    await tx
-      .select({ id: schema.organizations.id })
-      .from(schema.organizations)
-      .where(eq(schema.organizations.id, result.organization.id))
-      .for("update")
-    const [authority] = await tx
-      .select({ id: schema.members.id })
-      .from(schema.memberRoleAssignments)
-      .innerJoin(schema.members, eq(schema.members.id, schema.memberRoleAssignments.memberId))
-      .innerJoin(
-        schema.roleScopes,
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId)
-      )
-      .where(
-        and(
-          eq(schema.members.organizationId, result.organization.id),
-          eq(schema.members.userId, result.organizationSession.session.user.id),
-          isNull(schema.members.disabledAt),
-          eq(schema.memberRoleAssignments.organizationId, result.organization.id),
-          eq(schema.roleScopes.organizationId, result.organization.id),
-          eq(schema.roleScopes.systemRole, "superadmin")
-        )
-      )
-      .limit(1)
+    const authority = await lockOrganizationForSuperadmin(tx, result.organization.id, result.userId)
     if (!authority) return { error: "forbidden" as const }
     const [workspace] = await tx
       .select({ id: schema.workspaces.id, name: schema.workspaces.name })
@@ -1475,7 +1393,7 @@ export async function deleteWorkspace(
     })
     await tx.insert(schema.eventTrailEvents).values({
       action: "workspace.delete",
-      actorId: result.organizationSession.session.user.id,
+      actorId: result.userId,
       actorType: "user",
       before: [{ field: "name", value: workspace.name }],
       category: "workspace",

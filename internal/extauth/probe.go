@@ -84,7 +84,8 @@ func (s *Service) runProbeQueue(ctx context.Context) {
 			return
 		}
 
-		conn, err := s.mcpConnections.Get(name)
+		conn := &agentzv1alpha1.MCPConnection{}
+		err := s.kube.Get(ctx, ctrlclient.ObjectKey{Namespace: s.namespace, Name: name}, conn)
 		if err == nil && conn.DeletionTimestamp.IsZero() {
 			outcome := s.probeMCPConnection(ctx, conn)
 			s.probeTimesMu.Lock()

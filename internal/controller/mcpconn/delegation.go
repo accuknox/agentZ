@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strconv"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
+
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
@@ -17,7 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -25,6 +27,7 @@ import (
 	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -76,7 +79,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 		ObjectMeta: metav1.ObjectMeta{Name: "delegation-extauth", Namespace: ns},
 	}
 	if delegated {
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, backend, func() error {
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
 			backend.OwnerReferences = ownerRefs
 			backend.Spec = agw.AgentgatewayBackendSpec{
 				Static: &agw.StaticBackend{Host: "extauth." + ns + ".svc.cluster.local", Port: 18084},
@@ -134,7 +137,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 				Namespace: ns,
 			},
 		}
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, parameters, func() error {
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, parameters, func() error {
 			parameters.OwnerReferences = ownerRefs
 			var original delegationParameters
 			switch saved := parameters.Annotations[delegationParametersAnnotation]; saved {
@@ -176,7 +179,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 		if err != nil {
 			return err
 		}
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, gateway, func() error {
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, gateway, func() error {
 			if gateway.CreationTimestamp.IsZero() {
 				gateway.Spec = desired.Spec
 			}
@@ -273,7 +276,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 		return err
 	}
 	if r.TraceBackend.Mode == sandboxcontroller.TraceBackendModeStatic {
-		_, err := ctrlutil.CreateOrPatch(ctx, r.Client, backend, func() error {
+		_, err := controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
 			backend.OwnerReferences = owners
 			backend.Spec = agw.AgentgatewayBackendSpec{
 				Static: &agw.StaticBackend{Host: r.TraceBackend.Host, Port: r.TraceBackend.Port},
@@ -361,17 +364,10 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 	sample := agw.CELExpression(`true`)
 	filter := delegationFilter
 	bufferSize := resource.MustParse("32Mi")
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, policy, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, policy, func() error {
 		policy.OwnerReferences = owners
 		policy.Spec = agw.AgentgatewayPolicySpec{
-			TargetRefs: []agw.LocalPolicyTargetReferenceWithSectionName{{
-				LocalPolicyTargetReference: agw.LocalPolicyTargetReference{
-					Group: "gateway.networking.k8s.io",
-					Kind:  "Gateway",
-					Name:  gwv1.ObjectName(gateway),
-				},
-				Port: new(int32(8080)),
-			}},
+			TargetRefs: ctrlutil.GatewayTarget(gateway, new(int32(8080))),
 			Frontend: &agw.Frontend{
 				HTTP: &agw.FrontendHTTP{MaxBufferSize: &agw.ByteSize{Value: &bufferSize}},
 				Tracing: &agw.Tracing{
@@ -402,10 +398,10 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, network, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, network, func() error {
 		network.OwnerReferences = owners
 		network.Spec = &ciliumapi.Rule{
-			EndpointSelector: ciliumapi.NewESFromLabels(k8sLabel("gateway.networking.k8s.io/gateway-name", gateway)),
+			EndpointSelector: networkpolicy.GatewayPods(gateway),
 			Egress:           r.TraceBackend.Egress(),
 		}
 		return nil

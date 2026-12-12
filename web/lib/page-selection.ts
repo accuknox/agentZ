@@ -1,5 +1,4 @@
 import type { Route } from "next"
-import { z } from "zod"
 
 export const selectionCookie = "agentz-selection-v1"
 
@@ -15,27 +14,32 @@ export const selectionPages = [
 
 export type SelectionPage = (typeof selectionPages)[number]
 
-const selectionSchema = z.object({
-  agent_name: z.string().optional(),
-  app_client_id: z.string().optional(),
-  user_id: z.string().optional(),
-  type: z.string().optional(),
-  session_id: z.string().optional(),
-})
+export const selectionFields = [
+  "agent_name",
+  "app_client_id",
+  "user_id",
+  "type",
+  "session_id",
+] as const
 
-export type PageSelection = z.infer<typeof selectionSchema>
-type SelectionField = keyof PageSelection
-export const selectionFields = selectionSchema.keyof().options
+type SelectionField = (typeof selectionFields)[number]
+export type PageSelection = Partial<Record<SelectionField, string>>
+export type SelectionHistory = [scope: string, page: SelectionPage, selection: PageSelection][]
 
-const entrySchema = z.tuple([z.string(), z.enum(selectionPages), selectionSchema])
-// Entries for retired pages are dropped without discarding the rest of the history.
-const historySchema = z.array(z.unknown()).transform((entries) =>
-  entries.flatMap((entry) => {
-    const { data } = entrySchema.safeParse(entry)
-    return data ? [data] : []
-  })
-)
-export type SelectionHistory = z.infer<typeof historySchema>
+function parseEntry(entry: unknown): SelectionHistory[number] | undefined {
+  if (!Array.isArray(entry) || entry.length !== 3) return
+  const [scope, page, saved] = entry as unknown[]
+  if (typeof scope !== "string" || !selectionPages.includes(page as SelectionPage)) return
+  if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return
+  const selection: PageSelection = {}
+  for (const field of selectionFields) {
+    const value = (saved as Record<string, unknown>)[field]
+    if (value === undefined) continue
+    if (typeof value !== "string") return
+    selection[field] = value
+  }
+  return [scope, page as SelectionPage, selection]
+}
 
 /** Remove a missing resource and its descendants without losing other parents. */
 export function invalidateSelections(
@@ -61,7 +65,14 @@ export function invalidateSelections(
 export function readSelectionHistory(value: string | undefined): SelectionHistory {
   if (!value || value.length + selectionCookie.length > 3500) return []
   try {
-    return historySchema.parse(JSON.parse(decodeURIComponent(value)))
+    const entries: unknown = JSON.parse(decodeURIComponent(value))
+    // Entries for retired pages are dropped without discarding the rest of the history.
+    return Array.isArray(entries)
+      ? entries.flatMap((entry) => {
+          const parsed = parseEntry(entry)
+          return parsed ? [parsed] : []
+        })
+      : []
   } catch {
     return []
   }

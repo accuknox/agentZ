@@ -21,26 +21,25 @@ import (
 func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
 	var req gatewayapi.CreateWorkflowScheduleRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	fields := workflow.ValidateScheduleCreateRequest(agentName, workflowName, &req)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
-	tx, err := s.workflowDB.Begin(r.Context())
+	tx, err := s.db.workflows.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -52,13 +51,11 @@ func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 
 	fields, err = workflow.ValidateScheduleInputs(r.Context(), tx, ns, agentName, workflowName, req.Inputs)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
@@ -76,7 +73,7 @@ func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer release()
-	resp, err := workflow.CreateSchedule(r.Context(), s.k8sClient, ns, agentName, workflowName, req, delivery)
+	resp, err := workflow.CreateSchedule(r.Context(), s.kube.client, ns, agentName, workflowName, req, delivery)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("create workflow schedule", err))
 		return
@@ -107,21 +104,17 @@ func (s *Service) ListWorkflowSchedules(w http.ResponseWriter, r *http.Request, 
 func (s *Service) listWorkflowSchedules(w http.ResponseWriter, r *http.Request, agentName, workflowName string, fields []gatewayapi.FieldError, params gatewayapi.ListWorkflowSchedulesParams) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
-		return
-	}
-	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	offset, apiErr := decodeOffsetPageToken(params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	sortBy := gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortName
@@ -139,10 +132,10 @@ func (s *Service) listWorkflowSchedules(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	items, nextOffset, err := workflow.ListSchedules(
-		r.Context(), s.k8sClient, ns, agentName, workflowName, sortBy, sortOrder, limit, offset, destinations,
+		r.Context(), s.kube.client, ns, agentName, workflowName, sortBy, sortOrder, limit, offset, destinations,
 	)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list workflow schedules: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list workflow schedules: %w", err)))
 		return
 	}
 
@@ -157,13 +150,13 @@ func (s *Service) listWorkflowSchedules(w http.ResponseWriter, r *http.Request, 
 func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, scheduleName gatewayapi.WorkflowScheduleName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
-	tx, err := s.workflowDB.Begin(r.Context())
+	tx, err := s.db.workflows.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -181,17 +174,15 @@ func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 
 	fields := workflow.ValidateScheduleLookup(agentName, workflowName, scheduleName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
-	err = workflow.DeleteSchedule(r.Context(), s.k8sClient, ns, agentName, workflowName, scheduleName)
+	err = workflow.DeleteSchedule(r.Context(), s.kube.client, ns, agentName, workflowName, scheduleName)
 	if err != nil {
 		if errors.Is(err, workflow.ErrScheduleAgentMismatch) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound, "not_found", "delete workflow schedule not found",
+			apiutil.WriteError(w, r, apiutil.NotFound(
+				"delete workflow schedule not found",
 				apierrors.NewNotFound(agentzv1alpha1.Resource("workflowschedule"), scheduleName),
 			))
 			return
@@ -207,12 +198,13 @@ func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, scheduleName gatewayapi.WorkflowScheduleName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
 	var req gatewayapi.UpdateWorkflowScheduleRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -224,15 +216,13 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 
 	fields := workflow.ValidateScheduleUpdateRequest(agentName, workflowName, scheduleName, &req)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
-	tx, err := s.workflowDB.Begin(r.Context())
+	tx, err := s.db.workflows.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -244,13 +234,11 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 
 	fields, err = workflow.ValidateScheduleInputs(r.Context(), tx, ns, agentName, workflowName, req.Inputs)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
@@ -260,11 +248,11 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer release()
-	resp, err := workflow.UpdateSchedule(r.Context(), s.k8sClient, ns, agentName, workflowName, scheduleName, req, delivery)
+	resp, err := workflow.UpdateSchedule(r.Context(), s.kube.client, ns, agentName, workflowName, scheduleName, req, delivery)
 	if err != nil {
 		if errors.Is(err, workflow.ErrScheduleAgentMismatch) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound, "not_found", "update workflow schedule not found",
+			apiutil.WriteError(w, r, apiutil.NotFound(
+				"update workflow schedule not found",
 				apierrors.NewNotFound(agentzv1alpha1.Resource("workflowschedule"), scheduleName),
 			))
 			return
@@ -280,7 +268,7 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 func (s *Service) CreateWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, scheduleName gatewayapi.WorkflowScheduleName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
@@ -292,17 +280,15 @@ func (s *Service) CreateWorkflowRun(w http.ResponseWriter, r *http.Request, agen
 
 	fields := workflow.ValidateScheduleLookup(agentName, workflowName, scheduleName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
-	resp, err := workflow.CreateScheduledRun(r.Context(), s.k8sClient, ns, agentName, workflowName, scheduleName)
+	resp, err := workflow.CreateScheduledRun(r.Context(), s.kube.client, ns, agentName, workflowName, scheduleName)
 	if err != nil {
 		if errors.Is(err, workflow.ErrWorkflowRunScopeMismatch) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound, "not_found", "create workflow run not found",
+			apiutil.WriteError(w, r, apiutil.NotFound(
+				"create workflow run not found",
 				apierrors.NewNotFound(agentzv1alpha1.Resource("workflowschedule"), scheduleName),
 			))
 			return
@@ -343,7 +329,7 @@ func (s *Service) workflowDelivery(ctx context.Context, agent string, input *gat
 
 func (s *Service) authorizeWorkflowSchedule(ctx context.Context, namespace, agent, workflowName, name string) error {
 	schedule := &agentzv1alpha1.WorkflowSchedule{}
-	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, schedule)
+	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, schedule)
 	if err != nil {
 		return err
 	}

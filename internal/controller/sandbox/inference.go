@@ -11,17 +11,16 @@ import (
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
-	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
-	"github.com/accuknox/agentz/internal/authorization"
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
@@ -194,7 +193,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 					Namespace: target.BackendNamespace,
 				},
 			}
-			_, err := ctrlutil.CreateOrPatch(ctx, r.Client, grant, func() error {
+			_, err := controllerutil.CreateOrPatch(ctx, r.Client, grant, func() error {
 				backend := gwv1.ObjectName(target.Backend)
 				grant.Labels = map[string]string{
 					inference.SandboxLabel: sandbox.Name,
@@ -225,7 +224,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 				Namespace: runtime.Route.Namespace,
 			},
 		}
-		_, err := ctrlutil.CreateOrPatch(ctx, r.Client, currentRoute, func() error {
+		_, err := controllerutil.CreateOrPatch(ctx, r.Client, currentRoute, func() error {
 			if currentRoute.UID != "" && !metav1.IsControlledBy(currentRoute, sandbox) {
 				return errors.New("inference route name is already in use")
 			}
@@ -245,7 +244,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 				Namespace: runtime.Policy.Namespace,
 			},
 		}
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, currentPolicy, func() error {
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, currentPolicy, func() error {
 			if currentPolicy.UID != "" && !metav1.IsControlledBy(currentPolicy, sandbox) {
 				return errors.New("inference policy name is already in use")
 			}
@@ -260,26 +259,33 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 			ready = inferencePolicyReady(currentPolicy)
 		}
 	}
+	if err := r.deleteStaleGrants(ctx, sandbox, desiredGrants); err != nil {
+		return false, err
+	}
+	if err := r.deleteStaleInferenceRuntime(ctx, sandbox, desired); err != nil {
+		return false, err
+	}
+	return ready, nil
+}
+
+func (r *Reconciler) deleteStaleGrants(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, desiredGrants map[client.ObjectKey]struct{}) error {
 	grants := &gwv1.ReferenceGrantList{}
 	grantLabels := client.MatchingLabels{
 		inference.SandboxLabel: sandbox.Name,
 		sandboxNamespaceLabel:  sandbox.Namespace,
 	}
 	if err := r.List(ctx, grants, grantLabels); err != nil {
-		return false, fmt.Errorf("list inference backend reference grants: %w", err)
+		return fmt.Errorf("list inference backend reference grants: %w", err)
 	}
 	for i := range grants.Items {
 		if _, ok := desiredGrants[client.ObjectKeyFromObject(&grants.Items[i])]; ok {
 			continue
 		}
 		if err := r.Delete(ctx, &grants.Items[i]); err != nil && !apierrors.IsNotFound(err) {
-			return false, fmt.Errorf("delete stale inference backend reference grant: %w", err)
+			return fmt.Errorf("delete stale inference backend reference grant: %w", err)
 		}
 	}
-	if err := r.deleteStaleInferenceRuntime(ctx, sandbox, desired); err != nil {
-		return false, err
-	}
-	return ready, nil
+	return nil
 }
 
 func inferenceRouteReady(route *gwv1.HTTPRoute) bool {
@@ -325,45 +331,22 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	slices.SortFunc(owners, func(a, b agentzv1alpha1.Sandbox) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	grants := &gwv1.HTTPRouteList{}
-	err := r.List(ctx, grants, client.InNamespace(namespace), client.HasLabels{authorization.DelegationLabel})
+	delegated, err := r.delegated(ctx, namespace, inference.GatewayName)
 	if err != nil {
 		return err
 	}
-	delegated := slices.ContainsFunc(grants.Items, func(route gwv1.HTTPRoute) bool {
-		for _, parent := range route.Spec.ParentRefs {
-			if parent.Name == gwv1.ObjectName(inference.GatewayName) {
-				return true
-			}
-		}
-		return false
-	})
 	if len(owners) == 0 && delegated {
 		return nil
 	}
 	if len(owners) == 0 {
-		gateway := &gwv1.Gateway{
-			ObjectMeta: metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace},
-		}
-		if err := r.Delete(ctx, gateway); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete inference gateway: %w", err)
-		}
-		policy := &ciliumv2.CiliumNetworkPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace},
-		}
-		if err := r.Delete(ctx, policy); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete inference gateway network policy: %w", err)
-		}
-		if err := r.deleteNamedTraceBackend(ctx, namespace, inferenceTraceBackendName); err != nil {
-			return err
-		}
-		tracePolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: inferenceTracePolicyName, Namespace: namespace},
-		}
-		if err := r.Delete(ctx, tracePolicy); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete inference trace policy: %w", err)
-		}
-		return r.deleteAgentgatewayParameters(ctx, namespace, inference.ParametersName)
+		gateway := metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace}
+		return ctrlutil.Delete(ctx, r.Client,
+			&gwv1.Gateway{ObjectMeta: gateway},
+			&ciliumv2.CiliumNetworkPolicy{ObjectMeta: gateway},
+			&agentgatewayv1alpha1.AgentgatewayBackend{ObjectMeta: metav1.ObjectMeta{Name: inferenceTraceBackendName, Namespace: namespace}},
+			&agentgatewayv1alpha1.AgentgatewayPolicy{ObjectMeta: metav1.ObjectMeta{Name: inferenceTracePolicyName, Namespace: namespace}},
+			&agentgatewayv1alpha1.AgentgatewayParameters{ObjectMeta: metav1.ObjectMeta{Name: inference.ParametersName, Namespace: namespace}},
+		)
 	}
 	err = r.reconcileTraceBackend(ctx, namespace, inferenceTraceBackendName, owners)
 	if err != nil {
@@ -372,16 +355,10 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	tracePolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: inferenceTracePolicyName, Namespace: namespace},
 	}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, tracePolicy, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, tracePolicy, func() error {
 		tracePolicy.OwnerReferences = sandboxOwnerReferences(owners)
 		tracePolicy.Spec = agentgatewayv1alpha1.AgentgatewayPolicySpec{
-			TargetRefs: []agentgatewayv1alpha1.LocalPolicyTargetReferenceWithSectionName{{
-				LocalPolicyTargetReference: agentgatewayv1alpha1.LocalPolicyTargetReference{
-					Group: gwv1.Group("gateway.networking.k8s.io"),
-					Kind:  gwv1.Kind("Gateway"),
-					Name:  gwv1.ObjectName(inference.GatewayName),
-				},
-			}},
+			TargetRefs: ctrlutil.GatewayTarget(inference.GatewayName, nil),
 			Frontend: &agentgatewayv1alpha1.Frontend{
 				// CEL model authorization buffers the body before the LLM
 				// backend can apply its larger default buffer limit.
@@ -396,24 +373,8 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	if err != nil {
 		return fmt.Errorf("reconcile inference trace policy: %w", err)
 	}
-	gateway := &gwv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace},
-	}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, gateway, func() error {
-		desired := inference.Gateway(namespace)
-		for _, listener := range gateway.Spec.Listeners {
-			if listener.Name == "delegation" {
-				desired.Spec.Listeners = append(desired.Spec.Listeners, listener)
-			}
-		}
-		gateway.Spec = desired.Spec
-		if !delegated {
-			gateway.OwnerReferences = sandboxOwnerReferences(owners)
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("reconcile inference gateway: %w", err)
+	if err := r.applyGateway(ctx, inference.Gateway(namespace), owners, delegated); err != nil {
+		return err
 	}
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace},
@@ -499,7 +460,7 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	}
 	slices.Sort(extAuthNamespaces)
 	extAuthNamespaces = slices.Compact(extAuthNamespaces)
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, policy, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, policy, func() error {
 		ingress := make([]ciliumapi.IngressRule, 0, len(owners))
 		for i := range owners {
 			agents, err := r.referencingAgents(ctx, &owners[i])
@@ -508,45 +469,13 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 			}
 			for j := range agents {
 				agt := &agents[j]
-				ingress = append(ingress, ciliumapi.IngressRule{
-					IngressCommonRule: ciliumapi.IngressCommonRule{
-						FromEndpoints: []ciliumapi.EndpointSelector{
-							ciliumapi.NewESFromLabels(
-								ciliumlabels.NewLabel("io.kubernetes.pod.namespace", agt.Namespace, ciliumlabels.LabelSourceK8s),
-								ciliumlabels.NewLabel("app.kubernetes.io/name", "agentz-agent", ciliumlabels.LabelSourceK8s),
-								ciliumlabels.NewLabel("app.kubernetes.io/instance", agt.Name, ciliumlabels.LabelSourceK8s),
-								ciliumlabels.NewLabel("agentz.accuknox.com/agent", agt.Name, ciliumlabels.LabelSourceK8s),
-								ciliumlabels.NewLabel("agentz.accuknox.com/managed", "true", ciliumlabels.LabelSourceK8s),
-							),
-							// Sub-agent workers use the Agent's sandbox routes.
-							networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
-						},
-					},
-					ToPorts: []ciliumapi.PortRule{{
-						Ports: []ciliumapi.PortProtocol{{
-							Port:     "80",
-							Protocol: ciliumapi.ProtoTCP,
-						}},
-						Rules: &ciliumapi.L7Rules{
-							HTTP: ciliumapi.PortRulesHTTP{
-								{
-									Path: "^" + inference.AgentRoutePath(
-										regexp.QuoteMeta(agt.Namespace),
-										regexp.QuoteMeta(agt.Name),
-										inference.SandboxProviderPath(regexp.QuoteMeta(owners[i].Name), "[^/]+"),
-									) + "/.*$",
-								},
-								{
-									Path: "^" + inference.AgentRoutePath(
-										regexp.QuoteMeta(agt.Namespace),
-										regexp.QuoteMeta(agt.Name),
-										inference.SandboxPoolPath(regexp.QuoteMeta(owners[i].Name), "[^/]+"),
-									) + "/.*$",
-								},
-							},
-						},
-					}},
-				})
+				route := func(path string) ciliumapi.PortRuleHTTP {
+					return ciliumapi.PortRuleHTTP{Path: "^" + inference.AgentRoutePath(regexp.QuoteMeta(agt.Namespace), regexp.QuoteMeta(agt.Name), path) + "/.*$"}
+				}
+				name := regexp.QuoteMeta(owners[i].Name)
+				ingress = append(ingress, networkpolicy.SandboxIngress(agt, true, ciliumapi.PortRulesHTTP{
+					route(inference.SandboxProviderPath(name, "[^/]+")), route(inference.SandboxPoolPath(name, "[^/]+")),
+				}))
 			}
 		}
 		policy.OwnerReferences = sandboxOwnerReferences(owners)

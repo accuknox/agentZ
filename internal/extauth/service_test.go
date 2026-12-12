@@ -3,6 +3,7 @@ package extauth
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -91,20 +92,21 @@ func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
 	}
 	for name, attributes := range requests {
 		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			ctx, cancel := context.WithTimeout(t.Context(), agentGatewayExtAuthTimeout)
-			defer cancel()
-			response, err := service.Check(ctx, &authv3.CheckRequest{Attributes: attributes})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if ctx.Err() != nil {
-				t.Fatal("ext auth answered after AgentGateway gave up")
-			}
-			got := response.GetDeniedResponse().GetStatus().GetCode()
-			if got != typev3.StatusCode_ServiceUnavailable {
-				t.Fatalf("denied status = %v, want retryable %v", got, typev3.StatusCode_ServiceUnavailable)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), agentGatewayExtAuthTimeout)
+				defer cancel()
+				response, err := service.Check(ctx, &authv3.CheckRequest{Attributes: attributes})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ctx.Err() != nil {
+					t.Fatal("ext auth answered after AgentGateway gave up")
+				}
+				got := response.GetDeniedResponse().GetStatus().GetCode()
+				if got != typev3.StatusCode_ServiceUnavailable {
+					t.Fatalf("denied status = %v, want retryable %v", got, typev3.StatusCode_ServiceUnavailable)
+				}
+			})
 		})
 	}
 }

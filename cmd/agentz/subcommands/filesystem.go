@@ -21,7 +21,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/accuknox/agentz/internal/gateway/filesystem"
+	"github.com/accuknox/agentz/internal/filesystem"
 )
 
 // FilesystemCmd serves confined access to an agent workspace.

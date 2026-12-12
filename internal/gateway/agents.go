@@ -3,7 +3,6 @@ package gateway
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -68,39 +67,28 @@ func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation
 	if claims.WorkspaceID == "" {
 		return access, resourceForbidden(errors.New("agent operations require a Workspace scope"))
 	}
-	access.claims = claims
 	access.userID = claims.UserID
 	access.organizationID = claims.OrganizationID
 	access.workspaceID = claims.WorkspaceID
 
-	effective, err := authorization.New(s.queries).Resolve(ctx, authorization.Subject{
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
 		UserID:         claims.UserID,
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		return access, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"unexpected server error",
-			fmt.Errorf("resolve Agent permissions: %w", err),
-		)
+		return access, apiutil.Internal("unexpected server error", fmt.Errorf("resolve Agent permissions: %w", err))
 	}
 	access.effective = effective
 
 	allowed, err := s.agentOperationAllowed(ctx, access, name, operation)
 	if err != nil {
-		return access, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"unexpected server error",
-			fmt.Errorf("resolve Agent access: %w", err),
-		)
+		return access, apiutil.Internal("unexpected server error", fmt.Errorf("resolve Agent access: %w", err))
 	}
 	if !allowed {
 		return access, resourceForbidden(errors.New("effective Agent permission is missing"))
 	}
 
-	namespace, owner, apiErr := s.resolveResourceScope(ctx, claims, claims.WorkspaceID, "Agent")
+	namespace, owner, apiErr := s.resolveResourceScope(ctx, claims.OrganizationID, claims.WorkspaceID, "Agent")
 	if apiErr != nil {
 		return access, apiErr
 	}
@@ -139,7 +127,7 @@ func requireAgentBoundAccess(s *Service) func(http.Handler) http.Handler {
 
 			auth, ok := requestAuthState(r.Context())
 			if !ok {
-				apiutil.WriteInternalError(w, r, errors.New("missing request authentication"))
+				apiutil.WriteError(w, r, apiutil.RequestFailed(errors.New("missing request authentication")))
 				return
 			}
 			auth.workspaceID = access.workspaceID
@@ -152,7 +140,7 @@ func requireAgentBoundAccess(s *Service) func(http.Handler) http.Handler {
 
 func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAccess, name string, operation authorization.Operation) (bool, error) {
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
 	if operation == authorization.OperationCreateAgent {
@@ -164,6 +152,9 @@ func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAcce
 	}
 	if name == "" || !access.effective.HasAccess(scope) {
 		return false, nil
+	}
+	if operation == authorization.OperationUseSharedAgent {
+		return s.resolveAgentUseAccess(ctx, access, name)
 	}
 	capabilities, err := s.agentCapabilityProjections(ctx, access, name)
 	if err != nil {
@@ -181,8 +172,6 @@ func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAcce
 	case authorization.OperationShareAuthoredAgent,
 		authorization.OperationShareNonAuthoredAgent:
 		return capability.Share, nil
-	case authorization.OperationUseSharedAgent:
-		return capability.Use, nil
 	case authorization.OperationReadSharedSecret:
 		return capability.ReadSecrets, nil
 	case authorization.OperationWriteSharedSecret:
@@ -194,10 +183,10 @@ func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAcce
 	}
 }
 
-func (s *Service) isAgentOwner(ctx context.Context, claims gatewayClaims, name string) (bool, error) {
-	row, err := s.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
-		OrganizationID: claims.OrganizationID,
-		WorkspaceID:    claims.WorkspaceID,
+func (s *Service) isAgentOwner(ctx context.Context, access resourceAccess, name string) (bool, error) {
+	row, err := s.db.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
 		AgentName:      name,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -206,7 +195,7 @@ func (s *Service) isAgentOwner(ctx context.Context, claims gatewayClaims, name s
 	if err != nil {
 		return false, err
 	}
-	return row.OwnerUserID == claims.UserID, nil
+	return row.OwnerUserID == access.userID, nil
 }
 
 // ListAgents handles GET /api/agent.
@@ -218,22 +207,11 @@ func (s *Service) ListAgents(w http.ResponseWriter, r *http.Request, params gate
 	}
 	ns := access.namespace
 
-	limit := 50
-	if params.Limit != nil {
-		limit = int(*params.Limit)
-	}
-	if limit < 1 || limit > 200 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 200",
-			errBadRequest,
-		))
-		return
-	}
+	limit := pageLimit(params.Limit)
 
-	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
-	if !ok {
+	offset, apiErr := decodeOffsetPageToken(params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -241,8 +219,9 @@ func (s *Service) ListAgents(w http.ResponseWriter, r *http.Request, params gate
 	if params.AgentName != nil {
 		agentNames = make([]string, 0, len(*params.AgentName))
 		for _, name := range *params.AgentName {
-			agentName, ok := validAgentName(w, r, name, "agent_name")
-			if !ok {
+			agentName, apiErr := validAgentName(name, "agent_name")
+			if apiErr != nil {
+				apiutil.WriteError(w, r, apiErr)
 				return
 			}
 			agentNames = append(agentNames, agentName)
@@ -251,7 +230,7 @@ func (s *Service) ListAgents(w http.ResponseWriter, r *http.Request, params gate
 
 	capabilities, err := s.agentCapabilityProjections(r.Context(), access, "")
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	agentNames = usableAgentNames(agentNames, capabilities)
@@ -285,7 +264,7 @@ func (s *Service) ListAgents(w http.ResponseWriter, r *http.Request, params gate
 		offset,
 	)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
@@ -293,8 +272,6 @@ func (s *Service) ListAgents(w http.ResponseWriter, r *http.Request, params gate
 }
 
 // CreateAgent handles POST /api/agent.
-//
-//nolint:gocyclo
 func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), "", authorization.OperationCreateAgent)
 	if apiErr != nil {
@@ -304,7 +281,8 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	ns := access.namespace
 
 	var req gatewayapi.CreateAgentRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -321,7 +299,7 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	envFields, serr := s.validateAgentSandbox(r.Context(), ns, req.Sandbox)
 	fields = append(fields, envFields...)
 	if serr != nil {
-		apiutil.WriteInternalError(w, r, serr)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(serr))
 		return
 	}
 	var rawSkills []gatewayapi.ResourceReference
@@ -331,67 +309,61 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	skills, skillFields, err := s.validateSkillRefs(r.Context(), ns, rawSkills)
 	fields = append(fields, skillFields...)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
-	tx, err := s.db.Begin(r.Context())
+	tx, err := s.db.pool.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin Agent creation: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin Agent creation: %w", err)))
 		return
 	}
 	defer tx.Rollback(r.Context())
 
 	q := gatewaydb.New(tx)
-	_, err = q.GatewayLockOrganization(r.Context(), access.claims.OrganizationID)
+	_, err = q.GatewayLockOrganization(r.Context(), access.organizationID)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("lock Agent quota", err))
 		return
 	}
 	_, err = q.GatewayLockActiveWorkspace(r.Context(), gatewaydb.GatewayLockActiveWorkspaceParams{
 		ID:             access.workspaceID,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent creation requires an active Workspace")))
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("lock Agent Workspace: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("lock Agent Workspace: %w", err)))
 		return
 	}
 	_, err = q.GatewayLockActiveOrganizationMember(r.Context(), gatewaydb.GatewayLockActiveOrganizationMemberParams{
-		UserID:         access.claims.UserID,
-		OrganizationID: access.claims.OrganizationID,
+		UserID:         access.userID,
+		OrganizationID: access.organizationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent creation requires active membership")))
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("lock Agent creator membership: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("lock Agent creator membership: %w", err)))
 		return
 	}
 	effective, err := authorization.New(q).Resolve(r.Context(), authorization.Subject{
-		UserID:         access.claims.UserID,
-		OrganizationID: access.claims.OrganizationID,
+		UserID:         access.userID,
+		OrganizationID: access.organizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("recheck Agent creation authority: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("recheck Agent creation authority: %w", err)))
 		return
 	}
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
 	if !effective.Allows(scope, authorization.OperationCreateAgent) {
@@ -408,10 +380,10 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 
 	_, err = q.GatewayCreateAgentOwner(r.Context(), gatewaydb.GatewayCreateAgentOwnerParams{
 		AgentName:      name,
-		CreatorUserID:  access.claims.UserID,
-		OwnerUserID:    access.claims.UserID,
+		CreatorUserID:  access.userID,
+		OwnerUserID:    access.userID,
 		WorkspaceID:    access.workspaceID,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create agent owner", err))
@@ -419,10 +391,10 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	agt.Spec.ResourceAudit = agentzv1alpha1.ResourceAudit{
-		CreatedByUserID:      access.claims.UserID,
-		LastModifiedByUserID: access.claims.UserID,
+		CreatedByUserID:      access.userID,
+		LastModifiedByUserID: access.userID,
 	}
-	_, err = s.resolver.client.AgentzV1alpha1().Agents(ns).Create(r.Context(), agt, metav1.CreateOptions{})
+	err = s.kube.client.Create(r.Context(), agt)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("create agent", err))
 		return
@@ -433,30 +405,30 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		action: "agent.create",
 		after: []gatewayapi.EventTrailField{
 			{Field: gatewayapi.EventTrailFieldName, Value: name},
-			{Field: gatewayapi.EventTrailFieldUserID, Value: access.claims.UserID},
+			{Field: gatewayapi.EventTrailFieldUserID, Value: access.userID},
 		},
 	})
 	if err != nil {
-		deleteErr := s.resolver.client.AgentzV1alpha1().Agents(ns).Delete(r.Context(), name, metav1.DeleteOptions{})
+		deleteErr := s.kube.client.Delete(r.Context(), agt)
 		if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
 			err = fmt.Errorf("%w; rollback Kubernetes Agent: %v", err, deleteErr)
 		}
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if commitErr := tx.Commit(r.Context()); commitErr != nil {
-		deleteErr := s.resolver.client.AgentzV1alpha1().Agents(ns).Delete(r.Context(), name, metav1.DeleteOptions{})
+		deleteErr := s.kube.client.Delete(r.Context(), agt)
 		err = fmt.Errorf("commit Agent creation: %w", commitErr)
 		if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
 			err = fmt.Errorf("commit Agent creation: %w; rollback Kubernetes Agent: %v", commitErr, deleteErr)
 		}
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
 	actors, err := s.resourceActors(r.Context(), agt.Spec.CreatedByUserID, agt.Spec.LastModifiedByUserID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.Agent{
@@ -480,12 +452,14 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 // UpdateAgent handles PUT /api/agent/{agentName}.
 func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
 	var req gatewayapi.UpdateAgentRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
-	name, ok := validAgentName(w, r, agentName, "agentName")
-	if !ok {
+	name, apiErr := validAgentName(agentName, "agentName")
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	access, apiErr := s.resolveAgentAccess(r.Context(), name, authorization.OperationUpdateAgent)
@@ -507,17 +481,11 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	if req.Sandbox != nil {
 		envFields, err := s.validateAgentSandbox(r.Context(), ns, *req.Sandbox)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if len(envFields) > 0 {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"request validation failed",
-				errBadRequest,
-				envFields...,
-			))
+			apiutil.WriteError(w, r, invalidRequest(envFields...))
 			return
 		}
 	}
@@ -525,17 +493,11 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		var skillFields []gatewayapi.FieldError
 		_, skillFields, err := s.validateSkillRefs(r.Context(), ns, *req.Skills)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if len(skillFields) > 0 {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"request validation failed",
-				errBadRequest,
-				skillFields...,
-			))
+			apiutil.WriteError(w, r, invalidRequest(skillFields...))
 			return
 		}
 	}
@@ -543,95 +505,23 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		req.Sandbox == nil && req.Opencode == nil &&
 		req.Memory == nil && req.Browser == nil && req.Skills == nil && req.AutoArchiveHours == nil
 	if empty {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			gatewayapi.FieldError{
-				Field:   "body",
-				Message: "must include at least one mutable field",
-			},
-		))
+		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: "body", Message: "must include at least one mutable field"}))
 		return
 	}
 
-	row, err := s.queries.GatewayGetAgent(r.Context(), gatewaydb.GatewayGetAgentParams{TenantNamespace: ns, AgentName: name})
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
-		return
-	}
-
-	var before, updated *agentzv1alpha1.Agent
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		agt, getErr := s.resolver.client.AgentzV1alpha1().Agents(ns).Get(r.Context(), row.AgentName, metav1.GetOptions{})
-		if getErr != nil {
-			return getErr
-		}
-		before = agt.DeepCopy()
-		applyUpdateAgentRequest(agt, req)
-		agt.Spec.LastModifiedByUserID = access.claims.UserID
-		updated, getErr = s.resolver.client.AgentzV1alpha1().Agents(ns).Update(r.Context(), agt, metav1.UpdateOptions{})
-		return getErr
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("update agent", err))
-		return
-	}
-
-	tx, err := s.db.Begin(r.Context())
-	if err != nil {
-		s.rollbackAgentUpdate(r.Context(), ns, before)
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin Agent update: %w", err))
-		return
-	}
-	defer tx.Rollback(r.Context())
-
-	q := gatewaydb.New(tx)
-	row, err = q.GatewayTouchAgent(r.Context(), gatewaydb.GatewayTouchAgentParams{
-		TenantNamespace: ns,
-		AgentName:       name,
-		UpdatedAt:       time.Now().UTC(),
-	})
-	if err != nil {
-		s.rollbackAgentUpdate(r.Context(), ns, before)
-		apiutil.WriteError(w, r, mapGatewayStoreError("update agent", err))
-		return
-	}
-	if req.AutoArchiveHours != nil {
-		err = q.GatewayNotifyChatSessionPolicy(r.Context())
-		if err != nil {
-			s.rollbackAgentUpdate(r.Context(), ns, before)
-			apiutil.WriteInternalError(w, r, fmt.Errorf("notify session policy: %w", err))
-			return
-		}
-	}
-
-	err = createAgentEventTrail(r.Context(), q, agentEvent{
-		access: access,
-		name:   name,
-		action: "agent.modify",
-		before: agentConfigurationEventTrailFields(name, before),
-		after:  agentConfigurationEventTrailFields(name, updated),
-	})
-	if err != nil {
-		s.rollbackAgentUpdate(r.Context(), ns, before)
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.rollbackAgentUpdate(r.Context(), ns, before)
-		apiutil.WriteInternalError(w, r, fmt.Errorf("commit Agent update: %w", err))
+	updated, row, apiErr := s.applyAgentUpdate(r.Context(), access, name, req)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	// SQL settings can commit after the Kubernetes informer event.
-	s.resolver.broadcastAgentEvent(agentWatchEventChanged, updated)
+	s.kube.resolver.agents.publish(updated, false)
 
 	status, _ := agentStatus(updated)
 	since, stage := agentStatusDetail(updated, status)
 	actors, err := s.resourceActors(r.Context(), updated.Spec.CreatedByUserID, updated.Spec.LastModifiedByUserID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.Agent{
@@ -654,26 +544,100 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	})
 }
 
-func (s *Service) rollbackAgentUpdate(ctx context.Context, namespace string, before *agentzv1alpha1.Agent) {
-	if before == nil {
-		return
-	}
-	current, err := s.resolver.client.AgentzV1alpha1().Agents(namespace).Get(ctx, before.Name, metav1.GetOptions{})
+// applyAgentUpdate holds the Agent row across the Kubernetes write, so only a
+// failure after that write needs compensation.
+func (s *Service) applyAgentUpdate(ctx context.Context, access resourceAccess, name string, req gatewayapi.UpdateAgentRequest) (*agentzv1alpha1.Agent, gatewaydb.Agent, *apiutil.APIError) {
+	tx, err := s.db.workflows.Begin(ctx)
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to read Agent for update rollback", "agent", before.Name, "err", err)
-		return
+		return nil, gatewaydb.Agent{}, apiutil.RequestFailed(fmt.Errorf("begin Agent update: %w", err))
 	}
-	before.ResourceVersion = current.ResourceVersion
-	_, err = s.resolver.client.AgentzV1alpha1().Agents(namespace).Update(ctx, before, metav1.UpdateOptions{})
+	defer tx.Rollback(context.WithoutCancel(ctx))
+
+	row, err := gatewaydb.New(tx).GatewayTouchAgent(ctx, gatewaydb.GatewayTouchAgentParams{
+		TenantNamespace: access.namespace,
+		AgentName:       name,
+		UpdatedAt:       time.Now().UTC(),
+	})
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to roll back Agent update", "agent", before.Name, "err", err)
+		return nil, row, mapGatewayStoreError("update agent", err)
+	}
+
+	var before, updated *agentzv1alpha1.Agent
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		agt := &agentzv1alpha1.Agent{}
+		err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: access.namespace, Name: name}, agt)
+		if err != nil {
+			return err
+		}
+		before = agt.DeepCopy()
+		applyUpdateAgentRequest(agt, req)
+		agt.Spec.LastModifiedByUserID = access.userID
+		updated = agt
+		return s.kube.client.Update(ctx, agt)
+	})
+	if err != nil {
+		return nil, row, mapKubeHTTPError("update agent", err)
+	}
+
+	err = commitAgentUpdate(ctx, tx, agentEvent{
+		access: access,
+		name:   name,
+		action: "agent.modify",
+		before: agentConfigurationEventTrailFields(name, before),
+		after:  agentConfigurationEventTrailFields(name, updated),
+	}, req.AutoArchiveHours != nil)
+	if err != nil {
+		s.restoreAgentSpec(ctx, before, updated)
+		return nil, row, apiutil.RequestFailed(err)
+	}
+	return updated, row, nil
+}
+
+func commitAgentUpdate(ctx context.Context, tx pgx.Tx, event agentEvent, policyChanged bool) error {
+	q := gatewaydb.New(tx)
+	if policyChanged {
+		if err := q.GatewayNotifyChatSessionPolicy(ctx); err != nil {
+			return fmt.Errorf("notify session policy: %w", err)
+		}
+	}
+	if err := createAgentEventTrail(ctx, q, event); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit Agent update: %w", err)
+	}
+	return nil
+}
+
+// restoreAgentSpec compensates an Agent update whose SQL record failed. It
+// outlives the request, and leaves the Agent alone once another writer changed
+// its spec. Generation, unlike resourceVersion, ignores controller status writes.
+func (s *Service) restoreAgentSpec(ctx context.Context, before, updated *agentzv1alpha1.Agent) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	key := client.ObjectKeyFromObject(updated)
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.Agent{}
+		if err := s.kube.authorityReader().Get(ctx, key, current); err != nil {
+			return err
+		}
+		if current.Generation != updated.Generation {
+			slog.WarnContext(ctx, "Agent changed after a failed update, keeping the newer spec", "agent", key)
+			return nil
+		}
+		current.Spec = before.Spec
+		return s.kube.client.Update(ctx, current)
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to restore Agent after a failed update", "agent", key, "err", err)
 	}
 }
 
 // DeleteAgent handles DELETE /api/agent/{agentName}.
 func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	agentName, ok := validAgentName(w, r, agentName, "agentName")
-	if !ok {
+	agentName, apiErr := validAgentName(agentName, "agentName")
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationDeleteAgent)
@@ -683,9 +647,9 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 	}
 	ns := access.namespace
 
-	tx, err := s.workflowDB.Begin(r.Context())
+	tx, err := s.db.workflows.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin Agent deletion: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin Agent deletion: %w", err)))
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -706,25 +670,20 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		AgentName:   agentName,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if slices.Contains(threads, true) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"thread_locked",
-			"Unlock this agent's chats before deleting it",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "thread_locked", "Unlock this agent's chats before deleting it", nil))
 		return
 	}
-	row, err := q.GatewayGetAgent(r.Context(), gatewaydb.GatewayGetAgentParams{TenantNamespace: ns, AgentName: agentName})
+	_, err = q.GatewayLockAgentRow(r.Context(), gatewaydb.GatewayLockAgentRowParams{TenantNamespace: ns, AgentName: agentName})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
 	}
 	owner, err := q.GatewayLockAgentOwner(r.Context(), gatewaydb.GatewayLockAgentOwnerParams{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 	})
@@ -733,14 +692,12 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("lock Agent owner: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("lock Agent owner: %w", err)))
 		return
 	}
-	err = s.resolver.client.AgentzV1alpha1().Agents(ns).Delete(
-		r.Context(),
-		row.AgentName,
-		metav1.DeleteOptions{PropagationPolicy: new(metav1.DeletePropagationBackground)},
-	)
+	agt := &agentzv1alpha1.Agent{}
+	agt.Namespace, agt.Name = ns, agentName
+	err = s.kube.client.Delete(r.Context(), agt, client.PropagationPolicy(metav1.DeletePropagationBackground))
 	if err != nil && !apierrors.IsNotFound(err) {
 		apiutil.WriteError(w, r, mapKubeHTTPError("delete agent", err))
 		return
@@ -752,7 +709,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 	}
 
 	ownerRows, err := q.GatewayDeleteAgentOwner(r.Context(), gatewaydb.GatewayDeleteAgentOwnerParams{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 	})
@@ -774,7 +731,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if rows == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
+		apiutil.WriteError(w, r, apiutil.NotFound("agent not found", errAgentNotFound))
 		return
 	}
 	err = q.GatewayDeleteAgentChatSessions(r.Context(), gatewaydb.GatewayDeleteAgentChatSessionsParams{
@@ -782,7 +739,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		AgentName:   agentName,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("delete Agent chat sessions: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("delete Agent chat sessions: %w", err)))
 		return
 	}
 	err = q.GatewayClearAgentChatPreferences(r.Context(), gatewaydb.GatewayClearAgentChatPreferencesParams{
@@ -790,7 +747,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		AgentName:   agentName,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("clear Agent chat preferences: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("clear Agent chat preferences: %w", err)))
 		return
 	}
 	err = createAgentEventTrail(r.Context(), q, agentEvent{
@@ -803,11 +760,11 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		},
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("commit Agent deletion: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit Agent deletion: %w", err)))
 		return
 	}
 
@@ -816,13 +773,14 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 
 // GetAgentOwner handles GET /api/agent/{agentName}/owner.
 func (s *Service) GetAgentOwner(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	agentName, access, ok := s.resolveNamedAgent(w, r, agentName)
-	if !ok {
+	agentName, access, apiErr := s.resolveNamedAgent(r.Context(), agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
-	row, err := s.queries.GatewayGetAgentOwner(r.Context(), gatewaydb.GatewayGetAgentOwnerParams{
-		OrganizationID: access.claims.OrganizationID,
+	row, err := s.db.queries.GatewayGetAgentOwner(r.Context(), gatewaydb.GatewayGetAgentOwnerParams{
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 	})
@@ -831,7 +789,7 @@ func (s *Service) GetAgentOwner(w http.ResponseWriter, r *http.Request, agentNam
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("get Agent owner: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get Agent owner: %w", err)))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, agentOwnerResponse(row))
@@ -839,33 +797,29 @@ func (s *Service) GetAgentOwner(w http.ResponseWriter, r *http.Request, agentNam
 
 // TransferAgentOwner handles PUT /api/agent/{agentName}/owner.
 func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	agentName, access, ok := s.resolveNamedAgent(w, r, agentName)
-	if !ok {
+	agentName, access, apiErr := s.resolveNamedAgent(r.Context(), agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	var req gatewayapi.TransferAgentOwnerRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if strings.TrimSpace(req.OwnerUserId) == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			gatewayapi.FieldError{Field: "owner_user_id", Message: "required"},
-		))
+		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: "owner_user_id", Message: "required"}))
 		return
 	}
 
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	owner, err := s.isAgentOwner(r.Context(), access.claims, agentName)
+	owner, err := s.isAgentOwner(r.Context(), access, agentName)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("resolve Agent owner: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve Agent owner: %w", err)))
 		return
 	}
 	if !owner && !access.effective.CanAdminister(scope) {
@@ -873,9 +827,9 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteError(w, r, resourceForbidden(denied))
 		return
 	}
-	tx, err := s.db.Begin(r.Context())
+	tx, err := s.db.pool.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin Agent owner transfer: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin Agent owner transfer: %w", err)))
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -883,35 +837,35 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 	q := gatewaydb.New(tx)
 	_, err = q.GatewayLockActiveWorkspace(r.Context(), gatewaydb.GatewayLockActiveWorkspaceParams{
 		ID:             access.workspaceID,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent ownership transfer requires an active Workspace")))
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("lock Agent Workspace: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("lock Agent Workspace: %w", err)))
 		return
 	}
 	_, err = q.GatewayLockActiveOrganizationMember(r.Context(), gatewaydb.GatewayLockActiveOrganizationMemberParams{
 		UserID:         req.OwnerUserId,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("new owner requires active membership")))
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("lock new Agent owner membership: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("lock new Agent owner membership: %w", err)))
 		return
 	}
 
 	effective, err := authorization.New(q).Resolve(r.Context(), authorization.Subject{
 		UserID:         req.OwnerUserId,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("resolve new Agent owner permissions: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve new Agent owner permissions: %w", err)))
 		return
 	}
 	hasWorkspace := effective.HasAccess(scope)
@@ -923,7 +877,7 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 	}
 
 	previous, err := q.GatewayLockAgentOwner(r.Context(), gatewaydb.GatewayLockAgentOwnerParams{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 	})
@@ -932,10 +886,10 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("get Agent owner before transfer: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get Agent owner before transfer: %w", err)))
 		return
 	}
-	if previous.OwnerUserID != access.claims.UserID && !access.effective.CanAdminister(scope) {
+	if previous.OwnerUserID != access.userID && !access.effective.CanAdminister(scope) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent ownership changed before transfer")))
 		return
 	}
@@ -944,7 +898,7 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		UpdatedAt:      pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		OwnerUserID:    req.OwnerUserId,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -952,7 +906,7 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("transfer Agent owner: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("transfer Agent owner: %w", err)))
 		return
 	}
 	err = createAgentEventTrail(r.Context(), q, agentEvent{
@@ -969,11 +923,11 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		},
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("commit Agent owner transfer: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit Agent owner transfer: %w", err)))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, agentOwnerResponse(row))
@@ -990,26 +944,25 @@ const (
 
 // ListAgentShares lists grants and their capabilities for an agent.
 func (s *Service) ListAgentShares(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListAgentSharesParams) {
-	agentName, access, ok := s.resolveNamedAgent(w, r, agentName)
-	if !ok {
+	agentName, access, apiErr := s.resolveNamedAgent(r.Context(), agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	authority, err := s.resolveAgentShareAuthority(r.Context(), access, agentName)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if authority == agentShareDenied {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent Share authority is missing")))
 		return
 	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
-		return
-	}
-	cursor, cursorSet, ok := decodeAgentSharePageToken(w, r, params.PageToken)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	cursor, cursorSet, apiErr := decodeCursorPageToken[agentSharePageCursor](params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	shares, next, err := s.agentShares(r.Context(), agentShareQuery{
@@ -1021,7 +974,7 @@ func (s *Service) ListAgentShares(w http.ResponseWriter, r *http.Request, agentN
 		limit:     limit,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListAgentSharesResponse{NextPageToken: next, Shares: shares})
@@ -1029,13 +982,14 @@ func (s *Service) ListAgentShares(w http.ResponseWriter, r *http.Request, agentN
 
 // ListAgentAccessTargets handles GET /api/agent/{agentName}/access-targets.
 func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	agentName, access, ok := s.resolveNamedAgent(w, r, agentName)
-	if !ok {
+	agentName, access, apiErr := s.resolveNamedAgent(r.Context(), agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	projections, err := s.agentCapabilityProjections(r.Context(), access, agentName)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	capabilities, ok := projections[agentName]
@@ -1043,23 +997,23 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent access management authority is missing")))
 		return
 	}
-	owner, err := s.queries.GatewayGetAgentOwner(r.Context(), gatewaydb.GatewayGetAgentOwnerParams{
-		OrganizationID: access.claims.OrganizationID,
+	owner, err := s.db.queries.GatewayGetAgentOwner(r.Context(), gatewaydb.GatewayGetAgentOwnerParams{
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("resolve Agent Share exclusions: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve Agent Share exclusions: %w", err)))
 		return
 	}
 
 	workspaceID := pgtype.Text{String: access.workspaceID, Valid: true}
-	rows, err := s.queries.GatewayListAgentAccessTargets(r.Context(), gatewaydb.GatewayListAgentAccessTargetsParams{
+	rows, err := s.db.queries.GatewayListAgentAccessTargets(r.Context(), gatewaydb.GatewayListAgentAccessTargetsParams{
 		WorkspaceID:    workspaceID,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list Agent Share targets: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list Agent Share targets: %w", err)))
 		return
 	}
 
@@ -1088,12 +1042,12 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 		case "team":
 			kind = gatewayapi.AgentAccessTargetKindTeam
 		default:
-			apiutil.WriteInternalError(w, r, fmt.Errorf("unknown Agent Share target kind %q", row.Kind))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("unknown Agent Share target kind %q", row.Kind)))
 			return
 		}
 		capabilities := make([]gatewayapi.AgentShareCapability, 0, len(shareCapabilities))
 		excludedFromSharing := kind == gatewayapi.AgentAccessTargetKindUser &&
-			(row.ID == access.claims.UserID || row.ID == owner.OwnerUserID)
+			(row.ID == access.userID || row.ID == owner.OwnerUserID)
 		for _, capability := range shareCapabilities {
 			if excludedFromSharing {
 				break
@@ -1105,13 +1059,13 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 				[]gatewaydb.AgentShareCapability{capability},
 			)
 			if err != nil {
-				apiutil.WriteInternalError(w, r, fmt.Errorf("resolve Agent Share target capabilities: %w", err))
+				apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve Agent Share target capabilities: %w", err)))
 				return
 			}
 			if eligible {
 				apiCapability, known := agentShareAPICapability(capability)
 				if !known {
-					apiutil.WriteInternalError(w, r, fmt.Errorf("unknown Agent Share capability %q", capability))
+					apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("unknown Agent Share capability %q", capability)))
 					return
 				}
 				capabilities = append(capabilities, apiCapability)
@@ -1142,32 +1096,28 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 
 // UpsertAgentShare handles POST /api/agent/{agentName}/share.
 func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	agentName, access, ok := s.resolveNamedAgent(w, r, agentName)
-	if !ok {
+	agentName, access, apiErr := s.resolveNamedAgent(r.Context(), agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	var req gatewayapi.UpsertAgentShareRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	targetUser, targetTeam, fields := validateAgentShareTarget(req, access.claims.UserID)
+	targetUser, targetTeam, fields := validateAgentShareTarget(req, access.userID)
 	caps, capFields := agentShareCapabilities(req.Capabilities)
 	fields = append(fields, capFields...)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
 	authority, err := s.resolveAgentShareAuthority(r.Context(), access, agentName)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if authority == agentShareDenied {
@@ -1175,12 +1125,12 @@ func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 	if targetTeam.Valid {
-		exists, err := s.queries.GatewayTeamExists(r.Context(), gatewaydb.GatewayTeamExistsParams{
+		exists, err := s.db.queries.GatewayTeamExists(r.Context(), gatewaydb.GatewayTeamExistsParams{
 			TeamID:         targetTeam.String,
-			OrganizationID: access.claims.OrganizationID,
+			OrganizationID: access.organizationID,
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("resolve Agent Share Team: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve Agent Share Team: %w", err)))
 			return
 		}
 		if !exists {
@@ -1190,14 +1140,14 @@ func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agent
 		}
 	}
 	eligible, err := s.recipientCanUseAgent(r.Context(), agentShareRecipient{
-		organizationID: access.claims.OrganizationID,
+		organizationID: access.organizationID,
 		workspaceID:    access.workspaceID,
 		user:           targetUser,
 		team:           targetTeam,
 		capabilities:   caps,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if !eligible {
@@ -1219,9 +1169,7 @@ func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agent
 	})
 	if err != nil {
 		if errors.Is(err, errAgentShareOwnerTarget) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
+			apiutil.WriteError(w, r, apiutil.BadRequest(
 				err.Error(),
 				errBadRequest,
 				gatewayapi.FieldError{Field: "target_user_id", Message: err.Error()},
@@ -1242,18 +1190,19 @@ func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agent
 
 // DeleteAgentShare handles DELETE /api/agent/{agentName}/share/{shareId}.
 func (s *Service) DeleteAgentShare(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, shareID gatewayapi.AgentShareIDPath) {
-	agentName, access, ok := s.resolveNamedAgent(w, r, agentName)
-	if !ok {
+	agentName, access, apiErr := s.resolveNamedAgent(r.Context(), agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	shareID = strings.TrimSpace(shareID)
 	if shareID == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "shareId is required", errBadRequest))
+		apiutil.WriteError(w, r, apiutil.BadRequest("shareId is required", errBadRequest))
 		return
 	}
 
-	share, err := s.queries.GatewayGetAgentShare(r.Context(), gatewaydb.GatewayGetAgentShareParams{
-		OrganizationID: access.claims.OrganizationID,
+	share, err := s.db.queries.GatewayGetAgentShare(r.Context(), gatewaydb.GatewayGetAgentShareParams{
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 		ID:             shareID,
@@ -1263,24 +1212,24 @@ func (s *Service) DeleteAgentShare(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("get Agent Share: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get Agent Share: %w", err)))
 		return
 	}
 	authority, err := s.resolveAgentShareAuthority(r.Context(), access, agentName)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	denied := authority == agentShareDenied
-	wrongOwner := authority == agentShareOwn && share.CreatedBy != access.claims.UserID
+	wrongOwner := authority == agentShareOwn && share.CreatedBy != access.userID
 	if denied || wrongOwner {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent Share delete authority is missing")))
 		return
 	}
 
-	tx, err := s.db.Begin(r.Context())
+	tx, err := s.db.pool.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin Agent Share delete: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin Agent Share delete: %w", err)))
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -1288,11 +1237,11 @@ func (s *Service) DeleteAgentShare(w http.ResponseWriter, r *http.Request, agent
 	q := gatewaydb.New(tx)
 	rows, err := q.GatewayDeleteAgentShare(r.Context(), gatewaydb.GatewayDeleteAgentShareParams{
 		ID:             shareID,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("delete Agent Share: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("delete Agent Share: %w", err)))
 		return
 	}
 	if rows == 0 {
@@ -1307,208 +1256,126 @@ func (s *Service) DeleteAgentShare(w http.ResponseWriter, r *http.Request, agent
 		after:  []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: agentName}},
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("commit Agent Share delete: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit Agent Share delete: %w", err)))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // WatchAgents handles POST /api/agent/watch.
-//
-//nolint:gocyclo
 func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
-	ctx, cancelStream, apiErr := s.authorizeStream(r.Context())
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	defer cancelStream()
-	r = r.WithContext(ctx)
-	access, apiErr := s.resolveAgentAccess(r.Context(), "", authorization.OperationWatchAgents)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	ns := access.namespace
-
-	var req gatewayapi.WatchAgentsRequest
-	if r.Body != nil && !decodeJSONBody(w, r, &req, true) {
-		return
-	}
-
-	agentNames := []string{}
-	agentFilter := map[string]struct{}{}
-	if req.AgentNames != nil {
-		agentNames = make([]string, 0, len(*req.AgentNames))
-		for _, name := range *req.AgentNames {
-			agentName, ok := validAgentName(w, r, name, "agent_names")
-			if !ok {
-				return
+	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
+		access, apiErr := s.resolveAgentAccess(r.Context(), "", authorization.OperationWatchAgents)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		var req gatewayapi.WatchAgentsRequest
+		if apiErr := apiutil.DecodeJSONBody(r, &req, true); apiErr != nil {
+			return nil, apiErr
+		}
+		agentNames := []string{}
+		for _, name := range ptr.Deref(req.AgentNames, nil) {
+			agentName, apiErr := validAgentName(name, "agent_names")
+			if apiErr != nil {
+				return nil, apiErr
 			}
 			agentNames = append(agentNames, agentName)
-			agentFilter[agentName] = struct{}{}
 		}
-	}
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil))
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-
-	prev := make(map[string]gatewayapi.Agent)
-	send := func(event string, items []gatewayapi.Agent) bool {
-		if len(items) == 0 {
-			return true
-		}
-		raw, err := json.Marshal(gatewayapi.WatchAgentsEvent{Agents: items})
-		if err != nil {
-			apiutil.RecordRequestError(w, "internal_error", err)
-			return false
-		}
-		if event != "" {
-			if _, err := fmt.Fprintf(w, "event: %s\n", event); err != nil {
-				return false
+		agents := s.kube.resolver.agents.watch(r.Context(), access.namespace, func(agt *agentzv1alpha1.Agent) bool {
+			return len(agentNames) == 0 || slices.Contains(agentNames, agt.Name)
+		}, wake)
+		sent := sentItems[gatewayapi.Agent]{}
+		// A deletion alone does not relist: the Agent's row may outlive it
+		// until the deleting transaction commits.
+		relist := true
+		return &stream{update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+			var deleted []gatewayapi.Agent
+			for _, c := range agents.take() {
+				if !c.deleted {
+					relist = true
+				} else if item, ok := sent.forget(c.object.Name); ok {
+					item.Status = gatewayapi.DELETED
+					deleted = append(deleted, item)
+				}
 			}
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
-	}
-
-	events, cancel := s.resolver.watchAgents()
-	defer cancel()
-
-	writeChanges := func() bool {
-		capabilities, err := s.agentCapabilityProjections(r.Context(), access, "")
-		if err != nil {
-			apiutil.RecordRequestError(w, "internal_error", err)
-			return false
-		}
-		names := append([]string(nil), agentNames...)
-		names = usableAgentNames(names, capabilities)
-		if len(names) == 0 {
-			return send("", []gatewayapi.Agent{})
-		}
-		items, _, err := s.listAgentItems(
-			r.Context(),
-			gatewaydb.GatewayListAgentsByNameParams{
-				TenantNamespace: ns,
+			if len(deleted) > 0 {
+				if err := out.send("DELETE", gatewayapi.WatchAgentsEvent{Agents: deleted}); err != nil {
+					return 0, err
+				}
+			}
+			if !relist {
+				return 0, nil
+			}
+			relist = false
+			capabilities, err := s.agentCapabilityProjections(ctx, access, "")
+			if err != nil {
+				return 0, err
+			}
+			names := usableAgentNames(slices.Clone(agentNames), capabilities)
+			if len(names) == 0 {
+				return 0, nil
+			}
+			items, _, err := s.listAgentItems(ctx, gatewaydb.GatewayListAgentsByNameParams{
+				TenantNamespace: access.namespace,
 				Column2:         names,
 				SortBy:          string(gatewayapi.ListAgentsParamsSortByResourceSortCreatedAt),
 				SortDesc:        true,
 				PageSize:        201,
-			},
-			capabilities,
-			0,
-		)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return false
+			}, capabilities, 0)
+			if err != nil {
+				return 0, err
 			}
-			apiutil.RecordRequestError(w, "internal_error", err)
-			return false
-		}
-
-		changed := make([]gatewayapi.Agent, 0, len(items))
-		for _, item := range items {
-			prevItem, ok := prev[item.Name]
-			sameAppearance := prevItem.Appearance == item.Appearance
-			if prevItem.Appearance != nil && item.Appearance != nil {
-				sameAppearance = *prevItem.Appearance == *item.Appearance
+			changed, err := sent.changed(items, func(item gatewayapi.Agent) string { return item.Name })
+			if err != nil || len(changed) == 0 {
+				return 0, err
 			}
-			// List projections always include the saved instruction, even when empty.
-			unchanged := ok &&
-				sameAppearance &&
-				prevItem.Name == item.Name &&
-				prevItem.Sandbox == item.Sandbox &&
-				prevItem.Memory == item.Memory && prevItem.Browser == item.Browser &&
-				prevItem.AutoArchiveHours == item.AutoArchiveHours &&
-				*prevItem.Opencode.Instruction == *item.Opencode.Instruction &&
-				prevItem.LastActivity.Equal(item.LastActivity) &&
-				prevItem.CreatedAt.Equal(item.CreatedAt) &&
-				prevItem.ModifiedAt.Equal(item.ModifiedAt) &&
-				prevItem.Status == item.Status &&
-				ptr.Deref(prevItem.StatusSince, time.Time{}).Equal(ptr.Deref(item.StatusSince, time.Time{})) &&
-				ptr.Deref(prevItem.WakeStage, "") == ptr.Deref(item.WakeStage, "") &&
-				prevItem.Capabilities == item.Capabilities &&
-				prevItem.CreatedBy.Id == item.CreatedBy.Id &&
-				prevItem.LastModifiedBy.Id == item.LastModifiedBy.Id &&
-				slices.Equal(prevItem.Skills, item.Skills)
-			if unchanged {
-				continue
-			}
-			prev[item.Name] = item
-			changed = append(changed, item)
-		}
-		return send("", changed)
-	}
-
-	if !writeChanges() {
-		return
-	}
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-s.ctx.Done():
-			return
-		case evt, ok := <-events:
-			if !ok {
-				return
-			}
-			if evt.Type == agentWatchEventDeleted {
-				if evt.Agent == nil || evt.Agent.Namespace != ns {
-					continue
-				}
-				if len(agentFilter) > 0 {
-					if _, ok := agentFilter[evt.Agent.Name]; !ok {
-						continue
-					}
-				}
-
-				item, ok := prev[evt.Agent.Name]
-				delete(prev, evt.Agent.Name)
-				if ok {
-					item.Status = gatewayapi.DELETED
-				}
-				if ok && !send("DELETE", []gatewayapi.Agent{item}) {
-					return
-				}
-				continue
-			}
-			if !writeChanges() {
-				return
-			}
-		}
-	}
+			return 0, out.send("", gatewayapi.WatchAgentsEvent{Agents: changed})
+		}}, nil
+	})
 }
 
-func (s *Service) agentCapabilityProjections(ctx context.Context, access resourceAccess, agentName string) (map[string]gatewayapi.AgentCapabilities, error) {
-	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
-		WorkspaceID:    access.workspaceID,
+func (s *Service) resolveAgentUseAccess(ctx context.Context, access resourceAccess, name string) (bool, error) {
+	rows, err := s.agentRelationships(ctx, access, name)
+	if err != nil || len(rows) == 0 {
+		return false, err
 	}
-	rows, err := s.queries.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
-		UserID:         pgtype.Text{String: access.claims.UserID, Valid: true},
-		OrganizationID: access.claims.OrganizationID,
+	agent := authorization.Agent{Name: name, OwnerUserID: rows[0].OwnerUserID}
+	for _, row := range rows {
+		if row.AgentName != name || row.OwnerUserID != agent.OwnerUserID {
+			return false, errors.New("inconsistent agent relationship")
+		}
+		if row.Capability.Valid {
+			agent.ShareGrants = append(agent.ShareGrants, row.Capability.AgentShareCapability)
+		}
+	}
+	return access.effective.CanUseAgent(authorization.Scope{OrganizationID: access.organizationID, WorkspaceID: access.workspaceID}, agent)
+}
+
+func (s *Service) agentRelationships(ctx context.Context, access resourceAccess, agentName string) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
+	rows, err := s.db.queries.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
+		UserID:         pgtype.Text{String: access.userID, Valid: true},
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      pgtype.Text{String: agentName, Valid: agentName != ""},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list Agent authorization relationships: %w", err)
+	}
+	return rows, nil
+}
+
+func (s *Service) agentCapabilityProjections(ctx context.Context, access resourceAccess, agentName string) (map[string]gatewayapi.AgentCapabilities, error) {
+	scope := authorization.Scope{
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
+	}
+	rows, err := s.agentRelationships(ctx, access, agentName)
+	if err != nil {
+		return nil, err
 	}
 	relationships := make(map[string]authorization.Agent, len(rows))
 	for _, row := range rows {
@@ -1557,17 +1424,16 @@ func usableAgentNames(selected []string, capabilities map[string]gatewayapi.Agen
 	return names
 }
 
-func (s *Service) resolveNamedAgent(w http.ResponseWriter, r *http.Request, raw string) (string, resourceAccess, bool) {
-	name, ok := validAgentName(w, r, raw, "agentName")
-	if !ok {
-		return "", resourceAccess{}, false
-	}
-	access, apiErr := s.resolveAgentAccess(r.Context(), name, authorization.OperationUseSharedAgent)
+func (s *Service) resolveNamedAgent(ctx context.Context, raw string) (string, resourceAccess, *apiutil.APIError) {
+	name, apiErr := validAgentName(raw, "agentName")
 	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return "", resourceAccess{}, false
+		return "", resourceAccess{}, apiErr
 	}
-	return name, access, true
+	access, apiErr := s.resolveAgentAccess(ctx, name, authorization.OperationUseSharedAgent)
+	if apiErr != nil {
+		return "", resourceAccess{}, apiErr
+	}
+	return name, access, nil
 }
 
 type agentShareRecipient struct {
@@ -1580,14 +1446,14 @@ type agentShareRecipient struct {
 
 func (s *Service) recipientCanUseAgent(ctx context.Context, recipient agentShareRecipient) (bool, error) {
 	if recipient.user.Valid {
-		active, err := s.queries.GatewayIsActiveOrganizationMember(ctx, gatewaydb.GatewayIsActiveOrganizationMemberParams{
+		active, err := s.db.queries.GatewayIsActiveOrganizationMember(ctx, gatewaydb.GatewayIsActiveOrganizationMemberParams{
 			UserID:         recipient.user.String,
 			OrganizationID: recipient.organizationID,
 		})
 		if err != nil || !active {
 			return false, err
 		}
-		effective, err := authorization.New(s.queries).Resolve(ctx, authorization.Subject{
+		effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
 			UserID:         recipient.user.String,
 			OrganizationID: recipient.organizationID,
 		})
@@ -1601,7 +1467,7 @@ func (s *Service) recipientCanUseAgent(ctx context.Context, recipient agentShare
 		return effective.CanReceiveAgentShare(scope, recipient.capabilities)
 	}
 
-	granted, err := s.queries.GatewayListTeamAgentShareCapabilities(ctx, gatewaydb.GatewayListTeamAgentShareCapabilitiesParams{
+	granted, err := s.db.queries.GatewayListTeamAgentShareCapabilities(ctx, gatewaydb.GatewayListTeamAgentShareCapabilitiesParams{
 		OrganizationID: recipient.organizationID,
 		WorkspaceID:    pgtype.Text{String: recipient.workspaceID, Valid: true},
 		TeamID:         recipient.team.String,
@@ -1615,13 +1481,13 @@ func (s *Service) recipientCanUseAgent(ctx context.Context, recipient agentShare
 
 func (s *Service) resolveAgentShareAuthority(ctx context.Context, access resourceAccess, agentName string) (agentShareAuthority, error) {
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
 	if access.effective.CanAdminister(scope) {
 		return agentShareAll, nil
 	}
-	owner, err := s.isAgentOwner(ctx, access.claims, agentName)
+	owner, err := s.isAgentOwner(ctx, access, agentName)
 	if err != nil {
 		return agentShareDenied, fmt.Errorf("resolve Agent owner: %w", err)
 	}
@@ -1687,37 +1553,20 @@ func agentShareCapabilities(caps []gatewayapi.AgentShareCapability) ([]gatewaydb
 }
 
 func agentShareDBCapability(cap gatewayapi.AgentShareCapability) (gatewaydb.AgentShareCapability, bool) {
-	switch cap {
-	case gatewayapi.AgentShareCapabilityUseShared:
-		return gatewaydb.AgentShareCapabilityUseShared, true
-	case gatewayapi.AgentShareCapabilityShareNonAuthored:
-		return gatewaydb.AgentShareCapabilityShareNonAuthored, true
-	case gatewayapi.AgentShareCapabilityReadSharedSecret:
-		return gatewaydb.AgentShareCapabilityReadSharedSecret, true
-	case gatewayapi.AgentShareCapabilityWriteSharedSecret:
-		return gatewaydb.AgentShareCapabilityWriteSharedSecret, true
-	case gatewayapi.AgentShareCapabilityDeleteSharedSecret:
-		return gatewaydb.AgentShareCapabilityDeleteSharedSecret, true
-	default:
-		return "", false
+	switch c := gatewaydb.AgentShareCapability(cap); c {
+	case gatewaydb.AgentShareCapabilityUseShared,
+		gatewaydb.AgentShareCapabilityShareNonAuthored,
+		gatewaydb.AgentShareCapabilityReadSharedSecret,
+		gatewaydb.AgentShareCapabilityWriteSharedSecret,
+		gatewaydb.AgentShareCapabilityDeleteSharedSecret:
+		return c, true
 	}
+	return "", false
 }
 
 func agentShareAPICapability(cap gatewaydb.AgentShareCapability) (gatewayapi.AgentShareCapability, bool) {
-	switch cap {
-	case gatewaydb.AgentShareCapabilityUseShared:
-		return gatewayapi.AgentShareCapabilityUseShared, true
-	case gatewaydb.AgentShareCapabilityShareNonAuthored:
-		return gatewayapi.AgentShareCapabilityShareNonAuthored, true
-	case gatewaydb.AgentShareCapabilityReadSharedSecret:
-		return gatewayapi.AgentShareCapabilityReadSharedSecret, true
-	case gatewaydb.AgentShareCapabilityWriteSharedSecret:
-		return gatewayapi.AgentShareCapabilityWriteSharedSecret, true
-	case gatewaydb.AgentShareCapabilityDeleteSharedSecret:
-		return gatewayapi.AgentShareCapabilityDeleteSharedSecret, true
-	default:
-		return "", false
-	}
+	c, ok := agentShareDBCapability(gatewayapi.AgentShareCapability(cap))
+	return gatewayapi.AgentShareCapability(c), ok
 }
 
 var (
@@ -1741,7 +1590,7 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	targetTeam := request.targetTeam
 	caps := request.capabilities
 
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("begin Agent Share transaction: %w", err)
 	}
@@ -1750,7 +1599,7 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	q := gatewaydb.New(tx)
 	_, err = q.GatewayLockActiveWorkspace(ctx, gatewaydb.GatewayLockActiveWorkspaceParams{
 		ID:             access.workspaceID,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gatewayapi.AgentShare{}, errAgentShareAuthorityRevoked
@@ -1761,7 +1610,7 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	if targetTeam.Valid {
 		_, err = q.GatewayLockTeam(ctx, gatewaydb.GatewayLockTeamParams{
 			TeamID:         targetTeam.String,
-			OrganizationID: access.claims.OrganizationID,
+			OrganizationID: access.organizationID,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return gatewayapi.AgentShare{}, errAgentShareAuthorityRevoked
@@ -1771,8 +1620,8 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 		}
 	}
 	_, err = q.GatewayLockActiveOrganizationMember(ctx, gatewaydb.GatewayLockActiveOrganizationMemberParams{
-		UserID:         access.claims.UserID,
-		OrganizationID: access.claims.OrganizationID,
+		UserID:         access.userID,
+		OrganizationID: access.organizationID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gatewayapi.AgentShare{}, errAgentShareAuthorityRevoked
@@ -1781,7 +1630,7 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 		return gatewayapi.AgentShare{}, fmt.Errorf("lock Agent Share actor: %w", err)
 	}
 	owner, err := q.GatewayLockAgentOwner(ctx, gatewaydb.GatewayLockAgentOwnerParams{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 	})
@@ -1795,7 +1644,7 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 		return gatewayapi.AgentShare{}, errAgentShareOwnerTarget
 	}
 	shares, err := q.GatewayLockAgentShares(ctx, gatewaydb.GatewayLockAgentSharesParams{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 	})
@@ -1803,19 +1652,19 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 		return gatewayapi.AgentShare{}, fmt.Errorf("lock Agent Shares: %w", err)
 	}
 	effective, err := authorization.New(q).Resolve(ctx, authorization.Subject{
-		UserID:         access.claims.UserID,
-		OrganizationID: access.claims.OrganizationID,
+		UserID:         access.userID,
+		OrganizationID: access.organizationID,
 	})
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("recheck Agent Share authority: %w", err)
 	}
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
 	relationships, err := q.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
-		UserID:         pgtype.Text{String: access.claims.UserID, Valid: true},
-		OrganizationID: access.claims.OrganizationID,
+		UserID:         pgtype.Text{String: access.userID, Valid: true},
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      pgtype.Text{String: agentName, Valid: true},
 	})
@@ -1835,19 +1684,19 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	if !actorCapabilities.Share || !actorCapabilities.CoversShare(caps) {
 		return gatewayapi.AgentShare{}, errAgentShareAuthorityRevoked
 	}
-	manageAll := effective.CanAdminister(scope) || owner.OwnerUserID == access.claims.UserID
+	manageAll := effective.CanAdminister(scope) || owner.OwnerUserID == access.userID
 	for _, share := range shares {
 		sameUser := targetUser.Valid && share.TargetUserID.Valid && targetUser.String == share.TargetUserID.String
 		sameTeam := targetTeam.Valid && share.TargetTeamID.Valid && targetTeam.String == share.TargetTeamID.String
 		if !sameUser && !sameTeam {
 			continue
 		}
-		if !manageAll && share.CreatedBy != access.claims.UserID {
+		if !manageAll && share.CreatedBy != access.userID {
 			return gatewayapi.AgentShare{}, errAgentShareIssuedByOther
 		}
 		deleteShareParams := gatewaydb.GatewayDeleteAgentShareParams{
 			ID:             share.ID,
-			OrganizationID: access.claims.OrganizationID,
+			OrganizationID: access.organizationID,
 			WorkspaceID:    access.workspaceID,
 		}
 		if _, err := q.GatewayDeleteAgentShare(ctx, deleteShareParams); err != nil {
@@ -1857,10 +1706,10 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 
 	row, err := q.GatewayCreateAgentShare(ctx, gatewaydb.GatewayCreateAgentShareParams{
 		ID:             "agent-share-" + uuid.NewString(),
-		CreatedBy:      access.claims.UserID,
+		CreatedBy:      access.userID,
 		TargetUserID:   targetUser,
 		TargetTeamID:   targetTeam,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agentName,
 	})
@@ -1871,7 +1720,7 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 		grantParams := gatewaydb.GatewayAddAgentShareGrantParams{
 			Capability:     cap,
 			ShareID:        row.ID,
-			OrganizationID: access.claims.OrganizationID,
+			OrganizationID: access.organizationID,
 			WorkspaceID:    access.workspaceID,
 		}
 		if _, err := q.GatewayAddAgentShareGrant(ctx, grantParams); err != nil {
@@ -1890,7 +1739,11 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	if err := tx.Commit(ctx); err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("commit Agent Share: %w", err)
 	}
-	return s.agentShareResponse(ctx, access, row)
+	items, err := s.agentShareResponses(ctx, access, []gatewaydb.AgentShare{row})
+	if err != nil {
+		return gatewayapi.AgentShare{}, err
+	}
+	return items[0], nil
 }
 
 type agentShareQuery struct {
@@ -1903,12 +1756,12 @@ type agentShareQuery struct {
 }
 
 func (s *Service) agentShares(ctx context.Context, query agentShareQuery) ([]gatewayapi.AgentShare, string, error) {
-	rows, err := s.queries.GatewayListAgentShares(ctx, gatewaydb.GatewayListAgentSharesParams{
-		OrganizationID:  query.access.claims.OrganizationID,
+	rows, err := s.db.queries.GatewayListAgentShares(ctx, gatewaydb.GatewayListAgentSharesParams{
+		OrganizationID:  query.access.organizationID,
 		WorkspaceID:     query.access.workspaceID,
 		AgentName:       query.agentName,
 		ManageAll:       query.manageAll,
-		UserID:          query.access.claims.UserID,
+		UserID:          query.access.userID,
 		CursorSet:       query.cursorSet,
 		CursorCreatedAt: pgtype.Timestamptz{Time: query.cursor.CreatedAt, Valid: query.cursorSet},
 		CursorID:        query.cursor.ID,
@@ -1923,48 +1776,57 @@ func (s *Service) agentShares(ctx context.Context, query agentShareQuery) ([]gat
 		last := rows[len(rows)-1]
 		next = encodeCursorPageToken(agentSharePageCursor{CreatedAt: last.CreatedAt.Time, ID: last.ID})
 	}
-	out := make([]gatewayapi.AgentShare, 0, len(rows))
-	for _, row := range rows {
-		item, err := s.agentShareResponse(ctx, query.access, row)
-		if err != nil {
-			return nil, "", err
-		}
-		out = append(out, item)
-	}
-	return out, next, nil
+	items, err := s.agentShareResponses(ctx, query.access, rows)
+	return items, next, err
 }
 
-func (s *Service) agentShareResponse(ctx context.Context, access resourceAccess, row gatewaydb.AgentShare) (gatewayapi.AgentShare, error) {
-	grants, err := s.queries.GatewayListAgentShareGrants(ctx, gatewaydb.GatewayListAgentShareGrantsParams{
-		ShareID:        row.ID,
-		OrganizationID: access.claims.OrganizationID,
+func (s *Service) agentShareResponses(ctx context.Context, access resourceAccess, rows []gatewaydb.AgentShare) ([]gatewayapi.AgentShare, error) {
+	out := make([]gatewayapi.AgentShare, len(rows))
+	if len(rows) == 0 {
+		return out, nil
+	}
+	ids := make([]string, len(rows))
+	for i, row := range rows {
+		ids[i] = row.ID
+	}
+	grants, err := s.db.queries.GatewayListAgentShareGrants(ctx, gatewaydb.GatewayListAgentShareGrantsParams{
+		ShareIds:       ids,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	})
 	if err != nil {
-		return gatewayapi.AgentShare{}, fmt.Errorf("list Agent Share grants: %w", err)
+		return nil, fmt.Errorf("list Agent Share grants: %w", err)
 	}
-	caps := make([]gatewayapi.AgentShareCapability, 0, len(grants))
+	byID := make(map[string][]gatewayapi.AgentShareCapability, len(rows))
 	for _, grant := range grants {
 		cap, ok := agentShareAPICapability(grant.Capability)
 		if !ok {
-			return gatewayapi.AgentShare{}, fmt.Errorf("unknown Agent Share capability %q", grant.Capability)
+			return nil, fmt.Errorf("unknown Agent Share capability %q", grant.Capability)
 		}
-		caps = append(caps, cap)
+		byID[grant.ShareID] = append(byID[grant.ShareID], cap)
 	}
-	item := gatewayapi.AgentShare{
-		Id:           row.ID,
-		AgentName:    row.AgentName,
-		CreatedBy:    row.CreatedBy,
-		Capabilities: caps,
-		CreatedAt:    row.CreatedAt.Time,
+	for i := range rows {
+		row := &rows[i]
+		caps := byID[row.ID]
+		if caps == nil {
+			caps = []gatewayapi.AgentShareCapability{}
+		}
+		item := gatewayapi.AgentShare{
+			Id:           row.ID,
+			AgentName:    row.AgentName,
+			CreatedBy:    row.CreatedBy,
+			Capabilities: caps,
+			CreatedAt:    row.CreatedAt.Time,
+		}
+		if row.TargetUserID.Valid {
+			item.TargetUserId = &row.TargetUserID.String
+		}
+		if row.TargetTeamID.Valid {
+			item.TargetTeamId = &row.TargetTeamID.String
+		}
+		out[i] = item
 	}
-	if row.TargetUserID.Valid {
-		item.TargetUserId = &row.TargetUserID.String
-	}
-	if row.TargetTeamID.Valid {
-		item.TargetTeamId = &row.TargetTeamID.String
-	}
-	return item, nil
+	return out, nil
 }
 
 type agentEvent struct {
@@ -1982,35 +1844,21 @@ func createAgentEventTrail(ctx context.Context, q gatewaydb.Querier, event agent
 	if event.after == nil {
 		event.after = []gatewayapi.EventTrailField{}
 	}
-	beforeJSON, err := json.Marshal(event.before)
-	if err != nil {
-		return fmt.Errorf("encode Agent event trail before state: %w", err)
-	}
-	afterJSON, err := json.Marshal(event.after)
-	if err != nil {
-		return fmt.Errorf("encode Agent event trail after state: %w", err)
-	}
 	params := gatewaydb.GatewayCreateEventTrailEventParams{
-		ID:             "event-trail-" + uuid.NewString(),
-		OrganizationID: event.access.claims.OrganizationID,
+		OrganizationID: event.access.organizationID,
 		WorkspaceID: pgtype.Text{
 			String: event.access.workspaceID,
 			Valid:  event.access.workspaceID != "",
 		},
 		ActorType:  gatewaydb.EventTrailActorUser,
-		ActorID:    pgtype.Text{String: event.access.claims.UserID, Valid: true},
+		ActorID:    pgtype.Text{String: event.access.userID, Valid: true},
 		TargetType: gatewaydb.EventTrailTargetAgent,
 		TargetID:   event.name,
 		Category:   "agent",
 		Action:     event.action,
 		Result:     gatewaydb.EventTrailResultSucceeded,
-		Before:     beforeJSON,
-		After:      afterJSON,
 	}
-	if _, err := q.GatewayCreateEventTrailEvent(ctx, params); err != nil {
-		return fmt.Errorf("create Agent event trail event: %w", err)
-	}
-	return nil
+	return recordChange(ctx, q, params, event.before, event.after)
 }
 
 func agentConfigurationEventTrailFields(agentName string, agent *agentzv1alpha1.Agent) []gatewayapi.EventTrailField {
@@ -2064,15 +1912,15 @@ func agentOwnerResponse(row gatewaydb.AgentOwner) gatewayapi.AgentOwner {
 }
 
 func agentNotFound(name string) *apiutil.APIError {
-	return apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", fmt.Errorf("agent %q not found", name))
+	return apiutil.NotFound("agent not found", fmt.Errorf("agent %q not found", name))
 }
 
 func agentShareNotFound(id string) *apiutil.APIError {
-	return apiutil.NewError(http.StatusNotFound, "not_found", "Agent Share not found", fmt.Errorf("agent Share %q not found", id))
+	return apiutil.NotFound("Agent Share not found", fmt.Errorf("agent Share %q not found", id))
 }
 
 func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAgentsByNameParams, caps map[string]gatewayapi.AgentCapabilities, offset int) ([]gatewayapi.Agent, string, error) {
-	rows, err := s.queries.GatewayListAgentsByName(ctx, q)
+	rows, err := s.db.queries.GatewayListAgentsByName(ctx, q)
 	if err != nil {
 		return nil, "", err
 	}
@@ -2087,7 +1935,7 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 	agents := make(map[string]*agentzv1alpha1.Agent, len(rows))
 	userIDs := make([]string, 0, len(rows)*2)
 	for _, row := range rows {
-		agt, err := s.resolver.getAgent(q.TenantNamespace, row.AgentName)
+		agt, err := s.kube.resolver.getAgent(ctx, q.TenantNamespace, row.AgentName)
 		if err != nil {
 			return nil, "", fmt.Errorf("resolve agent %q: %w", row.AgentName, err)
 		}
@@ -2127,7 +1975,6 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 	return items, next, nil
 }
 
-//nolint:gocyclo
 func validateCreateAgentRequest(req gatewayapi.CreateAgentRequest) (string, []gatewayapi.FieldError) {
 	fields := []gatewayapi.FieldError{}
 
@@ -2171,7 +2018,7 @@ func (s *Service) validateAgentSandbox(ctx context.Context, namespace string, re
 		return fields, nil
 	}
 
-	resourceNamespace, err := scope.SelectedNamespace(ctx, s.k8sClient, namespace, scope.Selection{
+	resourceNamespace, err := scope.SelectedNamespace(ctx, s.kube.client, namespace, scope.Selection{
 		Scope: agentzv1alpha1.ResourceScope(ref.Scope),
 		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
 		Name:  ref.Name,
@@ -2185,7 +2032,7 @@ func (s *Service) validateAgentSandbox(ctx context.Context, namespace string, re
 
 	var sandbox agentzv1alpha1.Sandbox
 	key := types.NamespacedName{Namespace: resourceNamespace, Name: ref.Name}
-	if err := s.k8sClient.Get(ctx, key, &sandbox); err != nil {
+	if err := s.kube.client.Get(ctx, key, &sandbox); err != nil {
 		if apierrors.IsNotFound(err) {
 			return []gatewayapi.FieldError{{Field: "sandbox", Message: "sandbox not found"}}, nil
 		}
@@ -2325,31 +2172,31 @@ func (s *Service) ListAgentModelCatalog(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	agt, err := s.resolver.getAgent(access.namespace, agentName)
+	agt, err := s.kube.resolver.getAgent(r.Context(), access.namespace, agentName)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	ref := agt.Spec.SandboxRef
-	namespace, err := scope.SelectedNamespace(r.Context(), s.k8sClient, access.namespace, scope.Selection{
+	namespace, err := scope.SelectedNamespace(r.Context(), s.kube.client, access.namespace, scope.Selection{
 		Scope: ref.Scope,
 		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
 		Name:  ref.Name,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	var sandbox agentzv1alpha1.Sandbox
 	key := client.ObjectKey{Namespace: namespace, Name: ref.Name}
-	err = s.k8sClient.Get(r.Context(), key, &sandbox)
+	err = s.kube.client.Get(r.Context(), key, &sandbox)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	catalog, err := agentModelCatalog(r.Context(), s.k8sClient, &sandbox)
+	catalog, err := agentModelCatalog(r.Context(), s.kube.client, &sandbox)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, catalog)
@@ -2457,21 +2304,21 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	agents := s.resolver.client.AgentzV1alpha1().Agents(access.namespace)
-	agt, err := agents.Get(ctx, name, metav1.GetOptions{})
+	agt := &agentzv1alpha1.Agent{}
+	err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: access.namespace, Name: name}, agt)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get agent", err))
 		return
 	}
 	if !agt.DeletionTimestamp.IsZero() {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "agent is being deleted", nil))
+		apiutil.WriteError(w, r, apiutil.Conflict("agent is being deleted", nil))
 		return
 	}
 	idx := slices.IndexFunc(agt.Spec.Tools, func(t agentzv1alpha1.AgentTool) bool {
 		return t.Name == toolName
 	})
 	if r.Method != http.MethodPost && toolName != "" && idx < 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "tool not found", nil))
+		apiutil.WriteError(w, r, apiutil.NotFound("tool not found", nil))
 		return
 	}
 	if r.Method == http.MethodGet {
@@ -2490,7 +2337,8 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 		agt.Spec.Tools = slices.Delete(agt.Spec.Tools, idx, idx+1)
 	default:
 		var req gatewayapi.WriteAgentToolRequest
-		if !decodeJSONBody(w, r, &req, false) {
+		if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
 			return
 		}
 		version = req.ResourceVersion
@@ -2501,14 +2349,14 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 				return t.Name == toolName
 			})
 			if duplicate {
-				apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "tool name is already in use", nil))
+				apiutil.WriteError(w, r, apiutil.Conflict("tool name is already in use", nil))
 				return
 			}
 			agt.Spec.Tools = append(agt.Spec.Tools, req.Tool)
 			action = "agent.tool.create"
 		default:
 			if req.Tool.Name != toolName {
-				apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "tool names cannot be changed", nil))
+				apiutil.WriteError(w, r, apiutil.BadRequest("tool names cannot be changed", nil))
 				return
 			}
 			agt.Spec.Tools[idx] = req.Tool
@@ -2520,30 +2368,25 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 			for _, e := range validation {
 				fields = append(fields, gatewayapi.FieldError{Field: e.Field, Message: e.Detail})
 			}
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "tool validation failed", nil, fields...))
+			apiutil.WriteError(w, r, apiutil.BadRequest("tool validation failed", nil, fields...))
 			return
 		}
 	}
 	if version == "" || version != agt.ResourceVersion {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
-			"agent changed. Refresh the tools before saving again",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.Conflict("agent changed. Refresh the tools before saving again", nil))
 		return
 	}
 
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("begin tool update: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin tool update: %w", err)))
 		return
 	}
 	defer tx.Rollback(ctx)
 	q := gatewaydb.New(tx)
-	agt.Spec.LastModifiedByUserID = access.claims.UserID
-	updated, err := agents.Update(ctx, agt, metav1.UpdateOptions{})
-	if err != nil {
+	agt.Spec.LastModifiedByUserID = access.userID
+	updated := agt
+	if err := s.kube.client.Update(ctx, updated); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("update tool", err))
 		return
 	}
@@ -2574,11 +2417,11 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 		// Roll back only our version. A concurrent edit or controller status
 		// write must never be overwritten to compensate for an audit failure.
 		before.ResourceVersion = updated.ResourceVersion
-		_, rollbackErr := agents.Update(ctx, before, metav1.UpdateOptions{})
+		rollbackErr := s.kube.client.Update(ctx, before)
 		if rollbackErr != nil {
 			slog.ErrorContext(ctx, "tool update rollback failed", "agent", name, "error", rollbackErr)
 		}
-		apiutil.WriteInternalError(w, r, errors.Join(err, rollbackErr))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, rollbackErr)))
 		return
 	}
 	status := http.StatusOK

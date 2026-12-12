@@ -1,7 +1,7 @@
 import { missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import type { Metadata } from "next"
-import { RoleDelete } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/roles/role-delete"
+import { RoleDelete } from "@/features/roles/role-delete"
 import {
   AdministrationPageHeader,
   AdministrationPageHeaderSkeleton,

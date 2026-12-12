@@ -50,11 +50,11 @@ func TestCopilotStudioWithoutOptionalPolicies(t *testing.T) {
 	key := client.ObjectKey{
 		Name: agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, testOrganizationID),
 	}
-	if err := service.k8sClient.Get(t.Context(), key, tenant); err != nil {
+	if err := service.kube.client.Get(t.Context(), key, tenant); err != nil {
 		t.Fatal(err)
 	}
 	tenant.Spec.Guardrails.MandatoryPolicies = []string{"missing-baseline"}
-	if err := service.k8sClient.Update(t.Context(), tenant); err != nil {
+	if err := service.kube.client.Update(t.Context(), tenant); err != nil {
 		t.Fatal(err)
 	}
 	_, err = service.evaluateCopilotStudio(t.Context(), testWorkspaceNS, assignment, gatewayapi.CopilotStudioEvaluationRequest{}, nil)
@@ -221,7 +221,7 @@ func TestEvaluationParallelRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 			k8s := fake.NewClientBuilder().WithScheme(scheme).Build()
-			service := &Service{k8sClient: k8s}
+			service := &Service{kube: kubeClients{client: k8s}}
 			job := workflowdb.WorkflowRunEvaluation{
 				TenantNamespace: "test",
 				AgentName:       "agent",
@@ -331,7 +331,7 @@ func TestEvaluationDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).Build()
-	service := &Service{k8sClient: k8s}
+	service := &Service{kube: kubeClients{client: k8s}}
 	job := workflowdb.WorkflowRunEvaluation{
 		ID:              uuid.New(),
 		TenantNamespace: "test",
@@ -470,7 +470,7 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 				t.Fatal(err)
 			}
 			service := proxyTestService(t, target.Host, "agent-uid")
-			service.agentHTTP = agent.Client()
+			service.agents.http = agent.Client()
 			execution := gatewayapi.EvaluationExecution{SessionId: new("ses_run")}
 
 			err = service.collectEvaluationTranscript(t.Context(), testWorkspaceNS, "coder", &execution)
@@ -598,15 +598,15 @@ func evaluationGateway(t *testing.T, handler http.Handler) stepsGateway {
 		Namespace: testWorkspaceNS,
 		Name:      "coder" + agentzv1alpha1.OpenCodeSecretSuffix,
 	}
-	if err := proxy.k8sClient.Get(t.Context(), key, secret); err != nil {
+	if err := proxy.kube.client.Get(t.Context(), key, secret); err != nil {
 		t.Fatal(err)
 	}
 	secret.ResourceVersion = ""
 	if err := g.k8s.Create(t.Context(), secret); err != nil {
 		t.Fatal(err)
 	}
-	g.svc.resolver = proxy.resolver
-	g.svc.agentHTTP = agent.Client()
+	g.svc.kube.resolver = proxy.kube.resolver
+	g.svc.agents.http = agent.Client()
 	return g
 }
 

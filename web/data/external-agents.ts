@@ -6,8 +6,8 @@ import { z } from "zod"
 import { DEVICE_CODE_GRANT_TYPE } from "@better-auth/oauth-provider"
 import { getDB, schema } from "@/db"
 import { getAuth, getAuthSession } from "@/lib/auth"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { delegationScopes, externalAgentInput } from "@/data/schema"
+import { resolveWorkspace } from "@/data/workspaces"
+import { delegationScopes, externalAgentInput } from "@/lib/validation/delegation"
 import { revokeOAuthApplication } from "@/data/delegations"
 import type { DelegationCatalog } from "@/lib/gateway/client"
 
@@ -17,7 +17,7 @@ export async function listExternalAgents(
   workspaceSlug: string,
   clientIds?: string[]
 ) {
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready" || !scope.workspace.capabilities.external_agents.read) return null
   const session = await getAuthSession()
   if (!session) return null
@@ -202,7 +202,7 @@ export async function getExternalAgentGuardrails(
   workspaceSlug: string,
   clientId: string
 ) {
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") return
   if (!scope.scope.organization.superadmin && !scope.workspace.capabilities.administer) return
   const [agent] = await getDB()
@@ -253,7 +253,7 @@ export async function createExternalAgent(
   const data = externalAgentInput.parse(input)
   if (data.kind === "microsoft-copilot-studio")
     throw new Error("Copilot Studio agents are discovered from an environment connection.")
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   const session = await getAuthSession()
   if (
     scope.kind !== "ready" ||
@@ -322,7 +322,7 @@ export async function deleteCopilotStudio(
   integrationId: string
 ) {
   const id = z.uuid().parse(integrationId)
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") throw new Error("Workspace unavailable.")
   if (!scope.scope.organization.superadmin && !scope.workspace.capabilities.administer)
     throw new Error("You do not have permission to delete this connection.")
@@ -370,7 +370,7 @@ export async function changeExternalAgent(
   name?: string
 ) {
   operation = z.enum(["rename", "disconnect", "reconnect", "delete"]).parse(operation)
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   const session = await getAuthSession()
   if (scope.kind !== "ready" || !session) throw new Error("Workspace unavailable.")
   const [agent] = await getDB()

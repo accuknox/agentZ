@@ -38,7 +38,7 @@ type agentWake struct {
 // succeed: its cached Agent status may still show Ready after scale-down begins.
 func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error {
 	key := types.NamespacedName{Namespace: namespace, Name: agent}
-	value, _ := s.wakes.LoadOrStore(key, &agentWake{})
+	value, _ := s.agents.wakes.LoadOrStore(key, &agentWake{})
 	wake := value.(*agentWake)
 	wake.mu.Lock()
 	defer wake.mu.Unlock()
@@ -69,8 +69,8 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 	}
 	key := types.NamespacedName{Namespace: access.namespace, Name: agentName}
 	agt := &agentzv1alpha1.Agent{}
-	if err := s.k8sClient.Get(r.Context(), key, agt); ctrlclient.IgnoreNotFound(err) != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if err := s.kube.client.Get(r.Context(), key, agt); ctrlclient.IgnoreNotFound(err) != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	var err error
@@ -91,7 +91,7 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 // failed wake, records a request to retry it. It reports whether the Agent
 // controller is stopping the Agent.
 func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time, failedWake string) (bool, error) {
-	leases := s.k8s.CoordinationV1().Leases(agent.Namespace)
+	leases := s.kube.clientset.CoordinationV1().Leases(agent.Namespace)
 	asleep := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		lease, err := leases.Get(ctx, agent.Name+agentzv1alpha1.AgentActivityLeaseSuffix, metav1.GetOptions{})
@@ -235,7 +235,7 @@ func (s *Service) GetAgentActivity(w http.ResponseWriter, r *http.Request, agent
 // every turn the gateway starts busy but only sees it end while someone reads
 // it. An Agent that cannot answer is an error, so its controller keeps it awake.
 func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agent string, coding bool) (bool, error) {
-	activity, err := s.queries.GatewayAgentActivity(ctx, gatewaydb.GatewayAgentActivityParams{
+	activity, err := s.db.queries.GatewayAgentActivity(ctx, gatewaydb.GatewayAgentActivityParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 	})
@@ -249,7 +249,7 @@ func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agen
 	if coding && len(activity.BusyCheckouts) == 0 {
 		return false, nil
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agents.http)
 	if err != nil {
 		return false, err
 	}

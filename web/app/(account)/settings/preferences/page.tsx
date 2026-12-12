@@ -2,7 +2,7 @@ import type { Metadata } from "next"
 import { Suspense } from "react"
 import { AdministrationPageHeader } from "@/components/administration"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
-import { PreferencesForm, PreferencesSkeleton } from "./preferences-form"
+import { PreferencesForm, PreferencesSkeleton } from "@/features/preferences/preferences-form"
 
 export const metadata: Metadata = {
   title: "Preferences",

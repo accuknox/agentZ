@@ -1,6 +1,6 @@
 import { z } from "zod"
 import type { AppOperationResponse, AppSpan, Span, SpanRecording } from "@/lib/gateway/client"
-import type { TimelineRow, ToolCall } from "@/components/blocks/transcript/timeline"
+import type { TimelineRow, ToolCall } from "@/features/transcript/timeline"
 
 // Captured provider payloads can be truncated or contain non-JSON errors.
 const capturedJSON = z.string().transform((raw, ctx): unknown => {

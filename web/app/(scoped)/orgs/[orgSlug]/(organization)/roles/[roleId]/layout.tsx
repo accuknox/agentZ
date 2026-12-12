@@ -9,7 +9,7 @@ import { RouteTabs } from "@/components/route-tabs"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getRoleEditorData } from "@/data/roles"
 import { formatTimestamp } from "@/lib/format"
-import { RoleDelete } from "../role-delete"
+import { RoleDelete } from "@/features/roles/role-delete"
 
 type Props = LayoutProps<"/orgs/[orgSlug]/roles/[roleId]">
 

@@ -13,7 +13,7 @@ import {
 import { UserIdentity } from "@/components/ui/avatar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 
 export const metadata = { title: "Summary" }
 
@@ -48,7 +48,7 @@ async function WorkspaceAgentContent({
   params,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]">) {
   const { orgSlug, workspaceSlug, agentName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready") {

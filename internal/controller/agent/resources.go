@@ -36,20 +36,15 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 func (r *Reconciler) reconcileConfigMap(ctx context.Context, agt *agentzv1alpha1.Agent, opencodeCfg string, instructionFiles []opencodeInstructionFile, skills []skill.ManifestSkill) error {
-	current := &corev1.ConfigMap{}
-	current.Name = agt.Name
-	current.Namespace = agt.Namespace
-
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
-		current.Labels = resourceLabels(agt)
-		current.Annotations = agt.Annotations
+	current := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: agt.Name, Namespace: agt.Namespace}}
+	return r.apply(ctx, agt, current, resourceLabels(agt), func() error {
 		current.Data = map[string]string{opencodeConfigKey: opencodeCfg}
 		for _, item := range instructionFiles {
 			current.Data[path.Base(item.Path)] = item.Content
@@ -72,10 +67,23 @@ func (r *Reconciler) reconcileConfigMap(ctx context.Context, agt *agentzv1alpha1
 			return fmt.Errorf("marshal tools manifest: %w", err)
 		}
 		current.Data[toolsManifestKey] = string(raw)
-		return ctrl.SetControllerReference(agt, current, r.Scheme)
+		return nil
+	})
+}
+
+// apply creates or patches obj, which agt controls, labelled with labels and
+// annotated like agt, after mutate sets the rest of it.
+func (r *Reconciler) apply(ctx context.Context, agt *agentzv1alpha1.Agent, obj client.Object, labels map[string]string, mutate func() error) error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, obj, func() error {
+		obj.SetLabels(labels)
+		obj.SetAnnotations(agt.Annotations)
+		if err := mutate(); err != nil {
+			return err
+		}
+		return ctrl.SetControllerReference(agt, obj, r.Scheme)
 	})
 	if err != nil {
-		return fmt.Errorf("create or patch configmap: %w", err)
+		return fmt.Errorf("create or patch %T %s: %w", obj, obj.GetName(), err)
 	}
 	return nil
 }
@@ -86,7 +94,7 @@ func (r *Reconciler) reconcileService(ctx context.Context, agt *agentzv1alpha1.A
 	current.Name = desired.Name
 	current.Namespace = desired.Namespace
 
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
 		current.Labels = desired.Labels
 		current.Annotations = desired.Annotations
 		current.Spec.Ports = desired.Spec.Ports
@@ -109,7 +117,7 @@ func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, a
 	current.Name = skill.BucketSecretName
 	current.Namespace = agt.Namespace
 
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
 		current.Labels = map[string]string{
 			"app.kubernetes.io/name":      "agentz-immutable-skills",
 			"agentz.accuknox.com/managed": "true",
@@ -133,7 +141,7 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 			Namespace: agt.Namespace,
 		},
 	}
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, secret, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, secret, func() error {
 		if secret.ResourceVersion != "" && !metav1.IsControlledBy(secret, agt) {
 			return fmt.Errorf("secret %q already exists and is not controlled by this Agent", secret.Name)
 		}
@@ -175,31 +183,30 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 		return "", nil
 	}
 
-	desired := r.buildDeployment(agt, tier, replicas, hash, envCfg, environment)
-	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
-		return "", fmt.Errorf("set controller reference: %w", err)
-	}
-	if current.Name == "" {
-		if err := r.Create(ctx, desired); err != nil {
-			return "", fmt.Errorf("create deployment: %w", err)
-		}
-		return environment, nil
-	}
-
-	patch := client.MergeFrom(current.DeepCopy())
-	current.Spec = desired.Spec
-	if current.Labels == nil {
-		current.Labels = map[string]string{}
-	}
-	if current.Annotations == nil {
-		current.Annotations = map[string]string{}
-	}
-	maps.Copy(current.Labels, desired.Labels)
-	maps.Copy(current.Annotations, desired.Annotations)
-	if err := r.Patch(ctx, current, patch); err != nil {
-		return "", fmt.Errorf("patch deployment: %w", err)
+	current, err = r.applyDeployment(ctx, agt, r.buildDeployment(agt, tier, replicas, hash, envCfg, environment))
+	if err != nil {
+		return "", fmt.Errorf("create or patch deployment: %w", err)
 	}
 	return environment, podCreateFailure(current)
+}
+
+// applyDeployment moves the Agent's Deployment named by desired to its spec,
+// keeping the labels and annotations others set.
+func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, desired *appsv1.Deployment) (*appsv1.Deployment, error) {
+	current := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		current.Spec = desired.Spec
+		if current.Labels == nil {
+			current.Labels = map[string]string{}
+		}
+		if current.Annotations == nil {
+			current.Annotations = map[string]string{}
+		}
+		maps.Copy(current.Labels, desired.Labels)
+		maps.Copy(current.Annotations, desired.Annotations)
+		return ctrl.SetControllerReference(agt, current, r.Scheme)
+	})
+	return current, err
 }
 
 func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
@@ -258,14 +265,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		SubPath:   homeSubPath,
 	}
 	volumes := []corev1.Volume{
-		{
-			Name: agentClaimVolume,
-			VolumeSource: corev1.VolumeSource{
-				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-					ClaimName: agt.Name + "-nix",
-				},
-			},
-		},
+		agentClaim(agt.Name),
 		{
 			Name: filesystemTempVolume,
 			VolumeSource: corev1.VolumeSource{
@@ -273,16 +273,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 			},
 		},
 		environmentSource,
-		{
-			Name: configVolume,
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: agt.Name,
-					},
-				},
-			},
-		},
+		agentConfig(agt.Name),
 		caVolume,
 		{
 			Name: gatewayTokenVolume,
@@ -343,15 +334,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		ImagePullPolicy: agt.Spec.ImagePullPolicy,
 		Command:         []string{"mkdir", "-p", claimRootMount + "/" + homeSubPath},
 		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
-		SecurityContext: &corev1.SecurityContext{
-			AllowPrivilegeEscalation: new(false),
-			RunAsUser:                new(agentRuntimeUID),
-			RunAsGroup:               new(agentRuntimeGID),
-			RunAsNonRoot:             new(true),
-			Capabilities: &corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
-			},
-		},
+		SecurityContext: agentSecurityContext(nil),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: agentClaimVolume, MountPath: claimRootMount},
 			environmentMount,
@@ -459,17 +442,8 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 									Protocol:      corev1.ProtocolTCP,
 								},
 							},
-							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: new(false),
-								ReadOnlyRootFilesystem:   new(false),
-								RunAsUser:                new(agentRuntimeUID),
-								RunAsGroup:               new(agentRuntimeGID),
-								RunAsNonRoot:             new(true),
-								Capabilities: &corev1.Capabilities{
-									Drop: []corev1.Capability{"ALL"},
-								},
-							},
-							VolumeMounts: volumeMounts,
+							SecurityContext: agentSecurityContext(new(false)),
+							VolumeMounts:    volumeMounts,
 						},
 						{
 							Name:            filesystemContainerName,
@@ -491,16 +465,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 									Protocol:      corev1.ProtocolTCP,
 								},
 							},
-							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: new(false),
-								ReadOnlyRootFilesystem:   new(true),
-								RunAsUser:                new(agentRuntimeUID),
-								RunAsGroup:               new(agentRuntimeGID),
-								RunAsNonRoot:             new(true),
-								Capabilities: &corev1.Capabilities{
-									Drop: []corev1.Capability{"ALL"},
-								},
-							},
+							SecurityContext: agentSecurityContext(new(true)),
 							VolumeMounts: []corev1.VolumeMount{
 								home,
 								environmentMount,
@@ -682,4 +647,16 @@ func (r *Reconciler) egressEnv(agt *agentzv1alpha1.Agent, workspace agentzv1alph
 		{Name: "CURL_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
 		{Name: "NODE_EXTRA_CA_CERTS", Value: r.Config.AgentCABundlePath},
 	}
+}
+
+func agentClaim(agent string) corev1.Volume {
+	return corev1.Volume{Name: agentClaimVolume, VolumeSource: corev1.VolumeSource{
+		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: agent + "-nix"},
+	}}
+}
+
+func agentConfig(agent string) corev1.Volume {
+	return corev1.Volume{Name: configVolume, VolumeSource: corev1.VolumeSource{
+		ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: agent}},
+	}}
 }

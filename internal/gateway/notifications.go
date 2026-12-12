@@ -31,7 +31,7 @@ type workflowSessionBinding struct {
 
 // authorizeChat rejects deleted threads and descendants of deleting threads.
 func (s *Service) authorizeChat(ctx context.Context, access resourceAccess, agent, session string) (gatewaydb.ChatSession, bool, error) {
-	row, err := s.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
+	row, err := s.db.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 		SessionID:   session,
@@ -46,7 +46,7 @@ func (s *Service) authorizeChat(ctx context.Context, access resourceAccess, agen
 		return row, false, pgx.ErrNoRows
 	}
 	if row.ParentSessionID.Valid {
-		root, err := s.queries.GatewayChatRoot(ctx, gatewaydb.GatewayChatRootParams{
+		root, err := s.db.queries.GatewayChatRoot(ctx, gatewaydb.GatewayChatRootParams{
 			WorkspaceID: access.workspaceID,
 			AgentName:   agent,
 			SessionID:   session,
@@ -69,13 +69,13 @@ func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteError(w, r, mapGatewayStoreError("get conversation", err))
 		return
 	}
-	rows, err := s.queries.GatewayListChatBackground(r.Context(), gatewaydb.GatewayListChatBackgroundParams{
+	rows, err := s.db.queries.GatewayListChatBackground(r.Context(), gatewaydb.GatewayListChatBackgroundParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 		SessionID:   session,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	result := make([]gatewayapi.ChatBackground, len(rows))
@@ -135,7 +135,7 @@ func (s *Service) guardChat(r *http.Request, access resourceAccess, route *openc
 	}
 	run := &agentzv1alpha1.WorkflowRun{}
 	key := ctrlclient.ObjectKey{Namespace: access.namespace, Name: binding.Name}
-	err = s.k8sClient.Get(r.Context(), key, run)
+	err = s.kube.client.Get(r.Context(), key, run)
 	if err != nil {
 		return release, err
 	}
@@ -156,7 +156,7 @@ var workflowNotificationInstruction string
 
 func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAccess, row gatewaydb.ChatInput) error {
 	if row.State == "failed" {
-		_, err := s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
+		_, err := s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
 			Error: row.Error,
 		})
@@ -165,7 +165,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		}
 		return err
 	}
-	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.agents.http)
 	if err != nil {
 		return err
 	}
@@ -190,7 +190,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		return err
 	}
 	if result.failed {
-		_, err = s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
+		_, err = s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
 			Error: "The agent could not process the workflow notification.",
 		})
@@ -201,7 +201,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 			return nil
 		}
 		if result.superseded {
-			_, err = s.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
+			_, err = s.db.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
 				ID: row.ID,
 				Outcome: gatewaydb.NullChatBackgroundOutcome{
 					ChatBackgroundOutcome: gatewaydb.ChatBackgroundOutcomeCanceled,
@@ -210,7 +210,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 			})
 			return err
 		}
-		_, err = s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
+		_, err = s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
 			Error: "The workflow notification ended without a confirmed result. It will not be replayed.",
 		})
@@ -221,7 +221,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	if text == "NO_UPDATE" || strings.HasSuffix(text, "\nNO_UPDATE") {
 		outcome = gatewaydb.ChatBackgroundOutcomeQuiet
 	}
-	_, err = s.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
+	_, err = s.db.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
 		ID:      row.ID,
 		Outcome: gatewaydb.NullChatBackgroundOutcome{ChatBackgroundOutcome: outcome, Valid: true},
 	})
@@ -314,7 +314,7 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 
 // authorizeWorkflowDelivery returns pgx.ErrNoRows for confirmed denial. Other failures remain retryable.
 func (s *Service) authorizeWorkflowDelivery(ctx context.Context, access resourceAccess, agent string, delivery *agentzv1alpha1.WorkflowDelivery) error {
-	root, err := s.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
+	root, err := s.db.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 		SessionID:   delivery.SessionID,
@@ -352,7 +352,7 @@ func (s *Service) runChatCleanup(ctx context.Context) {
 }
 
 func (s *Service) repairChats(ctx context.Context, cursor string) (string, error) {
-	rows, err := s.queries.GatewayPendingChatCleanup(ctx, cursor)
+	rows, err := s.db.queries.GatewayPendingChatCleanup(ctx, cursor)
 	if err != nil {
 		return cursor, err
 	}
@@ -390,7 +390,7 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			organizationID: access.organizationID,
 			workspaceID:    access.workspaceID,
 		})
-		client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.agentHTTP)
+		client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.agents.http)
 		if agentNotReady(err) {
 			continue
 		}
@@ -414,7 +414,7 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 		if err != nil {
 			return cursor, err
 		}
-		stopping, err := s.queries.GatewayChatInputsStopping(executionCtx, gatewaydb.GatewayChatInputsStoppingParams{
+		stopping, err := s.db.queries.GatewayChatInputsStopping(executionCtx, gatewaydb.GatewayChatInputsStoppingParams{
 			WorkspaceID: root.WorkspaceID,
 			AgentName:   root.AgentName,
 			SessionID:   root.SessionID,
@@ -442,7 +442,7 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		SessionID:   root.SessionID,
 	})
 	schedules := &agentzv1alpha1.WorkflowScheduleList{}
-	err = s.k8sClient.List(ctx, schedules, ctrlclient.InNamespace(access.namespace))
+	err = s.kube.client.List(ctx, schedules, ctrlclient.InNamespace(access.namespace))
 	if err != nil {
 		return err
 	}
@@ -456,20 +456,20 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 			UID:             &schedule.UID,
 			ResourceVersion: &schedule.ResourceVersion,
 		}
-		err := s.k8sClient.Delete(ctx, schedule, preconditions)
+		err := s.kube.client.Delete(ctx, schedule, preconditions)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
 	}
 	// Remove future triggers even when the agent cannot yet stop its sessions.
-	client, err := s.agentClient(ctx, access.namespace, root.AgentName, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, root.AgentName, s.agents.http)
 	if err != nil {
 		return err
 	}
 	if err := deleteChatSession(ctx, client, root.AgentName, root.SessionID); err != nil {
 		return err
 	}
-	err = s.queries.GatewayDeleteChatSession(ctx, gatewaydb.GatewayDeleteChatSessionParams{
+	err = s.db.queries.GatewayDeleteChatSession(ctx, gatewaydb.GatewayDeleteChatSessionParams{
 		WorkspaceID:     root.WorkspaceID,
 		AgentName:       root.AgentName,
 		SessionID:       pgtype.Text{String: root.SessionID, Valid: true},
@@ -479,7 +479,7 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		return err
 	}
 	runs := &agentzv1alpha1.WorkflowRunList{}
-	if err := s.k8sClient.List(ctx, runs, ctrlclient.InNamespace(access.namespace)); err != nil {
+	if err := s.kube.client.List(ctx, runs, ctrlclient.InNamespace(access.namespace)); err != nil {
 		return err
 	}
 	for i := range runs.Items {
@@ -489,12 +489,12 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 			continue
 		}
 		preconditions := ctrlclient.Preconditions{UID: &run.UID, ResourceVersion: &run.ResourceVersion}
-		err := s.k8sClient.Delete(ctx, run, preconditions)
+		err := s.kube.client.Delete(ctx, run, preconditions)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
 	}
-	return s.queries.GatewayFinishChatCleanup(ctx, gatewaydb.GatewayFinishChatCleanupParams{
+	return s.db.queries.GatewayFinishChatCleanup(ctx, gatewaydb.GatewayFinishChatCleanupParams{
 		WorkspaceID: root.WorkspaceID,
 		AgentName:   root.AgentName,
 		SessionID:   root.SessionID,
@@ -553,7 +553,7 @@ func (s *Service) workflowDestinations(ctx context.Context, agent string) (map[s
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	rows, err := s.queries.GatewayWorkflowDestinations(ctx, gatewaydb.GatewayWorkflowDestinationsParams{
+	rows, err := s.db.queries.GatewayWorkflowDestinations(ctx, gatewaydb.GatewayWorkflowDestinationsParams{
 		WorkspaceID: access.workspaceID,
 		AgentNames:  []string{agent},
 	})

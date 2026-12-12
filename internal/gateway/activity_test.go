@@ -67,7 +67,7 @@ func (q *activityQueries) GatewayAgentActivity(context.Context, gatewaydb.Gatewa
 
 func activityLease(t *testing.T, svc *Service) *coordinationv1.Lease {
 	t.Helper()
-	lease, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Get(t.Context(), activityLeaseName, metav1.GetOptions{})
+	lease, err := svc.kube.clientset.CoordinationV1().Leases(testWorkspaceNS).Get(t.Context(), activityLeaseName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func updateLease(t *testing.T, svc *Service, update func(*coordinationv1.Lease))
 	t.Helper()
 	lease := activityLease(t, svc)
 	update(lease)
-	_, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Update(t.Context(), lease, metav1.UpdateOptions{})
+	_, err := svc.kube.clientset.CoordinationV1().Leases(testWorkspaceNS).Update(t.Context(), lease, metav1.UpdateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +115,7 @@ func woken(t *testing.T, svc *Service) bool {
 
 func leaseUpdates(svc *Service) int {
 	updates := 0
-	for _, action := range svc.k8s.(*k8sfake.Clientset).Actions() {
+	for _, action := range svc.kube.clientset.(*k8sfake.Clientset).Actions() {
 		if action.Matches("update", "leases") {
 			updates++
 		}
@@ -125,7 +125,7 @@ func leaseUpdates(svc *Service) int {
 
 func failNextLeaseUpdate(svc *Service) {
 	failed := false
-	svc.k8s.(*k8sfake.Clientset).PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+	svc.kube.clientset.(*k8sfake.Clientset).PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		if failed {
 			return false, nil, nil
 		}
@@ -212,7 +212,7 @@ func TestTryAgainAfterFailedWake(t *testing.T) {
 
 	agt := &agentzv1alpha1.Agent{}
 	key := types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName}
-	if err := svc.k8sClient.Get(t.Context(), key, agt); err != nil {
+	if err := svc.kube.client.Get(t.Context(), key, agt); err != nil {
 		t.Fatal(err)
 	}
 	agt.Status.SetCondition(metav1.Condition{
@@ -220,7 +220,7 @@ func TestTryAgainAfterFailedWake(t *testing.T) {
 		Status: metav1.ConditionTrue,
 		Reason: agentzv1alpha1.ReasonWakeFailed,
 	})
-	if err := svc.k8sClient.Update(t.Context(), agt); err != nil {
+	if err := svc.kube.client.Update(t.Context(), agt); err != nil {
 		t.Fatal(err)
 	}
 	renew(t, svc, time.Now().Add(-time.Hour))
@@ -254,7 +254,7 @@ func TestWakeRenewsOnceAMinuteAndOnlyForward(t *testing.T) {
 		t.Fatalf("Lease updates = %d, want 1 within a minute", leaseUpdates(svc))
 	}
 
-	value, _ := svc.wakes.Load(types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName})
+	value, _ := svc.agents.wakes.Load(types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName})
 	wake := value.(*agentWake)
 	wake.renewed = wake.renewed.Add(-time.Minute)
 	wakeAgent()
@@ -420,7 +420,7 @@ func TestAgentActivity(t *testing.T) {
 				upstream.setActive(tc.active)
 			}
 			svc, queries, _ := readinessService(t, upstream, tc.agent)
-			svc.queries = &activityQueries{readinessQueries: queries, activity: tc.activity}
+			svc.db.queries = &activityQueries{readinessQueries: queries, activity: tc.activity}
 			req := systemRequest(httptest.NewRequest(http.MethodGet, "/", nil), tc.workspaceType)
 			if tc.actor != "" {
 				auth, _ := requestAuthState(req.Context())
@@ -498,7 +498,7 @@ func TestQueuedPromptWaitsForAgent(t *testing.T) {
 				t.Fatal("admission reached the Agent or did not wake it")
 			}
 
-			svc.wakes.Clear()
+			svc.agents.wakes.Clear()
 			renew(t, svc, time.Now().Add(-time.Hour))
 			if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
 				t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)
@@ -540,7 +540,7 @@ func TestOnlyUndeliveredAgentRequestsAreSafeToRetry(t *testing.T) {
 	codes := map[string]string{"dial": apiutil.AgentUnreachableCode, "read": "proxy_error"}
 	for op, code := range codes {
 		err := &net.OpError{Op: op, Err: errors.New("connection failed")}
-		svc.agentHTTP = &http.Client{Transport: failedAgentTransport{err: err}}
+		svc.agents.http = &http.Client{Transport: failedAgentTransport{err: err}}
 		res := callAgent(svc, http.MethodPost, opencodePrefix+"/"+readinessAgentName+"/api/pty")
 		if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), code) {
 			t.Errorf("%s returned %d %s, want 502 %s", op, res.Code, res.Body, code)

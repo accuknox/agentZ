@@ -34,7 +34,7 @@ import {
   delegationModelCompatibility,
   delegationRequiresModel,
   oauthApplicationInput,
-} from "@/data/schema"
+} from "@/lib/validation/delegation"
 import type { DelegationCatalog } from "@/lib/gateway/client"
 
 /** saveOAuthApplication delegates protocol metadata and secret generation to Better Auth. */

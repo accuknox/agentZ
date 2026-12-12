@@ -39,7 +39,6 @@ export default (ctx: Plugin.Context) =>
         path: { agentName: agentName() },
         body: { workflow_names: names },
         signal: context.signal,
-        throwOnError: false,
       })
       if (result.error) {
         throw gatewayError("Deleting workflows", result.error)

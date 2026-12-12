@@ -129,9 +129,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 			continue
 		}
 		if !replace {
-			return workflowdb.Workflow{}, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
+			return workflowdb.Workflow{}, apiutil.Conflict(
 				"workflow already exists. Read it and use replace: true to submit a complete replacement",
 				nil,
 			)
@@ -569,7 +567,7 @@ func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names
 		AgentName:       agentName,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", err)
+		return nil, apiutil.NotFound("agent not found", err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lock workflow agent: %w", err)
@@ -595,13 +593,7 @@ func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names
 		}
 	}
 	if len(missing) > 0 {
-		return nil, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"one or more workflows were not found. Nothing was changed",
-			nil,
-			missing...,
-		)
+		return nil, apiutil.NotFound("one or more workflows were not found. Nothing was changed", nil, missing...)
 	}
 	return rows, nil
 }

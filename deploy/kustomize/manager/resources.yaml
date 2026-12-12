@@ -85,7 +85,7 @@ tenantPods:
       cpu: 5m
       memory: 16Mi
     limits:
-      memory: 128Mi
+      memory: 256Mi
   skillsJob:
     requests:
       cpu: 10m

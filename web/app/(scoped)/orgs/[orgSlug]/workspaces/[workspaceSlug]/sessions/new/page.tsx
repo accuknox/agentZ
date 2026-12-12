@@ -3,14 +3,14 @@ import { randomInt } from "node:crypto"
 import type { Metadata } from "next"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
-import { Projects, ProjectPicker } from "@/components/blocks/coding/projects"
-import { CodingChat } from "@/components/blocks/coding/chat"
-import { ChatFrame, ChatShell } from "@/components/blocks/chat/chat-shell"
+import { Projects, ProjectPicker } from "@/features/coding/projects"
+import { CodingChat } from "@/features/coding/chat"
+import { ChatFrame, ChatShell } from "@/features/chat/chat-shell"
 import { AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import Link from "next/link"
 import { listAllAgentsCachedQuery } from "@/data/agent.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { getAuth } from "@/lib/auth"
 import {
   getCodingProject,
@@ -36,7 +36,7 @@ export default async function NewChatPage({
     searchParams,
     headers(),
   ])
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return (
       <ChatFrame>

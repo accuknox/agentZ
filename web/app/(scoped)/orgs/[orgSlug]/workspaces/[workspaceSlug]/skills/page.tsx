@@ -3,8 +3,8 @@ import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { SkillsClient } from "@/app/(app)/skills/skills-client"
+import { resolveWorkspace } from "@/data/workspaces"
+import { SkillsClient } from "@/features/skills/skills-client"
 
 export const metadata = { title: "Skills" }
 
@@ -22,7 +22,7 @@ async function WorkspaceSkills({
   params,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/skills">) {
   const { orgSlug, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready") return <AdministrationState kind="forbidden" />

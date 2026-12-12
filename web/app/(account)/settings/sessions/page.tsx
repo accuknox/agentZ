@@ -6,7 +6,7 @@ import { and, asc, desc, eq, gt } from "drizzle-orm"
 import * as z from "zod"
 import { getAuthSession } from "@/lib/auth"
 import { getDB, schema } from "@/db"
-import { SessionsTable } from "./sessions-table"
+import { SessionsTable } from "@/features/sessions/sessions-table"
 import { searchParamStringSchema } from "@/lib/search-params"
 
 export const metadata: Metadata = {

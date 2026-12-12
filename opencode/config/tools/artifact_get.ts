@@ -73,7 +73,7 @@ export default (ctx: Plugin.Context) =>
         })
       }
       await context.progress({ title: `Download ${ref}` })
-      const result = await createArtifactDownload({ ...run, body, throwOnError: false })
+      const result = await createArtifactDownload({ ...run, body })
       if (!result.data) {
         throw gatewayError("Downloading", result.error)
       }

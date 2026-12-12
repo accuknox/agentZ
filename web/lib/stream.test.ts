@@ -1,7 +1,13 @@
 import assert from "node:assert/strict"
-import { test } from "node:test"
+import { afterEach, test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { follow } from "./stream"
+
+const originalDocument = Object.getOwnPropertyDescriptor(globalThis, "document")
+afterEach(() => {
+  if (originalDocument) Object.defineProperty(globalThis, "document", originalDocument)
+  else Reflect.deleteProperty(globalThis, "document")
+})
 
 // A document whose visibility the test controls.
 function page() {

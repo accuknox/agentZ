@@ -5,9 +5,6 @@ import * as RechartsPrimitive from "recharts"
 
 import { cn } from "@/lib/utils"
 
-// Format: { THEME_NAME: CSS_SELECTOR }
-const THEMES = { light: "", dark: ".dark" } as const
-
 const INITIAL_DIMENSION = { width: 320, height: 200 } as const
 export const chartTooltipStyle = {
   backgroundColor: "var(--popover)",
@@ -18,27 +15,13 @@ export const chartTooltipStyle = {
   padding: "8px 10px",
 } satisfies React.CSSProperties
 
-export type ChartConfig = Record<
-  string,
-  {
-    label?: React.ReactNode
-    icon?: React.ComponentType
-  } & (
-    | { color?: string; theme?: never }
-    | { color?: never; theme: Record<keyof typeof THEMES, string> }
-  )
->
-
 function ChartContainer({
-  id,
   className,
   children,
-  config,
   initialDimension = INITIAL_DIMENSION,
   resizeDebounce = 0,
   ...props
 }: React.ComponentProps<"div"> & {
-  config: ChartConfig
   children: React.ComponentProps<typeof RechartsPrimitive.ResponsiveContainer>["children"]
   initialDimension?: {
     width: number
@@ -46,20 +29,15 @@ function ChartContainer({
   }
   resizeDebounce?: React.ComponentProps<typeof RechartsPrimitive.ResponsiveContainer>["debounce"]
 }) {
-  const uniqueId = React.useId()
-  const chartId = `chart-${id ?? uniqueId.replace(/:/g, "")}`
-
   return (
     <div
       data-slot="chart"
-      data-chart={chartId}
       className={cn(
         "flex aspect-video justify-center text-xs [&_.recharts-cartesian-axis-tick_text]:fill-muted-foreground [&_.recharts-cartesian-grid_line[stroke='#ccc']]:stroke-border/50 [&_.recharts-curve.recharts-tooltip-cursor]:stroke-border [&_.recharts-dot[stroke='#fff']]:stroke-transparent [&_.recharts-layer]:outline-hidden [&_.recharts-polar-grid_[stroke='#ccc']]:stroke-border [&_.recharts-radial-bar-background-sector]:fill-muted [&_.recharts-rectangle.recharts-tooltip-cursor]:fill-muted [&_.recharts-reference-line_[stroke='#ccc']]:stroke-border [&_.recharts-sector]:outline-hidden [&_.recharts-sector[stroke='#fff']]:stroke-transparent [&_.recharts-surface]:outline-hidden",
         className
       )}
       {...props}
     >
-      <ChartStyle id={chartId} config={config} />
       <RechartsPrimitive.ResponsiveContainer
         debounce={resizeDebounce}
         initialDimension={initialDimension}
@@ -67,36 +45,6 @@ function ChartContainer({
         {children}
       </RechartsPrimitive.ResponsiveContainer>
     </div>
-  )
-}
-
-const ChartStyle = ({ id, config }: { id: string; config: ChartConfig }) => {
-  const colorConfig = Object.entries(config).filter(([, config]) => config.theme ?? config.color)
-
-  if (!colorConfig.length) {
-    return null
-  }
-
-  return (
-    <style
-      dangerouslySetInnerHTML={{
-        __html: Object.entries(THEMES)
-          .map(
-            ([theme, prefix]) => `
-${prefix} [data-chart=${id}] {
-${colorConfig
-  .map(([key, itemConfig]) => {
-    const themeKey = theme === "dark" ? "dark" : "light"
-    const color = itemConfig.theme?.[themeKey] ?? itemConfig.color
-    return color ? `  --color-${key}: ${color};` : null
-  })
-  .join("\n")}
-}
-`
-          )
-          .join("\n"),
-      }}
-    />
   )
 }
 

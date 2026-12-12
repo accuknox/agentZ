@@ -2,7 +2,12 @@
 
 import { createContext, useContext, useLayoutEffect, useRef } from "react"
 import type { AgentAppearance } from "@/lib/gateway/client"
-import { defaultAgentAppearance, mascotNames, mascots, mascotColors } from "@/data/mascots"
+import {
+  defaultAgentAppearance,
+  mascotNames,
+  mascots,
+  mascotColors,
+} from "@/features/agents/mascots"
 import { Skeleton } from "@/components/ui/skeleton"
 import styles from "./agent-presence.module.css"
 

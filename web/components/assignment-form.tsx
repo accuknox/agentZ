@@ -4,11 +4,8 @@ import { LoadingButton } from "@/components/interior/loading-button"
 import { useActionState, useState } from "react"
 import { CircleAlert, PanelsTopLeft, Save, Shield, UsersRound } from "lucide-react"
 import { toast } from "sonner"
-import {
-  saveMemberAssignmentsAction,
-  saveTeamRolesAction,
-  type AssignmentFormState,
-} from "@/app/(scoped)/orgs/actions"
+import { saveMemberAssignmentsAction, type AssignmentFormState } from "@/features/members/actions"
+import { saveTeamRolesAction } from "@/features/teams/actions"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Field, FieldError, FieldGroup, FieldLabel, RequiredIndicator } from "@/components/ui/field"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"

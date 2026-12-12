@@ -19,7 +19,7 @@ import (
 	"github.com/argoproj/argo-workflows/v4/pkg/apiclient/artifact"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/steps"
+	"github.com/accuknox/agentz/internal/steps"
 )
 
 // fakes is a gateway that grants every request after failing the first

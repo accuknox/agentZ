@@ -411,7 +411,6 @@ func (s *WorkflowRunStatus) Finish(generation int64, reason, message string, com
 	})
 }
 
-// +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

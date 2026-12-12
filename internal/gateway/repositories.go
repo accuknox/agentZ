@@ -35,10 +35,10 @@ func (s *Service) ListCodingRefs(w http.ResponseWriter, r *http.Request, project
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	project, err := s.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
+	project, err := s.db.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
 		ID:          projectId,
 		WorkspaceID: access.workspaceID,
-		OwnerID:     access.claims.UserID,
+		OwnerID:     access.userID,
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get project", err))
@@ -48,17 +48,17 @@ func (s *Service) ListCodingRefs(w http.ResponseWriter, r *http.Request, project
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "deleting", "Project deletion has started", nil))
 		return
 	}
-	row, err := s.queries.GatewayTouchCodingSnapshot(r.Context(), gatewaydb.GatewayTouchCodingSnapshotParams{
+	row, err := s.db.queries.GatewayTouchCodingSnapshot(r.Context(), gatewaydb.GatewayTouchCodingSnapshotParams{
 		ProjectID: project.ID,
 		AgentName: params.AgentName,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	var status gatewayapi.CodingGitResult
 	if err := json.Unmarshal(row.Result, &status); err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	snapshot := gatewayapi.CodingRepositorySnapshot{
@@ -128,10 +128,10 @@ func (s *Service) RefreshCodingRepository(w http.ResponseWriter, r *http.Request
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	project, err := s.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
+	project, err := s.db.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
 		ID:          projectId,
 		WorkspaceID: access.workspaceID,
-		OwnerID:     access.claims.UserID,
+		OwnerID:     access.userID,
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get project", err))
@@ -141,16 +141,16 @@ func (s *Service) RefreshCodingRepository(w http.ResponseWriter, r *http.Request
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "deleting", "Project deletion has started", nil))
 		return
 	}
-	_, err = s.queries.GatewayTouchCodingSnapshot(r.Context(), gatewaydb.GatewayTouchCodingSnapshotParams{
+	_, err = s.db.queries.GatewayTouchCodingSnapshot(r.Context(), gatewaydb.GatewayTouchCodingSnapshotParams{
 		ProjectID: projectId,
 		AgentName: params.AgentName,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	if err := s.queries.GatewayInvalidateCodingSnapshots(r.Context(), projectId); err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if err := s.db.queries.GatewayInvalidateCodingSnapshots(r.Context(), projectId); err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusAccepted, gatewayapi.CodingRepositorySnapshot{
@@ -163,7 +163,8 @@ func (s *Service) RefreshCodingRepository(w http.ResponseWriter, r *http.Request
 // AdoptCodingWorktree registers only a freshly verified project worktree.
 func (s *Service) AdoptCodingWorktree(w http.ResponseWriter, r *http.Request, projectId string) {
 	var input gatewayapi.AdoptCodingWorktreeRequest
-	if !decodeJSONBody(w, r, &input, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	access, apiErr := s.codingAccess(r.Context(), input.AgentName)
@@ -171,16 +172,16 @@ func (s *Service) AdoptCodingWorktree(w http.ResponseWriter, r *http.Request, pr
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	q, release, err := lockGatewayResource(r.Context(), s.lockDB, projectId, false)
+	q, release, err := lockGatewayResource(r.Context(), s.db.locks, projectId, false)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	defer release()
 	project, err := q.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
 		ID:          projectId,
 		WorkspaceID: access.workspaceID,
-		OwnerID:     access.claims.UserID,
+		OwnerID:     access.userID,
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get project", err))
@@ -216,16 +217,14 @@ func (s *Service) AdoptCodingWorktree(w http.ResponseWriter, r *http.Request, pr
 				return
 			}
 			if err := q.GatewayInvalidateCodingSnapshots(r.Context(), projectId); err != nil {
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
 			apiutil.WriteJSON(w, http.StatusCreated, codingWorktree(tree))
 			return
 		}
 	}
-	apiutil.WriteError(w, r, apiutil.NewError(
-		http.StatusConflict, "worktree_unavailable", "Worktree changed or is outside this project", nil,
-	))
+	apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "worktree_unavailable", "Worktree changed or is outside this project", nil))
 }
 
 func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.CodingSnapshot) {
@@ -247,7 +246,7 @@ func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.
 	if result.Repository != nil {
 		previous = *result.Repository
 	}
-	project, err := s.queries.GatewayCodingProjectIdentity(ctx, snapshot.ProjectID)
+	project, err := s.db.queries.GatewayCodingProjectIdentity(ctx, snapshot.ProjectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return
 	}
@@ -286,7 +285,7 @@ func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.
 		}
 		if rate != nil || abuse != nil {
 			retry := now.Add(interval)
-			err = s.queries.GatewayDelayCodingGitHub(ctx, gatewaydb.GatewayDelayCodingGitHubParams{
+			err = s.db.queries.GatewayDelayCodingGitHub(ctx, gatewaydb.GatewayDelayCodingGitHubParams{
 				OwnerID:    project.CodingProject.OwnerID,
 				RetryAfter: retry,
 			})
@@ -332,7 +331,7 @@ func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.
 	// Release the refresh lease even when the remote deadline expired.
 	save, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	rows, err := s.queries.GatewaySaveCodingSnapshot(save, gatewaydb.GatewaySaveCodingSnapshotParams{
+	rows, err := s.db.queries.GatewaySaveCodingSnapshot(save, gatewaydb.GatewaySaveCodingSnapshotParams{
 		ProjectID:   snapshot.ProjectID,
 		AgentName:   snapshot.AgentName,
 		WorktreeID:  snapshot.WorktreeID,
@@ -349,7 +348,7 @@ func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.
 		return
 	}
 	if rows == 1 && !bytes.Equal(before, body) {
-		err = s.queries.GatewayNotifyCoding(save, gatewaydb.GatewayNotifyCodingParams{
+		err = s.db.queries.GatewayNotifyCoding(save, gatewaydb.GatewayNotifyCodingParams{
 			WorkspaceID: project.CodingProject.WorkspaceID,
 			OwnerID:     project.CodingProject.OwnerID,
 		})
@@ -369,7 +368,7 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 		Directory: root + "/repo",
 	}
 	if snapshot.WorktreeID != "" {
-		row, err := s.queries.GatewayGetCodingWorktree(ctx, gatewaydb.GatewayGetCodingWorktreeParams{
+		row, err := s.db.queries.GatewayGetCodingWorktree(ctx, gatewaydb.GatewayGetCodingWorktreeParams{
 			ID:          snapshot.WorktreeID,
 			WorkspaceID: project.WorkspaceID,
 		})
@@ -434,7 +433,7 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 		}
 		return nil
 	}
-	trees, err := s.queries.GatewayListCodingWorktrees(ctx, gatewaydb.GatewayListCodingWorktreesParams{
+	trees, err := s.db.queries.GatewayListCodingWorktrees(ctx, gatewaydb.GatewayListCodingWorktreesParams{
 		ProjectID:   project.ID,
 		WorkspaceID: project.WorkspaceID,
 	})
@@ -488,7 +487,7 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 		if renamed || project.DefaultBranch != repository.GetDefaultBranch() {
 			project.Repository = repository.GetFullName()
 			project.DefaultBranch = repository.GetDefaultBranch()
-			err = s.queries.GatewayUpdateCodingRepository(ctx, gatewaydb.GatewayUpdateCodingRepositoryParams{
+			err = s.db.queries.GatewayUpdateCodingRepository(ctx, gatewaydb.GatewayUpdateCodingRepositoryParams{
 				ID:            project.ID,
 				Repository:    project.Repository,
 				DefaultBranch: project.DefaultBranch,
@@ -527,12 +526,12 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 				})
 			}
 		case remote != snapshot.RemoteRefs:
-			_, release, err := lockGatewayResource(ctx, s.lockDB, project.ID, false)
+			_, release, err := lockGatewayResource(ctx, s.db.locks, project.ID, false)
 			if err != nil {
 				return err
 			}
 			defer release()
-			current, err := s.queries.GatewayCodingProjectIdentity(ctx, project.ID)
+			current, err := s.db.queries.GatewayCodingProjectIdentity(ctx, project.ID)
 			if err != nil {
 				return err
 			}
@@ -563,89 +562,20 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 
 // WatchCoding sends invalidations. Reconnecting readers obtain persisted state.
 func (s *Service) WatchCoding(w http.ResponseWriter, r *http.Request) {
-	access, apiErr := s.codingAccess(r.Context(), "")
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		apiutil.WriteInternalError(w, r, errors.New("streaming is unavailable"))
-		return
-	}
-	events, release := s.codingEvents.subscribe(access.workspaceID + "/" + access.claims.UserID)
-	defer release()
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	ticker := time.NewTicker(15 * time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case revision := <-events:
-			body, err := json.Marshal(gatewayapi.WatchChatSessionsEvent{Revision: strconv.FormatUint(revision, 10)})
-			if err != nil {
-				return
-			}
-			if _, err := fmt.Fprintf(w, "data: %s\n\n", body); err != nil {
-				return
-			}
-			flusher.Flush()
-		case <-ticker.C:
-			if _, apiErr := s.codingAccess(r.Context(), ""); apiErr != nil {
-				return
-			}
-			if _, err := fmt.Fprint(w, ": keep-alive\n\n"); err != nil {
-				return
-			}
-			flusher.Flush()
+	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
+		access, apiErr := s.codingAccess(r.Context(), "")
+		if apiErr != nil {
+			return nil, apiErr
 		}
-	}
-}
-
-func (s *Service) listenCoding(ctx context.Context) {
-	for ctx.Err() == nil {
-		err := s.relayCodingNotifications(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		slog.ErrorContext(ctx, "listen for coding updates", "error", err)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Second):
-		}
-	}
-}
-
-// relayCodingNotifications publishes coding and external agent notifications
-// until the listening connection fails.
-func (s *Service) relayCodingNotifications(ctx context.Context) error {
-	conn, err := s.db.Acquire(ctx)
-	if err != nil {
-		return err
-	}
-	defer conn.Release()
-	q := gatewaydb.New(conn.Conn())
-	if err := q.GatewayListenCoding(ctx); err != nil {
-		return err
-	}
-	if err := q.GatewayListenExternalAgents(ctx); err != nil {
-		return err
-	}
-	for {
-		notification, err := conn.Conn().WaitForNotification(ctx)
-		if err != nil {
-			return err
-		}
-		switch notification.Channel {
-		case "agentz_coding":
-			s.codingEvents.publish(notification.Payload)
-		case "agentz_external_agents":
-			s.externalAgentEvents.publish(notification.Payload)
-		}
-	}
+		s.streams.coding.subscribe(r.Context(), access.workspaceID+"/"+access.userID, wake)
+		return &stream{
+			update: invalidations(func(revision string) any {
+				return gatewayapi.WatchChatSessionsEvent{Revision: revision}
+			}),
+			recheck: func(ctx context.Context) *apiutil.APIError {
+				_, apiErr := s.codingAccess(ctx, "")
+				return apiErr
+			},
+		}, nil
+	})
 }

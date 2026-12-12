@@ -2,7 +2,7 @@ import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
 import { getWorkspaceRoleEditorData } from "@/data/roles"
-import { RoleEditor } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/roles/role-editor"
+import { RoleEditor } from "@/features/roles/role-editor"
 
 export const metadata = { title: "New role" }
 

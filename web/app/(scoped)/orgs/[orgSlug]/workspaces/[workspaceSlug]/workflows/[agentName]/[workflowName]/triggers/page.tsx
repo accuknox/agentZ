@@ -5,21 +5,21 @@ import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import * as z from "zod"
 import type { WorkflowActionScope } from "@/data/types"
-import {
-  createWorkflowScheduleFormAction,
-  getWorkflowInputContractAction,
-} from "@/data/workflow-schedule.actions"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { createWorkflowScheduleFormAction } from "@/features/workflows/triggers/actions"
+import { resolveWorkspace } from "@/data/workspaces"
 import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
-import { NewScheduleButton } from "../../../triggers/new-schedule-button"
+import { NewScheduleButton } from "@/features/workflows/triggers/new-schedule-button"
 import {
   scheduleWorkflows,
   TriggerList,
   TriggerListSkeleton,
   triggerTypes,
-} from "../../../triggers/trigger-list"
-import { TriggersFilters, TriggersFiltersSkeleton } from "../../../triggers/triggers-filters"
+} from "@/features/workflows/triggers/trigger-list"
+import {
+  TriggersFilters,
+  TriggersFiltersSkeleton,
+} from "@/features/workflows/triggers/triggers-filters"
 
 export const metadata: Metadata = { title: "Triggers" }
 
@@ -54,7 +54,7 @@ async function Triggers({ params, searchParams }: Props) {
     params,
     searchParams,
   ])
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") notFound()
   const parsed = searchSchema.safeParse(search)
   if (!parsed.success)
@@ -84,10 +84,7 @@ async function Triggers({ params, searchParams }: Props) {
                 null,
                 actionScope
               )}
-              getWorkflowInputContractAction={getWorkflowInputContractAction.bind(
-                null,
-                actionScope
-              )}
+              workspaceId={actionScope.workspaceId}
               workflows={await scheduleWorkflows(agentName, workflowName, actionScope.workspaceId)}
             />
           ) : null

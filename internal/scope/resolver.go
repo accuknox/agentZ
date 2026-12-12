@@ -36,54 +36,86 @@ type Selection struct {
 	Name  string
 }
 
+// Snapshot shares verified scope inputs within a single synchronous resolution.
+func Snapshot(reader client.Reader) client.Reader {
+	if _, ok := reader.(*snapshot); ok {
+		return reader
+	}
+	return &snapshot{Reader: reader, namespaces: make(map[string]*corev1.Namespace), workspaces: make(map[string]*agentzv1alpha1.Workspace)}
+}
+
+type snapshot struct {
+	client.Reader
+	namespaces map[string]*corev1.Namespace
+	workspaces map[string]*agentzv1alpha1.Workspace
+}
+
+func getIdentity[T client.Object](ctx context.Context, c client.Reader, name string, objects map[string]T, object T) (T, error) {
+	if cached, ok := objects[name]; ok {
+		return cached, nil
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: name}, object); err != nil {
+		return object, err
+	}
+	if objects != nil {
+		objects[name] = object
+	}
+	return object, nil
+}
+
 // Namespace resolves scope from a verified Organisation or Workspace namespace.
 func Namespace(ctx context.Context, c client.Reader, current string, scope agentzv1alpha1.ResourceScope) (string, error) {
-	var ns corev1.Namespace
-	if err := c.Get(ctx, client.ObjectKey{Name: current}, &ns); err != nil {
-		return "", fmt.Errorf("get current namespace: %w", err)
+	ns, _, err := resolveNamespace(ctx, c, current, scope)
+	return ns, err
+}
+
+func resolveNamespace(ctx context.Context, c client.Reader, current string, scope agentzv1alpha1.ResourceScope) (string, *agentzv1alpha1.Workspace, error) {
+	var identities snapshot
+	if cache, ok := c.(*snapshot); ok {
+		identities = *cache
+	}
+	ns, err := getIdentity(ctx, c, current, identities.namespaces, &corev1.Namespace{})
+	if err != nil {
+		return "", nil, fmt.Errorf("get current namespace: %w", err)
 	}
 
 	workspaceName := ns.Labels[agentzv1alpha1.WorkspaceNameLabel]
 	if workspaceName == "" {
 		if ns.Labels[agentzv1alpha1.TenantNameLabel] != current {
-			return "", errors.New("current namespace has no AgentZ scope identity")
+			return "", nil, errors.New("current namespace has no AgentZ scope identity")
 		}
 		if scope != agentzv1alpha1.ResourceScopeOrganisation {
-			return "", errors.New("organisation namespaces cannot resolve workspace resources")
+			return "", nil, errors.New("organisation namespaces cannot resolve workspace resources")
 		}
-		return current, nil
+		return current, nil, nil
 	}
 	if workspaceName != current {
-		return "", errors.New("current namespace has an invalid Workspace identity")
+		return "", nil, errors.New("current namespace has an invalid Workspace identity")
 	}
 	if scope == agentzv1alpha1.ResourceScopeWorkspace {
-		return current, nil
+		return current, nil, nil
 	}
 	if scope != agentzv1alpha1.ResourceScopeOrganisation {
-		return "", errors.New("resource scope is invalid")
+		return "", nil, errors.New("resource scope is invalid")
 	}
 
-	var workspace agentzv1alpha1.Workspace
-	if err := c.Get(ctx, client.ObjectKey{Name: workspaceName}, &workspace); err != nil {
-		return "", fmt.Errorf("get current Workspace identity: %w", err)
+	workspace, err := getIdentity(ctx, c, workspaceName, identities.workspaces, &agentzv1alpha1.Workspace{})
+	if err != nil {
+		return "", nil, fmt.Errorf("get current Workspace identity: %w", err)
 	}
 	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
 	if ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] != organizationNamespace {
-		return "", errors.New("current namespace has an invalid Organisation identity")
+		return "", nil, errors.New("current namespace has an invalid Organisation identity")
 	}
-	return organizationNamespace, nil
+	return organizationNamespace, workspace, nil
 }
 
 // SelectedNamespace resolves a scoped resource reference and enforces the
 // Workspace's explicit Organisation selection for the generated resource kind.
 func SelectedNamespace(ctx context.Context, c client.Reader, current string, selection Selection) (string, error) {
-	ns, err := Namespace(ctx, c, current, selection.Scope)
-	if err != nil || selection.Scope == agentzv1alpha1.ResourceScopeWorkspace || ns == current {
+	ns, workspace, err := resolveNamespace(ctx, c, current, selection.Scope)
+	if err != nil || workspace == nil || ns == current {
 		return ns, err
-	}
-	workspace := &agentzv1alpha1.Workspace{}
-	if err := c.Get(ctx, client.ObjectKey{Name: current}, workspace); err != nil {
-		return "", fmt.Errorf("get Workspace selection: %w", err)
 	}
 	names := workspace.Spec.SelectedOrganizationResources.Names(selection.Kind)
 	if !slices.Contains(names, selection.Name) {

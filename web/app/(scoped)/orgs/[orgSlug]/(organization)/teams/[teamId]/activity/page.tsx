@@ -1,7 +1,7 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { getTeamDetail } from "@/data/teams"
-import { ActivityTable } from "../../../event-trail/event-trail-event"
+import { ActivityTable } from "@/features/event-trail/event-trail-event"
 
 export const metadata = { title: "Activity" }
 

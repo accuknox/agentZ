@@ -5,15 +5,15 @@ import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import * as z from "zod"
 import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
-import { deleteWorkflowRunAction } from "@/data/workflow-run.actions"
+import { deleteWorkflowRunAction } from "@/features/workflows/runs/actions"
 import { listWorkflowRunsCachedQuery } from "@/data/workflow-run.queries"
 import { listWorkflowSchedulesCachedQuery } from "@/data/workflow-schedule.queries"
 import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { zWorkflowRunStatus, zWorkflowRunTriggerType } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
-import { RunsFilters, RunsFiltersSkeleton } from "./runs-filters"
-import { RunsTable, RunsTableSkeleton } from "./runs-table"
+import { RunsFilters, RunsFiltersSkeleton } from "@/features/workflows/runs/runs-filters"
+import { RunsTable, RunsTableSkeleton } from "@/features/workflows/runs/runs-table"
 
 export const metadata: Metadata = { title: "Runs" }
 
@@ -43,7 +43,7 @@ async function Runs({ params, searchParams }: Props) {
     params,
     searchParams,
   ])
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") notFound()
   const workspaceId = scope.workspace.id
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
@@ -108,7 +108,6 @@ async function Runs({ params, searchParams }: Props) {
           basePath: workspacePath,
           workspaceId,
         })}
-        hasNextPage={runs.hasNextPage}
         nextPageToken={runs.nextPageToken}
         workflowRuns={runs.workflowRuns}
         pageSize={pageSize}

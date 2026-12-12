@@ -20,15 +20,6 @@ import (
 	observerdb "github.com/accuknox/agentz/internal/observer/db"
 )
 
-var (
-	errPostgresDSNEmpty        = errors.New("postgres dsn must not be empty")
-	errKubeArmorRelayAddrEmpty = errors.New("kubearmor relay address must not be empty")
-	errHubbleRelayAddrEmpty    = errors.New("hubble relay address must not be empty")
-	errOTLPTraceGRPCAddrEmpty  = errors.New("otlp trace grpc address must not be empty")
-	errBatchSizeInvalid        = errors.New("batch size must be greater than zero")
-	errFlushIntervalInvalid    = errors.New("flush interval must be greater than zero")
-)
-
 // Config describes how the observer consumes telemetry and writes PostgreSQL.
 type Config struct {
 	PostgresDSN             string
@@ -44,16 +35,16 @@ type Config struct {
 // Validate reports invalid observer configuration before any side effects.
 func (c Config) Validate() error {
 	if c.PostgresDSN == "" {
-		return errPostgresDSNEmpty
+		return errors.New("postgres dsn must not be empty")
 	}
 	if c.KubeArmorRelayAddr == "" {
-		return errKubeArmorRelayAddrEmpty
+		return errors.New("kubearmor relay address must not be empty")
 	}
 	if c.HubbleRelayAddr == "" {
-		return errHubbleRelayAddrEmpty
+		return errors.New("hubble relay address must not be empty")
 	}
 	if c.OTLPTraceGRPCAddr == "" {
-		return errOTLPTraceGRPCAddrEmpty
+		return errors.New("otlp trace grpc address must not be empty")
 	}
 	if c.OTLPAppGRPCAddr == "" || c.OTLPAppGRPCAddr == c.OTLPTraceGRPCAddr {
 		return errors.New("app OTLP listener must have a separate address")
@@ -62,10 +53,10 @@ func (c Config) Validate() error {
 		return errors.New("otlp trace max message size must not be negative")
 	}
 	if c.BatchSize <= 0 {
-		return errBatchSizeInvalid
+		return errors.New("batch size must be greater than zero")
 	}
 	if c.FlushInterval <= 0 {
-		return errFlushIntervalInvalid
+		return errors.New("flush interval must be greater than zero")
 	}
 	return nil
 }
@@ -106,13 +97,19 @@ func Serve(ctx context.Context, cfg Config) error {
 		sink.run(ctx)
 	}()
 	wg.Go(func() {
-		runKubeArmorWatcher(ctx, cfg, res, watchModeLogs, evCh, stats)
+		retryStream(ctx, "kubearmor relay stream failed", []any{slog.String("mode", "logs")}, func() error {
+			return consumeKubeArmorStream(ctx, cfg, res, evCh, stats, "logs", pb.LogServiceClient.WatchLogs, kubeArmorLogEvent)
+		})
 	})
 	wg.Go(func() {
-		runKubeArmorWatcher(ctx, cfg, res, watchModeAlerts, evCh, stats)
+		retryStream(ctx, "kubearmor relay stream failed", []any{slog.String("mode", "alerts")}, func() error {
+			return consumeKubeArmorStream(ctx, cfg, res, evCh, stats, "alerts", pb.LogServiceClient.WatchAlerts, kubeArmorAlertEvent)
+		})
 	})
 	wg.Go(func() {
-		runHubbleWatcher(ctx, cfg, res, evCh, stats)
+		retryStream(ctx, "hubble relay stream failed", nil, func() error {
+			return consumeHubbleStream(ctx, cfg, res, evCh, stats)
+		})
 	})
 	receivers := []*traceReceiver{
 		{addr: cfg.OTLPTraceGRPCAddr, out: evCh, stats: stats},
@@ -155,29 +152,19 @@ func Serve(ctx context.Context, cfg Config) error {
 	return nil
 }
 
-type watchMode string
-
-const (
-	watchModeLogs   watchMode = "logs"
-	watchModeAlerts watchMode = "alerts"
-)
-
-func runKubeArmorWatcher(ctx context.Context, cfg Config, r *resolver, mode watchMode, out chan<- event, s *stats) {
+func retryStream(ctx context.Context, msg string, attrs []any, consume func() error) {
 	backoff := time.Second
 	for ctx.Err() == nil {
-		err := consumeKubeArmorStream(ctx, cfg, r, mode, out, s)
+		err := consume()
 		if err == nil || ctx.Err() != nil {
 			return
 		}
 
-		slog.ErrorContext(ctx, "kubearmor relay stream failed", slog.String("mode", string(mode)), slog.Any("error", err))
-
-		timer := time.NewTimer(backoff)
+		slog.ErrorContext(ctx, msg, append(attrs, slog.Any("error", err))...)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
 			return
-		case <-timer.C:
+		case <-time.After(backoff):
 		}
 		if backoff < 30*time.Second {
 			backoff *= 2
@@ -185,80 +172,57 @@ func runKubeArmorWatcher(ctx context.Context, cfg Config, r *resolver, mode watc
 	}
 }
 
-func consumeKubeArmorStream(ctx context.Context, cfg Config, r *resolver, mode watchMode, out chan<- event, s *stats) error {
+type kubeArmorWatch[M any] func(pb.LogServiceClient, context.Context, *pb.RequestMessage, ...grpc.CallOption) (grpc.ServerStreamingClient[M], error)
+
+func consumeKubeArmorStream[M any, P interface {
+	*M
+	kubeArmorRecord
+}](
+	ctx context.Context,
+	cfg Config,
+	r *resolver,
+	out chan<- event,
+	s *stats,
+	mode string,
+	watch kubeArmorWatch[M],
+	toEvent func(P, string) (event, bool),
+) error {
 	conn, client, err := newKubeArmorRelayClient(ctx, cfg.KubeArmorRelayAddr)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 
-	switch mode {
-	case watchModeLogs:
-		stream, err := client.WatchLogs(ctx, &pb.RequestMessage{Filter: "all"})
+	stream, err := watch(client, ctx, &pb.RequestMessage{Filter: "all"})
+	if err != nil {
+		return err
+	}
+	slog.InfoContext(ctx, "connected to KubeArmor "+mode+" stream")
+	for {
+		msg, err := stream.Recv()
 		if err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "connected to KubeArmor logs stream")
-		for {
-			item, err := stream.Recv()
-			if err != nil {
-				return err
-			}
-			atomic.AddUint64(&s.received, 1)
-			agentName, ok := r.resolve(
-				ctx,
-				item.GetNamespaceName(),
-				parseLabels(item.GetLabels()),
-				item.GetOwner().GetName(),
-				item.GetPodName(),
-			)
-			if !ok {
-				atomic.AddUint64(&s.filtered, 1)
-				continue
-			}
-			ev, ok := kubeArmorLogEvent(item, agentName)
-			if !ok {
-				atomic.AddUint64(&s.filtered, 1)
-				continue
-			}
-			if err := sendEvent(ctx, out, ev); err != nil {
-				return err
-			}
+		item := P(msg)
+		atomic.AddUint64(&s.received, 1)
+		agentName, ok := r.resolve(
+			ctx,
+			item.GetNamespaceName(),
+			parseLabels(item.GetLabels()),
+			item.GetOwner().GetName(),
+			item.GetPodName(),
+		)
+		var ev event
+		if ok {
+			ev, ok = toEvent(item, agentName)
 		}
-	case watchModeAlerts:
-		stream, err := client.WatchAlerts(ctx, &pb.RequestMessage{Filter: "all"})
-		if err != nil {
+		if !ok {
+			atomic.AddUint64(&s.filtered, 1)
+			continue
+		}
+		if err := sendEvent(ctx, out, ev); err != nil {
 			return err
 		}
-		slog.InfoContext(ctx, "connected to KubeArmor alerts stream")
-		for {
-			item, err := stream.Recv()
-			if err != nil {
-				return err
-			}
-			atomic.AddUint64(&s.received, 1)
-			agentName, ok := r.resolve(
-				ctx,
-				item.GetNamespaceName(),
-				parseLabels(item.GetLabels()),
-				item.GetOwner().GetName(),
-				item.GetPodName(),
-			)
-			if !ok {
-				atomic.AddUint64(&s.filtered, 1)
-				continue
-			}
-			ev, ok := kubeArmorAlertEvent(item, agentName)
-			if !ok {
-				atomic.AddUint64(&s.filtered, 1)
-				continue
-			}
-			if err := sendEvent(ctx, out, ev); err != nil {
-				return err
-			}
-		}
-	default:
-		return fmt.Errorf("unsupported watch mode %q", mode)
 	}
 }
 
@@ -308,28 +272,6 @@ func newHubbleRelayClient(ctx context.Context, addr string) (*grpc.ClientConn, o
 		return nil, nil, fmt.Errorf("hubble relay status: %w", err)
 	}
 	return conn, client, nil
-}
-
-func runHubbleWatcher(ctx context.Context, cfg Config, r *resolver, out chan<- event, s *stats) {
-	backoff := time.Second
-	for ctx.Err() == nil {
-		err := consumeHubbleStream(ctx, cfg, r, out, s)
-		if err == nil || ctx.Err() != nil {
-			return
-		}
-
-		slog.ErrorContext(ctx, "hubble relay stream failed", slog.Any("error", err))
-		timer := time.NewTimer(backoff)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
-	}
 }
 
 func consumeHubbleStream(ctx context.Context, cfg Config, r *resolver, out chan<- event, s *stats) error {

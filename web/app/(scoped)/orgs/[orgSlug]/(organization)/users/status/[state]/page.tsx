@@ -3,7 +3,7 @@ import { Suspense } from "react"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { AdministrationState } from "@/components/administration"
 import { getMemberDirectory, type MemberTab } from "@/data/members"
-import { UserDirectoryTable } from "../../user-directory-table"
+import { UserDirectoryTable } from "@/features/members/user-directory-table"
 
 export const metadata = { title: "Users" }
 

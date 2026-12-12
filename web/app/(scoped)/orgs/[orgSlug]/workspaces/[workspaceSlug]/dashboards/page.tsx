@@ -10,11 +10,11 @@ import {
   listDashboardsCachedQuery,
   queryDashboardInitial,
 } from "@/data/dashboard.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { Spinner } from "@/components/ui/spinner"
 import { dayjs } from "@/lib/format"
-import { DashboardSkeleton } from "./dashboard-skeleton"
-import { DashboardView } from "./dashboard-view"
+import { DashboardSkeleton } from "@/features/dashboards/dashboard-skeleton"
+import { DashboardView } from "@/features/dashboards/dashboard-view"
 
 export const metadata: Metadata = { title: "Dashboards" }
 
@@ -53,7 +53,7 @@ async function DashboardContent({
   searchParams,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/dashboards">) {
   const route = await params
-  const scope = await getWorkspaceScope(route.orgSlug, route.workspaceSlug)
+  const scope = await resolveWorkspace(route.orgSlug, route.workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type === "coding") notFound()

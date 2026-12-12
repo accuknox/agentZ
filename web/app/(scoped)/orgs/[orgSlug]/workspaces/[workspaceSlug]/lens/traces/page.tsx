@@ -7,22 +7,16 @@ import { EventsChart } from "@/components/events-chart"
 import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
-import { findTraceAction, getTraceChartAction, listTracesAction } from "@/data/lens.actions"
-import {
-  LensFilters,
-  LensFiltersSkeleton,
-} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
-import {
-  lensDateRange,
-  type LensDateRange,
-} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/search-params"
-import {
-  TracesTable,
-  TracesTableSkeleton,
-} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/traces/traces-table"
+import { findTrace, getTraceChart, listTraces } from "@/features/lens/queries"
+import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { LensFilters } from "@/features/lens/lens-filters"
+import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
+import { lensDateRange, type LensDateRange } from "@/features/lens/search-params"
+import { TracesTable } from "@/features/lens/traces/traces-table"
+import { TracesTableSkeleton } from "@/features/lens/traces/traces-grid"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
 import type { LensSubject, TraceSubject } from "@/data/types"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { zTraceId, zSpanId } from "@/lib/gateway/client/zod.gen"
 import { RequestError } from "@/components/request-error"
 import type { Error as GatewayError } from "@/lib/gateway/client"
@@ -75,7 +69,7 @@ export default async function TracesPage({
   searchParams: Promise<TracesSearchParams>
 }) {
   const { orgSlug, workspaceSlug } = await params
-  const workspace = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const workspace = await resolveWorkspace(orgSlug, workspaceSlug)
   if (workspace.kind === "error")
     return <RequestError title="Could not load this workspace" error={workspace.error} />
   if (workspace.kind !== "ready") {
@@ -192,13 +186,10 @@ async function Chart({
   const subject = selectedTraceSubject(scope)
   if (!subject) return null
 
-  const result = await getTraceChartAction(
+  const result = await getTraceChart(
     subject,
-    {
-      started_after: params.range.from,
-      started_before: params.range.to,
-    },
-    workspaceId
+    { started_after: params.range.from, started_before: params.range.to },
+    { client: getGatewayServerClient(workspaceId) }
   )
   if (result.error) {
     return <RequestError title="Could not load traces" error={result.error} />
@@ -248,16 +239,14 @@ async function Traces({
   }
 
   if (params.traceID) {
-    const result = await findTraceAction(subject, params.traceID, workspaceId)
+    const result = await findTrace(subject, params.traceID, {
+      client: getGatewayServerClient(workspaceId),
+    })
     return (
       <TracesTable
         key={JSON.stringify([subject, params.traceID])}
         subject={subject}
-        data={
-          result.data
-            ? { traces: [result.data], nextPageToken: "", hasNextPage: false, limit: 1 }
-            : undefined
-        }
+        data={result.data ? { traces: [result.data], nextPageToken: "", limit: 1 } : undefined}
         error={result.error}
         range={params.range}
         workspaceId={workspaceId}
@@ -265,7 +254,7 @@ async function Traces({
     )
   }
 
-  const result = await listTracesAction(
+  const result = await listTraces(
     subject,
     {
       limit: params.limit,
@@ -279,7 +268,7 @@ async function Traces({
       started_after: params.range.from,
       started_before: params.range.to,
     },
-    workspaceId
+    { client: getGatewayServerClient(workspaceId) }
   )
 
   return (

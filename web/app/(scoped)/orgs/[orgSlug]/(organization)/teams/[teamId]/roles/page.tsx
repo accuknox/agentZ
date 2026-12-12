@@ -1,15 +1,11 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import dynamic from "next/dynamic"
 import { AdministrationState } from "@/components/administration"
 import { AssignmentForm } from "@/components/assignment-form"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getTeamEffectiveAccessDetail } from "@/data/access"
 import { getTeamEditorData } from "@/data/teams"
-
-const TeamAccessView = dynamic(() =>
-  import("./team-access").then((module) => module.TeamAccessView)
-)
+import { TeamAccessView } from "@/features/teams/team-access-view"
 
 export const metadata = { title: "Roles & access" }
 

@@ -21,6 +21,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -37,74 +38,29 @@ var (
 	errSkillImportFieldTooLarge = errors.New("skill import field is too large")
 )
 
-func (s *Service) resolveSkillAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
-	req := resourceAccessRequest{
-		resource:    "Skill",
-		workspaceID: workspaceID,
-		operation:   operation,
-	}
-	mutating := operation == authorization.OperationUpdateSkill ||
-		operation == authorization.OperationDeleteSkill
-	if name != "" && mutating {
-		req.creatorFallback = authorization.OperationCreateSkill
-		req.isCreator = func(ctx context.Context, namespace, userID string) (bool, error) {
-			item := &agentzv1alpha1.Skill{}
-			err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: name, Namespace: namespace}, item)
-			return item.Spec.CreatedByUserID == userID, err
-		}
-	}
-	return s.resolveResourceAccess(ctx, req)
-}
-
-func (s *Service) createSkillEventTrail(ctx context.Context, access resourceAccess, name string, result gatewaydb.EventTrailResult) error {
-	action := "unmapped"
-	switch access.operation {
-	case authorization.OperationCreateSkill:
-		action = "create"
-	case authorization.OperationUpdateSkill:
-		action = "modify"
-	case authorization.OperationDeleteSkill:
-		action = "delete"
-	}
-	return s.createResourceEventTrail(ctx, access, gatewaydb.EventTrailTargetSkill, name, "skill", action, result)
-}
-
 // ListSkills handles GET /api/skill.
 func (s *Service) ListSkills(w http.ResponseWriter, r *http.Request, params gatewayapi.ListSkillsParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	ns := access.namespace
 
-	limit := 50
-	if params.Limit != nil {
-		limit = int(*params.Limit)
-	}
-	if limit < 1 || limit > 200 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 200",
-			errBadRequest,
-		))
-		return
-	}
+	limit := pageLimit(params.Limit)
 
-	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
-	if !ok {
+	offset, apiErr := decodeOffsetPageToken(params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	var effective map[agentzv1alpha1.ResourceReference]struct{}
 	if params.AgentName != nil {
-		name, ok := validAgentName(w, r, *params.AgentName, "agent_name")
-		if !ok {
+		name, apiErr := validAgentName(*params.AgentName, "agent_name")
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
 			return
 		}
 		resolved, err := s.effectiveAgentSkills(r.Context(), ns, name)
@@ -115,48 +71,49 @@ func (s *Service) ListSkills(w http.ResponseWriter, r *http.Request, params gate
 		effective = resolved
 	}
 
-	skillList := &agentzv1alpha1.SkillList{}
-	if err := s.k8sClient.List(r.Context(), skillList, ctrlclient.InNamespace(ns)); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list skills: %w", err))
-		return
-	}
 	refsBySkill, err := s.listSkillReferences(r.Context(), ns)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-
-	items := make([]gatewayapi.Skill, 0, len(skillList.Items))
-	userIDs := make([]string, 0, len(skillList.Items)*2)
-	for _, item := range skillList.Items {
-		userIDs = append(userIDs, item.Spec.CreatedByUserID, item.Spec.LastModifiedByUserID)
-	}
-	actors, err := s.resourceActors(r.Context(), userIDs...)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	localScope := agentzv1alpha1.ResourceScope(resourceScope(access.workspaceID))
-	for _, item := range skillList.Items {
-		if !item.DeletionTimestamp.IsZero() {
-			continue
+	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindSkill, func(scope resourceAccess, selected map[string]struct{}) ([]gatewayapi.Skill, error) {
+		list := &agentzv1alpha1.SkillList{}
+		if err := s.kube.client.List(r.Context(), list, ctrlclient.InNamespace(scope.namespace)); err != nil {
+			return nil, err
 		}
-		if params.AgentName != nil {
-			ref := agentzv1alpha1.ResourceReference{Scope: localScope, Name: item.Name}
-			if _, ok := effective[ref]; !ok {
+		userIDs := make([]string, 0, len(list.Items)*2)
+		visible := list.Items[:0]
+		for _, item := range list.Items {
+			if _, ok := selected[item.Name]; selected != nil && !ok {
 				continue
 			}
+			if !item.DeletionTimestamp.IsZero() {
+				continue
+			}
+			ref := agentzv1alpha1.ResourceReference{Scope: agentzv1alpha1.ResourceScope(resourceScope(scope.workspaceID)), Name: item.Name}
+			if _, ok := effective[ref]; params.AgentName != nil && !ok {
+				continue
+			}
+			visible = append(visible, item)
+			userIDs = append(userIDs, item.Spec.CreatedByUserID, item.Spec.LastModifiedByUserID)
 		}
-		ref := agentzv1alpha1.ResourceReference{Scope: localScope, Name: item.Name}
-		items = append(items, skillFromCRD(item, refsBySkill[ref], access, actors))
-	}
-	if workspaceID != "" {
-		organizationItems, err := s.listInheritedSkills(r.Context(), access, effective, refsBySkill)
+		actors, err := s.resourceActors(r.Context(), userIDs...)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
+			return nil, err
 		}
-		items = append(items, organizationItems...)
+		items := make([]gatewayapi.Skill, len(visible))
+		for i, item := range visible {
+			ref := agentzv1alpha1.ResourceReference{Scope: agentzv1alpha1.ResourceScope(resourceScope(scope.workspaceID)), Name: item.Name}
+			items[i] = skillFromCRD(item, refsBySkill[ref], scope, actors)
+		}
+		return items, nil
+	}, func(item *gatewayapi.Skill) {
+		item.CanDelete = false
+		item.CanModify = false
+	})
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
 	}
 	byVersion := params.SortBy != nil &&
 		*params.SortBy == gatewayapi.ListSkillsParamsSortByImmutableSkillSortVersion
@@ -179,91 +136,21 @@ func (s *Service) ListSkills(w http.ResponseWriter, r *http.Request, params gate
 		return cmp.Compare(string(a.Scope), string(b.Scope))
 	})
 
-	start := min(offset, len(items))
-	end := min(start+limit, len(items))
-	page := items[start:end]
-	var next string
-	if end < len(items) {
-		next = encodeOffsetToken(end)
-	}
-
+	page, next := offsetPage(items, offset, limit)
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListSkillsResponse{Skills: page, NextPageToken: next})
-}
-
-func (s *Service) listInheritedSkills(ctx context.Context, access resourceAccess, effective map[agentzv1alpha1.ResourceReference]struct{}, refs map[agentzv1alpha1.ResourceReference]gatewayapi.SkillReferences) ([]gatewayapi.Skill, error) {
-	selected, err := s.selectedOrganizationResourceNames(
-		ctx,
-		access.workspaceID,
-		access.claims.OrganizationID,
-		agentzv1alpha1.OrganizationResourceKindSkill,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if len(selected) == 0 {
-		return []gatewayapi.Skill{}, nil
-	}
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.claims.OrganizationID)
-	skills := &agentzv1alpha1.SkillList{}
-	err = s.k8sClient.List(ctx, skills, ctrlclient.InNamespace(organizationNamespace))
-	if err != nil {
-		return nil, fmt.Errorf("list inherited Organisation Skills: %w", err)
-	}
-	items := make([]gatewayapi.Skill, 0, len(skills.Items))
-	organizationAccess := access
-	organizationAccess.workspaceID = ""
-	userIDs := make([]string, 0, len(skills.Items)*2)
-	for _, item := range skills.Items {
-		if _, ok := selected[item.Name]; !ok || !item.DeletionTimestamp.IsZero() {
-			continue
-		}
-		userIDs = append(userIDs, item.Spec.CreatedByUserID, item.Spec.LastModifiedByUserID)
-	}
-	actors, err := s.resourceActors(ctx, userIDs...)
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range skills.Items {
-		if _, ok := selected[item.Name]; !ok || !item.DeletionTimestamp.IsZero() {
-			continue
-		}
-		ref := agentzv1alpha1.ResourceReference{
-			Scope: agentzv1alpha1.ResourceScopeOrganisation,
-			Name:  item.Name,
-		}
-		if effective != nil {
-			if _, ok := effective[ref]; !ok {
-				continue
-			}
-		}
-		skill := skillFromCRD(item, refs[ref], organizationAccess, actors)
-		skill.CanModify = false
-		skill.CanDelete = false
-		items = append(items, skill)
-	}
-	return items, nil
 }
 
 // CreateSkill handles POST /api/skill.
 func (s *Service) CreateSkill(w http.ResponseWriter, r *http.Request, params gatewayapi.CreateSkillParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
 	var req gatewayapi.CreateSkillRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, "", authorization.OperationCreateSkill)
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationCreateSkill)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createSkillEventTrail(r.Context(), access, req.Name, access.failureResult())
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, req.Name, apiErr)
 		return
 	}
 	ns := access.namespace
@@ -271,13 +158,7 @@ func (s *Service) CreateSkill(w http.ResponseWriter, r *http.Request, params gat
 	fields := validateSkillName("name", req.Name)
 	fields = append(fields, validateSkillSpec(ns, req.Name, req.Description, req.Version, req.StoragePath)...)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 
@@ -293,31 +174,25 @@ func (s *Service) CreateSkill(w http.ResponseWriter, r *http.Request, params gat
 		},
 		Spec: agentzv1alpha1.SkillSpec{
 			ResourceAudit: agentzv1alpha1.ResourceAudit{
-				CreatedByUserID:      access.claims.UserID,
-				LastModifiedByUserID: access.claims.UserID,
+				CreatedByUserID:      access.userID,
+				LastModifiedByUserID: access.userID,
 			},
 			Description: req.Description,
 			Version:     req.Version,
 			StoragePath: req.StoragePath,
 		},
 	}
-	if err := s.k8sClient.Create(r.Context(), skill); err != nil {
-		eventTrailErr := s.createSkillEventTrail(r.Context(), access, req.Name, gatewaydb.EventTrailResultFailed)
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteError(w, r, mapKubeHTTPError("create skill", err))
+	if err := s.kube.client.Create(r.Context(), skill); err != nil {
+		s.rejectResource(w, r, access, req.Name, mapKubeHTTPError("create skill", err))
 		return
 	}
-	err := s.createSkillEventTrail(r.Context(), access, req.Name, gatewaydb.EventTrailResultSucceeded)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if apiErr := s.recordResourceSuccess(r.Context(), access, req.Name); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	refsBySkill, err := s.listSkillReferences(r.Context(), ns)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	ref := agentzv1alpha1.ResourceReference{
@@ -327,7 +202,7 @@ func (s *Service) CreateSkill(w http.ResponseWriter, r *http.Request, params gat
 	refs := refsBySkill[ref]
 	actors, err := s.resourceActors(r.Context(), skill.Spec.CreatedByUserID, skill.Spec.LastModifiedByUserID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusCreated, skillFromCRD(*skill, refs, access, actors))
@@ -335,26 +210,17 @@ func (s *Service) CreateSkill(w http.ResponseWriter, r *http.Request, params gat
 
 // UpdateSkill handles PUT /api/skill/{skillName}.
 func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName gatewayapi.SkillNamePath, params gatewayapi.UpdateSkillParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, skillName, authorization.OperationUpdateSkill)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, skillName, authorization.OperationUpdateSkill)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createSkillEventTrail(r.Context(), access, skillName, access.failureResult())
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, skillName, apiErr)
 		return
 	}
 	ns := access.namespace
 
 	var req gatewayapi.UpdateSkillRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -366,62 +232,39 @@ func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName 
 		fields = append(fields, validateSkillDescription(*req.Description)...)
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
-	_, err := s.skillStore.VersionSummary(r.Context(), ns, skillName, req.Version)
+	_, err := s.storage.skills.VersionSummary(r.Context(), ns, skillName, req.Version)
 	if errors.Is(err, fs.ErrNotExist) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "immutable skill version not found", err))
+		apiutil.WriteError(w, r, apiutil.NotFound("immutable skill version not found", err))
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("inspect immutable skill version: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("inspect immutable skill version: %w", err)))
 		return
 	}
 	storagePath := s.cfg.SkillStore.StoragePath(ns, skillName, req.Version)
 
-	var updated *agentzv1alpha1.Skill
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current := &agentzv1alpha1.Skill{}
-		key := types.NamespacedName{Name: skillName, Namespace: ns}
-		if err := s.k8sClient.Get(r.Context(), key, current); err != nil {
-			return err
-		}
+	updated, err := patchScopedResource(r.Context(), s.kube.client, access, skillName, func(current *agentzv1alpha1.Skill) {
 		current.Spec.Version = req.Version
 		current.Spec.StoragePath = storagePath
-		current.Spec.LastModifiedByUserID = access.claims.UserID
+		current.Spec.LastModifiedByUserID = access.userID
 		if req.Description != nil {
 			current.Spec.Description = *req.Description
 		}
-		if err := s.k8sClient.Update(r.Context(), current); err != nil {
-			return err
-		}
-		updated = current
-		return nil
 	})
 	if err != nil {
-		eventTrailErr := s.createSkillEventTrail(r.Context(), access, skillName, gatewaydb.EventTrailResultFailed)
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteError(w, r, mapKubeHTTPError("update skill", err))
+		s.rejectResource(w, r, access, skillName, mapKubeHTTPError("update skill", err))
 		return
 	}
-	err = s.createSkillEventTrail(r.Context(), access, skillName, gatewaydb.EventTrailResultSucceeded)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if apiErr := s.recordResourceSuccess(r.Context(), access, skillName); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	refsBySkill, err := s.listSkillReferences(r.Context(), ns)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	ref := agentzv1alpha1.ResourceReference{
@@ -431,7 +274,7 @@ func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName 
 	refs := refsBySkill[ref]
 	actors, err := s.resourceActors(r.Context(), updated.Spec.CreatedByUserID, updated.Spec.LastModifiedByUserID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, skillFromCRD(*updated, refs, access, actors))
@@ -442,110 +285,62 @@ func (s *Service) checkSkillDeletion(ctx context.Context, access resourceAccess,
 	if err != nil || conflict != nil {
 		return conflict, err
 	}
-	refs, err := skill.ReferencingConsumers(ctx, s.k8sClient, ctrlclient.ObjectKey{Namespace: access.namespace, Name: name})
+	refs, err := skill.ReferencingConsumers(ctx, s.kube.client, ctrlclient.ObjectKey{Namespace: access.namespace, Name: name})
 	if err != nil || len(refs) == 0 {
 		return nil, err
 	}
-	return apiutil.NewError(
-		http.StatusConflict,
-		"skill_in_use",
-		fmt.Sprintf("skill %q is in use by %s. Remove these references before deleting", name, strings.Join(refs, ", ")),
-		errBadRequest,
-	), nil
+	return apiutil.NewError(http.StatusConflict, "skill_in_use",
+		fmt.Sprintf("skill %q is in use by %s. Remove these references before deleting", name, strings.Join(refs, ", ")), errBadRequest), nil
 }
 
 // DeleteSkill handles DELETE /api/skill/{skillName}.
 func (s *Service) DeleteSkill(w http.ResponseWriter, r *http.Request, skillName gatewayapi.SkillNamePath, params gatewayapi.DeleteSkillParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, skillName, authorization.OperationDeleteSkill)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, skillName, authorization.OperationDeleteSkill)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createSkillEventTrail(r.Context(), access, skillName, access.failureResult())
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, skillName, apiErr)
 		return
 	}
-	ns := access.namespace
 	if fields := validateSkillName("skillName", skillName); len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 	conflict, err := s.checkSkillDeletion(r.Context(), access, skillName)
 	if err != nil || conflict != nil {
-		eventTrailErr := s.createSkillEventTrail(r.Context(), access, skillName, gatewaydb.EventTrailResultFailed)
+		eventTrailErr := s.recordResourceEvent(r.Context(), access, skillName, gatewaydb.EventTrailResultFailed)
 		if err != nil || eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, eventTrailErr)))
 			return
 		}
 		apiutil.WriteError(w, r, conflict)
 		return
 	}
 
-	skill := &agentzv1alpha1.Skill{}
-	skill.Name = skillName
-	skill.Namespace = ns
-	if err := s.k8sClient.Delete(r.Context(), skill); err != nil {
-		eventTrailErr := s.createSkillEventTrail(r.Context(), access, skillName, gatewaydb.EventTrailResultFailed)
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteError(w, r, mapKubeHTTPError("delete skill", err))
-		return
-	}
-	err = s.createSkillEventTrail(r.Context(), access, skillName, gatewaydb.EventTrailResultSucceeded)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
+	s.deleteScopedResource(w, r, access, skillName, &agentzv1alpha1.Skill{})
 }
 
 // GetSkillReferences handles GET /api/skill/{skillName}/references.
 func (s *Service) GetSkillReferences(w http.ResponseWriter, r *http.Request, skillName gatewayapi.SkillNamePath, params gatewayapi.GetSkillReferencesParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	ns := access.namespace
 	if fields := validateSkillName("skillName", skillName); len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
 	skill := &agentzv1alpha1.Skill{}
 	key := types.NamespacedName{Name: skillName, Namespace: ns}
-	if err := s.k8sClient.Get(r.Context(), key, skill); err != nil {
+	if err := s.kube.client.Get(r.Context(), key, skill); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get skill", err))
 		return
 	}
 	refsBySkill, err := s.listSkillReferences(r.Context(), ns)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	ref := agentzv1alpha1.ResourceReference{
@@ -570,10 +365,10 @@ func skillFromCRD(skill agentzv1alpha1.Skill, refs gatewayapi.SkillReferences, a
 		refs.Sandboxes = []gatewayapi.SandboxName{}
 	}
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	creator := skill.Spec.CreatedByUserID == access.claims.UserID &&
+	creator := skill.Spec.CreatedByUserID == access.userID &&
 		access.effective.Allows(scope, authorization.OperationCreateSkill)
 	return gatewayapi.Skill{
 		Scope:          resourceScope(access.workspaceID),
@@ -593,11 +388,11 @@ func skillFromCRD(skill agentzv1alpha1.Skill, refs gatewayapi.SkillReferences, a
 
 func (s *Service) listSkillReferences(ctx context.Context, namespace string) (map[agentzv1alpha1.ResourceReference]gatewayapi.SkillReferences, error) {
 	agents := &agentzv1alpha1.AgentList{}
-	if err := s.k8sClient.List(ctx, agents, ctrlclient.InNamespace(namespace)); err != nil {
+	if err := s.kube.client.List(ctx, agents, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list agents: %w", err)
 	}
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	if err := s.k8sClient.List(ctx, sandboxes, ctrlclient.InNamespace(namespace)); err != nil {
+	if err := s.kube.client.List(ctx, sandboxes, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list sandboxes: %w", err)
 	}
 
@@ -653,7 +448,7 @@ func (s *Service) listSkillReferences(ctx context.Context, namespace string) (ma
 func (s *Service) effectiveAgentSkills(ctx context.Context, namespace string, agentName string) (map[agentzv1alpha1.ResourceReference]struct{}, error) {
 	agt := &agentzv1alpha1.Agent{}
 	key := types.NamespacedName{Name: agentName, Namespace: namespace}
-	if err := s.k8sClient.Get(ctx, key, agt); err != nil {
+	if err := s.kube.client.Get(ctx, key, agt); err != nil {
 		return nil, err
 	}
 	out := make(map[agentzv1alpha1.ResourceReference]struct{}, len(agt.Spec.Skills))
@@ -662,7 +457,7 @@ func (s *Service) effectiveAgentSkills(ctx context.Context, namespace string, ag
 	}
 	sandbox := &agentzv1alpha1.Sandbox{}
 	key = types.NamespacedName{Name: agt.Spec.SandboxRef.Name, Namespace: namespace}
-	if err := s.k8sClient.Get(ctx, key, sandbox); err != nil {
+	if err := s.kube.client.Get(ctx, key, sandbox); err != nil {
 		if apierrors.IsNotFound(err) {
 			return out, nil
 		}
@@ -734,7 +529,7 @@ func (s *Service) validateSkillRefs(ctx context.Context, namespace string, refs 
 		if len(itemFields) > 0 {
 			continue
 		}
-		ns, err := scope.SelectedNamespace(ctx, s.k8sClient, namespace, scope.Selection{
+		ns, err := scope.SelectedNamespace(ctx, s.kube.client, namespace, scope.Selection{
 			Scope: agentzv1alpha1.ResourceScope(ref.Scope),
 			Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
 			Name:  name,
@@ -748,7 +543,7 @@ func (s *Service) validateSkillRefs(ctx context.Context, namespace string, refs 
 		}
 		skill := &agentzv1alpha1.Skill{}
 		key := types.NamespacedName{Name: name, Namespace: ns}
-		if err := s.k8sClient.Get(ctx, key, skill); err != nil {
+		if err := s.kube.client.Get(ctx, key, skill); err != nil {
 			if apierrors.IsNotFound(err) {
 				fields = append(fields, gatewayapi.FieldError{Field: field, Message: "skill not found"})
 				continue
@@ -777,12 +572,14 @@ type immutableImportPlan struct {
 
 // PreviewMutableSkillImport handles POST /api/agent/skill/import/preview.
 func (s *Service) PreviewMutableSkillImport(w http.ResponseWriter, r *http.Request, _ gatewayapi.PreviewMutableSkillImportParams) {
-	bundle, ok := readSkillUpload(w, r)
-	if !ok {
+	bundle, apiErr := readSkillUpload(w, r)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	names, ok := readSkillImportAgentNames(w, r, true)
-	if !ok {
+	names, apiErr := readSkillImportAgentNames(r, true)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	agents, apiErr := s.resolveSkillImportAgents(r.Context(), names)
@@ -795,12 +592,7 @@ func (s *Service) PreviewMutableSkillImport(w http.ResponseWriter, r *http.Reque
 	for _, agent := range agents {
 		mutable, err := s.mutableSkillNames(r.Context(), agent)
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadGateway,
-				"filesystem_unavailable",
-				"agent filesystem is unavailable",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", err))
 			return
 		}
 		for _, tree := range bundle.Skills {
@@ -826,16 +618,19 @@ func (s *Service) PreviewMutableSkillImport(w http.ResponseWriter, r *http.Reque
 
 // ImportMutableSkills handles POST /api/agent/skill/import.
 func (s *Service) ImportMutableSkills(w http.ResponseWriter, r *http.Request, _ gatewayapi.ImportMutableSkillsParams) {
-	bundle, ok := readSkillUpload(w, r)
-	if !ok {
+	bundle, apiErr := readSkillUpload(w, r)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	names, ok := readSkillImportAgentNames(w, r, true)
-	if !ok {
+	names, apiErr := readSkillImportAgentNames(r, true)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	bundle, decisions, ok := readSkillImportDecisions(w, r, bundle)
-	if !ok {
+	bundle, decisions, apiErr := readSkillImportDecisions(r, bundle)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	agents, apiErr := s.resolveSkillImportAgents(r.Context(), names)
@@ -846,7 +641,7 @@ func (s *Service) ImportMutableSkills(w http.ResponseWriter, r *http.Request, _ 
 
 	var archive bytes.Buffer
 	if err := bundle.WriteZIP(&archive); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("create canonical skill archive: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("create canonical skill archive: %w", err)))
 		return
 	}
 	actions := make(map[string]skill.DecisionAction, len(decisions))
@@ -861,12 +656,7 @@ func (s *Service) ImportMutableSkills(w http.ResponseWriter, r *http.Request, _ 
 	for i, agent := range agents {
 		existing, err := s.mutableSkillNames(r.Context(), agent)
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadGateway,
-				"filesystem_unavailable",
-				"agent filesystem is unavailable",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", err))
 			return
 		}
 		plan := make([]skill.Decision, 0, len(bundle.Skills))
@@ -881,7 +671,7 @@ func (s *Service) ImportMutableSkills(w http.ResponseWriter, r *http.Request, _ 
 		}
 		decisionHeaders[i], err = json.Marshal(plan)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("encode skill decisions: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("encode skill decisions: %w", err)))
 			return
 		}
 	}
@@ -891,7 +681,7 @@ func (s *Service) ImportMutableSkills(w http.ResponseWriter, r *http.Request, _ 
 	for i, agent := range agents {
 		wg.Go(func() {
 			select {
-			case s.skillImports <- struct{}{}:
+			case s.storage.skillImports <- struct{}{}:
 			case <-r.Context().Done():
 				message := r.Context().Err().Error()
 				results[i] = gatewayapi.SkillImportAgentResult{
@@ -901,7 +691,7 @@ func (s *Service) ImportMutableSkills(w http.ResponseWriter, r *http.Request, _ 
 				}
 				return
 			}
-			defer func() { <-s.skillImports }()
+			defer func() { <-s.storage.skillImports }()
 			results[i] = s.importMutableSkillArchive(r.Context(), agent, archive.Bytes(), decisionHeaders[i])
 		})
 	}
@@ -916,24 +706,22 @@ func (s *Service) ImportMutableSkills(w http.ResponseWriter, r *http.Request, _ 
 
 // PreviewImmutableSkillImport handles POST /api/skill/import/preview.
 func (s *Service) PreviewImmutableSkillImport(w http.ResponseWriter, r *http.Request, params gatewayapi.PreviewImmutableSkillImportParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	bundle, ok := readSkillUpload(w, r)
-	if !ok {
+	bundle, apiErr := readSkillUpload(w, r)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	ns := access.namespace
 
 	immutable := &agentzv1alpha1.SkillList{}
-	if err := s.k8sClient.List(r.Context(), immutable, ctrlclient.InNamespace(ns)); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list immutable skills: %w", err))
+	if err := s.kube.client.List(r.Context(), immutable, ctrlclient.InNamespace(ns)); err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list immutable skills: %w", err)))
 		return
 	}
 	immutableNames := make(map[string]struct{}, len(immutable.Items))
@@ -953,51 +741,31 @@ func (s *Service) PreviewImmutableSkillImport(w http.ResponseWriter, r *http.Req
 
 // ImportImmutableSkills handles POST /api/skill/import.
 func (s *Service) ImportImmutableSkills(w http.ResponseWriter, r *http.Request, params gatewayapi.ImportImmutableSkillsParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, "", authorization.OperationCreateSkill)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationCreateSkill)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createSkillEventTrail(r.Context(), access, "import", access.failureResult())
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, "import", apiErr)
 		return
 	}
 	var eventRecorded bool
-	defer func() {
-		if eventRecorded {
-			return
-		}
-		err := s.createSkillEventTrail(context.WithoutCancel(r.Context()), access, "import", gatewaydb.EventTrailResultFailed)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "event trail failed Skill import", slog.Any("err", err))
-		}
-	}()
-	bundle, ok := readSkillUpload(w, r)
-	if !ok {
+	defer s.recordUnfinishedMutation(r.Context(), &access, "import", &eventRecorded)
+	bundle, apiErr := readSkillUpload(w, r)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	bundle, decisions, ok := readSkillImportDecisions(w, r, bundle)
-	if !ok {
+	bundle, decisions, apiErr := readSkillImportDecisions(r, bundle)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	agentNames, ok := readSkillImportAgentNames(w, r, false)
-	if !ok {
+	agentNames, apiErr := readSkillImportAgentNames(r, false)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if len(agentNames) > 0 && workspaceID == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Organisation skill imports cannot target Agents",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("Organisation skill imports cannot target Agents", errBadRequest))
 		return
 	}
 	agents, agentErr := s.resolveSkillImportAgents(r.Context(), agentNames)
@@ -1015,9 +783,8 @@ func (s *Service) ImportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	eventRecorded = true
-	err := s.createSkillEventTrail(r.Context(), access, "import", gatewaydb.EventTrailResultSucceeded)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if apiErr := s.recordResourceSuccess(r.Context(), access, "import"); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	refs := make([]agentzv1alpha1.ResourceReference, 0, len(bundle.Skills))
@@ -1034,11 +801,8 @@ func (s *Service) ImportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 			Status: gatewayapi.SkillImportAgentResultStatusFailed,
 		}
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-			current, err := s.resolver.client.AgentzV1alpha1().Agents(access.namespace).Get(
-				r.Context(),
-				agent.Agent.Name,
-				metav1.GetOptions{},
-			)
+			current := &agentzv1alpha1.Agent{}
+			err := s.kube.authorityReader().Get(r.Context(), types.NamespacedName{Namespace: access.namespace, Name: agent.Agent.Name}, current)
 			if err != nil {
 				return err
 			}
@@ -1050,8 +814,7 @@ func (s *Service) ImportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 				return strings.Compare(a.Name, b.Name)
 			})
 			current.Spec.Skills = slices.Compact(current.Spec.Skills)
-			_, err = s.resolver.client.AgentzV1alpha1().Agents(access.namespace).Update(r.Context(), current, metav1.UpdateOptions{})
-			return err
+			return s.kube.client.Update(r.Context(), current)
 		})
 		if err != nil {
 			message := err.Error()
@@ -1068,7 +831,7 @@ func (s *Service) ImportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle, decisions []skill.Decision, access resourceAccess) *apiutil.APIError {
 	namespace := access.namespace
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
 	canModify := access.effective.Allows(scope, authorization.OperationUpdateSkill)
@@ -1083,20 +846,15 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 	plans := make([]immutableImportPlan, 0, len(bundle.Skills))
 	for _, tree := range bundle.Skills {
 		if err := skill.ValidateName(tree.Name); err != nil {
-			return apiutil.NewError(
-				http.StatusBadRequest,
-				"malformed_skill_metadata",
-				"The skill could not be imported.",
-				err,
-				gatewayapi.FieldError{
+			return apiutil.NewError(http.StatusBadRequest, "malformed_skill_metadata", "The skill could not be imported.",
+				err, gatewayapi.FieldError{
 					Field:   "file:" + tree.Name + "/SKILL.md",
 					Message: err.Error(),
-				},
-			)
+				})
 		}
 		current := &agentzv1alpha1.Skill{}
 		key := types.NamespacedName{Namespace: namespace, Name: tree.Name}
-		err := s.k8sClient.Get(ctx, key, current)
+		err := s.kube.client.Get(ctx, key, current)
 		exists := err == nil
 		if err != nil && !apierrors.IsNotFound(err) {
 			return mapKubeHTTPError("get immutable skill", err)
@@ -1107,20 +865,20 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 		}
 		overwriteDenied := action == skill.DecisionOverwrite &&
 			!canModify &&
-			current.Spec.CreatedByUserID != access.claims.UserID
+			current.Spec.CreatedByUserID != access.userID
 		if overwriteDenied {
 			eventTrailAccess := access
 			eventTrailAccess.operation = authorization.OperationUpdateSkill
-			err := s.createSkillEventTrail(ctx, eventTrailAccess, tree.Name, gatewaydb.EventTrailResultDenied)
+			err := s.recordResourceEvent(ctx, eventTrailAccess, tree.Name, gatewaydb.EventTrailResultDenied)
 			if err != nil {
-				return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+				return apiutil.Internal("unexpected server error", err)
 			}
 			return resourceForbidden(errors.New("skill creator privilege is missing"))
 		}
 		if action != skill.DecisionOverwrite && exists {
 			return apiutil.NewError(http.StatusConflict, "decision_conflict", "create destination already exists", errBadRequest)
 		}
-		versions, err := s.skillStore.Versions(ctx, namespace, tree.Name)
+		versions, err := s.storage.skills.Versions(ctx, namespace, tree.Name)
 		if err != nil {
 			return apiutil.NewError(http.StatusInternalServerError, "storage_unavailable", "immutable skill storage is unavailable", err)
 		}
@@ -1138,23 +896,14 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 	}
 
 	for i, plan := range plans {
-		err := s.skillStore.UploadVersion(ctx, namespace, plan.tree, plan.version)
+		err := s.storage.skills.UploadVersion(ctx, namespace, plan.tree, plan.version)
 		if err != nil {
 			cleanupErr := s.rollbackImmutableImport(ctx, namespace, nil, plans[:i])
 			if !errors.Is(err, skill.ErrVersionExists) {
-				return apiutil.NewError(
-					http.StatusInternalServerError,
-					"storage_unavailable",
-					"immutable skill storage is unavailable",
-					errors.Join(err, cleanupErr),
-				)
+				return apiutil.NewError(http.StatusInternalServerError, "storage_unavailable",
+					"immutable skill storage is unavailable", errors.Join(err, cleanupErr))
 			}
-			return apiutil.NewError(
-				http.StatusConflict,
-				"version_conflict",
-				"immutable skill version already exists",
-				errors.Join(err, cleanupErr),
-			)
+			return apiutil.NewError(http.StatusConflict, "version_conflict", "immutable skill version already exists", errors.Join(err, cleanupErr))
 		}
 	}
 
@@ -1173,16 +922,16 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 				},
 				Spec: agentzv1alpha1.SkillSpec{
 					ResourceAudit: agentzv1alpha1.ResourceAudit{
-						CreatedByUserID:      access.claims.UserID,
-						LastModifiedByUserID: access.claims.UserID,
+						CreatedByUserID:      access.userID,
+						LastModifiedByUserID: access.userID,
 					},
 					Description: plan.tree.Description,
 					Version:     plan.version,
 					StoragePath: storagePath,
 				},
 			}
-			if err := s.k8sClient.Create(ctx, item); err != nil {
-				eventTrailErr := s.createSkillEventTrail(ctx, access, plan.tree.Name, gatewaydb.EventTrailResultFailed)
+			if err := s.kube.client.Create(ctx, item); err != nil {
+				eventTrailErr := s.recordResourceEvent(ctx, access, plan.tree.Name, gatewaydb.EventTrailResultFailed)
 				applied := plans[:i+1]
 				if apierrors.IsAlreadyExists(err) {
 					applied = plans[:i]
@@ -1190,28 +939,28 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 				cleanupErr := s.rollbackImmutableImport(ctx, namespace, applied, plans)
 				return mapKubeHTTPError("create immutable skill", errors.Join(err, cleanupErr, eventTrailErr))
 			}
-			err := s.createSkillEventTrail(ctx, access, plan.tree.Name, gatewaydb.EventTrailResultSucceeded)
+			err := s.recordResourceEvent(ctx, access, plan.tree.Name, gatewaydb.EventTrailResultSucceeded)
 			if err != nil {
-				return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+				return apiutil.Internal("unexpected server error", err)
 			}
 			continue
 		}
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			item := &agentzv1alpha1.Skill{}
 			key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
-			if err := s.k8sClient.Get(ctx, key, item); err != nil {
+			if err := s.kube.client.Get(ctx, key, item); err != nil {
 				return err
 			}
 			item.Spec.Description = plan.tree.Description
 			item.Spec.Version = plan.version
 			item.Spec.StoragePath = storagePath
-			item.Spec.LastModifiedByUserID = access.claims.UserID
-			return s.k8sClient.Update(ctx, item)
+			item.Spec.LastModifiedByUserID = access.userID
+			return s.kube.client.Update(ctx, item)
 		})
 		if err != nil {
 			eventTrailAccess := access
 			eventTrailAccess.operation = authorization.OperationUpdateSkill
-			eventTrailErr := s.createSkillEventTrail(ctx, eventTrailAccess, plan.tree.Name, gatewaydb.EventTrailResultFailed)
+			eventTrailErr := s.recordResourceEvent(ctx, eventTrailAccess, plan.tree.Name, gatewaydb.EventTrailResultFailed)
 			applied := plans[:i+1]
 			if apierrors.IsConflict(err) {
 				applied = plans[:i]
@@ -1221,9 +970,9 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 		}
 		eventTrailAccess := access
 		eventTrailAccess.operation = authorization.OperationUpdateSkill
-		err = s.createSkillEventTrail(ctx, eventTrailAccess, plan.tree.Name, gatewaydb.EventTrailResultSucceeded)
+		err = s.recordResourceEvent(ctx, eventTrailAccess, plan.tree.Name, gatewaydb.EventTrailResultSucceeded)
 		if err != nil {
-			return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+			return apiutil.Internal("unexpected server error", err)
 		}
 	}
 
@@ -1239,7 +988,7 @@ func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string,
 		if plan.current == nil {
 			item := &agentzv1alpha1.Skill{}
 			key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
-			err := s.k8sClient.Get(ctx, key, item)
+			err := s.kube.client.Get(ctx, key, item)
 			if apierrors.IsNotFound(err) {
 				continue
 			}
@@ -1257,7 +1006,7 @@ func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string,
 			}
 			uid := item.UID
 			resourceVersion := item.ResourceVersion
-			err = s.k8sClient.Delete(ctx, item, ctrlclient.Preconditions{
+			err = s.kube.client.Delete(ctx, item, ctrlclient.Preconditions{
 				UID:             &uid,
 				ResourceVersion: &resourceVersion,
 			})
@@ -1273,7 +1022,7 @@ func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string,
 		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 			item := &agentzv1alpha1.Skill{}
 			key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
-			if err := s.k8sClient.Get(ctx, key, item); err != nil {
+			if err := s.kube.client.Get(ctx, key, item); err != nil {
 				return err
 			}
 			expectedPath := s.cfg.SkillStore.StoragePath(namespace, plan.tree.Name, plan.version)
@@ -1281,7 +1030,7 @@ func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string,
 				return errors.New("updated immutable skill changed before rollback")
 			}
 			item.Spec = plan.current.Spec
-			return s.k8sClient.Update(ctx, item)
+			return s.kube.client.Update(ctx, item)
 		})
 		if err != nil {
 			activeVersions[plan.tree.Name] = struct{}{}
@@ -1292,17 +1041,16 @@ func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string,
 		if _, active := activeVersions[plan.tree.Name]; active {
 			continue
 		}
-		rollbackErr = errors.Join(rollbackErr, s.skillStore.DeleteVersion(ctx, namespace, plan.tree.Name, plan.version))
+		rollbackErr = errors.Join(rollbackErr, s.storage.skills.DeleteVersion(ctx, namespace, plan.tree.Name, plan.version))
 	}
 	return rollbackErr
 }
 
-func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, bool) {
+func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, *apiutil.APIError) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxSkillUploadBytes+(1<<20))
 	reader, err := r.MultipartReader()
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill upload must be multipart", err))
-		return skill.Bundle{}, false
+		return skill.Bundle{}, apiutil.BadRequest("skill upload must be multipart", err)
 	}
 	values := make(map[string][]string)
 	var bundle skill.Bundle
@@ -1319,8 +1067,7 @@ func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, bool
 				status = http.StatusRequestEntityTooLarge
 				code = "upload_too_large"
 			}
-			apiutil.WriteError(w, r, apiutil.NewError(status, code, "skill upload is invalid", err))
-			return skill.Bundle{}, false
+			return skill.Bundle{}, apiutil.NewError(status, code, "skill upload is invalid", err)
 		}
 		switch {
 		case part.FormName() == "file" && hasFile:
@@ -1344,25 +1091,17 @@ func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, bool
 			continue
 		}
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusRequestEntityTooLarge,
-				"upload_too_large",
-				"The skill could not be imported.",
-				err,
-			))
-			return skill.Bundle{}, false
+			return skill.Bundle{}, apiutil.NewError(http.StatusRequestEntityTooLarge, "upload_too_large", "The skill could not be imported.", err)
 		}
 		invalidForm := errors.Is(err, errMultipleSkillUploadFiles) ||
 			errors.Is(err, errSkillImportFieldTooLarge)
 		if invalidForm {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill upload is invalid", err))
-			return skill.Bundle{}, false
+			return skill.Bundle{}, apiutil.BadRequest("skill upload is invalid", err)
 		}
 
 		var issue *skill.ImportIssue
 		if !errors.As(err, &issue) {
-			apiutil.WriteInternalError(w, r, err)
-			return skill.Bundle{}, false
+			return skill.Bundle{}, apiutil.RequestFailed(err)
 		}
 
 		status := http.StatusBadRequest
@@ -1385,73 +1124,51 @@ func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, bool
 			skill.ImportIssueInvalidUTF8:
 			code = "malformed_skill_metadata"
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(status, code, message, err, fields...))
-		return skill.Bundle{}, false
+		return skill.Bundle{}, apiutil.NewError(status, code, message, err, fields...)
 	}
 	if !hasFile {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill file is required", errBadRequest))
-		return skill.Bundle{}, false
+		return skill.Bundle{}, apiutil.BadRequest("skill file is required", errBadRequest)
 	}
 	r.MultipartForm = &multipart.Form{Value: values}
-	return bundle, true
+	return bundle, nil
 }
 
-func readSkillImportAgentNames(w http.ResponseWriter, r *http.Request, required bool) ([]gatewayapi.AgentName, bool) {
+func readSkillImportAgentNames(r *http.Request, required bool) ([]gatewayapi.AgentName, *apiutil.APIError) {
 	values := r.MultipartForm.Value["agents"]
 	if (required && len(values) == 0) || len(values) > 200 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"skill import Agents are invalid",
-			errBadRequest,
-		))
-		return nil, false
+		return nil, apiutil.BadRequest("skill import Agents are invalid", errBadRequest)
 	}
 	names := make([]gatewayapi.AgentName, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for _, value := range values {
-		name, ok := validAgentName(w, r, value, "agents")
-		if !ok {
-			return nil, false
+		name, apiErr := validAgentName(value, "agents")
+		if apiErr != nil {
+			return nil, apiErr
 		}
 		if _, ok := seen[name]; ok {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"skill import Agents must be unique",
-				errBadRequest,
-			))
-			return nil, false
+			return nil, apiutil.BadRequest("skill import Agents must be unique", errBadRequest)
 		}
 		seen[name] = struct{}{}
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	return names, true
+	return names, nil
 }
 
-func readSkillImportDecisions(w http.ResponseWriter, r *http.Request, bundle skill.Bundle) (skill.Bundle, []skill.Decision, bool) {
+func readSkillImportDecisions(r *http.Request, bundle skill.Bundle) (skill.Bundle, []skill.Decision, *apiutil.APIError) {
 	values := r.MultipartForm.Value["decisions"]
 	if len(values) != 1 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"skill import decisions are invalid",
-			errBadRequest,
-		))
-		return skill.Bundle{}, nil, false
+		return skill.Bundle{}, nil, apiutil.BadRequest("skill import decisions are invalid", errBadRequest)
 	}
 	var decisions []skill.Decision
 	if err := json.Unmarshal([]byte(values[0]), &decisions); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill import decisions are invalid", err))
-		return skill.Bundle{}, nil, false
+		return skill.Bundle{}, nil, apiutil.BadRequest("skill import decisions are invalid", err)
 	}
 	decided, err := bundle.Decide(decisions)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "decision_conflict", "skill import decisions conflict", err))
-		return skill.Bundle{}, nil, false
+		return skill.Bundle{}, nil, apiutil.NewError(http.StatusBadRequest, "decision_conflict", "skill import decisions conflict", err)
 	}
-	return decided, decisions, true
+	return decided, decisions, nil
 }
 
 func (s *Service) resolveSkillImportAgents(ctx context.Context, names []gatewayapi.AgentName) ([]*resolvedAgent, *apiutil.APIError) {
@@ -1461,7 +1178,7 @@ func (s *Service) resolveSkillImportAgents(ctx context.Context, names []gatewaya
 		if apiErr != nil {
 			return nil, apiErr
 		}
-		agent, err := s.resolver.resolveAgent(ctx, access.namespace, name)
+		agent, err := s.kube.resolver.resolveAgent(ctx, access.namespace, name)
 		if err != nil {
 			return nil, mapKubeHTTPError("get Agent", err)
 		}
@@ -1489,7 +1206,7 @@ func (s *Service) mutableSkillNames(ctx context.Context, agent *resolvedAgent) (
 		if err != nil {
 			return nil, fmt.Errorf("create mutable skill list request: %w", err)
 		}
-		resp, err := s.agentHTTP.Do(req)
+		resp, err := s.agents.http.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("list mutable skills: %w", err)
 		}
@@ -1538,7 +1255,7 @@ func (s *Service) importMutableSkillArchive(ctx context.Context, agent *resolved
 	}
 	req.Header.Set("Content-Type", "application/zip")
 	req.Header.Set("X-Agentz-Skill-Decisions", string(decisions))
-	resp, err := s.agentHTTP.Do(req)
+	resp, err := s.agents.http.Do(req)
 	if err != nil {
 		return result
 	}
@@ -1556,40 +1273,31 @@ func (s *Service) importMutableSkillArchive(ctx context.Context, agent *resolved
 // DeleteImmutableSkills handles DELETE /api/skill.
 func (s *Service) DeleteImmutableSkills(w http.ResponseWriter, r *http.Request, params gatewayapi.DeleteImmutableSkillsParams) {
 	var req gatewayapi.DeleteSkillsRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	names := req.SkillNames
 	if err := skill.ValidateNames(names); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill_names is invalid", err))
+		apiutil.WriteError(w, r, apiutil.BadRequest("skill_names is invalid", err))
 		return
 	}
 	slices.Sort(names)
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
 	items := make([]*agentzv1alpha1.Skill, 0, len(names))
 	accesses := make([]resourceAccess, 0, len(names))
 	for _, name := range names {
-		access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, name, authorization.OperationDeleteSkill)
+		access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, name, authorization.OperationDeleteSkill)
 		if apiErr != nil {
-			if access.claims.OrganizationID != "" {
-				err := s.createSkillEventTrail(r.Context(), access, name, access.failureResult())
-				if err != nil {
-					apiutil.WriteInternalError(w, r, err)
-					return
-				}
-			}
-			apiutil.WriteError(w, r, apiErr)
+			s.rejectResource(w, r, access, name, apiErr)
 			return
 		}
 		conflict, err := s.checkSkillDeletion(r.Context(), access, name)
 		if err != nil || conflict != nil {
-			eventTrailErr := s.createSkillEventTrail(r.Context(), access, name, gatewaydb.EventTrailResultFailed)
+			eventTrailErr := s.recordResourceEvent(r.Context(), access, name, gatewaydb.EventTrailResultFailed)
 
 			if err != nil || eventTrailErr != nil {
-				apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
+				apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, eventTrailErr)))
 				return
 			}
 			apiutil.WriteError(w, r, conflict)
@@ -1597,7 +1305,7 @@ func (s *Service) DeleteImmutableSkills(w http.ResponseWriter, r *http.Request, 
 		}
 		item := &agentzv1alpha1.Skill{}
 		key := types.NamespacedName{Namespace: access.namespace, Name: name}
-		if err := s.k8sClient.Get(r.Context(), key, item); err != nil {
+		if err := s.kube.client.Get(r.Context(), key, item); err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get immutable skill", err))
 			return
 		}
@@ -1605,18 +1313,12 @@ func (s *Service) DeleteImmutableSkills(w http.ResponseWriter, r *http.Request, 
 		accesses = append(accesses, access)
 	}
 	for i, item := range items {
-		if err := s.k8sClient.Delete(r.Context(), item); err != nil {
-			eventTrailErr := s.createSkillEventTrail(r.Context(), accesses[i], item.Name, gatewaydb.EventTrailResultFailed)
-			if eventTrailErr != nil {
-				apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-				return
-			}
-			apiutil.WriteError(w, r, mapKubeHTTPError("delete immutable skill", err))
+		if err := s.kube.client.Delete(r.Context(), item); err != nil {
+			s.rejectResource(w, r, accesses[i], item.Name, mapKubeHTTPError("delete immutable skill", err))
 			return
 		}
-		err := s.createSkillEventTrail(r.Context(), accesses[i], item.Name, gatewaydb.EventTrailResultSucceeded)
-		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+		if apiErr := s.recordResourceSuccess(r.Context(), accesses[i], item.Name); apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
 			return
 		}
 	}
@@ -1625,35 +1327,26 @@ func (s *Service) DeleteImmutableSkills(w http.ResponseWriter, r *http.Request, 
 
 // ListImmutableSkillVersions handles GET /api/skill/{skillName}/version.
 func (s *Service) ListImmutableSkillVersions(w http.ResponseWriter, r *http.Request, skillName gatewayapi.SkillNamePath, params gatewayapi.ListImmutableSkillVersionsParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	ns := access.namespace
 	if fields := validateSkillName("skillName", skillName); len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"skill name is invalid",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("skill name is invalid", errBadRequest, fields...))
 		return
 	}
 	item := &agentzv1alpha1.Skill{}
 	key := types.NamespacedName{Namespace: ns, Name: skillName}
-	if err := s.k8sClient.Get(r.Context(), key, item); err != nil {
+	if err := s.kube.client.Get(r.Context(), key, item); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get immutable skill", err))
 		return
 	}
-	versions, err := s.skillStore.Versions(r.Context(), ns, skillName)
+	versions, err := s.storage.skills.Versions(r.Context(), ns, skillName)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, versions)
@@ -1661,37 +1354,24 @@ func (s *Service) ListImmutableSkillVersions(w http.ResponseWriter, r *http.Requ
 
 // ListImmutableSkillSummaries handles GET /api/skill/summary.
 func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Request, params gatewayapi.ListImmutableSkillSummariesParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	ns := access.namespace
-	limit := 50
-	if params.Limit != nil {
-		limit = int(*params.Limit)
-	}
-	if limit < 1 || limit > 200 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 200",
-			errBadRequest,
-		))
-		return
-	}
-	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	offset, apiErr := decodeOffsetPageToken(params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	var effective map[agentzv1alpha1.ResourceReference]struct{}
 	if params.AgentName != nil {
-		name, ok := validAgentName(w, r, *params.AgentName, "agent_name")
-		if !ok {
+		name, apiErr := validAgentName(*params.AgentName, "agent_name")
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
 			return
 		}
 		resolved, err := s.effectiveAgentSkills(r.Context(), ns, name)
@@ -1702,13 +1382,13 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 		effective = resolved
 	}
 	local := &agentzv1alpha1.SkillList{}
-	if err := s.k8sClient.List(r.Context(), local, ctrlclient.InNamespace(ns)); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list immutable skills: %w", err))
+	if err := s.kube.client.List(r.Context(), local, ctrlclient.InNamespace(ns)); err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list immutable skills: %w", err)))
 		return
 	}
 	refs, err := s.listSkillReferences(r.Context(), ns)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	userIDs := make([]string, 0, len(local.Items)*2)
@@ -1717,12 +1397,12 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 	}
 	actors, err := s.resourceActors(r.Context(), userIDs...)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	items := make([]gatewayapi.ImmutableSkillSummary, 0, len(local.Items))
 	authorizationScope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
 	localScope := agentzv1alpha1.ResourceScope(resourceScope(access.workspaceID))
@@ -1736,9 +1416,9 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 				continue
 			}
 		}
-		summary, err := s.skillStore.VersionSummary(r.Context(), ns, item.Name, item.Spec.Version)
+		summary, err := s.storage.skills.VersionSummary(r.Context(), ns, item.Name, item.Spec.Version)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("summarize immutable skill: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("summarize immutable skill: %w", err)))
 			return
 		}
 		references := refs[ref]
@@ -1748,7 +1428,7 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 		if references.Sandboxes == nil {
 			references.Sandboxes = []gatewayapi.SandboxName{}
 		}
-		creator := item.Spec.CreatedByUserID == access.claims.UserID &&
+		creator := item.Spec.CreatedByUserID == access.userID &&
 			access.effective.Allows(authorizationScope, authorization.OperationCreateSkill)
 		canModify := access.effective.Allows(authorizationScope, authorization.OperationUpdateSkill)
 		canDelete := access.effective.Allows(authorizationScope, authorization.OperationDeleteSkill)
@@ -1772,18 +1452,18 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 		selected, err := s.selectedOrganizationResourceNames(
 			r.Context(),
 			access.workspaceID,
-			access.claims.OrganizationID,
+			access.organizationID,
 			agentzv1alpha1.OrganizationResourceKindSkill,
 		)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.claims.OrganizationID)
+		organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.organizationID)
 		inherited := &agentzv1alpha1.SkillList{}
-		err = s.k8sClient.List(r.Context(), inherited, ctrlclient.InNamespace(organizationNamespace))
+		err = s.kube.client.List(r.Context(), inherited, ctrlclient.InNamespace(organizationNamespace))
 		if err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("list inherited Organisation Skills: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list inherited Organisation Skills: %w", err)))
 			return
 		}
 		userIDs = make([]string, 0, len(inherited.Items)*2)
@@ -1795,7 +1475,7 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 		}
 		actors, err = s.resourceActors(r.Context(), userIDs...)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		for _, item := range inherited.Items {
@@ -1814,9 +1494,9 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 					continue
 				}
 			}
-			summary, err := s.skillStore.VersionSummary(r.Context(), organizationNamespace, item.Name, item.Spec.Version)
+			summary, err := s.storage.skills.VersionSummary(r.Context(), organizationNamespace, item.Name, item.Spec.Version)
 			if err != nil {
-				apiutil.WriteInternalError(w, r, fmt.Errorf("summarize inherited immutable skill: %w", err))
+				apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("summarize inherited immutable skill: %w", err)))
 				return
 			}
 			references := refs[ref]
@@ -1881,31 +1561,21 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 		}
 		return cmp.Compare(string(a.Scope), string(b.Scope))
 	})
-	start := min(offset, len(items))
-	end := min(start+limit, len(items))
-	var next string
-	if end < len(items) {
-		next = encodeOffsetToken(end)
-	}
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListImmutableSkillSummariesResponse{
-		Skills:        items[start:end],
-		NextPageToken: next,
-	})
+	page, next := offsetPage(items, offset, limit)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListImmutableSkillSummariesResponse{Skills: page, NextPageToken: next})
 }
 
 // ExportImmutableSkills handles POST /api/skill/export.
 func (s *Service) ExportImmutableSkills(w http.ResponseWriter, r *http.Request, params gatewayapi.ExportImmutableSkillsParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveSkillAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListSkills)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	var req gatewayapi.ExportImmutableSkillsRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	selections := make([]skill.VersionSelection, 0, len(req.Skills))
@@ -1913,26 +1583,15 @@ func (s *Service) ExportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 	for _, ref := range req.Skills {
 		name := ref.Name
 		if fields := validateSkillName("skills.name", name); len(fields) > 0 {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"request validation failed",
-				errBadRequest,
-				fields...,
-			))
+			apiutil.WriteError(w, r, invalidRequest(fields...))
 			return
 		}
 		if _, exists := names[name]; exists {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"an export cannot contain duplicate skill names across scopes",
-				errBadRequest,
-			))
+			apiutil.WriteError(w, r, apiutil.BadRequest("an export cannot contain duplicate skill names across scopes", errBadRequest))
 			return
 		}
 		names[name] = struct{}{}
-		ns, err := scope.SelectedNamespace(r.Context(), s.k8sClient, access.namespace, scope.Selection{
+		ns, err := scope.SelectedNamespace(r.Context(), s.kube.client, access.namespace, scope.Selection{
 			Scope: agentzv1alpha1.ResourceScope(ref.Scope),
 			Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
 			Name:  name,
@@ -1943,13 +1602,13 @@ func (s *Service) ExportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 		}
 		item := &agentzv1alpha1.Skill{}
 		key := types.NamespacedName{Namespace: ns, Name: name}
-		if err := s.k8sClient.Get(r.Context(), key, item); err != nil {
+		if err := s.kube.client.Get(r.Context(), key, item); err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get immutable skill", err))
 			return
 		}
-		_, err = s.skillStore.VersionSummary(r.Context(), ns, name, item.Spec.Version)
+		_, err = s.storage.skills.VersionSummary(r.Context(), ns, name, item.Spec.Version)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("inspect immutable skill export: %w", err))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("inspect immutable skill export: %w", err)))
 			return
 		}
 		selections = append(selections, skill.VersionSelection{
@@ -1960,7 +1619,7 @@ func (s *Service) ExportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="skills.zip"`)
-	if err := s.skillStore.WriteVersionsZIP(r.Context(), w, selections); err != nil {
+	if err := s.storage.skills.WriteVersionsZIP(r.Context(), w, selections); err != nil {
 		slog.ErrorContext(r.Context(), "stream immutable skill export", slog.Any("err", err))
 	}
 }

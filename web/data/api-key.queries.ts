@@ -1,11 +1,11 @@
 import "server-only"
 
 import { cacheLife, cacheTag } from "next/cache"
-import { and, desc, eq, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, inArray } from "drizzle-orm"
 import { apiKeysTag } from "@/data/cache"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
-import { currentGatewayAuthContext } from "@/lib/gateway/auth"
+import { privateGatewayAuthContext } from "@/lib/gateway/auth"
 import { dayjs } from "@/lib/format"
 
 type APIKeySummaryByID = Record<
@@ -51,7 +51,7 @@ export async function listUserAPIKeysCachedQuery() {
   cacheLife("minutes")
   cacheTag(apiKeysTag)
 
-  const auth = await currentGatewayAuthContext()
+  const auth = await privateGatewayAuthContext()
   const rows = await getDB()
     .select({
       id: schema.apikeys.id,
@@ -63,12 +63,14 @@ export async function listUserAPIKeysCachedQuery() {
       creatorName: schema.users.name,
       creatorEmail: schema.users.email,
       enabled: schema.apikeys.enabled,
-      expired: sql<boolean>`coalesce(${schema.apikeys.expiresAt} <= now(), false)`,
+
       revokedAt: schema.apiKeyScopes.revokedAt,
       revokedReason: schema.apiKeyScopes.revokedReason,
-      targetType: schema.apiKeyTargets.targetType,
-      agentName: schema.apiKeyTargets.agentName,
-      workflowName: schema.apiKeyTargets.workflowName,
+      target: {
+        targetType: schema.apiKeyTargets.targetType,
+        agentName: schema.apiKeyTargets.agentName,
+        workflowName: schema.apiKeyTargets.workflowName,
+      },
       workspaceId: schema.workspaces.id,
       workspaceName: schema.workspaces.name,
       workspaceSlug: schema.workspaces.slug,
@@ -90,44 +92,17 @@ export async function listUserAPIKeysCachedQuery() {
     )
     .orderBy(desc(schema.apikeys.createdAt), desc(schema.apikeys.id))
 
-  const apiKeys: UserAPIKey[] = []
-  const keysByID = new Map<string, UserAPIKey>()
-  for (const row of rows) {
-    const target = {
-      targetType: row.targetType,
-      agentName: row.agentName,
-      workflowName: row.workflowName,
+  const now = Date.now()
+  return Array.from(Map.groupBy(rows, (row) => row.id).values(), (group): UserAPIKey => {
+    const { target, ...key } = group[0]!
+    return {
+      ...key,
+      expired: key.expiresAt !== null && key.expiresAt.getTime() <= now,
+      revokedAt: key.revokedAt ? dayjs(key.revokedAt).toISOString() : null,
+      targets: [target, ...group.slice(1).map((row) => row.target)],
     }
-    const key = keysByID.get(row.id)
-    if (key) {
-      key.targets.push(target)
-      continue
-    }
-    const created: UserAPIKey = {
-      id: row.id,
-      name: row.name,
-      prefix: row.prefix,
-      expiresAt: row.expiresAt,
-      createdAt: row.createdAt,
-      creatorUserId: row.creatorUserId,
-      creatorName: row.creatorName,
-      creatorEmail: row.creatorEmail,
-      enabled: row.enabled,
-      expired: row.expired,
-      revokedAt: row.revokedAt ? dayjs(row.revokedAt).toISOString() : null,
-      revokedReason: row.revokedReason,
-      targets: [target],
-      workspaceId: row.workspaceId,
-      workspaceName: row.workspaceName,
-      workspaceSlug: row.workspaceSlug,
-    }
-    keysByID.set(row.id, created)
-    apiKeys.push(created)
-  }
-
-  return apiKeys
+  })
 }
-
 /** Every member's webhook keys that can start this agent's workflows. */
 export async function listWebhookAPIKeyDisplaysCachedQuery(
   workspaceId: string,
@@ -138,7 +113,7 @@ export async function listWebhookAPIKeyDisplaysCachedQuery(
   cacheLife("minutes")
   cacheTag(apiKeysTag)
 
-  const auth = await currentGatewayAuthContext()
+  const auth = await privateGatewayAuthContext()
   const keys = await getDB()
     .selectDistinct({
       id: schema.apikeys.id,

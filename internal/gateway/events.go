@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	openapi_types "github.com/oapi-codegen/runtime/types"
+	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -37,22 +38,26 @@ type guardrailEventPageCursor struct {
 	ID      string                                     `json:"id"`
 }
 
+func (c guardrailEventPageCursor) valid() bool { return !c.At.IsZero() && c.ID != "" }
+
+func (s *Service) guardrailEventAccess(r *http.Request, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
+	return s.resolveResourceAccess(r.Context(), resourceAccessRequest{
+		resource: "Guardrail Event", workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"), operation: operation,
+	})
+}
+
 // ListGuardrailEventSources lists available sources in the authorized scope.
 func (s *Service) ListGuardrailEventSources(w http.ResponseWriter, r *http.Request, _ gatewayapi.ListGuardrailEventSourcesParams) {
-	access, apiErr := s.resolveResourceAccess(r.Context(), resourceAccessRequest{
-		resource:    "Guardrail Event",
-		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
-		operation:   authorization.OperationListGuardrailEvents,
-	})
+	access, apiErr := s.guardrailEventAccess(r, authorization.OperationListGuardrailEvents)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	params := gatewaydb.GatewayListGuardrailEventSourcesParams{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	rows, err := s.queries.GatewayListGuardrailEventSources(r.Context(), params)
+	rows, err := s.db.queries.GatewayListGuardrailEventSources(r.Context(), params)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("list guardrail event sources", err))
 		return
@@ -114,27 +119,15 @@ func (s *Service) GetGuardrailEventChart(w http.ResponseWriter, r *http.Request,
 }
 
 func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, params gatewayapi.ListGuardrailEventsParams, chart bool) {
-	access, apiErr := s.resolveResourceAccess(r.Context(), resourceAccessRequest{
-		resource:    "Guardrail Event",
-		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
-		operation:   authorization.OperationListGuardrailEvents,
-	})
+	access, apiErr := s.guardrailEventAccess(r, authorization.OperationListGuardrailEvents)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	limit := 25
-	if params.Limit != nil {
-		limit = *params.Limit
-	}
-	if limit < 1 || limit > 100 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 100", errBadRequest,
-		))
-		return
-	}
-	cursor, set, ok := decodeCursorPageToken[guardrailEventPageCursor](w, r, params.Cursor)
-	if !ok {
+	limit := ptr.Deref(params.Limit, 25)
+	cursor, set, apiErr := decodeCursorPageToken[guardrailEventPageCursor](params.Cursor)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	before := time.Now().UTC()
@@ -149,13 +142,11 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 		before = params.To.UTC()
 	}
 	if !after.Before(before) || before.Sub(after) > 30*24*time.Hour {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "Select a time range of up to 30 days", errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("Select a time range of up to 30 days", errBadRequest))
 		return
 	}
 	filters := gatewaydb.GatewayListGuardrailEventsParams{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		PageSize:       int32(limit + 1),
 		StartedAfter:   after,
@@ -163,10 +154,7 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 	}
 	if params.WorkspaceId != nil {
 		if access.workspaceID != "" && *params.WorkspaceId != access.workspaceID {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest, "invalid_request",
-				"Workspace filter must match the request scope", errBadRequest,
-			))
+			apiutil.WriteError(w, r, apiutil.BadRequest("Workspace filter must match the request scope", errBadRequest))
 			return
 		}
 		filters.WorkspaceID = *params.WorkspaceId
@@ -178,15 +166,11 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 		filters.ClientID = *params.ClientId
 	}
 	if filters.AgentName != "" && filters.ClientID != "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "Select an agent or an external source", errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("Select an agent or an external source", errBadRequest))
 		return
 	}
 	if filters.AgentName != "" && filters.WorkspaceID == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "Select a workspace with the agent", errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("Select a workspace with the agent", errBadRequest))
 		return
 	}
 	if params.Action != nil {
@@ -201,21 +185,18 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 	if params.SessionId != nil {
 		filters.SessionID = *params.SessionId
 	}
-	if set && (cursor.Filters != filters || cursor.At.IsZero() || cursor.ID == "") {
-		writeInvalidPageToken(w, r, errBadRequest)
+	if set && cursor.Filters != filters {
+		apiutil.WriteError(w, r, invalidPageToken(errBadRequest))
 		return
 	}
 	if filters.TraceID != "" {
 		trace, err := hex.DecodeString(filters.TraceID)
 		if err != nil || len(trace) != 16 {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest, "invalid_request",
-				"Trace ID must contain 32 hexadecimal characters", errBadRequest,
-			))
+			apiutil.WriteError(w, r, apiutil.BadRequest("Trace ID must contain 32 hexadecimal characters", errBadRequest))
 			return
 		}
 	}
-	queries := gatewaydb.New(guardrailEventReader{DBTX: s.db})
+	queries := gatewaydb.New(guardrailEventReader{DBTX: s.db.pool})
 	if chart {
 		seconds := int32(math.Ceil(before.Sub(after).Seconds() / 60))
 		rows, err := queries.GatewayGetGuardrailEventChart(r.Context(), gatewaydb.GatewayGetGuardrailEventChartParams{
@@ -273,7 +254,7 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 	for _, row := range rows {
 		event, err := guardrailEventView(row.ObserverGuardrailEvent, row.SubjectName)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		result.Events = append(result.Events, event)
@@ -283,18 +264,14 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 
 // GetGuardrailEvent returns one evaluation with captured content gated by Lens access.
 func (s *Service) GetGuardrailEvent(w http.ResponseWriter, r *http.Request, eventID string, _ gatewayapi.GetGuardrailEventParams) {
-	access, apiErr := s.resolveResourceAccess(r.Context(), resourceAccessRequest{
-		resource:    "Guardrail Event",
-		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
-		operation:   authorization.OperationGetGuardrailEvent,
-	})
+	access, apiErr := s.guardrailEventAccess(r, authorization.OperationGetGuardrailEvent)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	row, err := s.queries.GatewayGetGuardrailEvent(r.Context(), gatewaydb.GatewayGetGuardrailEventParams{
+	row, err := s.db.queries.GatewayGetGuardrailEvent(r.Context(), gatewaydb.GatewayGetGuardrailEventParams{
 		ID:             eventID,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	})
 	if err != nil {
@@ -303,24 +280,24 @@ func (s *Service) GetGuardrailEvent(w http.ResponseWriter, r *http.Request, even
 	}
 	event, err := guardrailEventView(row.ObserverGuardrailEvent, row.SubjectName)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	event.TraceSource, err = s.guardrailTraceSource(r.Context(), access, eventID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	// Request bodies require the same workspace, agent/session, and Lens
 	// permissions as the correlated model call. List responses stay metadata-only.
 	if event.TraceSource != nil && event.Evaluation.Phase == gatewayapi.GuardrailRuntimeEvaluationPhaseRequest {
-		body, err := s.queries.GatewayGetGuardrailRequest(r.Context(), gatewaydb.GatewayGetGuardrailRequestParams{
+		body, err := s.db.queries.GatewayGetGuardrailRequest(r.Context(), gatewaydb.GatewayGetGuardrailRequestParams{
 			ID:             eventID,
-			OrganizationID: access.claims.OrganizationID,
+			OrganizationID: access.organizationID,
 			WorkspaceID:    access.workspaceID,
 		})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if len(body) > 0 {
@@ -331,9 +308,9 @@ func (s *Service) GetGuardrailEvent(w http.ResponseWriter, r *http.Request, even
 }
 
 func (s *Service) guardrailTraceSource(ctx context.Context, access resourceAccess, eventID string) (*gatewayapi.GuardrailTraceSource, error) {
-	rows, err := s.queries.GatewayFindGuardrailTraceSource(ctx, gatewaydb.GatewayFindGuardrailTraceSourceParams{
+	rows, err := s.db.queries.GatewayFindGuardrailTraceSource(ctx, gatewaydb.GatewayFindGuardrailTraceSourceParams{
 		EventID:        eventID,
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("find guardrail trace source: %w", err)
@@ -345,7 +322,7 @@ func (s *Service) guardrailTraceSource(ctx context.Context, access resourceAcces
 	}
 	source := rows[0]
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    source.WorkspaceID,
 	}
 	if !access.effective.Allows(scope, authorization.OperationReadObservability) {
@@ -356,7 +333,6 @@ func (s *Service) guardrailTraceSource(ctx context.Context, access resourceAcces
 		target := access
 		target.workspaceID = source.WorkspaceID
 		target.namespace = source.Namespace
-		target.claims.WorkspaceID = source.WorkspaceID
 		allowed, err := s.agentOperationAllowed(ctx, target, source.AgentName, authorization.OperationUseSharedAgent)
 		if err != nil {
 			return nil, fmt.Errorf("authorize guardrail trace source: %w", err)
@@ -374,7 +350,7 @@ func (s *Service) guardrailTraceSource(ctx context.Context, access resourceAcces
 			}
 		}
 	default:
-		exists, err := s.queries.GatewayLensAppExists(ctx, gatewaydb.GatewayLensAppExistsParams{
+		exists, err := s.db.queries.GatewayLensAppExists(ctx, gatewaydb.GatewayLensAppExistsParams{
 			OrganizationID: scope.OrganizationID,
 			WorkspaceID:    source.WorkspaceID,
 			ClientID:       source.ClientID,

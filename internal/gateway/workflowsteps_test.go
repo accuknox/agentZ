@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -18,7 +20,6 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/go-chi/chi/v5"
 	nethttpmiddleware "github.com/oapi-codegen/nethttp-middleware"
-	"gocloud.dev/blob/s3blob"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/controller/workflowrun"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -125,20 +127,19 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := s3blob.OpenBucket(t.Context(), s3.New(s3.Options{
+	files := s3.New(s3.Options{
 		Region:       "us-east-1",
 		BaseEndpoint: new("http://bucket.test"),
 		UsePathStyle: true,
 		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
-	}), "agentz", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	})
 	svc := &Service{
-		k8sClient: k8s,
-		steps:     k8s,
-		files:     files,
-		cfg:       Config{InternalK8sTokenAudience: "gateway-aud"},
+		kube:    kubeClients{client: k8s, cache: k8s},
+		storage: objectStorage{files: files, fileSigner: s3.NewPresignClient(files)},
+		cfg: Config{
+			InternalK8sTokenAudience: "gateway-aud",
+			SkillStore:               skill.Config{Bucket: "agentz"},
+		},
 	}
 	g := stepsGateway{k8s: k8s, svc: svc, caller: &caller, session: runSession}
 	router := chi.NewRouter()
@@ -152,7 +153,9 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		BaseRouter: router,
 		Middlewares: []gatewayapi.MiddlewareFunc{func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, *g.caller)))
+				auth := *g.caller
+				auth.authority = svc.streams.authority.Load()
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, auth)))
 			})
 		}},
 	})
@@ -306,10 +309,10 @@ func TestSubmitStepsAnswersAConcurrentRetryAfterDefaultsChange(t *testing.T) {
 	}
 	body := strings.Replace(threeSteps, `"node_name":"collect",`, "", 1)
 	var accepted string
-	g.svc.k8sClient = interceptor.NewClient(g.k8s, interceptor.Funcs{
+	g.svc.kube.client = interceptor.NewClient(g.k8s, interceptor.Funcs{
 		Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
 			// A second submission wins the create after the run advances to report.
-			g.svc.k8sClient = g.k8s
+			g.svc.kube.client = g.k8s
 			run.Status.Nodes[0].Name = "report"
 			if err := c.Status().Update(ctx, run); err != nil {
 				t.Fatal(err)
@@ -533,7 +536,7 @@ func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 	batch := g.submit(t, map[string]wfv1.NodePhase{"a": wfv1.NodeSucceeded, "b": wfv1.NodeFailed})
 	// The reconciler claims b for a notification while the request runs.
 	raced := false
-	g.svc.k8sClient = interceptor.NewClient(g.k8s, interceptor.Funcs{
+	g.svc.kube.client = interceptor.NewClient(g.k8s, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c ctrlclient.Client, sub string, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.SubResourcePatchOption) error {
 			if !raced {
 				raced = true
@@ -738,7 +741,10 @@ func TestRedoStep(t *testing.T) {
 // batch controller together: the batch is reported cancelled only once no pod
 // or Kueue workload of it remains, and cancelling again repeats the answer.
 func TestCancelStepBatch(t *testing.T) {
-	t.Parallel()
+	synctest.Test(t, testCancelStepBatch)
+}
+
+func testCancelStepBatch(t *testing.T) {
 	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	batch := g.post(t, threeSteps)
 	wf := &wfv1.Workflow{}
@@ -789,23 +795,18 @@ func TestCancelStepBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cancel := func(wait time.Duration) (int, gatewayapi.CancelStepBatchResponse) {
+	cancel := func() (int, gatewayapi.CancelStepBatchResponse) {
 		t.Helper()
-		ctx, stop := context.WithTimeout(t.Context(), wait)
-		defer stop()
-		req := httptest.NewRequestWithContext(ctx, http.MethodPost, stepsURL+"batches/"+batch.BatchId+"/cancel", nil)
-		req.Header.Set("X-AgentZ-Session-ID", runSession)
-		res := httptest.NewRecorder()
-		g.router.ServeHTTP(res, req)
+		code, raw := g.do(t, http.MethodPost, "batches/"+batch.BatchId+"/cancel", "")
 		var body gatewayapi.CancelStepBatchResponse
-		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+		if err := json.Unmarshal([]byte(raw), &body); err != nil {
 			t.Fatal(err)
 		}
-		return res.Code, body
+		return code, body
 	}
 	all := []string{batch.BatchId + ".a", batch.BatchId + ".b", batch.BatchId + ".c"}
 
-	code, body := cancel(100 * time.Millisecond)
+	code, body := cancel()
 	if code != http.StatusAccepted || !slices.Equal(body.Steps, all) {
 		t.Fatalf("cancel before cleanup = %d %+v, want 202 with every step", code, body)
 	}
@@ -859,7 +860,7 @@ func TestCancelStepBatch(t *testing.T) {
 	}
 
 	for range 2 {
-		code, body = cancel(time.Second)
+		code, body = cancel()
 		if code != http.StatusOK || !slices.Equal(body.Steps, all) {
 			t.Fatalf("cancel after cleanup = %d %+v, want 200 with every step", code, body)
 		}
@@ -923,7 +924,7 @@ func TestWatchWorkflowRun(t *testing.T) {
 	if err := g.k8s.Update(t.Context(), wf); err != nil {
 		t.Fatal(err)
 	}
-	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, g.run(t))
+	g.svc.kube.resolver.runs.publish(g.run(t), false)
 
 	second := next()
 	if second.Run != nil || len(second.Batches) != 0 || len(second.Steps) != 1 {
@@ -938,7 +939,9 @@ func TestWatchWorkflowRun(t *testing.T) {
 // watch follows the run's stream as a person and returns its next event.
 func (g stepsGateway) watch(t *testing.T) func() gatewayapi.WatchWorkflowRunEvent {
 	t.Helper()
-	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
+	g.svc.kube.resolver = &resolver{}
+	g.svc.streams.resetAuthority(t.Context())
+	g.svc.ctx = t.Context()
 	*g.caller = helperUser
 	server := httptest.NewServer(g.router)
 	t.Cleanup(server.Close)
@@ -953,7 +956,11 @@ func (g stepsGateway) watch(t *testing.T) func() gatewayapi.WatchWorkflowRunEven
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = res.Body.Close() })
-	lines := bufio.NewScanner(res.Body)
+	return runEvents(t, res.Body)
+}
+
+func runEvents(t *testing.T, body io.Reader) func() gatewayapi.WatchWorkflowRunEvent {
+	lines := bufio.NewScanner(body)
 	return func() gatewayapi.WatchWorkflowRunEvent {
 		t.Helper()
 		for lines.Scan() {
@@ -996,7 +1003,7 @@ func TestWatchWorkflowRunFollowsOrchestratorTokens(t *testing.T) {
 	if err := g.k8s.Status().Update(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
-	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, run)
+	g.svc.kube.resolver.runs.publish(run, false)
 
 	second := next()
 	recorded := second.Run != nil && second.Run.OrchestratorTokens != nil && *second.Run.OrchestratorTokens == 1200
@@ -1006,15 +1013,23 @@ func TestWatchWorkflowRunFollowsOrchestratorTokens(t *testing.T) {
 }
 
 func TestWatchWorkflowRunEndsTokenWait(t *testing.T) {
-	t.Parallel()
-	g := newStepsGateway(t, helperAgent)
-	g.finish(t, agentzv1alpha1.WorkflowRunTokenWindow-time.Second)
-	next := g.watch(t)
-
-	if first := next(); first.Run == nil || first.Run.OrchestratorTokensPending == nil {
-		t.Fatalf("first event = %+v, want orchestrator tokens pending", first.Run)
-	}
-	if second := next(); second.Run == nil || second.Run.OrchestratorTokensPending != nil {
-		t.Fatalf("second event = %+v, want the wait over", second.Run)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		g := newStepsGateway(t, helperUser)
+		g.finish(t, agentzv1alpha1.WorkflowRunTokenWindow-time.Second)
+		g.svc.kube.resolver = &resolver{}
+		g.svc.streams.resetAuthority(t.Context())
+		g.svc.ctx = t.Context()
+		ctx, cancel := context.WithTimeout(t.Context(), stepRefresh+time.Second)
+		defer cancel()
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, stepsURL+"watch", nil)
+		res := httptest.NewRecorder()
+		g.router.ServeHTTP(res, req)
+		next := runEvents(t, res.Body)
+		if first := next(); first.Run == nil || first.Run.OrchestratorTokensPending == nil {
+			t.Fatalf("first event = %+v, want orchestrator tokens pending", first.Run)
+		}
+		if second := next(); second.Run == nil || second.Run.OrchestratorTokensPending != nil {
+			t.Fatalf("second event = %+v, want the wait over", second.Run)
+		}
+	})
 }

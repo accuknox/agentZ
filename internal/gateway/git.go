@@ -53,7 +53,7 @@ type codingRepository struct {
 // remain usable by both Go workers and the account connection UI.
 func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIdentity, error) {
 	var identity codingIdentity
-	retry, err := s.queries.GatewayCodingCooldown(ctx, userID)
+	retry, err := s.db.queries.GatewayCodingCooldown(ctx, userID)
 	if err != nil {
 		return identity, err
 	}
@@ -73,7 +73,7 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 	if err != nil {
 		return identity, err
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		return identity, err
 	}
@@ -224,11 +224,8 @@ func (identity codingIdentity) repository(ctx context.Context, id int64) (*githu
 			return repo, nil
 		}
 	}
-	return nil, apiutil.NewError(
-		http.StatusForbidden, "repository_access",
-		"Repository is not writable through the Coding GitHub App. Check repository access and Contents, Workflows, and Pull requests write permissions in GitHub installation settings.",
-		nil,
-	)
+	return nil, apiutil.NewError(http.StatusForbidden, "repository_access",
+		"Repository is not writable through the Coding GitHub App. Check repository access and Contents, Workflows, and Pull requests write permissions in GitHub installation settings.", nil)
 }
 
 // ListCodingRepositories lists repositories using only the caller's installation access.
@@ -238,7 +235,7 @@ func (s *Service) ListCodingRepositories(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	identity, err := s.codingIdentity(r.Context(), access.claims.UserID)
+	identity, err := s.codingIdentity(r.Context(), access.userID)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "github_failed", err.Error(), err))
 		return
@@ -257,10 +254,8 @@ func (s *Service) ListCodingRepositories(w http.ResponseWriter, r *http.Request,
 	seen := make(map[int64]bool)
 	for repo, err := range identity.repositories(r.Context()) {
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadGateway, "github_failed",
-				"Could not list repositories accessible to the Coding GitHub App", err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "github_failed",
+				"Could not list repositories accessible to the Coding GitHub App", err))
 			return
 		}
 		if seen[repo.GetID()] || !strings.Contains(strings.ToLower(repo.GetFullName()), query) {

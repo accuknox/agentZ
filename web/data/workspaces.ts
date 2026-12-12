@@ -84,31 +84,26 @@ export async function getWorkspacePage(orgSlug: string, pageToken?: string) {
   return { directory: result.data, scope }
 }
 
-export const getWorkspaceScope = cache(async (orgSlug: string, workspaceSlug: string) => {
+/** resolveWorkspace resolves one Workspace slug without listing the directory. */
+export const resolveWorkspace = cache(async (orgSlug: string, workspaceSlug: string) => {
   const scope = await resolveOrganizationSlug(orgSlug)
   if (scope.kind !== "ready") {
     return { scope }
   }
 
   await activateOrganization(scope.organization.id)
-  const [directoryResult, workspace] = await Promise.all([
-    getWorkspaceDirectory(orgSlug),
-    resolveWorkspaceSlug({
-      client: getGatewayServerClient(),
-      path: { workspaceSlug },
-    }),
-  ])
-  if (directoryResult.error) return { kind: "error" as const, scope, error: directoryResult.error }
-  if (!directoryResult.directory) return { scope: directoryResult.scope }
+  const workspace = await resolveWorkspaceSlug({
+    client: getGatewayServerClient(),
+    path: { workspaceSlug },
+  })
   if (workspace.response?.status === 404) {
-    return { directory: directoryResult.directory, kind: "not-found" as const, scope }
+    return { kind: "not-found" as const, scope }
   }
   if (workspace.error) {
     return { kind: "error" as const, scope, error: workspace.error }
   }
 
   return {
-    directory: directoryResult.directory,
     kind: "ready" as const,
     retired: workspace.data.slug !== workspaceSlug,
     scope,
@@ -116,11 +111,24 @@ export const getWorkspaceScope = cache(async (orgSlug: string, workspaceSlug: st
   }
 })
 
+/** getWorkspaceScope adds the Workspace directory the switcher needs. */
+export const getWorkspaceScope = cache(async (orgSlug: string, workspaceSlug: string) => {
+  const [directoryResult, result] = await Promise.all([
+    getWorkspaceDirectory(orgSlug),
+    resolveWorkspace(orgSlug, workspaceSlug),
+  ])
+  if (directoryResult.error) {
+    return { kind: "error" as const, scope: directoryResult.scope, error: directoryResult.error }
+  }
+  if (!directoryResult.directory || !("kind" in result)) return { scope: directoryResult.scope }
+  return { ...result, directory: directoryResult.directory }
+})
+
 export async function resolveWorkspaceDestination(
   orgSlug: string,
   workspaceSlug: string
 ): Promise<Route | undefined> {
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") {
     return
   }
@@ -231,7 +239,7 @@ export async function getWorkspaceInheritedResources(
   sortBy: InheritedResourceSortByQuery,
   sortOrder: InheritedResourceSortOrderQuery
 ) {
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (
     scope.scope.kind !== "ready" ||
     !scope.scope.organization.superadmin ||
@@ -256,7 +264,7 @@ export async function replaceWorkspaceInheritedResourceSelection(
   resourceType: InheritedResourceType,
   names: string[]
 ) {
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (
     scope.scope.kind !== "ready" ||
     !scope.scope.organization.superadmin ||

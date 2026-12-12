@@ -177,7 +177,7 @@ const (
 
 // BearerScope returns the generated bearer scope for the operation.
 func (o Operation) BearerScope() (string, bool) {
-	resource, action, ok := mapOperation(o)
+	resource, action, ok := o.Permission()
 	if !ok {
 		return "", false
 	}
@@ -331,6 +331,16 @@ func (c AgentCapabilities) CoversShare(grants []gatewaydb.AgentShareCapability) 
 // AgentCapabilities evaluates Workspace grants, ownership, and Agent Shares
 // through the Cedar policy set.
 func (e Effective) AgentCapabilities(scope Scope, agent Agent) (AgentCapabilities, error) {
+	return e.agentCapabilities(scope, agent, false)
+}
+
+// CanUseAgent evaluates just the use action against the same Cedar entities.
+func (e Effective) CanUseAgent(scope Scope, agent Agent) (bool, error) {
+	c, err := e.agentCapabilities(scope, agent, true)
+	return c.Use, err
+}
+
+func (e Effective) agentCapabilities(scope Scope, agent Agent, useOnly bool) (AgentCapabilities, error) {
 	if !e.active || scope.OrganizationID != e.organizationID {
 		return AgentCapabilities{}, nil
 	}
@@ -379,6 +389,10 @@ func (e Effective) AgentCapabilities(scope Scope, agent Agent) (AgentCapabilitie
 		return decision == cedar.Allow, nil
 	}
 
+	if useOnly {
+		use, err := allowed("use")
+		return AgentCapabilities{Use: use}, err
+	}
 	var capabilities AgentCapabilities
 	actions := []agentCapabilityCheck{
 		{name: "use", allowed: &capabilities.Use},
@@ -443,7 +457,7 @@ func (e Effective) Active() bool {
 
 // Allows reports whether an explicitly mapped operation is allowed in the exact scope.
 func (e Effective) Allows(scope Scope, operation Operation) bool {
-	resource, action, mapped := mapOperation(operation)
+	resource, action, mapped := operation.Permission()
 	if !mapped || scope.OrganizationID != e.organizationID {
 		return false
 	}
@@ -505,7 +519,8 @@ func (e Effective) HasAccess(scope Scope) bool {
 	return false
 }
 
-func mapOperation(operation Operation) (gatewaydb.PermissionResource, gatewaydb.PermissionAction, bool) {
+// Permission returns the resource and action required by this operation.
+func (operation Operation) Permission() (gatewaydb.PermissionResource, gatewaydb.PermissionAction, bool) {
 	switch operation {
 	case OperationListGuardrailEvents, OperationGetGuardrailEvent:
 		return gatewaydb.PermissionResourceGuardrailEvent, gatewaydb.PermissionActionRead, true

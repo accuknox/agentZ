@@ -38,7 +38,6 @@ import (
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
-	agentgatewayfake "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned/fake"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	"github.com/google/cel-go/cel"
@@ -66,7 +65,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
 
@@ -87,6 +86,7 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 		discoveryv1.AddToScheme,
 		ciliumv2.AddToScheme,
 		gwv1.Install,
+		agentgatewayv1alpha1.Install,
 		agentzv1alpha1.AddToScheme,
 	}
 	for _, add := range adders {
@@ -126,9 +126,8 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 		}).
 		Build()
 	r := &Reconciler{
-		Client:       k8sClient,
-		Scheme:       scheme,
-		AgentGateway: agentgatewayfake.NewSimpleClientset(),
+		Client: k8sClient,
+		Scheme: scheme,
 		TraceBackend: TraceBackend{
 			Mode:             TraceBackendModeService,
 			ServiceName:      "observer",
@@ -186,9 +185,9 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 		t.Fatalf("MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too", policy.Spec.Ingress[0].FromEndpoints)
 	}
 
-	tracePolicy, err := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayPolicies(namespace).
-		Get(ctx, tracePolicyName, metav1.GetOptions{})
-	if err != nil {
+	tracePolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{}
+	key = client.ObjectKey{Name: tracePolicyName, Namespace: namespace}
+	if err := k8sClient.Get(ctx, key, tracePolicy); err != nil {
 		t.Fatalf("get MCP trace policy: %v", err)
 	}
 	attrs := map[agentgatewayv1alpha1.ShortString]agentgatewayv1alpha1.CELExpression{}
@@ -328,9 +327,8 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				}).
 				Build()
 			r := &Reconciler{
-				Client:       k8sClient,
-				Scheme:       scheme,
-				AgentGateway: agentgatewayfake.NewSimpleClientset(),
+				Client: k8sClient,
+				Scheme: scheme,
 				TraceBackend: TraceBackend{
 					Mode:             TraceBackendModeService,
 					ServiceName:      "observer",
@@ -470,7 +468,7 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 	if err != nil {
 		t.Fatalf("Get(Sandbox) error = %v", err)
 	}
-	if !ctrlutil.ContainsFinalizer(current, mcp.SandboxFinalizer) {
+	if !controllerutil.ContainsFinalizer(current, mcp.SandboxFinalizer) {
 		t.Fatal("Reconcile() removed the finalizer from a referenced Sandbox")
 	}
 }
@@ -573,7 +571,6 @@ func newEnvironmentTest(t *testing.T) *environmentTest {
 		r: &Reconciler{
 			Client:       k8sClient,
 			Scheme:       scheme,
-			AgentGateway: agentgatewayfake.NewSimpleClientset(),
 			Environments: environments,
 		},
 	}
@@ -943,6 +940,7 @@ func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 	}
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(agentgatewayv1alpha1.Install(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	orgNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   namespace,
@@ -953,15 +951,13 @@ func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")},
 		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
 	}
-	r := &Reconciler{Client: k8sClient, AgentGateway: agentgatewayfake.NewSimpleClientset(), ProxyResources: proxy}
+	r := &Reconciler{Client: k8sClient, ProxyResources: proxy}
 	ctx := t.Context()
-	parameters := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace)
 	existing := &agentgatewayv1alpha1.AgentgatewayParameters{
 		ObjectMeta: metav1.ObjectMeta{Name: mcp.AgentgatewayParametersName, Namespace: namespace},
 	}
 	existing.Spec.Env = delegationEnv
-	// The fake clientset files seeded objects under a guessed plural resource, so seed through the client.
-	if _, err := parameters.Create(ctx, existing, metav1.CreateOptions{}); err != nil {
+	if err := r.Create(ctx, existing); err != nil {
 		t.Fatal(err)
 	}
 	assertProxies := func(overlay string) {
@@ -970,7 +966,8 @@ func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 			if err := r.ensureAgentgatewayParameters(ctx, namespace, name); err != nil {
 				t.Fatalf("ensureAgentgatewayParameters(%s) error = %v", name, err)
 			}
-			got, err := parameters.Get(ctx, name, metav1.GetOptions{})
+			got := &agentgatewayv1alpha1.AgentgatewayParameters{}
+			err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: name}, got)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -994,7 +991,8 @@ func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 	}
 	assertProxies("")
 
-	got, err := parameters.Get(ctx, mcp.AgentgatewayParametersName, metav1.GetOptions{})
+	got := &agentgatewayv1alpha1.AgentgatewayParameters{}
+	err := r.Get(ctx, client.ObjectKeyFromObject(existing), got)
 	if err != nil {
 		t.Fatal(err)
 	}

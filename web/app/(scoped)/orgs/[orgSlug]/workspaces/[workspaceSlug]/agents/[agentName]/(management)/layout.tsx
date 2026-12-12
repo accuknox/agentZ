@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
 import type { WorkspacePath } from "@/data/types"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 
 export async function generateMetadata({
   params,
@@ -59,7 +59,7 @@ async function Header({
   params,
 }: Pick<LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]">, "params">) {
   const { orgSlug, workspaceSlug, agentName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready") return missingRoute()

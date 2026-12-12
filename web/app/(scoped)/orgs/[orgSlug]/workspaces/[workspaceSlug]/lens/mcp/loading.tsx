@@ -1,6 +1,6 @@
 import { AdministrationPageHeader } from "@/components/administration"
-import { McpGraphSkeleton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/mcp/mcp-graph"
-import { LensFiltersSkeleton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
+import { McpGraphSkeleton } from "@/features/lens/mcp/mcp-graph-skeleton"
+import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
 
 export default function Loading() {
   return (

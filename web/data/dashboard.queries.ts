@@ -1,3 +1,6 @@
+import "server-only"
+
+import { privateCall, serverCall } from "./gateway"
 import { cacheLife, cacheTag } from "next/cache"
 import {
   getDashboard,
@@ -8,7 +11,6 @@ import {
   type Error,
 } from "@/lib/gateway/client"
 import { dashboardTag, dashboardsTag } from "@/data/cache"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
 export async function listDashboardsCachedQuery(
   workspaceId: string
@@ -23,8 +25,7 @@ export async function listDashboardsCachedQuery(
   // A Workspace can contain more than one Agent, so its dashboard list can span pages.
   do {
     const { data, error } = await listDashboards({
-      client: getGatewayServerClient(workspaceId),
-      headers: { "X-AgentZ-Workspace-ID": workspaceId },
+      ...privateCall(workspaceId),
       query: pageToken ? { page_token: pageToken } : undefined,
     })
     if (error) return { dashboards: undefined, error }
@@ -44,8 +45,7 @@ export async function getDashboardCachedQuery(
   cacheLife("minutes")
   cacheTag(dashboardTag(agentName, dashboardName))
   const { data, error } = await getDashboard({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    ...privateCall(workspaceId),
     path: { agentName, dashboardName },
   })
   return error ? { dashboard: undefined, error } : { dashboard: data, error: undefined }
@@ -60,8 +60,7 @@ export function queryDashboardInitial(
   maxPoints: number
 ) {
   return queryDashboard({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    ...serverCall(workspaceId),
     path: { agentName, dashboardName },
     body: { from, to, max_points: maxPoints },
   })

@@ -102,6 +102,15 @@ func (p *proxy) handleTLS(ctx context.Context, client net.Conn, upstream net.Con
 	}
 	defer tlsClient.Close()
 
+	tlsBr := bufio.NewReader(tlsClient)
+	tlsPeek, err := tlsBr.Peek(8)
+	tlsClientBuf := &readBufferedConn{Conn: tlsClient, r: tlsBr}
+	if err == nil && looksLikeHTTP(tlsPeek) {
+		_ = upstream.Close()
+		p.handleHTTP(ctx, tlsClientBuf, host, "https")
+		return
+	}
+
 	upstreamHost := stripPort(host)
 	// Keep the upstream on HTTP/1.1 for request inspection.
 	tlsUpstream := tls.Client(upstream, &tls.Config{ServerName: upstreamHost, NextProtos: []string{"http/1.1"}})
@@ -110,21 +119,6 @@ func (p *proxy) handleTLS(ctx context.Context, client net.Conn, upstream net.Con
 		return
 	}
 	defer tlsUpstream.Close()
-
-	tlsBr := bufio.NewReader(tlsClient)
-	tlsPeek, err := tlsBr.Peek(8)
-	if err != nil {
-		relay(&readBufferedConn{Conn: tlsClient, r: tlsBr}, tlsUpstream)
-		return
-	}
-
-	tlsClientBuf := &readBufferedConn{Conn: tlsClient, r: tlsBr}
-
-	if looksLikeHTTP(tlsPeek) {
-		_ = tlsUpstream.Close()
-		p.handleHTTP(ctx, tlsClientBuf, host, "https")
-		return
-	}
 
 	relay(tlsClientBuf, tlsUpstream)
 }
@@ -216,10 +210,14 @@ func writeResponseHead(dst net.Conn, resp *http.Response, closeConn bool) error 
 	return nil
 }
 
+var chunkBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
 // writeChunkedBody preserves streaming semantics by emitting chunk frames as
 // each upstream read completes instead of buffering behind a bufio.Writer.
 func writeChunkedBody(dst net.Conn, body io.Reader) error {
-	buf := make([]byte, 32*1024)
+	block := chunkBuffers.Get().(*[32 << 10]byte)
+	defer chunkBuffers.Put(block)
+	buf := block[:]
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {

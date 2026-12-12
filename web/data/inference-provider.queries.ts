@@ -1,11 +1,14 @@
-import { cacheLife, cacheTag } from "next/cache"
+import "server-only"
+
+import { gatewayQuery, gatewayPage } from "./gateway"
+import { allPages } from "@/lib/gateway/call"
+import type { Page } from "@/data/types"
 import {
   listInferenceProviders,
   type Error as GatewayError,
   type InferenceProvider,
 } from "@/lib/gateway/client"
 import { inferenceProvidersTag } from "@/data/cache"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
 export type InferenceProvidersResult =
   | {
@@ -17,19 +20,7 @@ export type InferenceProvidersResult =
       error: GatewayError
     }
 
-export type InferenceProvidersPageResult =
-  | {
-      providers: InferenceProvider[]
-      nextPageToken: string
-      hasNextPage: boolean
-      error: undefined
-    }
-  | {
-      providers: undefined
-      nextPageToken: undefined
-      hasNextPage: undefined
-      error: GatewayError
-    }
+export type InferenceProvidersPageResult = Page<"providers", InferenceProvider>
 
 export async function listInferenceProvidersPageCachedQuery(
   query: { limit: number; page_token?: string },
@@ -37,29 +28,11 @@ export async function listInferenceProvidersPageCachedQuery(
 ): Promise<InferenceProvidersPageResult> {
   "use cache: private"
 
-  cacheLife("minutes")
-  cacheTag(inferenceProvidersTag, `${inferenceProvidersTag}:${workspaceId ?? "organization"}`)
-
-  const { data, error } = await listInferenceProviders({
-    query,
-    client: getGatewayServerClient(workspaceId),
-    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-  })
-  if (error) {
-    return {
-      providers: undefined,
-      nextPageToken: undefined,
-      hasNextPage: undefined,
-      error,
-    }
-  }
-
-  return {
-    providers: data.providers,
-    nextPageToken: data.next_page_token,
-    hasNextPage: data.next_page_token.length > 0,
-    error: undefined,
-  }
+  return gatewayPage(
+    "providers",
+    listInferenceProviders({ ...gatewayQuery(workspaceId, inferenceProvidersTag), query }),
+    (data) => data.providers
+  )
 }
 
 export async function listInferenceProvidersCachedQuery(
@@ -67,25 +40,10 @@ export async function listInferenceProvidersCachedQuery(
 ): Promise<InferenceProvidersResult> {
   "use cache: private"
 
-  cacheLife("minutes")
-  cacheTag(inferenceProvidersTag, `${inferenceProvidersTag}:${workspaceId ?? "organization"}`)
-
-  const providers: InferenceProvider[] = []
-  let pageToken: string | undefined
-  do {
-    const { data, error } = await listInferenceProviders({
-      query: { limit: 200, page_token: pageToken },
-      client: getGatewayServerClient(workspaceId),
-      headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-    })
-    if (error) {
-      return { providers: undefined, error }
-    }
-    providers.push(...data.providers)
-    pageToken = data.next_page_token || undefined
-  } while (pageToken)
-  return {
-    providers,
-    error: undefined,
-  }
+  const call = gatewayQuery(workspaceId, inferenceProvidersTag)
+  const { data, error } = await allPages(
+    (query) => listInferenceProviders({ ...call, query: query }),
+    (page) => page.providers
+  )
+  return error ? { error, providers: undefined } : { providers: data, error: undefined }
 }

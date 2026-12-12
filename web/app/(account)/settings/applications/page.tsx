@@ -12,12 +12,15 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { apiKeyGrantType } from "@/data/schema"
+import { apiKeyGrantType } from "@/lib/validation/delegation"
 import { getAuthSession } from "@/lib/auth"
 import { getDB, schema } from "@/db"
 import { listAPIKeys } from "@/data/delegations"
-import { APIKeys } from "./api-keys"
-import { ConnectedApplications, type ConnectedApplication } from "./connected-applications"
+import { APIKeys } from "@/features/applications/api-keys"
+import {
+  ConnectedApplications,
+  type ConnectedApplication,
+} from "@/features/applications/connected-applications"
 
 export const metadata = { title: "Connected applications" }
 

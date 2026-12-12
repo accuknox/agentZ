@@ -3,7 +3,7 @@ import { Suspense } from "react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getSocialAdmission } from "@/data/members"
-import { SocialAdmissionForm } from "./social-admission-form"
+import { SocialAdmissionForm } from "@/features/organizations/social-admission-form"
 
 export const metadata = { title: "Social admission" }
 

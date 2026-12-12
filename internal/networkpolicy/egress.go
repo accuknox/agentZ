@@ -179,6 +179,16 @@ func KubeAPIServerEgress() ciliumapi.EgressRule {
 	}
 }
 
+// DNSEgress permits lookups through the cluster DNS.
+func DNSEgress() ciliumapi.EgressRule {
+	return ciliumapi.EgressRule{
+		EgressCommonRule: ciliumapi.EgressCommonRule{
+			ToEndpoints: []ciliumapi.EndpointSelector{dnsEndpointSelector()},
+		},
+		ToPorts: ciliumapi.PortRules{{Ports: dnsPorts()}},
+	}
+}
+
 func dnsEndpointSelector() ciliumapi.EndpointSelector {
 	return ciliumapi.EndpointSelector{
 		LabelSelector: &slimv1.LabelSelector{
@@ -197,7 +207,7 @@ func dnsPorts() []ciliumapi.PortProtocol {
 	}
 }
 
-// ReconcileRuntimeIsolation keeps private runtime ingress denied independently of
+// ReconcileRuntimeIsolation keeps private runtime traffic denied independently of
 // grants and Sandboxes. Namespace ownership keeps it in place during pod teardown.
 func ReconcileRuntimeIsolation(ctx context.Context, c client.Client, namespace *corev1.Namespace) error {
 	policy := &ciliumv2.CiliumNetworkPolicy{
@@ -225,7 +235,10 @@ func ReconcileRuntimeIsolation(ctx context.Context, c client.Client, namespace *
 					Ports: []ciliumapi.PortProtocol{{Port: "15021", Protocol: ciliumapi.ProtoTCP}},
 				}},
 			}},
-		}).WithEnableDefaultDeny(true, false)
+			Egress: []ciliumapi.EgressRule{{
+				EgressCommonRule: ciliumapi.EgressCommonRule{ToEntities: ciliumapi.EntitySlice{ciliumapi.EntityNone}},
+			}},
+		}).WithEnableDefaultDeny(true, true)
 		policy.Specs = nil
 		return nil
 	})
@@ -233,6 +246,26 @@ func ReconcileRuntimeIsolation(ctx context.Context, c client.Client, namespace *
 		return fmt.Errorf("reconcile runtime isolation: %w", err)
 	}
 	return nil
+}
+
+// NamespaceEgress selects all local endpoints in a namespaced Cilium policy.
+func NamespaceEgress() ciliumapi.EgressRule {
+	return ciliumapi.EgressRule{EgressCommonRule: ciliumapi.EgressCommonRule{
+		ToEndpoints: []ciliumapi.EndpointSelector{ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{})},
+	}}
+}
+
+// PodLabel binds a selector label to the Kubernetes source.
+func PodLabel(key, value string) ciliumlabels.Label {
+	return ciliumlabels.NewLabel(key, value, ciliumlabels.LabelSourceK8s)
+}
+
+// GatewayPods binds a gateway label to its Kubernetes service account.
+func GatewayPods(name string) ciliumapi.EndpointSelector {
+	return ciliumapi.NewESFromLabels(
+		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", name, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", name, ciliumlabels.LabelSourceK8s),
+	)
 }
 
 // AgentPods selects the pods of an Agent that run under serviceAccount: the
@@ -285,4 +318,61 @@ func AgentIngress(infrastructure *ciliumapi.Rule, gatewayNamespace, gatewayAccou
 		}},
 	})
 	return agent
+}
+
+// Infrastructure excludes gateways, skill jobs and any separately isolated runners.
+func Infrastructure(description string, extraIngress ciliumapi.IngressRule, excluded ...string) *ciliumapi.Rule {
+	missing := func(key string) slimv1.LabelSelectorRequirement {
+		return slimv1.LabelSelectorRequirement{Key: key, Operator: slimv1.LabelSelectorOpDoesNotExist}
+	}
+	exclusions := make([]slimv1.LabelSelectorRequirement, 1, 1+len(excluded))
+	exclusions[0] = missing(agentzv1alpha1.AgentSkillsJobLabel)
+	for _, key := range excluded {
+		exclusions = append(exclusions, missing(key))
+	}
+	selector := func(extra slimv1.LabelSelectorRequirement) ciliumapi.EndpointSelector {
+		return ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{MatchExpressions: append(slices.Clone(exclusions), extra)})
+	}
+	peers := []ciliumapi.EndpointSelector{selector(missing(agentzv1alpha1.AgentLabel))}
+	return &ciliumapi.Rule{
+		Description:      description,
+		EndpointSelector: selector(slimv1.LabelSelectorRequirement{Key: "io.cilium.k8s.policy.serviceaccount", Operator: slimv1.LabelSelectorOpNotIn, Values: []string{"inference", "mcp", "extauth"}}),
+		Ingress:          []ciliumapi.IngressRule{{IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: peers}}, extraIngress},
+		Egress:           []ciliumapi.EgressRule{{EgressCommonRule: ciliumapi.EgressCommonRule{ToEndpoints: peers}}, DNSEgress()},
+	}
+}
+
+// TCPIngress permits only the named ports from the selected endpoints.
+func TCPIngress(from []ciliumapi.EndpointSelector, port string, more ...string) ciliumapi.IngressRule {
+	ports := make([]ciliumapi.PortProtocol, 1, 1+len(more))
+	ports[0] = ciliumapi.PortProtocol{Port: port, Protocol: ciliumapi.ProtoTCP}
+	for _, p := range more {
+		ports = append(ports, ciliumapi.PortProtocol{Port: p, Protocol: ciliumapi.ProtoTCP})
+	}
+	return ciliumapi.IngressRule{IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: from}, ToPorts: ciliumapi.PortRules{{Ports: ports}}}
+}
+
+// SandboxIngress restricts an Agent and its workers to their own native routes.
+func SandboxIngress(agent *agentzv1alpha1.Agent, managed bool, routes ciliumapi.PortRulesHTTP) ciliumapi.IngressRule {
+	labels := []ciliumlabels.Label{
+		PodLabel("io.kubernetes.pod.namespace", agent.Namespace), PodLabel("app.kubernetes.io/name", "agentz-agent"),
+		PodLabel("app.kubernetes.io/instance", agent.Name), PodLabel(agentzv1alpha1.AgentLabel, agent.Name),
+	}
+	if managed {
+		labels = append(labels, PodLabel("agentz.accuknox.com/managed", "true"))
+	}
+	rule := TCPIngress([]ciliumapi.EndpointSelector{
+		ciliumapi.NewESFromLabels(labels...), AgentPods(agent.Namespace, agent.Name, agent.Name+agentzv1alpha1.StepWorkerSuffix),
+	}, "80")
+	rule.ToPorts[0].Rules = &ciliumapi.L7Rules{HTTP: routes}
+	return rule
+}
+
+// NamespacedGateway selects the service account and gateway together.
+func NamespacedGateway(namespace, name string, extra ...ciliumlabels.Label) ciliumapi.EndpointSelector {
+	return ciliumapi.NewESFromLabels(append(extra,
+		ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", name, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", name, ciliumlabels.LabelSourceK8s),
+	)...)
 }

@@ -1,6 +1,6 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { RoleAssignments } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/roles/role-assignments"
+import { RoleAssignments } from "@/features/roles/role-assignments"
 import { getWorkspaceRoleUsers } from "@/data/roles"
 
 export const metadata = { title: "Assignments" }

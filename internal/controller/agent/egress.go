@@ -29,8 +29,6 @@ import (
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/sandboxutil"
@@ -53,19 +51,11 @@ func (r *Reconciler) reconcileEgressPolicy(ctx context.Context, agt *agentzv1alp
 		return nil
 	}
 
-	current := &ciliumv2.CiliumNetworkPolicy{}
-	current.Name = name
-	current.Namespace = agt.Namespace
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
-		current.Labels = resourceLabels(agt)
-		current.Annotations = agt.Annotations
-		current.Spec = spec
-		return ctrl.SetControllerReference(agt, current, r.Scheme)
+	policy := &ciliumv2.CiliumNetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	return r.apply(ctx, agt, policy, resourceLabels(agt), func() error {
+		policy.Spec = spec
+		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("create or patch egress policy: %w", err)
-	}
-	return nil
 }
 
 func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) (*ciliumapi.Rule, error) {

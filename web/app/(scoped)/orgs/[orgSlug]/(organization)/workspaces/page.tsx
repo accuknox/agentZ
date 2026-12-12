@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspacePage } from "@/data/workspaces"
-import { WorkspaceTable } from "./workspace-table"
+import { WorkspaceTable } from "@/features/workspaces/workspace-table"
 
 export const metadata = { title: "Workspaces" }
 

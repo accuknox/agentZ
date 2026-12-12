@@ -45,7 +45,6 @@ export default {
         failed_runs_history_limit: 3,
       },
       signal: context.signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError(`Creating workflow schedule ${name}`, result.error)

@@ -24,13 +24,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/accuknox/agentz/internal/authorization"
+	"github.com/accuknox/agentz/internal/filesystem"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
-	"github.com/accuknox/agentz/internal/gateway/filesystem"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -77,7 +76,7 @@ func (s *Service) codingAccess(ctx context.Context, agentName string) (resourceA
 	if apiErr != nil {
 		return access, apiErr
 	}
-	workspace, err := s.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+	workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
 		ID:             access.workspaceID,
 		OrganizationID: access.organizationID,
 	})
@@ -85,7 +84,7 @@ func (s *Service) codingAccess(ctx context.Context, agentName string) (resourceA
 		return access, mapGatewayStoreError("get workspace", err)
 	}
 	if workspace.Type != gatewaydb.WorkspaceTypeCoding {
-		return access, apiutil.NewError(http.StatusNotFound, "not_found", "Coding workspace required", nil)
+		return access, apiutil.NotFound("Coding workspace required", nil)
 	}
 
 	return access, nil
@@ -98,12 +97,12 @@ func (s *Service) ListCodingProjects(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	rows, err := s.queries.GatewayListCodingProjects(r.Context(), gatewaydb.GatewayListCodingProjectsParams{
+	rows, err := s.db.queries.GatewayListCodingProjects(r.Context(), gatewaydb.GatewayListCodingProjectsParams{
 		WorkspaceID: access.workspaceID,
 		OwnerID:     access.userID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	projects := make([]gatewayapi.CodingProject, 0, len(rows))
@@ -135,7 +134,7 @@ func (s *Service) CreateCodingProject(w http.ResponseWriter, r *http.Request) {
 	}
 	capabilities, err := s.agentCapabilityProjections(r.Context(), access, "")
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(usableAgentNames(nil, capabilities)) == 0 {
@@ -143,7 +142,8 @@ func (s *Service) CreateCodingProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req gatewayapi.CreateCodingProjectRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	identity, err := s.codingIdentity(r.Context(), access.userID)
@@ -159,7 +159,7 @@ func (s *Service) CreateCodingProject(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	project, err := s.queries.GatewayCreateCodingProject(r.Context(), gatewaydb.GatewayCreateCodingProjectParams{
+	project, err := s.db.queries.GatewayCreateCodingProject(r.Context(), gatewaydb.GatewayCreateCodingProjectParams{
 		ID:            uuid.NewString(),
 		WorkspaceID:   access.workspaceID,
 		OwnerID:       access.userID,
@@ -190,7 +190,7 @@ func (s *Service) GetCodingProject(w http.ResponseWriter, r *http.Request, proje
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	project, err := s.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
+	project, err := s.db.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
 		ID:          projectId,
 		WorkspaceID: access.workspaceID,
 		OwnerID:     access.userID,
@@ -199,25 +199,25 @@ func (s *Service) GetCodingProject(w http.ResponseWriter, r *http.Request, proje
 		apiutil.WriteError(w, r, mapGatewayStoreError("get project", err))
 		return
 	}
-	trees, err := s.queries.GatewayListCodingWorktrees(r.Context(), gatewaydb.GatewayListCodingWorktreesParams{
+	trees, err := s.db.queries.GatewayListCodingWorktrees(r.Context(), gatewaydb.GatewayListCodingWorktreesParams{
 		ProjectID:   projectId,
 		WorkspaceID: access.workspaceID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	threads, err := s.queries.GatewayListCodingThreads(r.Context(), gatewaydb.GatewayListCodingThreadsParams{
+	threads, err := s.db.queries.GatewayListCodingThreads(r.Context(), gatewaydb.GatewayListCodingThreadsParams{
 		ProjectID:   projectId,
 		WorkspaceID: access.workspaceID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	capabilities, err := s.agentCapabilityProjections(r.Context(), access, "")
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	result := gatewayapi.CodingProjectDetail{
@@ -236,9 +236,9 @@ func (s *Service) GetCodingProject(w http.ResponseWriter, r *http.Request, proje
 	if project.LastAgentName.Valid {
 		result.Project.LastAgentName = &project.LastAgentName.String
 	}
-	result.Agents, err = s.codingProjectAgents(r.Context(), access, projectId)
+	result.Agents, err = s.codingProjectAgents(r.Context(), access, projectId, capabilities)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	for _, tree := range trees {
@@ -268,21 +268,22 @@ func (s *Service) RenameCodingProject(w http.ResponseWriter, r *http.Request, pr
 		return
 	}
 	var req gatewayapi.RenameCodingProjectJSONBody
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	count, err := s.queries.GatewayRenameCodingProject(r.Context(), gatewaydb.GatewayRenameCodingProjectParams{
+	count, err := s.db.queries.GatewayRenameCodingProject(r.Context(), gatewaydb.GatewayRenameCodingProjectParams{
 		ID:          projectId,
 		WorkspaceID: access.workspaceID,
 		OwnerID:     access.userID,
 		Name:        req.Name,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if count == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "project not found", nil))
+		apiutil.WriteError(w, r, apiutil.NotFound("project not found", nil))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -291,7 +292,8 @@ func (s *Service) RenameCodingProject(w http.ResponseWriter, r *http.Request, pr
 // UpdateCodingProjectPreference remembers the agent for this personal project.
 func (s *Service) UpdateCodingProjectPreference(w http.ResponseWriter, r *http.Request, projectId string) {
 	var body gatewayapi.UpdateCodingProjectPreferenceJSONBody
-	if !decodeJSONBody(w, r, &body, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &body, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	access, apiErr := s.codingAccess(r.Context(), body.AgentName)
@@ -305,9 +307,9 @@ func (s *Service) UpdateCodingProjectPreference(w http.ResponseWriter, r *http.R
 		OwnerID:     access.userID,
 		AgentName:   pgtype.Text{String: body.AgentName, Valid: true},
 	}
-	count, err := s.queries.GatewayUpdateCodingProjectPreference(r.Context(), params)
+	count, err := s.db.queries.GatewayUpdateCodingProjectPreference(r.Context(), params)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if count == 0 {
@@ -324,7 +326,7 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	project, err := s.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
+	project, err := s.db.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
 		ID:          projectId,
 		WorkspaceID: access.workspaceID,
 		OwnerID:     access.userID,
@@ -333,9 +335,9 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 		apiutil.WriteError(w, r, mapGatewayStoreError("get project", err))
 		return
 	}
-	agents, err := s.codingProjectAgents(r.Context(), access, project.ID)
+	agents, err := s.codingProjectAgents(r.Context(), access, project.ID, nil)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	for _, agent := range agents {
@@ -346,8 +348,8 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 	}
 	// The project disappears now. Its checkouts go once each Agent is ready,
 	// so a sleeping Agent never holds up the deletion.
-	if err := s.queries.GatewayBeginCodingProjectDeletion(r.Context(), project.ID); err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if err := s.db.queries.GatewayBeginCodingProjectDeletion(r.Context(), project.ID); err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	project.Deleting = true
@@ -357,7 +359,7 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 
 // finishCodingProjectDeletions removes deleted projects from their Agents.
 func (s *Service) finishCodingProjectDeletions(ctx context.Context) {
-	rows, err := s.queries.GatewayDeletingCodingProjects(ctx)
+	rows, err := s.db.queries.GatewayDeletingCodingProjects(ctx)
 	if err != nil {
 		slog.ErrorContext(ctx, "list deleted coding projects", "error", err)
 		return
@@ -382,14 +384,16 @@ func (s *Service) finishCodingProjectDeletion(ctx context.Context, namespace str
 
 // codingProjectAgents includes inaccessible checkouts, and lets anyone delete
 // the checkouts of deleted Agents.
-func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess, projectID string) ([]gatewayapi.CodingProjectAgent, error) {
+func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess, projectID string, capabilities map[string]gatewayapi.AgentCapabilities) ([]gatewayapi.CodingProjectAgent, error) {
 	names, deleted, err := s.codingProjectAgentNames(ctx, access.namespace, projectID)
 	if err != nil {
 		return nil, err
 	}
-	capabilities, err := s.agentCapabilityProjections(ctx, access, "")
-	if err != nil {
-		return nil, err
+	if capabilities == nil {
+		capabilities, err = s.agentCapabilityProjections(ctx, access, "")
+		if err != nil {
+			return nil, err
+		}
 	}
 	agents := make([]gatewayapi.CodingProjectAgent, 0, len(names))
 	for _, name := range names {
@@ -406,22 +410,17 @@ func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess
 // which of them no longer exist. Only the API server and database together
 // prove deletion; a missing informer entry may just reflect a watch delay.
 func (s *Service) codingProjectAgentNames(ctx context.Context, namespace, projectID string) (names, deleted []string, err error) {
-	names, err = s.queries.GatewayCodingProjectAgents(ctx, projectID)
+	rows, err := s.db.queries.GatewayCodingProjectAgents(ctx, gatewaydb.GatewayCodingProjectAgentsParams{ProjectID: projectID, TenantNamespace: namespace})
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, name := range names {
-		exists, err := s.queries.GatewayAgentExists(ctx, gatewaydb.GatewayAgentExistsParams{
-			TenantNamespace: namespace,
-			AgentName:       name,
-		})
-		if err != nil {
-			return nil, nil, err
-		}
-		if exists {
+	for _, row := range rows {
+		name := row.AgentName
+		names = append(names, name)
+		if row.AgentExists {
 			continue
 		}
-		_, err = s.resolver.client.AgentzV1alpha1().Agents(namespace).Get(ctx, name, metav1.GetOptions{})
+		err = s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &agentzv1alpha1.Agent{})
 		if apierrors.IsNotFound(err) {
 			deleted = append(deleted, name)
 			continue
@@ -436,7 +435,7 @@ func (s *Service) codingProjectAgentNames(ctx context.Context, namespace, projec
 func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess, project gatewaydb.CodingProject) error {
 	// Serialize deletion separately. A running prompt holds the project lock
 	// until it finishes, and must be aborted before we wait for that lock.
-	q, unlock, err := lockGatewayResource(ctx, s.lockDB, project.ID+"/delete", false)
+	q, unlock, err := lockGatewayResource(ctx, s.db.locks, project.ID+"/delete", false)
 	if err != nil {
 		return err
 	}
@@ -452,7 +451,7 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 		if slices.Contains(deleted, agent) {
 			continue
 		}
-		client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
+		client, err := s.agentClient(ctx, access.namespace, agent, s.agents.http)
 		if agentNotReady(err) {
 			asleep = append(asleep, agent)
 			continue
@@ -465,7 +464,7 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 			return fmt.Errorf("agent %s is unhealthy", agent)
 		}
 	}
-	trees, err := s.queries.GatewayListCodingWorktrees(ctx, gatewaydb.GatewayListCodingWorktreesParams{
+	trees, err := s.db.queries.GatewayListCodingWorktrees(ctx, gatewaydb.GatewayListCodingWorktreesParams{
 		ProjectID:   project.ID,
 		WorkspaceID: access.workspaceID,
 	})
@@ -561,7 +560,7 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 // stopCodingWorktree shuts down only this checkout's runs and terminals. Native
 // abort requests bypass the project lock held by synchronous prompts.
 func (s *Service) stopCodingWorktree(ctx context.Context, access resourceAccess, tree gatewaydb.CodingWorktree) error {
-	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agents.http)
 	if err != nil {
 		return err
 	}
@@ -606,7 +605,8 @@ func (s *Service) stopCodingWorktree(ctx context.Context, access resourceAccess,
 // PrepareCodingCheckout prepares or reuses an owned checkout for native sessions.
 func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) {
 	var req gatewayapi.PrepareCodingCheckoutRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	access, apiErr := s.codingAccess(r.Context(), req.AgentName)
@@ -614,7 +614,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	project, err := s.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
+	project, err := s.db.queries.GatewayGetCodingProject(r.Context(), gatewaydb.GatewayGetCodingProjectParams{
 		ID:          req.ProjectId,
 		WorkspaceID: access.workspaceID,
 		OwnerID:     access.userID,
@@ -623,9 +623,9 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 		apiutil.WriteError(w, r, mapGatewayStoreError("get project", err))
 		return
 	}
-	q, release, err := lockGatewayResource(r.Context(), s.lockDB, project.ID, false)
+	q, release, err := lockGatewayResource(r.Context(), s.db.locks, project.ID, false)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	defer release()
@@ -649,7 +649,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 		WorkspaceID: access.workspaceID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	var tree gatewaydb.CodingWorktree
@@ -669,7 +669,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	case !errors.Is(err, pgx.ErrNoRows):
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	case req.WorktreeId != nil:
 		apiutil.WriteError(w, r, mapGatewayStoreError("get checkout", pgx.ErrNoRows))
@@ -724,7 +724,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 			}
 			repo, err := newCodingRepository(r.Context(), project.Repository, identity.token)
 			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
 			defer os.RemoveAll(repo.dir)
@@ -755,7 +755,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 		Branch:      project.DefaultBranch,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if !tree.Ready {
@@ -763,7 +763,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 		// so retries can skip preparation without losing either binding.
 		err = q.GatewayReadyCodingWorktree(r.Context(), gatewaydb.GatewayReadyCodingWorktreeParams{ID: tree.ID, Branch: tree.Branch})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		tree.Ready = true
@@ -805,7 +805,8 @@ func (s *Service) GetCodingThread(w http.ResponseWriter, r *http.Request, agentN
 // SuggestCodingText drafts source-control text without tools or chat history.
 func (s *Service) SuggestCodingText(w http.ResponseWriter, r *http.Request, agentName, sessionId string) {
 	var input gatewayapi.CodingTextRequest
-	if !decodeJSONBody(w, r, &input, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	access, apiErr := s.codingAccess(r.Context(), agentName)
@@ -835,17 +836,13 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 	switch input.Purpose {
 	case gatewayapi.CodingTextBranch:
 		if input.Text == nil || strings.TrimSpace(*input.Text) == "" {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-				http.StatusBadRequest, "missing_prompt", "A task is required to name the branch", nil,
-			)
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "missing_prompt", "A task is required to name the branch", nil)
 		}
 		name = "branch.tmpl"
 		data.Text = *input.Text
 	case gatewayapi.CodingTextPR:
 		if input.Text == nil || strings.TrimSpace(*input.Text) == "" {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-				http.StatusBadRequest, "missing_diff", "A branch diff is required", nil,
-			)
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "missing_diff", "A branch diff is required", nil)
 		}
 		name = "pr.tmpl"
 		data.Text = *input.Text
@@ -858,9 +855,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusConflict, "git_conflict", err.Error(), err)
 		}
 		if input.ExpectedTree == nil || status.Tree == nil || *input.ExpectedTree != *status.Tree {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-				http.StatusConflict, "stale_diff", "Staged changes changed. Refresh before generating a message", nil,
-			)
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusConflict, "stale_diff", "Staged changes changed. Refresh before generating a message", nil)
 		}
 		var files strings.Builder
 		for _, file := range status.Files {
@@ -869,9 +864,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 			}
 		}
 		if files.Len() == 0 {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-				http.StatusBadRequest, "nothing_staged", "Stage changes before generating a commit message", nil,
-			)
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "nothing_staged", "Stage changes before generating a commit message", nil)
 		}
 		var patch strings.Builder
 		if status.Patches != nil {
@@ -887,9 +880,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		data.Files = files.String()[:min(files.Len(), 6000)]
 		data.Patch = patch.String()
 	default:
-		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-			http.StatusBadRequest, "invalid_purpose", "Unknown suggestion purpose", nil,
-		)
+		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "invalid_purpose", "Unknown suggestion purpose", nil)
 	}
 	var prompt strings.Builder
 	if err := gatewayPrompts.ExecuteTemplate(&prompt, name, data); err != nil {
@@ -897,7 +888,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 	}
 	// Model generation uses the request's deadline instead of the short
 	// timeout used for ordinary gateway lookups. Keep the shared transport.
-	httpClient := *s.agentHTTP
+	httpClient := *s.agents.http
 	httpClient.Timeout = 0
 	client, err := s.agentClient(ctx, access.namespace, agentName, &httpClient)
 	if err != nil {
@@ -914,12 +905,12 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		}
 	}
 	if body.Model == nil {
-		agt, err := s.resolver.getAgent(access.namespace, agentName)
+		agt, err := s.kube.resolver.getAgent(ctx, access.namespace, agentName)
 		if err != nil {
 			return gatewayapi.CodingTextSuggestion{}, err
 		}
 		ref := agt.Spec.SandboxRef
-		namespace, err := scope.SelectedNamespace(ctx, s.k8sClient, access.namespace, scope.Selection{
+		namespace, err := scope.SelectedNamespace(ctx, s.kube.client, access.namespace, scope.Selection{
 			Scope: ref.Scope,
 			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
 			Name:  ref.Name,
@@ -929,7 +920,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		}
 		var sandbox agentzv1alpha1.Sandbox
 		key := types.NamespacedName{Namespace: namespace, Name: ref.Name}
-		if err := s.k8sClient.Get(ctx, key, &sandbox); err != nil {
+		if err := s.kube.client.Get(ctx, key, &sandbox); err != nil {
 			return gatewayapi.CodingTextSuggestion{}, fmt.Errorf("get sandbox: %w", err)
 		}
 		if model := sandbox.Spec.Inference.SmallModel; model != nil {
@@ -939,18 +930,14 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 	if body.Model == nil {
 		parent, err := client.SessionGetWithResponse(ctx, agentName, sessionID)
 		if err != nil || parent.JSON200 == nil {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-				http.StatusBadGateway, "generation_failed", "Could not load the thread's model", err,
-			)
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", "Could not load the thread's model", err)
 		}
 		body.Model = parent.JSON200.Data.Model
 	}
 	// A fresh child keeps the thread's history and tools out of the draft.
 	session, err := client.SessionCreateWithResponse(ctx, agentName, body)
 	if err != nil || session.JSON200 == nil {
-		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-			http.StatusBadGateway, "generation_failed", "Could not start source-control generation", err,
-		)
+		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", "Could not start source-control generation", err)
 	}
 	draft := session.JSON200.Data.Id
 	defer func() {
@@ -965,9 +952,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		Prompt: prompt.String(),
 	})
 	if err != nil || reply.JSON200 == nil {
-		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-			http.StatusBadGateway, "generation_failed", "Could not generate source-control text", err,
-		)
+		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", "Could not generate source-control text", err)
 	}
 	suggestion := strings.TrimSpace(reply.JSON200.Data.Text)
 	valid := len(suggestion) > 0 && len(suggestion) <= 20000
@@ -976,9 +961,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		valid = valid && len(suggestion) <= 60
 	}
 	if !valid {
-		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-			http.StatusBadGateway, "invalid_suggestion", "The model returned an invalid suggestion. Try again", nil,
-		)
+		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "invalid_suggestion", "The model returned an invalid suggestion. Try again", nil)
 	}
 	result := gatewayapi.CodingTextSuggestion{Text: suggestion}
 	if input.Purpose == gatewayapi.CodingTextPR {
@@ -987,9 +970,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		validTitle := strings.TrimSpace(pr.Title) != "" && len(pr.Title) <= 256
 		validBody := strings.TrimSpace(pr.Body) != "" && len(pr.Body) <= 20000
 		if err != nil || !validTitle || !validBody {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-				http.StatusBadGateway, "invalid_suggestion", "The model returned invalid PR content. Try again", err,
-			)
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "invalid_suggestion", "The model returned invalid PR content. Try again", err)
 		}
 		result.PullRequest = &pr
 	}
@@ -1003,7 +984,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	row, err := s.queries.GatewayGetCodingWorktree(r.Context(), gatewaydb.GatewayGetCodingWorktreeParams{
+	row, err := s.db.queries.GatewayGetCodingWorktree(r.Context(), gatewaydb.GatewayGetCodingWorktreeParams{
 		ID:          worktreeId,
 		WorkspaceID: claims.WorkspaceID,
 	})
@@ -1021,7 +1002,8 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 		return
 	}
 	var req gatewayapi.CodingGitRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -1037,22 +1019,22 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 				AgentName:  row.CodingWorktree.AgentName,
 				WorktreeID: worktreeId,
 			}
-			snapshot, err := s.queries.GatewayTouchCodingSnapshot(r.Context(), params)
+			snapshot, err := s.db.queries.GatewayTouchCodingSnapshot(r.Context(), params)
 			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
-			_, err = s.queries.GatewayTouchCodingSnapshot(r.Context(), gatewaydb.GatewayTouchCodingSnapshotParams{
+			_, err = s.db.queries.GatewayTouchCodingSnapshot(r.Context(), gatewaydb.GatewayTouchCodingSnapshotParams{
 				ProjectID: row.CodingProject.ID,
 				AgentName: row.CodingWorktree.AgentName,
 			})
 			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
 			var cached gatewayapi.CodingGitResult
 			if err := json.Unmarshal(snapshot.Result, &cached); err != nil {
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
 			if cached.Revision != "" && (req.Fresh == nil || !*req.Fresh) {
@@ -1068,9 +1050,9 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 		apiutil.WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	q, release, err := lockGatewayResource(r.Context(), s.lockDB, row.CodingProject.ID, false)
+	q, release, err := lockGatewayResource(r.Context(), s.db.locks, row.CodingProject.ID, false)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	defer release()
@@ -1086,14 +1068,11 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 	case gatewayapi.CodingGitCheckout, gatewayapi.CodingGitRename, gatewayapi.CodingGitCreateBranch:
 		bound, err := q.GatewayCodingWorktreeBound(r.Context(), worktreeId)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if bound {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict, "conversation_started",
-				"Branch selection is fixed once a conversation starts", nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conversation_started", "Branch selection is fixed once a conversation starts", nil))
 			return
 		}
 	}
@@ -1110,7 +1089,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 		}
 		err = q.GatewayDeletingCodingWorktree(r.Context(), gatewaydb.GatewayDeletingCodingWorktreeParams{ID: worktreeId, Deleting: true})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
@@ -1121,7 +1100,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 			defer cancel()
 			resetErr := q.GatewayDeletingCodingWorktree(ctx, gatewaydb.GatewayDeletingCodingWorktreeParams{ID: worktreeId, Deleting: false})
 			if resetErr != nil {
-				apiutil.WriteInternalError(w, r, resetErr)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(resetErr))
 				return
 			}
 		}
@@ -1131,24 +1110,24 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 	if req.Operation == gatewayapi.CodingGitRemove {
 		err = s.deleteCodingConversations(r.Context(), access, row.CodingWorktree)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if err := q.GatewayDeleteCodingWorktree(r.Context(), worktreeId); err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
 	if req.Operation != gatewayapi.CodingGitRemove && result.Branch != row.CodingWorktree.Branch {
 		err = q.GatewayUpdateCodingBranch(r.Context(), gatewaydb.GatewayUpdateCodingBranchParams{ID: worktreeId, Branch: result.Branch})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
 	err = q.GatewayInvalidateCodingSnapshots(r.Context(), row.CodingProject.ID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
@@ -1158,7 +1137,7 @@ func (s *Service) codingFilesystem(ctx context.Context, namespace string, tree g
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	result := gatewayapi.CodingGitResult{}
-	resolved, err := s.resolver.resolveAgent(ctx, namespace, tree.AgentName)
+	resolved, err := s.kube.resolver.resolveAgent(ctx, namespace, tree.AgentName)
 	if err != nil {
 		return result, err
 	}
@@ -1188,7 +1167,7 @@ func (s *Service) codingFilesystem(ctx context.Context, namespace string, tree g
 	}
 	request.Header.Set("Content-Type", "application/json")
 	// Match the filesystem operation deadline, including bundle transfer time.
-	httpClient := *s.agentHTTP
+	httpClient := *s.agents.http
 	httpClient.Timeout = 0
 	response, err := httpClient.Do(request)
 	if err != nil {
@@ -1217,11 +1196,11 @@ func (s *Service) resolveCodingSession(ctx context.Context, access resourceAcces
 		SessionID:   sessionID,
 		OwnerID:     access.userID,
 	}
-	row, err := s.queries.GatewayResolveCodingSession(ctx, params)
+	row, err := s.db.queries.GatewayResolveCodingSession(ctx, params)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return row, err
 	}
-	client, err := s.agentClient(ctx, access.namespace, agentName, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agentName, s.agents.http)
 	if err != nil {
 		return row, err
 	}
@@ -1250,7 +1229,7 @@ func (s *Service) resolveCodingSession(ctx context.Context, access resourceAcces
 			children = append(children, session)
 			params.SessionID = *session.ParentID
 		}
-		row, err = s.queries.GatewayResolveCodingSession(ctx, params)
+		row, err = s.db.queries.GatewayResolveCodingSession(ctx, params)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -1274,28 +1253,29 @@ func (s *Service) resolveCodingSession(ctx context.Context, access resourceAcces
 
 // enforceCodingSession prevents the generic engine routes from bypassing
 // project-bound creation, directory routing, and shared-worktree revert rules.
-func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, route *opencodeRouteMatch, agentName string) (func(), *apiutil.APIError) {
-	workspace, err := s.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+// The returned request carries any project lock the proxied call must hold.
+func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, route *opencodeRouteMatch, agentName string) (*http.Request, func(), *apiutil.APIError) {
+	workspace, err := s.db.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
 		ID:             access.workspaceID,
 		OrganizationID: access.organizationID,
 	})
 	if err != nil {
-		return nil, mapGatewayStoreError("get workspace", err)
+		return r, nil, mapGatewayStoreError("get workspace", err)
 	}
 	if workspace.Type != gatewaydb.WorkspaceTypeCoding {
-		return nil, nil
+		return r, nil, nil
 	}
 	endpoint := strings.TrimPrefix(route.Path, opencodePrefix+"/{agentName}")
 	changesCheckout := strings.HasPrefix(endpoint, "/api/worktree") ||
 		route.ID == "session.move" || route.ID == "vcs.init"
 	if changesCheckout && r.Method != http.MethodGet {
-		return nil, apiutil.NewError(http.StatusConflict, "managed_checkout", "Manage Coding checkouts from the project", nil)
+		return r, nil, apiutil.NewError(http.StatusConflict, "managed_checkout", "Manage Coding checkouts from the project", nil)
 	}
 	var create *gatewayapi.SessionCreateJSONBody
 	if route.ID == "session.create" {
 		create = new(gatewayapi.SessionCreateJSONBody)
 		if err := apiutil.DecodeJSONBody(r, create, true); err != nil {
-			return nil, mapGatewayStoreError("read session", err)
+			return r, nil, mapGatewayStoreError("read session", err)
 		}
 	}
 	sessionID := route.Params["sessionID"]
@@ -1304,7 +1284,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 	case sessionID != "":
 		thread, err := s.resolveCodingSession(r.Context(), access, agentName, sessionID)
 		if err != nil {
-			return nil, mapGatewayStoreError("get conversation", err)
+			return r, nil, mapGatewayStoreError("get conversation", err)
 		}
 		tree = thread.CodingWorktree
 	default:
@@ -1327,7 +1307,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 			strings.HasPrefix(endpoint, "/api/pty"), strings.HasPrefix(endpoint, "/api/fs/"),
 			strings.HasPrefix(endpoint, "/api/vcs"):
 		default:
-			return nil, mapGatewayStoreError("get resource", pgx.ErrNoRows)
+			return r, nil, mapGatewayStoreError("get resource", pgx.ErrNoRows)
 		}
 		directory := r.URL.Query().Get(opencodeLocationQuery)
 		if create != nil && create.Location != nil {
@@ -1340,35 +1320,35 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 			query.Set(opencodeLocationQuery, "/home/agentz")
 			r.URL.RawQuery = query.Encode()
 			r.Header.Del("X-Opencode-Directory")
-			return nil, nil
+			return r, nil, nil
 		}
 		directory = strings.TrimPrefix(path.Clean(directory), "/home/agentz/")
-		tree, err = s.queries.GatewayOwnedCodingDirectory(r.Context(), gatewaydb.GatewayOwnedCodingDirectoryParams{
+		tree, err = s.db.queries.GatewayOwnedCodingDirectory(r.Context(), gatewaydb.GatewayOwnedCodingDirectoryParams{
 			WorkspaceID: access.workspaceID,
 			AgentName:   agentName,
 			OwnerID:     access.userID,
 			Directory:   directory,
 		})
 		if err != nil {
-			return nil, mapGatewayStoreError("get checkout", err)
+			return r, nil, mapGatewayStoreError("get checkout", err)
 		}
 		// File routes accept paths outside their location.
 		if strings.HasPrefix(endpoint, "/api/fs/") {
 			for _, name := range []string{r.URL.Query().Get("path"), route.Params["*"]} {
 				clean := path.Clean(name)
 				if path.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, "../") {
-					return nil, mapGatewayStoreError("get file", pgx.ErrNoRows)
+					return r, nil, mapGatewayStoreError("get file", pgx.ErrNoRows)
 				}
 			}
 		}
 		if route.ID == "pty.create" {
 			var body gatewayapi.PtyCreateJSONBody
 			if err := apiutil.DecodeJSONBody(r, &body, false); err != nil {
-				return nil, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid terminal request", err)
+				return r, nil, apiutil.BadRequest("Invalid terminal request", err)
 			}
 			body.Cwd = new("/home/agentz/" + tree.Directory)
 			if err := replaceOpenCodeRequest(r, body); err != nil {
-				return nil, apiutil.NewError(http.StatusInternalServerError, "internal_error", "Could not prepare terminal", err)
+				return r, nil, apiutil.Internal("Could not prepare terminal", err)
 			}
 		}
 	}
@@ -1382,41 +1362,39 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 	execution := openCodeInput(route.ID) || route.ID == "session.compact" || route.ID == "experimental.session.wait"
 	var release func()
 	if r.Method != http.MethodGet && r.Method != http.MethodHead && !response {
-		q, unlock, err := lockGatewayResource(r.Context(), s.lockDB, tree.ProjectID, execution)
+		q, unlock, err := lockGatewayResource(r.Context(), s.db.locks, tree.ProjectID, execution)
 		if err != nil {
-			return nil, mapGatewayStoreError("lock coding project", err)
+			return r, nil, mapGatewayStoreError("lock coding project", err)
 		}
 		release = unlock
-		*r = *r.WithContext(context.WithValue(r.Context(), gatewayLockKey{}, q))
+		r = r.WithContext(context.WithValue(r.Context(), gatewayLockKey{}, q))
 		current, err := q.GatewayGetCodingWorktree(r.Context(), gatewaydb.GatewayGetCodingWorktreeParams{
 			ID:          tree.ID,
 			WorkspaceID: access.workspaceID,
 		})
 		if err != nil {
-			return release, mapGatewayStoreError("get coding checkout", err)
+			return r, release, mapGatewayStoreError("get coding checkout", err)
 		}
 		tree = current.CodingWorktree
 	}
 	if tree.Deleting || !tree.Ready {
-		return release, apiutil.NewError(http.StatusConflict, "checkout_unavailable", "This checkout is being prepared or removed", nil)
+		return r, release, apiutil.NewError(http.StatusConflict, "checkout_unavailable", "This checkout is being prepared or removed", nil)
 	}
 	if strings.Contains(route.Path, "/revert") && tree.Shared {
-		return release, apiutil.NewError(
-			http.StatusConflict, "shared_worktree",
-			"Filesystem revert is unavailable after multiple threads have used this worktree", nil,
-		)
+		return r, release, apiutil.NewError(http.StatusConflict, "shared_worktree",
+			"Filesystem revert is unavailable after multiple threads have used this worktree", nil)
 	}
 	checkout := "/home/agentz/" + tree.Directory
 	if create != nil {
 		if create.ParentID != nil {
 			parent, err := s.resolveCodingSession(r.Context(), access, agentName, *create.ParentID)
 			if err != nil || parent.CodingWorktree.ID != tree.ID {
-				return release, mapGatewayStoreError("get parent session", pgx.ErrNoRows)
+				return r, release, mapGatewayStoreError("get parent session", pgx.ErrNoRows)
 			}
 		}
 		create.Location = &gatewayapi.OpencodeLocationPublicRef{Directory: checkout}
 		if err := replaceOpenCodeRequest(r, create); err != nil {
-			return release, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid session request", err)
+			return r, release, apiutil.BadRequest("Invalid session request", err)
 		}
 	}
 	query := r.URL.Query()
@@ -1427,16 +1405,16 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 		if encoded := query.Get("cursor"); encoded != "" {
 			raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(encoded, "="))
 			if err != nil {
-				return release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Invalid session cursor", err)
+				return r, release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Invalid session cursor", err)
 			}
 			var fields map[string]json.RawMessage
 			if err := json.Unmarshal(raw, &fields); err != nil {
-				return release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Invalid session cursor", err)
+				return r, release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Invalid session cursor", err)
 			}
 			var directory string
 			err = json.Unmarshal(fields["directory"], &directory)
 			if err != nil || directory != checkout {
-				return release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Session cursor belongs to another checkout", err)
+				return r, release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Session cursor belongs to another checkout", err)
 			}
 		}
 		query.Set("directory", checkout)
@@ -1446,12 +1424,12 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 	query.Set(opencodeLocationQuery, checkout)
 	r.URL.RawQuery = query.Encode()
 	r.Header.Del("X-Opencode-Directory")
-	return release, nil
+	return r, release, nil
 }
 
 // checkCodingAgentIdle refuses cleanup when an agent cannot confirm it is idle.
 func (s *Service) checkCodingAgentIdle(ctx context.Context, access resourceAccess, tree gatewaydb.CodingWorktree) error {
-	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agents.http)
 	if err != nil {
 		return err
 	}
@@ -1487,11 +1465,11 @@ func (s *Service) checkCodingAgentIdle(ctx context.Context, access resourceAcces
 }
 
 func (s *Service) deleteCodingConversations(ctx context.Context, access resourceAccess, tree gatewaydb.CodingWorktree) error {
-	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agents.http)
 	if err != nil {
 		return err
 	}
-	threads, err := s.queries.GatewayListCodingWorktreeThreads(ctx, tree.ID)
+	threads, err := s.db.queries.GatewayListCodingWorktreeThreads(ctx, tree.ID)
 	if err != nil {
 		return err
 	}
@@ -1506,7 +1484,7 @@ func (s *Service) deleteCodingConversations(ctx context.Context, access resource
 		if response.StatusCode() != http.StatusNoContent && response.StatusCode() != http.StatusNotFound {
 			return errors.New("could not delete agent conversation")
 		}
-		_, err = s.queries.GatewayDeleteSessionTraces(ctx, gatewaydb.GatewayDeleteSessionTracesParams{
+		_, err = s.db.queries.GatewayDeleteSessionTraces(ctx, gatewaydb.GatewayDeleteSessionTracesParams{
 			TenantNamespace: access.namespace,
 			AgentName:       tree.AgentName,
 			SessionID:       thread.SessionID.String,
@@ -1515,7 +1493,7 @@ func (s *Service) deleteCodingConversations(ctx context.Context, access resource
 			return err
 		}
 	}
-	return s.queries.GatewayDeleteCodingConversations(ctx, gatewaydb.GatewayDeleteCodingConversationsParams{
+	return s.db.queries.GatewayDeleteCodingConversations(ctx, gatewaydb.GatewayDeleteCodingConversationsParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   tree.AgentName,
 		WorktreeID:  tree.ID,
@@ -1524,16 +1502,17 @@ func (s *Service) deleteCodingConversations(ctx context.Context, access resource
 
 // gatewayLocks gives nested request locks one connection. Keeping the scope
 // alive independently of each lock lets admission end before execution does.
-func gatewayLocks(ctx context.Context, pool *pgxpool.Pool) (context.Context, func(), error) {
-	if _, ok := ctx.Value(gatewayLockKey{}).(*gatewaydb.Queries); ok {
-		return ctx, nil, nil
+// Only the scope that acquired the connection releases it.
+func gatewayLocks(ctx context.Context, pool *pgxpool.Pool) (context.Context, *gatewaydb.Queries, func(), error) {
+	if q, ok := ctx.Value(gatewayLockKey{}).(*gatewaydb.Queries); ok {
+		return ctx, q, func() {}, nil
 	}
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
-		return ctx, nil, err
+		return ctx, nil, nil, err
 	}
 	q := gatewaydb.New(conn)
-	return context.WithValue(ctx, gatewayLockKey{}, q), func() {
+	return context.WithValue(ctx, gatewayLockKey{}, q), q, func() {
 		defer conn.Release()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
@@ -1545,22 +1524,17 @@ func gatewayLocks(ctx context.Context, pool *pgxpool.Pool) (context.Context, fun
 
 // lockGatewayResource holds a cross-replica lock across database and engine IO.
 func lockGatewayResource(ctx context.Context, pool *pgxpool.Pool, identity string, shared bool) (*gatewaydb.Queries, func(), error) {
-	ctx, release, err := gatewayLocks(ctx, pool)
+	ctx, q, release, err := gatewayLocks(ctx, pool)
 	if err != nil {
 		return nil, nil, err
 	}
-	q := ctx.Value(gatewayLockKey{}).(*gatewaydb.Queries)
 	err = q.GatewayLockResource(ctx, gatewaydb.GatewayLockResourceParams{Identity: identity, Shared: shared})
 	if err != nil {
-		if release != nil {
-			release()
-		}
+		release()
 		return nil, nil, err
 	}
 	return q, func() {
-		if release != nil {
-			defer release()
-		}
+		defer release()
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_, err := q.GatewayUnlockResource(ctx, gatewaydb.GatewayUnlockResourceParams{Identity: identity, Shared: shared})

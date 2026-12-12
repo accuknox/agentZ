@@ -273,7 +273,6 @@ func (s *AgentStatus) FailedWake() string {
 	return degraded.LastTransitionTime.UTC().Format(time.RFC3339)
 }
 
-// +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

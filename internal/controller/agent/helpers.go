@@ -29,6 +29,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/resources"
@@ -91,6 +92,10 @@ var errPodCreateFailed = errors.New("cannot create pods")
 // podCreateFailure reports the ReplicaFailure dep has observed. A missing or
 // rejected PriorityClass surfaces only here, as a pod create the API server
 // refuses.
+func agentSecurityContext(readOnlyRootFilesystem *bool) *corev1.SecurityContext {
+	return ctrlutil.RestrictedContainer(readOnlyRootFilesystem, new(agentRuntimeUID), new(agentRuntimeGID))
+}
+
 func podCreateFailure(dep *appsv1.Deployment) error {
 	if dep.Status.ObservedGeneration != dep.Generation {
 		return nil

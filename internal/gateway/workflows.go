@@ -1,13 +1,11 @@
 package gateway
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
@@ -23,17 +21,17 @@ import (
 func (s *Service) GetWorkflow(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
 	fields := workflowstore.ValidateLookupRequest(agtName, workflowName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
+		apiutil.WriteError(w, r, apiutil.BadRequest("request validation failed", nil, fields...))
 		return
 	}
 
-	workflow, err := workflowstore.Get(r.Context(), s.db, ns, agtName, workflowName)
+	workflow, err := workflowstore.Get(r.Context(), s.db.pool, ns, agtName, workflowName)
 	if err != nil {
 		apiutil.WriteError(w, r, workflowstore.MapGetError(err))
 		return
@@ -46,12 +44,13 @@ func (s *Service) GetWorkflow(w http.ResponseWriter, r *http.Request, agtName ga
 func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
 	var req gatewayapi.CreateWorkflowRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -105,15 +104,15 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 
 	fields, err := workflowstore.ValidateCreateRequest(agtName, req)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
+		apiutil.WriteError(w, r, apiutil.BadRequest("request validation failed", nil, fields...))
 		return
 	}
 
-	row, err := workflowstore.Create(r.Context(), s.workflowDB, s.k8sClient, ns, agtName, req)
+	row, err := workflowstore.Create(r.Context(), s.db.workflows, s.kube.client, ns, agtName, req)
 	if err != nil {
 		apiutil.WriteError(w, r, workflowstore.MapMutationError(err))
 		return
@@ -138,12 +137,13 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
 	var req gatewayapi.DeleteWorkflowsRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -153,11 +153,11 @@ func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtNam
 
 	fields := workflowstore.ValidateDeleteRequest(agtName, req.WorkflowNames)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
+		apiutil.WriteError(w, r, apiutil.BadRequest("request validation failed", nil, fields...))
 		return
 	}
 
-	err = workflowstore.DeleteMany(r.Context(), s.workflowDB, s.k8sClient, ns, agtName, req.WorkflowNames)
+	err = workflowstore.DeleteMany(r.Context(), s.db.workflows, s.kube.client, ns, agtName, req.WorkflowNames)
 	if err != nil {
 		apiutil.WriteError(w, r, workflowstore.MapMutationError(err))
 		return
@@ -172,19 +172,19 @@ var _ gatewayapi.ServerInterface = (*Service)(nil)
 func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
 	fields := workflowstore.ValidateListRequest(agtName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
+		apiutil.WriteError(w, r, apiutil.BadRequest("request validation failed", nil, fields...))
 		return
 	}
 
-	workflows, err := workflowstore.ListSummaries(r.Context(), s.db, ns, []string{agtName})
+	workflows, err := workflowstore.ListSummaries(r.Context(), s.db.pool, ns, []string{agtName})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	summaries := make([]gatewayapi.WorkflowSummary, len(workflows))
@@ -203,7 +203,7 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 	}
 	capabilities, err := s.agentCapabilityProjections(r.Context(), access, "")
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	var selected []string
@@ -211,17 +211,17 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 		selected = []string{*params.AgentName}
 	}
 	agentNames := usableAgentNames(selected, capabilities)
-	workflows, err := workflowstore.ListSummaries(r.Context(), s.db, access.namespace, agentNames)
+	workflows, err := workflowstore.ListSummaries(r.Context(), s.db.pool, access.namespace, agentNames)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	rows, err := s.queries.GatewayWorkflowDestinations(r.Context(), gatewaydb.GatewayWorkflowDestinationsParams{
+	rows, err := s.db.queries.GatewayWorkflowDestinations(r.Context(), gatewaydb.GatewayWorkflowDestinationsParams{
 		WorkspaceID: access.workspaceID,
 		AgentNames:  agentNames,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	destinations := make(map[string]map[string]int64, len(agentNames))
@@ -231,17 +231,17 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 	for _, row := range rows {
 		destinations[row.AgentName][row.SessionID] = row.Generation
 	}
-	stages, err := workflowstore.SavedStages(r.Context(), s.db, access.namespace, agentNames...)
+	stages, err := workflowstore.SavedStages(r.Context(), s.db.pool, access.namespace, agentNames...)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	runs, err := workflowstore.LatestRuns(r.Context(), s.k8sClient, access.namespace, destinations, stages)
+	runs, err := workflowstore.LatestRuns(r.Context(), s.kube.client, access.namespace, destinations, stages)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
 		return
 	}
-	nextRuns, err := workflowstore.NextRuns(r.Context(), s.k8sClient, access.namespace, destinations)
+	nextRuns, err := workflowstore.NextRuns(r.Context(), s.kube.client, access.namespace, destinations)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow schedules", err))
 		return
@@ -267,16 +267,16 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		apiutil.WriteError(w, r, resourceForbidden(denied))
 		return
 	}
-	expiry, err := s.queries.GatewayGetBrowserSessionExpiry(r.Context(), gatewaydb.GatewayGetBrowserSessionExpiryParams{
+	expiry, err := s.db.queries.GatewayGetBrowserSessionExpiry(r.Context(), gatewaydb.GatewayGetBrowserSessionExpiryParams{
 		ID:     auth.claims.BrowserSessionID,
 		UserID: auth.claims.UserID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expiry.After(time.Now()) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "browser session has expired", err))
+		apiutil.WriteError(w, r, apiutil.Unauthorized("browser session has expired", err))
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
@@ -285,17 +285,18 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		return
 	}
 	var req gatewayapi.SetWorkflowLockRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	fields := workflowstore.ValidateLookupRequest(agentName, workflowName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
+		apiutil.WriteError(w, r, apiutil.BadRequest("request validation failed", nil, fields...))
 		return
 	}
-	tx, err := s.workflowDB.Begin(r.Context())
+	tx, err := s.db.workflows.Begin(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	defer tx.Rollback(r.Context())
@@ -306,12 +307,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 	}
 	state := rows[0].LockState
 	if state.Version != req.ExpectedVersion {
-		apiErr := apiutil.NewError(
-			http.StatusConflict,
-			"workflow_lock_conflict",
-			"workflow lock changed. Review its current state and try again",
-			nil,
-		)
+		apiErr := apiutil.NewError(http.StatusConflict, "workflow_lock_conflict", "workflow lock changed. Review its current state and try again", nil)
 		apiErr.CurrentWorkflowLock = &state
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -322,7 +318,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 	}
 	actors, err := s.resourceActors(r.Context(), access.userID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	actor := actors[access.userID]
@@ -345,24 +341,10 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		LockState:       state,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	beforeJSON, err := json.Marshal([]gatewayapi.EventTrailField{{
-		Field: gatewayapi.EventTrailFieldState,
-		Value: before,
-	}})
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	afterJSON, err := json.Marshal([]gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldState, Value: after}})
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	_, err = gatewaydb.New(tx).GatewayCreateEventTrailEvent(r.Context(), gatewaydb.GatewayCreateEventTrailEventParams{
-		ID:             "event-trail-" + uuid.NewString(),
+	err = recordChange(r.Context(), gatewaydb.New(tx), gatewaydb.GatewayCreateEventTrailEventParams{
 		OrganizationID: access.organizationID,
 		WorkspaceID:    pgtype.Text{String: access.workspaceID, Valid: true},
 		ActorType:      gatewaydb.EventTrailActorUser,
@@ -372,15 +354,13 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		Category:       "workflow",
 		Action:         "workflow." + after,
 		Result:         gatewaydb.EventTrailResultSucceeded,
-		Before:         beforeJSON,
-		After:          afterJSON,
-	})
+	}, []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldState, Value: before}}, []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldState, Value: after}})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, state)

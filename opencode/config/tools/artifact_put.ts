@@ -43,7 +43,6 @@ export default (ctx: Plugin.Context) =>
       const result = await createArtifactUpload({
         ...run,
         body: { name, size: file.size },
-        throwOnError: false,
       })
       if (!result.data) {
         throw gatewayError("Uploading", result.error)

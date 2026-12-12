@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,7 +103,11 @@ func TestCodexRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 		},
 	}
 
-	_, _, _ = ResolveSubscription(ctx, client, bao.KVv2("secrets"), provider)
+	kv := bao.KVv2("secrets")
+	_, _, _ = ResolveSubscription(ctx, client, kv, provider)
+	if _, _, err := ResolveSubscription(t.Context(), client, kv, provider); err != nil {
+		t.Fatal(err)
+	}
 
 	var saved SubscriptionRecord
 	if err := json.Unmarshal(stored, &saved); err != nil {
@@ -109,5 +115,42 @@ func TestCodexRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 	}
 	if saved.Token.RefreshToken != "rotated" {
 		t.Fatalf("stored refresh token = %q, want the rotated one", saved.Token.RefreshToken)
+	}
+}
+
+func TestSubscriptionCacheIsolatedByRevisionAndProvider(t *testing.T) {
+	var calls atomic.Int32
+	client := &http.Client{Transport: roundTripper(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet {
+			return nil, fmt.Errorf("unexpected method %s", req.Method)
+		}
+		body := fmt.Sprintf(`{"data":{"data":{"kind":%q,"token":{"access_token":"token-%d","expiry":"2100-01-01T00:00:00Z"}},"metadata":{"version":1}}}`, agentzv1alpha1.InferenceProviderKindOpenAICodex, calls.Add(1))
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+	})}
+	bao, err := baoapi.NewClient(&baoapi.Config{Address: "http://bao.invalid", HttpClient: client})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv := bao.KVv2("secrets")
+	provider := &agentzv1alpha1.InferenceProvider{ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "a", UID: "one"}, Spec: agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICodex, CredentialRevision: "first"}}
+	check := func(want string) {
+		t.Helper()
+		record, refreshed, err := ResolveSubscription(t.Context(), client, kv, provider)
+		if err != nil || refreshed || record.Token == nil || record.Token.AccessToken != want {
+			t.Fatalf("expected %q, err=%v", want, err)
+		}
+		record.Token.AccessToken = "mutated"
+	}
+	check("token-1")
+	check("token-1")
+	provider.Spec.CredentialRevision = "second"
+	check("token-2")
+	provider.UID = "two"
+	check("token-3")
+	provider.Namespace = "b"
+	check("token-4")
+	provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindClaudeSubscription
+	if _, _, err := ResolveSubscription(t.Context(), client, kv, provider); err == nil {
+		t.Fatal("kind mismatch must not reuse cached credentials")
 	}
 }

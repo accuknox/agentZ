@@ -29,11 +29,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/steps"
 	skillpkg "github.com/accuknox/agentz/internal/skill"
+	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -58,7 +58,7 @@ func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Age
 	current := &wfv1.WorkflowTemplate{}
 	current.Name = desired.Name
 	current.Namespace = desired.Namespace
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
 		current.Labels = desired.Labels
 		current.Spec = desired.Spec
 		return ctrl.SetControllerReference(agt, current, r.Scheme)
@@ -173,13 +173,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1a
 			},
 			Limits: corev1.ResourceList{corev1.ResourceMemory: tier.Steps.Limit.Memory},
 		}
-		script.SecurityContext = &corev1.SecurityContext{
-			AllowPrivilegeEscalation: new(false),
-			RunAsUser:                new(agentRuntimeUID),
-			RunAsGroup:               new(agentRuntimeGID),
-			RunAsNonRoot:             new(true),
-			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		}
+		script.SecurityContext = agentSecurityContext(nil)
 		return wfv1.Template{
 			Name:   string(kind),
 			Inputs: inputs,

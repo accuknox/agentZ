@@ -14,18 +14,8 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) bool {
-	err := apiutil.DecodeJSONBody(r, dst, allowEmpty)
-	if err == nil {
-		return true
-	}
-	apiErr, ok := err.(*apiutil.APIError)
-	if !ok {
-		apiutil.WriteInternalError(w, r, err)
-		return false
-	}
-	apiutil.WriteError(w, r, apiErr)
-	return false
+func invalidRequest(fields ...gatewayapi.FieldError) *apiutil.APIError {
+	return apiutil.BadRequest("request validation failed", errBadRequest, fields...)
 }
 
 func mapGatewayStoreError(action string, err error) *apiutil.APIError {
@@ -34,27 +24,21 @@ func mapGatewayStoreError(action string, err error) *apiutil.APIError {
 		return apiErr
 	}
 	if errors.Is(err, errAgentNotFound) {
-		return apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", err)
+		return apiutil.NotFound("agent not found", err)
 	}
 	if errors.Is(err, pgx.ErrNoRows) || apierrors.IsNotFound(err) {
-		return apiutil.NewError(http.StatusNotFound, "not_found", "session not found", err)
+		return apiutil.NotFound("session not found", err)
 	}
 
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		if strings.Contains(pgErr.ConstraintName, "agent_name") {
-			return apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"request conflicts with current state",
-				err,
-				gatewayapi.FieldError{Field: "name", Message: "already in-use"},
-			)
+			return apiutil.Conflict("request conflicts with current state", err, gatewayapi.FieldError{Field: "name", Message: "already in-use"})
 		}
-		return apiutil.NewError(http.StatusConflict, "conflict", action+" conflicts with existing data", err)
+		return apiutil.Conflict(action+" conflicts with existing data", err)
 	}
 
-	return apiutil.NewError(http.StatusInternalServerError, "internal_error", "request failed", err)
+	return apiutil.RequestFailed(err)
 }
 
 func mapKubeHTTPError(action string, err error) *apiutil.APIError {
@@ -63,25 +47,19 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 		return apiErr
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apiutil.NewError(http.StatusNotFound, "not_found", action+" not found", err)
+		return apiutil.NotFound(action+" not found", err)
 	}
 	if apierrors.IsConflict(err) {
-		return apiutil.NewError(http.StatusConflict, "conflict", action+" changed concurrently. Retry", err)
+		return apiutil.Conflict(action+" changed concurrently. Retry", err)
 	}
 	if apierrors.IsAlreadyExists(err) {
 		if action == "create agent" {
-			return apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"request conflicts with current state",
-				err,
-				gatewayapi.FieldError{Field: "name", Message: "already in-use"},
-			)
+			return apiutil.Conflict("request conflicts with current state", err, gatewayapi.FieldError{Field: "name", Message: "already in-use"})
 		}
-		return apiutil.NewError(http.StatusConflict, "conflict", action+" already exists", err)
+		return apiutil.Conflict(action+" already exists", err)
 	}
 	if apierrors.IsNotFound(err) {
-		return apiutil.NewError(http.StatusNotFound, "not_found", action+" not found", err)
+		return apiutil.NotFound(action+" not found", err)
 	}
 	if cause, ok := apierrors.StatusCause(err, agentzv1alpha1.AgentQuotaExceededCause); ok {
 		return apiutil.NewError(http.StatusConflict, "quota_exceeded", cause.Message, err)
@@ -89,7 +67,7 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 	if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
 		statusErr, ok := err.(apierrors.APIStatus)
 		if !ok || statusErr.Status().Details == nil {
-			return apiutil.NewError(http.StatusBadRequest, "invalid_request", action+" is invalid", err)
+			return apiutil.BadRequest(action+" is invalid", err)
 		}
 
 		fields := make([]gatewayapi.FieldError, 0, len(statusErr.Status().Details.Causes))
@@ -100,11 +78,11 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 			fields = append(fields, gatewayapi.FieldError{Field: cause.Field, Message: cause.Message})
 		}
 		if len(fields) == 0 {
-			return apiutil.NewError(http.StatusBadRequest, "invalid_request", action+" is invalid", err)
+			return apiutil.BadRequest(action+" is invalid", err)
 		}
 
-		return apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", err, fields...)
+		return apiutil.BadRequest("request validation failed", err, fields...)
 	}
 
-	return apiutil.NewError(http.StatusInternalServerError, "internal_error", "request failed", err)
+	return apiutil.RequestFailed(err)
 }

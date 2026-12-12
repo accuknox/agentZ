@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/refs/heads/main/configuration-schema.json
+package: gatewayapi
+output: internal/gateway/openapi/client.gen.go
+generate:
+  client: true
+output-options:
+  response-type-suffix: Resp
+  include-operation-ids:
+  - createAgentDirectory
+  - debug.location.evict
+  - deleteAgentEntry
+  - deliverWorkflowSession
+  - experimental.job.cancel
+  - experimental.job.list
+  - experimental.session.wait
+  - getAgentActivity
+  - getDelegatedCatalog
+  - getWorkflow
+  - model.list
+  - pty.list
+  - server.info
+  - session.active
+  - session.create
+  - session.fork
+  - session.form.list
+  - session.generate
+  - session.get
+  - session.interrupt
+  - session.list
+  - session.message.get
+  - session.message.list
+  - session.permission.list
+  - session.prompt
+  - session.remove
+  - session.switchAgent
+  - session.switchModel
+  - session.synthetic
+  - session.update
+  - updateWorkspaceLifecycle

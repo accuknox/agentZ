@@ -23,10 +23,10 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { listAllAgentsCachedQuery } from "@/data/agent.queries"
 import { listWorkspaceWorkflowsCachedQuery } from "@/data/workflow.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { workflowPath, workflowRunPath } from "@/lib/workflow-routes"
-import { AgentFilter } from "./agent-filter"
+import { AgentFilter } from "@/features/workflows/agent-filter"
 
 export const metadata: Metadata = { title: "Workflows" }
 
@@ -47,7 +47,7 @@ export default function WorkflowsPage(props: Props) {
 
 async function Workflows({ params, searchParams }: Props) {
   const [{ orgSlug, workspaceSlug }, search] = await Promise.all([params, searchParams])
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type === "coding") notFound()

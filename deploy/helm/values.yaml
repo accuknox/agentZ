@@ -250,7 +250,7 @@ manager:
     logLevel: info
 
     # Application log format.
-    # Supported values are `text`, `json`, `pretty`.
+    # Supported values are `text`, `json`.
     logFormat: text
 
     # Include file and line information in logs.

@@ -32,3 +32,15 @@ func TestRewriteRequestRewritesBasicAuth(t *testing.T) {
 		t.Fatalf("decoded auth = %q, want user:secret", decoded)
 	}
 }
+
+func TestRewriteRequestSharesOnlyOneRequest(t *testing.T) {
+	res := &testResolver{values: map[string]string{"TOKEN": "one"}, calls: map[string]int{}}
+	for i, value := range []string{"one", "two"} {
+		res.values["TOKEN"] = value
+		req := &http.Request{URL: &url.URL{Path: "/agentz:resolve:env:TOKEN", RawQuery: "token=agentz:resolve:env:TOKEN"}, Header: http.Header{"Authorization": {"Bearer agentz:resolve:env:TOKEN"}}}
+		got := rewriteRequest(req, res, "example.com:443")
+		if got.URL.Path != "/"+value || got.URL.Query().Get("token") != value || got.Header.Get("Authorization") != "Bearer "+value || res.calls["TOKEN"] != i+1 {
+			t.Fatal("secret must be resolved once per request")
+		}
+	}
+}

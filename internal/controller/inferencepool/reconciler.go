@@ -20,10 +20,11 @@ import (
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -52,12 +53,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !pool.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, pool)
 	}
-	if !ctrlutil.ContainsFinalizer(pool, agentzv1alpha1.InferencePoolFinalizer) {
-		patch := client.MergeFrom(pool.DeepCopy())
-		ctrlutil.AddFinalizer(pool, agentzv1alpha1.InferencePoolFinalizer)
-		if err := r.Patch(ctx, pool, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add inference pool finalizer: %w", err)
-		}
+	if err := ctrlutil.AddFinalizer(ctx, r.Client, pool, agentzv1alpha1.InferencePoolFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	definition, issues, err := inference.ResolvePool(ctx, r.Client, pool)
@@ -98,13 +95,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	backend := &agentgatewayv1alpha1.AgentgatewayBackend{
 		ObjectMeta: metav1.ObjectMeta{Name: pool.Name, Namespace: pool.Namespace},
 	}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, backend, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
 		if backend.UID != "" && !metav1.IsControlledBy(backend, pool) {
 			return errors.New("inference backend name is already in use")
 		}
 		backend.Labels = desired.Labels
 		backend.Spec = desired.Spec
-		return ctrlutil.SetControllerReference(pool, backend, r.Scheme)
+		return controllerutil.SetControllerReference(pool, backend, r.Scheme)
 	})
 	if err != nil {
 		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, pool, definition, backend, err))
@@ -154,14 +151,14 @@ func (r *Reconciler) reconcileCredentialProjections(ctx context.Context, pool *a
 		projection := &externalsecretsv1.ExternalSecret{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: pool.Namespace},
 		}
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, projection, func() error {
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, projection, func() error {
 			if projection.UID != "" && !metav1.IsControlledBy(projection, pool) {
 				return errors.New("inherited provider credential projection name is already in use")
 			}
 			projection.Labels = map[string]string{inference.PoolLabel: pool.Name}
 			projection.Spec = *source.Spec.DeepCopy()
 			projection.Spec.Target.Name = name
-			return ctrlutil.SetControllerReference(pool, projection, r.Scheme)
+			return controllerutil.SetControllerReference(pool, projection, r.Scheme)
 		})
 		if err != nil {
 			return fmt.Errorf("reconcile inherited provider credentials %q: %w", member.Provider.Name, err)
@@ -212,12 +209,12 @@ func (r *Reconciler) reconcileAuthPolicies(ctx context.Context, pool *agentzv1al
 		current := &agentgatewayv1alpha1.AgentgatewayPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policy.Name, Namespace: pool.Namespace},
 		}
-		_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
 			if current.UID != "" && !metav1.IsControlledBy(current, pool) {
 				return errors.New("pool auth policy name is already in use")
 			}
 			current.Spec = policy.Spec
-			return ctrlutil.SetControllerReference(pool, current, r.Scheme)
+			return controllerutil.SetControllerReference(pool, current, r.Scheme)
 		})
 		if err != nil {
 			return fmt.Errorf("reconcile pool auth policy: %w", err)
@@ -284,7 +281,7 @@ func (r *Reconciler) poolsForProvider(ctx context.Context, obj client.Object) []
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, pool *agentzv1alpha1.InferencePool) (ctrl.Result, error) {
-	if !ctrlutil.ContainsFinalizer(pool, agentzv1alpha1.InferencePoolFinalizer) {
+	if !controllerutil.ContainsFinalizer(pool, agentzv1alpha1.InferencePoolFinalizer) {
 		return ctrl.Result{}, nil
 	}
 	sandboxes := &agentzv1alpha1.SandboxList{}
@@ -312,12 +309,7 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, pool *agentzv1alpha1.I
 	if !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, fmt.Errorf("read pool backend for cleanup: %w", err)
 	}
-	patch := client.MergeFrom(pool.DeepCopy())
-	ctrlutil.RemoveFinalizer(pool, agentzv1alpha1.InferencePoolFinalizer)
-	if err := r.Patch(ctx, pool, patch); err != nil {
-		return ctrl.Result{}, fmt.Errorf("remove inference pool finalizer: %w", err)
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, pool, agentzv1alpha1.InferencePoolFinalizer)
 }
 
 func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.InferencePool, definition inference.PoolDefinition, backend *agentgatewayv1alpha1.AgentgatewayBackend, reconcileErr error) error {
@@ -424,13 +416,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 			acceptedReason = "ReconcileFailed"
 			acceptedMessage = reconcileErr.Error()
 		}
-		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-			Type:               string(agentzv1alpha1.InferencePoolConditionAccepted),
-			Status:             acceptedStatus,
-			Reason:             acceptedReason,
-			Message:            acceptedMessage,
-			ObservedGeneration: current.Generation,
-		})
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferencePoolConditionAccepted), acceptedStatus, acceptedReason, acceptedMessage))
 		backendStatus := metav1.ConditionFalse
 		backendReason := "BackendPending"
 		backendMessage := "waiting for AgentGateway to accept the backend"
@@ -443,13 +429,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 			backendReason = "BackendRejected"
 			backendMessage = "AgentGateway rejected the backend"
 		}
-		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-			Type:               string(agentzv1alpha1.InferencePoolConditionBackendReady),
-			Status:             backendStatus,
-			Reason:             backendReason,
-			Message:            backendMessage,
-			ObservedGeneration: current.Generation,
-		})
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferencePoolConditionBackendReady), backendStatus, backendReason, backendMessage))
 		membersStatus := metav1.ConditionFalse
 		membersReason := "MembersNotReady"
 		membersMessage := fmt.Sprintf("%d of %d members are ready", readyMembers, len(definition.Members))
@@ -458,25 +438,13 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 			membersReason = "MembersReady"
 			membersMessage = "all members are ready"
 		}
-		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-			Type:               string(agentzv1alpha1.InferencePoolConditionMembersReady),
-			Status:             membersStatus,
-			Reason:             membersReason,
-			Message:            membersMessage,
-			ObservedGeneration: current.Generation,
-		})
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferencePoolConditionMembersReady), membersStatus, membersReason, membersMessage))
 		poolReady := status.State == agentzv1alpha1.InferencePoolStateReady
 		readyStatus := metav1.ConditionFalse
 		if poolReady {
 			readyStatus = metav1.ConditionTrue
 		}
-		meta.SetStatusCondition(&status.Conditions, metav1.Condition{
-			Type:               string(agentzv1alpha1.InferencePoolConditionReady),
-			Status:             readyStatus,
-			Reason:             string(status.State),
-			Message:            "pool state is " + string(status.State),
-			ObservedGeneration: current.Generation,
-		})
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferencePoolConditionReady), readyStatus, string(status.State), "pool state is "+string(status.State)))
 		if reflect.DeepEqual(current.Status, status) {
 			return nil
 		}

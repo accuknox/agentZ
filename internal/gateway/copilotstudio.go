@@ -56,18 +56,19 @@ type copilotStudioPageCursor struct {
 	ID    string                 `json:"id"`
 }
 
+func (c copilotStudioPageCursor) valid() bool { return c.ID != "" }
+
 // ListCopilotStudioIntegrations lists a bounded page of environment connections.
 func (s *Service) ListCopilotStudioIntegrations(w http.ResponseWriter, r *http.Request, params gatewayapi.ListCopilotStudioIntegrationsParams) {
-	access, ok := s.copilotStudioAdministrator(w, r)
-	if !ok {
+	access, apiErr := s.copilotStudioAdministrator(r.Context())
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
-		return
-	}
-	cursor, set, ok := decodeCursorPageToken[copilotStudioPageCursor](w, r, params.PageToken)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	cursor, set, apiErr := decodeCursorPageToken[copilotStudioPageCursor](params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	pageScope := copilotStudioPageScope{
@@ -75,8 +76,8 @@ func (s *Service) ListCopilotStudioIntegrations(w http.ResponseWriter, r *http.R
 		WorkspaceID:    access.workspaceID,
 		UserID:         access.userID,
 	}
-	if set && (cursor.Scope != pageScope || cursor.ID == "") {
-		writeInvalidPageToken(w, r, errBadRequest)
+	if set && cursor.Scope != pageScope {
+		apiutil.WriteError(w, r, invalidPageToken(errBadRequest))
 		return
 	}
 	query := gatewaydb.GatewayListCopilotStudioIntegrationsParams{
@@ -86,9 +87,9 @@ func (s *Service) ListCopilotStudioIntegrations(w http.ResponseWriter, r *http.R
 		CursorID:       cursor.ID,
 		PageSize:       int32(limit + 1),
 	}
-	rows, err := s.queries.GatewayListCopilotStudioIntegrations(r.Context(), query)
+	rows, err := s.db.queries.GatewayListCopilotStudioIntegrations(r.Context(), query)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	items, next := cursorPage(
@@ -108,11 +109,12 @@ func (s *Service) ListCopilotStudioIntegrations(w http.ResponseWriter, r *http.R
 
 // GetCopilotStudioIntegration returns one workspace's environment connection.
 func (s *Service) GetCopilotStudioIntegration(w http.ResponseWriter, r *http.Request, id string, _ gatewayapi.GetCopilotStudioIntegrationParams) {
-	access, ok := s.copilotStudioAdministrator(w, r)
-	if !ok {
+	access, apiErr := s.copilotStudioAdministrator(r.Context())
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	row, err := s.queries.GatewayGetCopilotStudioIntegration(r.Context(), id)
+	row, err := s.db.queries.GatewayGetCopilotStudioIntegration(r.Context(), id)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get integration", err))
 		return
@@ -126,16 +128,15 @@ func (s *Service) GetCopilotStudioIntegration(w http.ResponseWriter, r *http.Req
 
 // ListCopilotStudioAgents pages discovered identities without loading conversation history.
 func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request, id string, params gatewayapi.ListCopilotStudioAgentsParams) {
-	access, ok := s.copilotStudioAccess(w, r)
-	if !ok {
+	access, apiErr := s.copilotStudioAccess(r.Context())
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
-		return
-	}
-	cursor, set, ok := decodeCursorPageToken[copilotStudioPageCursor](w, r, params.PageToken)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	cursor, set, apiErr := decodeCursorPageToken[copilotStudioPageCursor](params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	pageScope := copilotStudioPageScope{
@@ -144,11 +145,11 @@ func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request
 		IntegrationID:  id,
 		UserID:         access.userID,
 	}
-	if set && (cursor.Scope != pageScope || cursor.ID == "") {
-		writeInvalidPageToken(w, r, errBadRequest)
+	if set && cursor.Scope != pageScope {
+		apiutil.WriteError(w, r, invalidPageToken(errBadRequest))
 		return
 	}
-	integration, err := s.queries.GatewayGetCopilotStudioIntegration(r.Context(), id)
+	integration, err := s.db.queries.GatewayGetCopilotStudioIntegration(r.Context(), id)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get integration", err))
 		return
@@ -161,7 +162,7 @@ func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request
 		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	rows, err := s.queries.GatewayListCopilotStudioAgents(r.Context(), gatewaydb.GatewayListCopilotStudioAgentsParams{
+	rows, err := s.db.queries.GatewayListCopilotStudioAgents(r.Context(), gatewaydb.GatewayListCopilotStudioAgentsParams{
 		IntegrationID:  id,
 		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
@@ -172,7 +173,7 @@ func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request
 		PageSize:       int32(limit + 1),
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	summary := func(row gatewaydb.GatewayListCopilotStudioAgentsRow) gatewayapi.CopilotStudioAgentSummary {
@@ -207,46 +208,41 @@ func (s *Service) UpdateCopilotStudioIntegration(w http.ResponseWriter, r *http.
 	s.saveCopilotStudioIntegration(w, r, id)
 }
 
-func (s *Service) copilotStudioAdministrator(w http.ResponseWriter, r *http.Request) (resourceAccess, bool) {
-	access, ok := s.copilotStudioAccess(w, r)
-	if !ok {
-		return access, false
+func (s *Service) copilotStudioAdministrator(ctx context.Context) (resourceAccess, *apiutil.APIError) {
+	access, apiErr := s.copilotStudioAccess(ctx)
+	if apiErr != nil {
+		return access, apiErr
 	}
 	scope := authorization.Scope{
 		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
 	if !access.effective.CanAdminister(scope) {
-		apiutil.WriteError(w, r, resourceForbidden(errors.New("workspace administrator access is required")))
-		return access, false
+		return access, resourceForbidden(errors.New("workspace administrator access is required"))
 	}
-	return access, true
+	return access, nil
 }
 
-func (s *Service) copilotStudioAccess(w http.ResponseWriter, r *http.Request) (resourceAccess, bool) {
+func (s *Service) copilotStudioAccess(ctx context.Context) (resourceAccess, *apiutil.APIError) {
 	access := resourceAccess{}
-	claims, apiErr := externalWorkspaceClaims(r.Context())
+	claims, apiErr := externalWorkspaceClaims(ctx)
 	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return access, false
+		return access, apiErr
 	}
-	effective, err := authorization.New(s.queries).Resolve(r.Context(), authorization.Subject{
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
 		UserID:         claims.UserID,
 		OrganizationID: claims.OrganizationID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return access, false
+		return access, apiutil.RequestFailed(err)
 	}
 	capabilities := resourceCapabilities(effective, claims.OrganizationID, claims.WorkspaceID)
 	if claims.WorkspaceID == "" || !capabilities.externalAgent.Read {
-		apiutil.WriteError(w, r, resourceForbidden(errors.New("external use permission is required")))
-		return access, false
+		return access, resourceForbidden(errors.New("external use permission is required"))
 	}
-	namespace, _, apiErr := s.resolveResourceScope(r.Context(), claims, claims.WorkspaceID, "Copilot Studio")
+	namespace, _, apiErr := s.resolveResourceScope(ctx, claims.OrganizationID, claims.WorkspaceID, "Copilot Studio")
 	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return access, false
+		return access, apiErr
 	}
 	return resourceAccess{
 		userID:         claims.UserID,
@@ -254,14 +250,14 @@ func (s *Service) copilotStudioAccess(w http.ResponseWriter, r *http.Request) (r
 		workspaceID:    claims.WorkspaceID,
 		namespace:      namespace,
 		authorized:     true,
-		claims:         claims,
 		effective:      effective,
-	}, true
+	}, nil
 }
 
 func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Request, id string) {
-	access, ok := s.copilotStudioAdministrator(w, r)
-	if !ok {
+	access, apiErr := s.copilotStudioAdministrator(r.Context())
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if s.cfg.CopilotStudioAudience == "" {
@@ -269,7 +265,8 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 		return
 	}
 	var input gatewayapi.CopilotStudioIntegrationInput
-	if !decodeJSONBody(w, r, &input, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	assignment := api.GuardrailAssignment{Policies: input.Assignment.Policies}
@@ -277,7 +274,7 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 		assignment.Policies = []api.ResourceReference{}
 	}
 	if r.Method == http.MethodPut {
-		previous, getErr := s.queries.GatewayGetCopilotStudioIntegration(r.Context(), id)
+		previous, getErr := s.db.queries.GatewayGetCopilotStudioIntegration(r.Context(), id)
 		if getErr != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("get integration", getErr))
 			return
@@ -289,12 +286,12 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 	}
 	// An existing connection must remain revocable if its policies break.
 	if input.Enabled || r.Method != http.MethodPut {
-		bundle, err := guardrails.Resolve(r.Context(), s.k8sClient, access.namespace, assignment)
+		bundle, err := guardrails.Resolve(r.Context(), s.kube.client, access.namespace, assignment)
 		if err == nil {
 			err = copilotStudioPolicyCompatibility(bundle)
 		}
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(400, "invalid_request", err.Error(), err))
+			apiutil.WriteError(w, r, apiutil.BadRequest(err.Error(), err))
 			return
 		}
 	}
@@ -311,7 +308,7 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 		FailureMode:    string(input.FailureMode),
 		Policies:       assignment.Policies,
 	}
-	row, err := s.queries.GatewaySaveCopilotStudioIntegration(r.Context(), save)
+	row, err := s.db.queries.GatewaySaveCopilotStudioIntegration(r.Context(), save)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("save integration", err))
 		return
@@ -386,18 +383,16 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 600*time.Millisecond)
 	defer cancel()
 	r = r.WithContext(ctx)
-	integration, err := s.queries.GatewayGetCopilotStudioIntegration(ctx, chi.URLParam(r, "integrationId"))
+	integration, err := s.db.queries.GatewayGetCopilotStudioIntegration(ctx, chi.URLParam(r, "integrationId"))
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !integration.Enabled) {
 		http.Error(w, "Integration unavailable", http.StatusNotFound)
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	s.copilotStudioMu.RLock()
-	key, ok := s.copilotStudioKeys[integration.TenantID]
-	s.copilotStudioMu.RUnlock()
+	key, ok := s.copilot.lookup(integration.TenantID)
 	if !ok {
 		http.Error(w, "Authentication is initializing", http.StatusServiceUnavailable)
 		return
@@ -422,12 +417,12 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/validate") {
-		err = s.queries.GatewayTouchCopilotStudio(ctx, gatewaydb.GatewayTouchCopilotStudioParams{
+		err = s.db.queries.GatewayTouchCopilotStudio(ctx, gatewaydb.GatewayTouchCopilotStudioParams{
 			ID:        integration.ID,
 			Validated: true,
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		apiutil.WriteJSON(w, http.StatusOK, map[string]any{"isSuccessful": true, "status": "OK"})
@@ -484,17 +479,17 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		AgentID:       agent.Id,
 		Name:          pgtype.Text{String: name, Valid: true},
 	}
-	registered, err := s.queries.GatewayRegisterCopilotStudioAgent(ctx, registration)
+	registered, err := s.db.queries.GatewayRegisterCopilotStudioAgent(ctx, registration)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// A concurrent first callback can commit after this statement's snapshot.
-		registered, err = s.queries.GatewayRegisterCopilotStudioAgent(ctx, registration)
+		registered, err = s.db.queries.GatewayRegisterCopilotStudioAgent(ctx, registration)
 	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			http.Error(w, "Agent is disconnected", http.StatusForbidden)
 			return
 		}
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	assignment := api.GuardrailAssignment{Policies: integration.Policies}
@@ -503,12 +498,12 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		WorkspaceID:    integration.WorkspaceID,
 		ClientID:       clientID,
 	}
-	selected, selectErr := s.queries.GatewayGetClientGuardrails(ctx, guardrailsQuery)
+	selected, selectErr := s.db.queries.GatewayGetClientGuardrails(ctx, guardrailsQuery)
 	if selectErr == nil {
 		assignment.Policies = selected.Policies
 	}
 	if selectErr != nil && !errors.Is(selectErr, pgx.ErrNoRows) {
-		apiutil.WriteInternalError(w, r, selectErr)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(selectErr))
 		return
 	}
 	messages := []gatewayapi.GuardrailEvaluationMessage{}
@@ -550,7 +545,7 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		for _, output := range *outputs {
 			content, marshalErr := json.Marshal(output.Outputs)
 			if marshalErr != nil {
-				apiutil.WriteInternalError(w, r, marshalErr)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(marshalErr))
 				return
 			}
 			messages = append(messages, gatewayapi.GuardrailEvaluationMessage{
@@ -594,29 +589,33 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 	correlation := r.Header.Get("x-ms-correlation-id")
 	err = s.storeCopilotStudioObservation(recordCtx, integration, registered, input, messages, result, decision, correlation, body)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, decision)
 }
 
-func (s *Service) copilotStudioKey(ctx context.Context, tenant string) error {
-	s.copilotStudioMu.RLock()
-	_, ok := s.copilotStudioKeys[tenant]
-	s.copilotStudioMu.RUnlock()
-	if ok {
+func (s *copilotKeyCache) lookup(tenant string) (keyfunc.Keyfunc, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	key, ok := s.keys[tenant]
+	return key, ok
+}
+
+func (s *copilotKeyCache) ensure(ctx context.Context, tenant string) error {
+	if _, ok := s.lookup(tenant); ok {
 		return nil
 	}
 	key, err := newExternalJWTKeyfunc(ctx, "https://login.microsoftonline.com/"+tenant+"/discovery/v2.0/keys")
 	if err != nil {
 		return err
 	}
-	s.copilotStudioMu.Lock()
-	if s.copilotStudioKeys == nil {
-		s.copilotStudioKeys = make(map[string]keyfunc.Keyfunc)
+	s.mu.Lock()
+	if s.keys == nil {
+		s.keys = make(map[string]keyfunc.Keyfunc)
 	}
-	s.copilotStudioKeys[tenant] = key
-	s.copilotStudioMu.Unlock()
+	s.keys[tenant] = key
+	s.mu.Unlock()
 	return nil
 }
 
@@ -624,7 +623,7 @@ func (s *Service) evaluateCopilotStudio(ctx context.Context, namespace string, a
 	result := gatewayapi.GuardrailEvaluationResult{
 		Evaluations: []gatewayapi.GuardrailRuntimeEvaluation{},
 	}
-	bundle, err := guardrails.Resolve(ctx, s.k8sClient, namespace, assignment)
+	bundle, err := guardrails.Resolve(ctx, s.kube.client, namespace, assignment)
 	if err != nil {
 		return result, err
 	}
@@ -814,7 +813,7 @@ func (s *Service) storeCopilotStudioObservation(ctx context.Context, integration
 			results = append(results, update)
 		}
 	}
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.db.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}

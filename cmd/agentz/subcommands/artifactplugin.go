@@ -12,7 +12,7 @@ import (
 	"github.com/urfave/cli/v3"
 
 	"github.com/accuknox/agentz/internal/artifactplugin"
-	"github.com/accuknox/agentz/internal/gateway/steps"
+	"github.com/accuknox/agentz/internal/steps"
 )
 
 // ArtifactPluginCmd runs the AgentZ Argo artifact plugin. Argo starts it in

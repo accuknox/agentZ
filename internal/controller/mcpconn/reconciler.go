@@ -26,21 +26,20 @@ import (
 	"slices"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
-	agentgatewayclientset "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned"
 	baoapi "github.com/openbao/openbao/api/v2"
 	appsv1 "k8s.io/api/apps/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -62,7 +61,6 @@ type MCPConnectionReconciler struct {
 	client.Client
 	Bao                    *baoapi.Client
 	Scheme                 *runtime.Scheme
-	AgentGateway           agentgatewayclientset.Interface
 	OpenBaoSecretMountPath string
 }
 
@@ -88,24 +86,13 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		if err := r.deleteRuntime(ctx, conn); err != nil {
 			return ctrl.Result{}, err
 		}
-		if ctrlutil.ContainsFinalizer(conn, mcp.MCPConnectionFinalizer) {
-			patch := client.MergeFrom(conn.DeepCopy())
-			ctrlutil.RemoveFinalizer(conn, mcp.MCPConnectionFinalizer)
-			if err := r.Patch(ctx, conn, patch); err != nil {
-				return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
-			}
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, conn, mcp.MCPConnectionFinalizer)
 	}
-	if !ctrlutil.ContainsFinalizer(conn, mcp.MCPConnectionFinalizer) {
-		patch := client.MergeFrom(conn.DeepCopy())
-		ctrlutil.AddFinalizer(conn, mcp.MCPConnectionFinalizer)
-		if err := r.Patch(ctx, conn, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
-		}
+	if err := ctrlutil.AddFinalizer(ctx, r.Client, conn, mcp.MCPConnectionFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
-	refs, err := r.referencingSandboxes(ctx, conn.Namespace, conn.Name)
+	refs, err := ctrlutil.MCPConnectionSandboxes(ctx, r.Client, client.ObjectKeyFromObject(conn))
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("list referencing sandboxes: %w", err)
 	}
@@ -121,7 +108,7 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if len(refs) == 0 {
-		err = r.deleteAuthPolicies(ctx, conn)
+		err = r.pruneAuthPolicies(ctx, conn, nil)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -226,78 +213,18 @@ func (r *MCPConnectionReconciler) mcpConnectionsForSandbox(ctx context.Context, 
 	return requests
 }
 
-func (r *MCPConnectionReconciler) referencingSandboxes(ctx context.Context, namespace, name string) ([]agentzv1alpha1.Sandbox, error) {
-	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(ctx, sandboxes, client.MatchingFields{mcp.SandboxByMCPConnectionIndex: name})
-	if err != nil {
-		return nil, err
-	}
-	refs := make([]agentzv1alpha1.Sandbox, 0, len(sandboxes.Items))
-	for i := range sandboxes.Items {
-		for _, ref := range sandboxes.Items[i].Spec.MCPConnectionRefs {
-			if ref.Name != name {
-				continue
-			}
-			ns, err := scope.SelectedNamespace(ctx, r.Client, sandboxes.Items[i].Namespace, scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
-				Name:  ref.Name,
-			})
-			if err == nil && ns == namespace {
-				refs = append(refs, sandboxes.Items[i])
-				break
-			}
-		}
-	}
-	return refs, nil
-}
-
 func (r *MCPConnectionReconciler) reconcileConnectionPolicies(ctx context.Context, conn *agentzv1alpha1.MCPConnection, refs []agentzv1alpha1.Sandbox) (*agentzv1alpha1.MCPConnectionManagedResourceRef, error) {
-	policies := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayPolicies(conn.Namespace)
-	namespaceEnvs := &agentzv1alpha1.SandboxList{}
-	err := r.List(ctx, namespaceEnvs, client.InNamespace(conn.Namespace))
-	if err != nil {
-		return nil, fmt.Errorf("list namespace sandboxes: %w", err)
-	}
-
 	if conn.Spec.Auth == nil && len(conn.Spec.Endpoint.Headers) == 0 {
-		return nil, r.deleteAuthPolicies(ctx, conn)
-	}
-
-	activeEnvNames := make(map[string]struct{}, len(refs))
-	for _, sandbox := range refs {
-		activeEnvNames[sandbox.Name] = struct{}{}
-	}
-	for _, sandbox := range namespaceEnvs.Items {
-		if _, ok := activeEnvNames[sandbox.Name]; ok {
-			continue
-		}
-		name := mcp.SandboxAuthPolicyName(sandbox.Name, conn.Name)
-		err := policies.Delete(ctx, name, metav1.DeleteOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("delete stale auth policy %q: %w", name, err)
-		}
+		return nil, r.pruneAuthPolicies(ctx, conn, nil)
 	}
 
 	var managedRef *agentzv1alpha1.MCPConnectionManagedResourceRef
 	desiredPolicies := make(map[client.ObjectKey]struct{}, len(refs))
 	for _, sandbox := range refs {
-		policies := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayPolicies(sandbox.Namespace)
 		name := mcp.SandboxAuthPolicyName(sandbox.Name, conn.Name)
-		obj, err := policies.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			if !apierrors.IsNotFound(err) {
-				return nil, fmt.Errorf("get auth policy %q: %w", name, err)
-			}
-			obj = &agentgatewayv1alpha1.AgentgatewayPolicy{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sandbox.Namespace},
-			}
+		obj := &agentgatewayv1alpha1.AgentgatewayPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: sandbox.Namespace},
 		}
-
-		currentSpec := obj.Spec.DeepCopy()
-		currentOwners := slices.Clone(obj.OwnerReferences)
-		currentLabels := maps.Clone(obj.Labels)
-
 		var transformation *agentgatewayv1alpha1.Transformation
 		if len(conn.Spec.Endpoint.Headers) > 0 {
 			names := slices.Collect(maps.Keys(conn.Spec.Endpoint.Headers))
@@ -337,46 +264,34 @@ func (r *MCPConnectionReconciler) reconcileConnectionPolicies(ctx context.Contex
 		}
 
 		section := gwv1.SectionName(conn.Name)
-		obj.Spec = agentgatewayv1alpha1.AgentgatewayPolicySpec{
-			TargetRefs: []agentgatewayv1alpha1.LocalPolicyTargetReferenceWithSectionName{{
-				LocalPolicyTargetReference: agentgatewayv1alpha1.LocalPolicyTargetReference{
-					Group: "agentgateway.dev",
-					Kind:  "AgentgatewayBackend",
-					Name:  gwv1.ObjectName(mcp.SandboxBackendName(sandbox.Name)),
+		_, err := controllerutil.CreateOrUpdate(ctx, r.Client, obj, func() error {
+			obj.Spec = agentgatewayv1alpha1.AgentgatewayPolicySpec{
+				TargetRefs: []agentgatewayv1alpha1.LocalPolicyTargetReferenceWithSectionName{{
+					LocalPolicyTargetReference: agentgatewayv1alpha1.LocalPolicyTargetReference{
+						Group: "agentgateway.dev",
+						Kind:  "AgentgatewayBackend",
+						Name:  gwv1.ObjectName(mcp.SandboxBackendName(sandbox.Name)),
+					},
+					SectionName: &section,
+				}},
+				Backend: &agentgatewayv1alpha1.BackendFull{
+					Transformation: transformation,
+					ExtAuth:        extAuth,
 				},
-				SectionName: &section,
-			}},
-			Backend: &agentgatewayv1alpha1.BackendFull{
-				Transformation: transformation,
-				ExtAuth:        extAuth,
-			},
-		}
+			}
 
-		obj.Labels = map[string]string{
-			connectionNameLabel:      conn.Name,
-			connectionNamespaceLabel: conn.Namespace,
-		}
-		obj.OwnerReferences = nil
-		if conn.Namespace == sandbox.Namespace {
-			if err := ctrl.SetControllerReference(conn, obj, r.Scheme); err != nil {
-				return nil, fmt.Errorf("set auth policy owner: %w", err)
+			obj.Labels = map[string]string{
+				connectionNameLabel:      conn.Name,
+				connectionNamespaceLabel: conn.Namespace,
 			}
-		}
-
-		if obj.CreationTimestamp.IsZero() {
-			if _, err := policies.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
-				return nil, fmt.Errorf("create auth policy %q: %w", name, err)
+			obj.OwnerReferences = nil
+			if conn.Namespace == sandbox.Namespace {
+				return ctrl.SetControllerReference(conn, obj, r.Scheme)
 			}
-		}
-		exists := !obj.CreationTimestamp.IsZero()
-		specChanged := !reflect.DeepEqual(currentSpec, obj.Spec)
-		ownersChanged := !reflect.DeepEqual(currentOwners, obj.OwnerReferences)
-		labelsChanged := !reflect.DeepEqual(currentLabels, obj.Labels)
-		if exists && (specChanged || ownersChanged || labelsChanged) {
-			_, err := policies.Update(ctx, obj, metav1.UpdateOptions{})
-			if err != nil {
-				return nil, fmt.Errorf("update auth policy %q: %w", name, err)
-			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("reconcile auth policy %q: %w", name, err)
 		}
 
 		if managedRef == nil {
@@ -384,24 +299,7 @@ func (r *MCPConnectionReconciler) reconcileConnectionPolicies(ctx context.Contex
 		}
 		desiredPolicies[client.ObjectKeyFromObject(obj)] = struct{}{}
 	}
-	managed := &agentgatewayv1alpha1.AgentgatewayPolicyList{}
-	err = r.List(ctx, managed, client.MatchingLabels{
-		connectionNameLabel:      conn.Name,
-		connectionNamespaceLabel: conn.Namespace,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list managed auth policies: %w", err)
-	}
-	for i := range managed.Items {
-		if _, ok := desiredPolicies[client.ObjectKeyFromObject(&managed.Items[i])]; ok {
-			continue
-		}
-		if err := r.Delete(ctx, &managed.Items[i]); err != nil && !apierrors.IsNotFound(err) {
-			return nil, fmt.Errorf("delete stale auth policy %q: %w", managed.Items[i].Name, err)
-		}
-	}
-
-	return managedRef, nil
+	return managedRef, r.pruneAuthPolicies(ctx, conn, desiredPolicies)
 }
 
 type mcpConnectionStatusUpdate struct {
@@ -453,34 +351,10 @@ func (r *MCPConnectionReconciler) updateStatus(ctx context.Context, update mcpCo
 			}
 		}
 
-		status.SetCondition(metav1.Condition{
-			Type:               conditionAccepted,
-			Status:             metav1.ConditionTrue,
-			Reason:             reasonAccepted,
-			Message:            "MCPConnection spec accepted",
-			ObservedGeneration: current.Generation,
-		})
-		status.SetCondition(metav1.Condition{
-			Type:               conditionReady,
-			Status:             ready,
-			Reason:             readyReason,
-			Message:            readyMessage,
-			ObservedGeneration: current.Generation,
-		})
-		status.SetCondition(metav1.Condition{
-			Type:               conditionDegraded,
-			Status:             degraded,
-			Reason:             degradedReason,
-			Message:            degradedMessage,
-			ObservedGeneration: current.Generation,
-		})
-		extAuthCondition := metav1.Condition{
-			Type:               extAuthConditionType,
-			Status:             metav1.ConditionFalse,
-			Reason:             reasonAccepted,
-			Message:            "Ext auth runtime is not required",
-			ObservedGeneration: current.Generation,
-		}
+		status.SetCondition(ctrlutil.Condition(current.Generation, conditionAccepted, metav1.ConditionTrue, reasonAccepted, "MCPConnection spec accepted"))
+		status.SetCondition(ctrlutil.Condition(current.Generation, conditionReady, ready, readyReason, readyMessage))
+		status.SetCondition(ctrlutil.Condition(current.Generation, conditionDegraded, degraded, degradedReason, degradedMessage))
+		extAuthCondition := ctrlutil.Condition(current.Generation, extAuthConditionType, metav1.ConditionFalse, reasonAccepted, "Ext auth runtime is not required")
 		if update.extAuth != nil && update.extAuth.ready {
 			extAuthCondition.Status = metav1.ConditionTrue
 			extAuthCondition.Reason = reasonReady
@@ -519,7 +393,7 @@ func resolveAuthMode(auth *agentzv1alpha1.MCPConnectionAuth) string {
 	return "None"
 }
 
-func (r *MCPConnectionReconciler) deleteAuthPolicies(ctx context.Context, conn *agentzv1alpha1.MCPConnection) error {
+func (r *MCPConnectionReconciler) pruneAuthPolicies(ctx context.Context, conn *agentzv1alpha1.MCPConnection, desired map[client.ObjectKey]struct{}) error {
 	managed := &agentgatewayv1alpha1.AgentgatewayPolicyList{}
 	err := r.List(ctx, managed, client.MatchingLabels{
 		connectionNameLabel:      conn.Name,
@@ -529,31 +403,21 @@ func (r *MCPConnectionReconciler) deleteAuthPolicies(ctx context.Context, conn *
 		return fmt.Errorf("list managed auth policies: %w", err)
 	}
 	for i := range managed.Items {
-		if err := r.Delete(ctx, &managed.Items[i]); err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete managed auth policy %q: %w", managed.Items[i].Name, err)
+		policy := &managed.Items[i]
+		if _, keep := desired[client.ObjectKeyFromObject(policy)]; keep {
+			continue
+		}
+		// A sandbox can switch to a same-named connection in another scope.
+		err := r.Delete(ctx, policy, client.Preconditions{ResourceVersion: &policy.ResourceVersion})
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete managed auth policy %q: %w", policy.Name, err)
 		}
 	}
-
-	sandboxes := &agentzv1alpha1.SandboxList{}
-	err = r.List(ctx, sandboxes, client.InNamespace(conn.Namespace))
-	if err != nil {
-		return fmt.Errorf("list namespace sandboxes for auth policy cleanup: %w", err)
-	}
-
-	policies := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayPolicies(conn.Namespace)
-	for _, sandbox := range sandboxes.Items {
-		name := mcp.SandboxAuthPolicyName(sandbox.Name, conn.Name)
-		err := policies.Delete(ctx, name, metav1.DeleteOptions{})
-		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete auth policy %q: %w", name, err)
-		}
-	}
-
 	return nil
 }
 
 func (r *MCPConnectionReconciler) deleteRuntime(ctx context.Context, conn *agentzv1alpha1.MCPConnection) error {
-	if err := r.deleteAuthPolicies(ctx, conn); err != nil {
+	if err := r.pruneAuthPolicies(ctx, conn, nil); err != nil {
 		return err
 	}
 

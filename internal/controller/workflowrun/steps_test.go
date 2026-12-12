@@ -17,7 +17,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/steps"
+	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -368,7 +368,7 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	}
 	wf := steps.Compile(run, "acme", b, scriptTemplate, "")
 	wf.Status.Nodes = wfv1.Nodes{}
-	result := strings.Repeat("é", 400)
+	result := strings.Repeat("\u00e9", 400)
 	for _, step := range b.Steps {
 		id := wf.Name + "-" + step.Name
 		wf.Status.Nodes[id] = wfv1.NodeStatus{

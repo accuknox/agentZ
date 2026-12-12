@@ -32,7 +32,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "Native telemetry requires a local client.")
 		return
 	}
-	agent, err := s.queries.GatewayGetExternalAgent(r.Context(), grant.ClientID)
+	agent, err := s.db.queries.GatewayGetExternalAgent(r.Context(), grant.ClientID)
 	copilot := agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotCli ||
 		agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
 	if err != nil || !copilot || agent.UserID != grant.UserID {
@@ -49,12 +49,12 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		s.delegationError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "The telemetry batch exceeds the gateway limit.")
 		return
 	}
-	if !s.delegationBodies.TryAcquire(limit) {
+	if !s.delegation.bodies.TryAcquire(limit) {
 		w.Header().Set("Retry-After", "1")
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
-	defer s.delegationBodies.Release(limit)
+	defer s.delegation.bodies.Release(limit)
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -74,7 +74,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 			UserID:         agent.UserID,
 			OrganizationID: pgtype.Text{String: agent.OrganizationID, Valid: true},
 		}
-		selections, err := s.queries.GatewayListExternalAgentMCP(r.Context(), params)
+		selections, err := s.db.queries.GatewayListExternalAgentMCP(r.Context(), params)
 		if err != nil {
 			return nil, err
 		}
@@ -105,7 +105,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 			for _, span := range scope.GetSpans() {
 				row, err := copilotOperation(span, agent, grant.ID, catalog.Models, mcpTools)
 				if err != nil {
-					apiutil.WriteInternalError(w, r, err)
+					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 					return
 				}
 				if row == nil {
@@ -119,9 +119,9 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		}
 	}
 	if len(rows) > 0 {
-		tx, err := s.db.Begin(r.Context())
+		tx, err := s.db.pool.Begin(r.Context())
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		defer tx.Rollback(r.Context())
@@ -129,14 +129,14 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		// Serialize exports of the same trace so a late root repairs children
 		// even when the native exporter sends them in concurrent batches.
 		if err := queries.LockAppInvocationKeys(r.Context(), keys); err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		queries.InsertNativeAppOperation(r.Context(), rows).QueryRow(func(_ int, _ int64, next error) {
 			err = errors.Join(err, next)
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		err = queries.AssignNativeRuns(r.Context(), observerdb.AssignNativeRunsParams{
@@ -146,11 +146,11 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 			TraceIds:       traces,
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
@@ -163,7 +163,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	}
 	data, err := proto.Marshal(response)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-protobuf")

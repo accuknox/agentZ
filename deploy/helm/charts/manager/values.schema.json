@@ -144,7 +144,7 @@
       "additionalProperties": false,
       "properties": {
         "logLevel": { "enum": ["debug", "info", "warn", "error"] },
-        "logFormat": { "enum": ["text", "json", "pretty"] },
+        "logFormat": { "enum": ["text", "json"] },
         "logWithSource": { "type": "boolean" },
         "metricsBindAddress": { "type": "string" },
         "healthProbeBindAddress": { "type": "string" },

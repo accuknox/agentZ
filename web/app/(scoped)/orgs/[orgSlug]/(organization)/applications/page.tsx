@@ -6,7 +6,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { listAPIKeys } from "@/data/delegations"
 import { resolveOrganizationSlug } from "@/data/organizations"
 import { getDB, schema } from "@/db"
-import { Applications } from "./applications"
+import { Applications } from "@/features/applications/applications"
 
 export const metadata = { title: "Applications" }
 

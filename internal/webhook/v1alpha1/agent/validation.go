@@ -60,7 +60,7 @@ func NewValidator(reader client.Reader, tiers resources.Tiers, pods resources.Te
 // count. A denial over the count is Forbidden, like a ResourceQuota denial,
 // and carries AgentQuotaExceededCause.
 func (v *Validator) ValidateCreate(ctx context.Context, agt *agentzv1alpha1.Agent) (admission.Warnings, error) {
-	if allErrs := v.validateAgent(ctx, agt); len(allErrs) > 0 {
+	if allErrs := v.validateAgent(ctx, nil, agt); len(allErrs) > 0 {
 		return nil, apierrors.NewInvalid(agt.GroupVersionKind().GroupKind(), agt.Name, allErrs)
 	}
 
@@ -95,7 +95,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldAgt, newAgt *agentzv1
 	if apiequality.Semantic.DeepEqual(oldAgt.Spec, newAgt.Spec) {
 		return nil, nil
 	}
-	allErrs := v.validateAgent(ctx, newAgt)
+	allErrs := v.validateAgent(ctx, oldAgt, newAgt)
 	// Kubernetes supports expanding PVCs but cannot shrink their capacity.
 	if oldAgt.Spec.NixStoreSize.Cmp(newAgt.Spec.NixStoreSize) > 0 {
 		path := field.NewPath("spec").Child("nixStoreSize")
@@ -113,15 +113,24 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Agent) (
 	return nil, nil
 }
 
-func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent) field.ErrorList {
+// validateAgent checks agt, and old is the stored Agent on update. Unchanged
+// resources are not rechecked, so Agents stored under earlier rules stay
+// editable, as with Kubernetes validation ratcheting.
+func (v *Validator) validateAgent(ctx context.Context, old, agt *agentzv1alpha1.Agent) field.ErrorList {
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 	allErrs = append(allErrs, tool.Validate(agt.Spec.Tools, specPath.Child("tools"))...)
+	resourcesChanged := old == nil || !apiequality.Semantic.DeepEqual(old.Spec.Resources, agt.Spec.Resources)
+	browserChanged := old == nil || old.Spec.Browser.Enabled != agt.Spec.Browser.Enabled
 	if !apiequality.Semantic.DeepEqual(agt.Spec.Resources, corev1.ResourceRequirements{}) {
 		path := specPath.Child("resources")
-		allErrs = append(allErrs, resources.ValidateRequirements(agt.Spec.Resources, path)...)
-		requests := agt.Spec.Resources.Requests
-		allErrs = append(allErrs, v.pods.ValidateAgentPodRequests(requests, agt.Spec.Browser.Enabled, path.Child("requests"))...)
+		if resourcesChanged {
+			allErrs = append(allErrs, resources.ValidateRequirements(agt.Spec.Resources, path)...)
+		}
+		if resourcesChanged || browserChanged {
+			requests := agt.Spec.Resources.Requests
+			allErrs = append(allErrs, v.pods.ValidateAgentPodRequests(requests, agt.Spec.Browser.Enabled, path.Child("requests"))...)
+		}
 	}
 
 	if agt.Spec.Memory.Enabled {

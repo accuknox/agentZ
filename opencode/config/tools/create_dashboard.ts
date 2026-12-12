@@ -16,7 +16,6 @@ export default {
       path: { agentName: agentName() },
       body,
       signal: context.signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError(`Creating dashboard ${body.name}`, result.error)

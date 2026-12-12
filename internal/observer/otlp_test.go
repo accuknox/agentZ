@@ -58,7 +58,7 @@ func TestGuardrailEvidenceTrustBoundary(t *testing.T) {
 		t.Fatal("native evaluation retained arbitrary provider text or captured content")
 	}
 
-	_, attrs := extractSpanPayload(spanClassLLM, attrsMap(span.Attributes))
+	_, _, attrs := extractSpanPayload(spanClassLLM, attrsMap(span.Attributes))
 	stored, err := json.Marshal(attrs)
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func TestAppNativeOversizedIdentifiers(t *testing.T) {
 				"agentz.turn_id":      "turn",
 				"gen_ai.tool.call.id": "call",
 			}
-			labels[key] = strings.Repeat("λ", 257)
+			labels[key] = strings.Repeat("\u03bb", 257)
 			for name, value := range labels {
 				span.Attributes = append(span.Attributes, &commonpb.KeyValue{
 					Key:   name,

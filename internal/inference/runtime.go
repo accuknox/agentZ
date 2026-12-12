@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -231,6 +232,27 @@ func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionN
 // RenderProviderTarget converts an admitted provider into one reusable target.
 // The optional model override binds a Pool member to its real upstream model.
 func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model string) (ProviderTarget, error) {
+	target, err := providerTarget(provider, model)
+	if err != nil {
+		return ProviderTarget{}, err
+	}
+	target.Policies.AI.Routes = BackendRoutes(ProviderOperations(provider.Spec))
+	return target, nil
+}
+
+// ValidateDelegatedTarget checks the upstream without building proxy routing tables.
+func ValidateDelegatedTarget(provider *agentzv1alpha1.InferenceProvider, model string) error {
+	target, err := providerTarget(provider, model)
+	if err != nil {
+		return err
+	}
+	if target.Policies.TLS == nil || target.Policies.TLS.InsecureSkipVerify != nil {
+		return errors.New("delegated inference requires verified upstream TLS")
+	}
+	return nil
+}
+
+func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (ProviderTarget, error) {
 	target := ProviderTarget{
 		Policies:   &agentgatewayv1alpha1.BackendWithAI{},
 		secretKeys: map[string]string{},
@@ -476,7 +498,6 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 	if target.Policies.AI == nil {
 		target.Policies.AI = &agentgatewayv1alpha1.BackendAI{}
 	}
-	target.Policies.AI.Routes = BackendRoutes(ProviderOperations(provider.Spec))
 	if modelRef != nil {
 		// Detect ignores the provider model and applies only body mutations.
 		pinned, _ := json.Marshal(*modelRef)

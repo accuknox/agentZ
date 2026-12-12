@@ -334,21 +334,12 @@ export function AdministrationLoadingState({ scope, title }: { scope?: boolean; 
   )
 }
 
-export function EffectiveAccessFrame({
-  canvas,
-  summary,
-  table,
-}: {
-  canvas: ReactNode
-  summary?: string
-  table: ReactNode
-}) {
+export function EffectiveAccessFrame({ canvas, table }: { canvas: ReactNode; table: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <section className="min-w-0 space-y-3">
         <div className="px-4 md:px-6">
           <h2 className="text-lg font-medium">Effective access</h2>
-          {summary ? <p className="text-sm text-muted-foreground">{summary}</p> : null}
         </div>
         <div className="grid min-h-96 min-w-0">
           <div className="min-h-80 min-w-0 overflow-hidden bg-muted/20">{canvas}</div>
@@ -369,12 +360,10 @@ type ImpactReviewItem = {
 }
 
 export function ImpactReviewFrame({
-  actions,
   description,
   items,
   title,
 }: {
-  actions?: ReactNode
   description: string
   items: readonly ImpactReviewItem[]
   title: string
@@ -455,7 +444,6 @@ export function ImpactReviewFrame({
           </Alert>
         )}
       </div>
-      {actions ? <div className="flex justify-end gap-2 px-4 md:px-6">{actions}</div> : null}
     </section>
   )
 }

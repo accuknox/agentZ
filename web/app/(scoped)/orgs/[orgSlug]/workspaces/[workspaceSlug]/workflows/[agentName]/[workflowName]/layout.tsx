@@ -11,17 +11,17 @@ import { RouteTabs } from "@/components/route-tabs"
 import { Skeleton } from "@/components/ui/skeleton"
 import { RelativeDateTime } from "@/components/ui/table"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
-import { startWorkflowRunAction } from "@/data/workflow-run.actions"
+import { startWorkflowRunAction } from "@/features/workflows/runs/actions"
 import { listWorkflowRunsCachedQuery } from "@/data/workflow-run.queries"
 import { listWorkflowSchedulesCachedQuery } from "@/data/workflow-schedule.queries"
 import { getWorkflowCachedQuery } from "@/data/workflow.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { workflowPath } from "@/lib/workflow-routes"
-import { LastRun } from "./last-run"
-import { RunNow } from "./run-now"
-import { WorkflowActions } from "./workflow-actions"
-import { WorkflowBreadcrumb } from "./workflow-breadcrumb"
-import { WorkflowLock } from "./workflow-lock"
+import { LastRun } from "@/features/workflows/last-run"
+import { RunNow } from "@/features/workflows/run-now"
+import { WorkflowActions } from "@/features/workflows/workflow-actions"
+import { WorkflowBreadcrumb } from "@/features/workflows/workflow-breadcrumb"
+import { WorkflowLock } from "@/features/workflows/workflow-lock"
 
 type Props =
   LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/[agentName]/[workflowName]">
@@ -57,7 +57,7 @@ export default function WorkflowLayout({ children, params }: Props) {
 /** The page body reports a failed workflow lookup, so this header only drops what needs it. */
 async function Header({ params }: Pick<Props, "params">) {
   const { orgSlug, workspaceSlug, agentName, workflowName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type === "coding") notFound()

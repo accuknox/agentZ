@@ -1,11 +1,12 @@
 import { Suspense } from "react"
+import { connection } from "next/server"
 import { RememberRoute } from "@/data/route-memory"
 import type { ListEventTrailEventsData } from "@/lib/gateway/client"
-import { EventTrailEvents } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/event-trail/event-trail-events"
+import { EventTrailEvents } from "@/features/event-trail/event-trail-events"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { eventTrailQuerySchema, listWorkspaceEventTrailEvents } from "@/data/event-trail"
 import { RequestError } from "@/components/request-error"
-import { EventTrailFilters } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/event-trail/event-trail-filters"
+import { EventTrailFilters } from "@/features/event-trail/event-trail-filters"
 
 export const metadata = { title: "Event trail" }
 
@@ -23,6 +24,7 @@ export default function WorkspaceEventTrailPage(props: Props) {
 }
 
 async function WorkspaceEventTrail({ params, searchParams }: Props) {
+  await connection()
   const [{ orgSlug, workspaceSlug }, raw] = await Promise.all([params, searchParams])
   const parsed = eventTrailQuerySchema.safeParse(raw)
   const search = parsed.success ? parsed.data : eventTrailQuerySchema.parse({})

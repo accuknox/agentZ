@@ -1,6 +1,6 @@
 import { Suspense } from "react"
 import { AdministrationLoadingState, AdministrationPageHeader } from "@/components/administration"
-import { TelemetryTabs } from "./telemetry-tabs"
+import { TelemetryTabs } from "@/features/lens/runtime-telemetry/telemetry-tabs"
 
 export default function RuntimeTelemetryLayout(
   props: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/runtime-telemetry">

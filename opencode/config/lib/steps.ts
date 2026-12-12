@@ -129,7 +129,7 @@ export function index({ batches, steps }: GetStepsResponse) {
 type RunIndex = ReturnType<typeof index>
 
 export async function readSteps(run: RunRead) {
-  const result = await getSteps({ ...run, throwOnError: false })
+  const result = await getSteps({ ...run })
   if (!result.data) {
     throw gatewayError("Reading steps", result.error)
   }
@@ -657,7 +657,6 @@ export async function receive(run: Run, ids: string[]) {
     const result = await receiveSteps({
       ...run,
       body: { step_ids: ids.slice(i, i + receiveLimit) },
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError("Receiving steps", result.error)

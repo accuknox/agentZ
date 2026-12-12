@@ -113,22 +113,8 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 						},
 					},
 					Volumes: []corev1.Volume{
-						{
-							Name: agentClaimVolume,
-							VolumeSource: corev1.VolumeSource{
-								PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-									ClaimName: agt.Name + "-nix",
-								},
-							},
-						},
-						{
-							Name: configVolume,
-							VolumeSource: corev1.VolumeSource{
-								ConfigMap: &corev1.ConfigMapVolumeSource{
-									LocalObjectReference: corev1.LocalObjectReference{Name: agt.Name},
-								},
-							},
-						},
+						agentClaim(agt.Name),
+						agentConfig(agt.Name),
 						{
 							Name: immutableSkillsBucketVolume,
 							VolumeSource: corev1.VolumeSource{
@@ -145,17 +131,8 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 							"sync-immutable",
 							"--target-dir=" + claimRootMount + "/" + immutableSkillsSubPath,
 						},
-						Resources: *r.Config.TenantPods.SkillsJob.DeepCopy(),
-						SecurityContext: &corev1.SecurityContext{
-							AllowPrivilegeEscalation: new(false),
-							ReadOnlyRootFilesystem:   new(true),
-							RunAsUser:                new(agentRuntimeUID),
-							RunAsGroup:               new(agentRuntimeGID),
-							RunAsNonRoot:             new(true),
-							Capabilities: &corev1.Capabilities{
-								Drop: []corev1.Capability{"ALL"},
-							},
-						},
+						Resources:       *r.Config.TenantPods.SkillsJob.DeepCopy(),
+						SecurityContext: agentSecurityContext(new(true)),
 						VolumeMounts: []corev1.VolumeMount{
 							{Name: agentClaimVolume, MountPath: claimRootMount},
 							{Name: configVolume, MountPath: opencodeConfigDir, ReadOnly: true},

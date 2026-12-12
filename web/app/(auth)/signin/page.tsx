@@ -1,15 +1,16 @@
 import type { Metadata } from "next"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
-import { signInWithGithub, signInWithGoogle } from "@/app/(auth)/actions"
-import { SignInForm } from "@/components/auth/sign-in-form"
-import { AuthFieldSkeleton, AuthFormSkeleton, AuthPage } from "@/components/auth/auth-page"
+import { signInWithGithub, signInWithGoogle } from "@/features/auth/actions"
+import { SignInForm } from "@/features/auth/sign-in-form"
+import { AuthFieldSkeleton, AuthFormSkeleton, AuthPage } from "@/features/auth/auth-page"
 import { Skeleton } from "@/components/ui/skeleton"
-import { AuthorizationState } from "@/app/oauth/authorize/authorization-state"
+import { AuthorizationState } from "@/features/auth/authorization-state"
 import { authPageParameters, getAuth } from "@/lib/auth"
 import { getEnv } from "@/lib/env"
 import { signInReturnTo } from "@/lib/sign-in-redirect"
-import { socialProviders, type SocialProvider } from "../shared"
+import type { SocialProvider } from "@/lib/auth-messages"
+import { socialProviders } from "@/lib/auth-params"
 
 export const metadata: Metadata = {
   title: "Sign In",

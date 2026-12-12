@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -78,7 +79,6 @@ func (r *Reconciler) reconcileStepExecutor(ctx context.Context, workspace *agent
 	}
 	binding := &rbacv1.RoleBinding{}
 	return apply(binding, name, func() {
-		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
-		binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: name, Namespace: workspace.Name}}
+		ctrlutil.BindRole(binding, name, name, workspace.Name)
 	})
 }

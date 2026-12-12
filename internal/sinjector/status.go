@@ -10,7 +10,6 @@ import (
 
 	baoapi "github.com/openbao/openbao/api/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/util/retry"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -56,7 +55,8 @@ func (r *resolver) runProbeQueue(ctx context.Context) {
 		}
 
 		_, err, _ := r.sf.Do("probe:"+name, func() (any, error) {
-			secret, err := r.secrets.Get(name)
+			secret := &agentzv1alpha1.Secret{}
+			err := r.secrets.Get(ctx, ctrlclient.ObjectKey{Namespace: r.namespace, Name: name}, secret)
 			if err != nil {
 				return nil, ctrlclient.IgnoreNotFound(err)
 			}
@@ -74,12 +74,13 @@ func (r *resolver) runProbeQueue(ctx context.Context) {
 }
 
 func (r *resolver) probeSecrets(ctx context.Context) error {
-	items, err := r.secrets.List(labels.Everything())
-	if err != nil {
+	list := &agentzv1alpha1.SecretList{}
+	if err := r.secrets.List(ctx, list, ctrlclient.InNamespace(r.namespace)); err != nil {
 		return fmt.Errorf("list secrets: %w", err)
 	}
 
-	for _, secret := range items {
+	for i := range list.Items {
+		secret := &list.Items[i]
 		if secret.Spec.AgentRef.Name != r.agentName || !secret.DeletionTimestamp.IsZero() {
 			continue
 		}
@@ -187,7 +188,7 @@ func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha
 }
 
 func (r *resolver) writeStatusForKey(ctx context.Context, key string, status secretRuntimeStatus) {
-	secret, err := r.secretForKey(key)
+	secret, err := r.secretForKey(ctx, key)
 	if err != nil {
 		slog.WarnContext(ctx, "load secret for runtime status", slog.String("key", key), slog.Any("err", err))
 		return
@@ -197,14 +198,14 @@ func (r *resolver) writeStatusForKey(ctx context.Context, key string, status sec
 	}
 }
 
-func (r *resolver) secretForKey(key string) (*agentzv1alpha1.Secret, error) {
-	items, err := r.secrets.List(labels.Everything())
-	if err != nil {
+func (r *resolver) secretForKey(ctx context.Context, key string) (*agentzv1alpha1.Secret, error) {
+	list := &agentzv1alpha1.SecretList{}
+	if err := r.secrets.List(ctx, list, ctrlclient.InNamespace(r.namespace)); err != nil {
 		return nil, err
 	}
-	for _, secret := range items {
-		if secret.Spec.AgentRef.Name == r.agentName && secret.Spec.Key == key {
-			return secret, nil
+	for i := range list.Items {
+		if list.Items[i].Spec.AgentRef.Name == r.agentName && list.Items[i].Spec.Key == key {
+			return &list.Items[i], nil
 		}
 	}
 	return nil, fmt.Errorf("secret key %q not found", key)

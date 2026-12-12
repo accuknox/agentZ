@@ -4,7 +4,6 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Progress } from "@/components/interior/progress-bar"
 import { cn } from "@/lib/utils"
-import type { LanguageModelUsage } from "ai"
 import { useEffect, useRef, useState } from "react"
 
 const percentFormatter = new Intl.NumberFormat("en-US", {
@@ -14,6 +13,13 @@ const percentFormatter = new Intl.NumberFormat("en-US", {
 const compactFormatter = new Intl.NumberFormat("en-US", { notation: "compact" })
 const circumference = 2 * Math.PI * 9.75
 
+export type TokenUsage = {
+  inputTokens: number
+  outputTokens: number
+  reasoningTokens: number
+  cacheReadTokens: number
+}
+
 export function Context({
   usedTokens,
   maxTokens,
@@ -21,7 +27,7 @@ export function Context({
 }: {
   usedTokens: number
   maxTokens: number
-  usage?: LanguageModelUsage
+  usage?: TokenUsage
 }) {
   const [open, setOpen] = useState(false)
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -42,8 +48,8 @@ export function Context({
   const rows = [
     ["Input", usage?.inputTokens],
     ["Output", usage?.outputTokens],
-    ["Reasoning", usage?.outputTokenDetails.reasoningTokens],
-    ["Cache", usage?.inputTokenDetails.cacheReadTokens],
+    ["Reasoning", usage?.reasoningTokens],
+    ["Cache", usage?.cacheReadTokens],
   ] as const
 
   return (

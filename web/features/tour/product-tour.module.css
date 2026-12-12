@@ -1,0 +1,44 @@
+@reference "../../app/globals.css";
+
+@layer components {
+  .popover {
+    @apply w-72 max-w-[calc(100vw-2rem)] min-w-0 rounded-lg bg-popover p-2.5 font-sans text-sm text-popover-foreground shadow-md ring-1 ring-foreground/10;
+    font-stretch: inherit;
+  }
+
+  .popover :global(.driver-popover-title) {
+    @apply pr-8 font-heading text-base leading-normal font-medium;
+  }
+
+  .popover :global(.driver-popover-description) {
+    @apply mt-2.5 text-sm leading-relaxed text-muted-foreground;
+  }
+
+  .popover :global(.driver-popover-footer) {
+    @apply mt-4 gap-2.5;
+  }
+
+  .popover :global(.driver-popover-progress-text) {
+    @apply text-xs text-muted-foreground tabular-nums;
+  }
+
+  .popover :global(.driver-popover-close-btn) {
+    @apply absolute top-1.5 right-1.5;
+  }
+
+  .popover :global(.driver-popover-arrow-side-left) {
+    border-left-color: var(--popover);
+  }
+
+  .popover :global(.driver-popover-arrow-side-right) {
+    border-right-color: var(--popover);
+  }
+
+  .popover :global(.driver-popover-arrow-side-top) {
+    border-top-color: var(--popover);
+  }
+
+  .popover :global(.driver-popover-arrow-side-bottom) {
+    border-bottom-color: var(--popover);
+  }
+}

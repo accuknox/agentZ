@@ -1,12 +1,12 @@
 import type { Metadata } from "next"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
-import { AuthFieldSkeleton, AuthFormSkeleton, AuthPage } from "@/components/auth/auth-page"
+import { AuthFieldSkeleton, AuthFormSkeleton, AuthPage } from "@/features/auth/auth-page"
 import { Skeleton } from "@/components/ui/skeleton"
-import { AuthorizationState } from "@/app/oauth/authorize/authorization-state"
+import { AuthorizationState } from "@/features/auth/authorization-state"
 import { authPageParameters, getAuth } from "@/lib/auth"
 import { signInReturnTo } from "@/lib/sign-in-redirect"
-import { TwoFactorChallenge } from "./two-factor-challenge"
+import { TwoFactorChallenge } from "@/features/auth/two-factor-challenge"
 
 export const metadata: Metadata = {
   title: "Verify Sign In",

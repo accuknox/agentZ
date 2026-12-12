@@ -26,7 +26,6 @@ export default {
     const result = await getWorkflowRun({
       path: { agentName: agentName(), workflowName: workflow_name, runName: run_name },
       signal: context.signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError(`Reading run ${run_name}`, result.error)

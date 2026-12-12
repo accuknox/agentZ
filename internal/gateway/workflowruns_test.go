@@ -24,10 +24,11 @@ import (
 func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperUser)
-	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
+	g.svc.kube.resolver = &resolver{}
+	g.svc.streams.resetAuthority(t.Context())
 	g.svc.ctx = t.Context()
 	var reads atomic.Int32
-	g.svc.k8sClient = interceptor.NewClient(g.k8s, interceptor.Funcs{
+	g.svc.kube.client = interceptor.NewClient(g.k8s, interceptor.Funcs{
 		Get: func(ctx context.Context, c ctrlclient.WithWatch, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
 			reads.Add(1)
 			return c.Get(ctx, key, obj, opts...)
@@ -94,11 +95,11 @@ func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 		other := run.DeepCopy()
 		other.Status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
 		mutate(other)
-		g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, other)
+		g.svc.kube.resolver.runs.publish(other, false)
 	}
 	finished := run.DeepCopy()
 	finished.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
-	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, finished)
+	g.svc.kube.resolver.runs.publish(finished, false)
 
 	event, runs := next()
 	succeeded := len(runs) == 1 && runs[0].Name == "triage-1" && runs[0].Status == gatewayapi.WorkflowRunStatusSucceeded
@@ -109,7 +110,7 @@ func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 		t.Fatalf("stream made %d reads for events it already carried", n)
 	}
 
-	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventDeleted, finished)
+	g.svc.kube.resolver.runs.publish(finished, true)
 	if event, runs := next(); event != "DELETE" || len(runs) != 1 || runs[0].Name != "triage-1" {
 		t.Fatalf("third event = %q %+v, want triage-1 deleted", event, runs)
 	}
@@ -120,7 +121,8 @@ func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 func TestWatchWorkflowRunsAnswersWithoutRuns(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperUser)
-	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
+	g.svc.kube.resolver = &resolver{}
+	g.svc.streams.resetAuthority(t.Context())
 	g.svc.ctx = t.Context()
 	server := httptest.NewServer(g.router)
 	defer server.Close()

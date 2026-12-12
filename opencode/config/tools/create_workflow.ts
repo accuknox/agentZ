@@ -38,7 +38,6 @@ export default {
       path: { agentName: agentName() },
       body,
       signal: context.signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError(`Saving workflow ${body.workflow_name}`, result.error)

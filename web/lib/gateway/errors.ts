@@ -1,11 +1,9 @@
 import type { Error as GatewayError } from "@/lib/gateway/client"
-import { zError } from "@/lib/gateway/client/zod.gen"
 
 /** gatewayErrorInterceptor keeps transport failures readable by API consumers. */
 export function gatewayErrorInterceptor(error: unknown, response?: Response): GatewayError {
   // A generated response type cannot guarantee that a proxy returns API JSON.
-  const parsed = zError.safeParse(error)
-  if (parsed.success && parsed.data.message.trim()) return parsed.data
+  if (isGatewayError(error)) return error
 
   if (!response) {
     return {
@@ -18,6 +16,14 @@ export function gatewayErrorInterceptor(error: unknown, response?: Response): Ga
     code: "unexpected_response",
     message: `The server returned an unexpected response (HTTP ${response.status}). Try again.`,
   }
+}
+
+function isGatewayError(value: unknown): value is GatewayError {
+  if (typeof value !== "object" || value === null) return false
+  const { code, message } = value as Record<string, unknown>
+  return (
+    typeof code === "string" && code !== "" && typeof message === "string" && message.trim() !== ""
+  )
 }
 
 /**

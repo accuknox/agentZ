@@ -8,7 +8,7 @@ import { ensureTenant } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { signInURL } from "@/lib/sign-in-redirect"
 import { RequestError } from "@/components/request-error"
-import { FlowPage } from "@/components/auth/auth-page"
+import { FlowPage } from "@/features/auth/auth-page"
 
 export const metadata: Metadata = {
   title: "Setting up",

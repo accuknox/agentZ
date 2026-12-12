@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -347,4 +348,20 @@ func (installed *installation) modelCatalog(ctx context.Context) (*gatewayapi.De
 		return nil, fmt.Errorf("AgentZ model discovery is unavailable (HTTP %d). Try launching again", catalog.StatusCode())
 	}
 	return catalog.JSON200, nil
+}
+
+// supportsAPI reports whether model serves api, requiring native support when native is set.
+func supportsAPI(model gatewayapi.DelegationModel, api gatewayapi.InferenceModelAPI, native bool) bool {
+	if model.ApiCompatibility == nil {
+		return false
+	}
+	return slices.ContainsFunc(*model.ApiCompatibility, func(compatibility gatewayapi.DelegationAPICompatibility) bool {
+		if compatibility.Api != api {
+			return false
+		}
+		if native {
+			return compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportNative
+		}
+		return compatibility.Support != gatewayapi.DelegationAPICompatibilitySupportUnsupported
+	})
 }

@@ -1,15 +1,15 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense, type ReactNode } from "react"
-import { AgentDialog } from "@/app/agent/agent-dialog"
-import { AgentTable, AgentTableSkeleton } from "@/app/agent-table"
+import { AgentDialog } from "@/features/agents/agent-dialog"
+import { AgentTable, AgentTableSkeleton } from "@/features/agents/agent-table"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
-import { deleteAgentFormAction, type AgentActionScope } from "@/data/agent.actions"
+import { deleteAgentFormAction, type AgentActionScope } from "@/features/agents/actions"
 import { listSandboxesCachedQuery } from "@/data/sandbox.queries"
 import { listImmutableSkillsCachedQuery } from "@/data/skill.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import type { Error as GatewayError } from "@/lib/gateway/client"
 import * as z from "zod"
 import { searchParamStringSchema } from "@/lib/search-params"
@@ -47,7 +47,7 @@ async function WorkspaceAgents({
   searchParams,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents">) {
   const { orgSlug, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   const page = (body: ReactNode, actions?: ReactNode) => (
     <div className="flex min-w-0 flex-col gap-6">
       <AdministrationPageHeader actions={actions} title="Agents" />
@@ -110,8 +110,6 @@ async function WorkspaceAgents({
         canCreate={author}
         immutableSkills={skills?.skills ?? []}
         sandboxes={sandboxes?.sandboxes ?? []}
-        hasNextPage={agents.hasNextPage}
-        initialHasNextSandboxPage={sandboxes?.hasNextPage ?? false}
         initialNextSandboxPageToken={sandboxes?.nextPageToken ?? ""}
         nextPageToken={agents.nextPageToken}
         sortBy={search.sort_by}
@@ -125,7 +123,6 @@ async function WorkspaceAgents({
         actionScope={actionScope}
         immutableSkills={skills?.skills ?? []}
         sandboxes={sandboxes?.sandboxes ?? []}
-        initialHasNextSandboxPage={sandboxes?.hasNextPage ?? false}
         initialNextSandboxPageToken={sandboxes?.nextPageToken ?? ""}
       />
     ) : undefined

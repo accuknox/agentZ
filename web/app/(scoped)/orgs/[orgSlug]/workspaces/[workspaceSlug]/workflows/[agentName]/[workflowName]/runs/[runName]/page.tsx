@@ -4,14 +4,14 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
-import { cancelWorkflowRunAction } from "@/data/workflow-run.actions"
+import { cancelWorkflowRunAction } from "@/features/workflows/runs/actions"
 import {
   getStepsCachedQuery,
   getWorkflowRunCachedQuery,
   getWorkflowRunDefinitionCachedQuery,
 } from "@/data/workflow-run.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { RunDetail, RunDetailSkeleton } from "./run-detail"
+import { resolveWorkspace } from "@/data/workspaces"
+import { RunDetail, RunDetailSkeleton } from "@/features/workflows/runs/run-detail"
 
 export const metadata: Metadata = { title: "Run" }
 
@@ -37,7 +37,7 @@ async function SelectedView(props: Props) {
 
 async function Run({ params }: Props) {
   const { orgSlug, workspaceSlug, agentName, workflowName, runName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") notFound()
   const workspaceId = scope.workspace.id
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`

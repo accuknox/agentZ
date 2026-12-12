@@ -24,6 +24,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
+
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -196,20 +198,8 @@ func IndexWorkflowRunsBySchedule(ctx context.Context, idx client.FieldIndexer) e
 func (r *Reconciler) failSchedule(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule, err error) error {
 	updateErr := r.updateStatus(ctx, schedule, func(status *agentzv1alpha1.WorkflowScheduleStatus) {
 		status.ObservedGeneration = schedule.Generation
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.WorkflowScheduleConditionReady,
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.WorkflowScheduleReasonReconcileFailed,
-			Message:            err.Error(),
-			ObservedGeneration: schedule.Generation,
-		})
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.WorkflowScheduleConditionProgressing,
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.WorkflowScheduleReasonReconcileFailed,
-			Message:            err.Error(),
-			ObservedGeneration: schedule.Generation,
-		})
+		status.SetCondition(ctrlutil.Condition(schedule.Generation, agentzv1alpha1.WorkflowScheduleConditionReady, metav1.ConditionFalse, agentzv1alpha1.WorkflowScheduleReasonReconcileFailed, err.Error()))
+		status.SetCondition(ctrlutil.Condition(schedule.Generation, agentzv1alpha1.WorkflowScheduleConditionProgressing, metav1.ConditionFalse, agentzv1alpha1.WorkflowScheduleReasonReconcileFailed, err.Error()))
 	})
 	if updateErr != nil {
 		return fmt.Errorf("update schedule status: %w", updateErr)
@@ -239,24 +229,12 @@ func (r *Reconciler) refreshStatus(ctx context.Context, schedule *agentzv1alpha1
 		if lastRun != nil {
 			status.LastRunName = lastRun.Name
 		}
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.WorkflowScheduleConditionReady,
-			Status:             metav1.ConditionTrue,
-			Reason:             agentzv1alpha1.WorkflowScheduleReasonCronJobReady,
-			Message:            "cronjob is ready",
-			ObservedGeneration: schedule.Generation,
-		})
+		status.SetCondition(ctrlutil.Condition(schedule.Generation, agentzv1alpha1.WorkflowScheduleConditionReady, metav1.ConditionTrue, agentzv1alpha1.WorkflowScheduleReasonCronJobReady, "cronjob is ready"))
 		progressing := metav1.ConditionTrue
 		if schedule.Spec.Suspend {
 			progressing = metav1.ConditionFalse
 		}
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.WorkflowScheduleConditionProgressing,
-			Status:             progressing,
-			Reason:             agentzv1alpha1.WorkflowScheduleReasonCronJobReady,
-			Message:            "cronjob is reconciled",
-			ObservedGeneration: schedule.Generation,
-		})
+		status.SetCondition(ctrlutil.Condition(schedule.Generation, agentzv1alpha1.WorkflowScheduleConditionProgressing, progressing, agentzv1alpha1.WorkflowScheduleReasonCronJobReady, "cronjob is reconciled"))
 	})
 }
 

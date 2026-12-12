@@ -3,8 +3,8 @@ import { Suspense } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getDestructiveImpact } from "@/data/operations"
 import { getTeamEditorData } from "@/data/teams"
-import { TeamDelete } from "../team-delete"
-import { TeamForm } from "../team-form"
+import { TeamDelete } from "@/features/teams/team-delete"
+import { TeamForm } from "@/features/teams/team-form"
 
 export const metadata = { title: "Summary" }
 

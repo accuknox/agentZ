@@ -1,0 +1,87 @@
+import { Suspense, type ReactNode } from "react"
+import {
+  AdministrationLoadingState,
+  AdministrationState,
+  type AdministrationPageScope,
+} from "@/components/administration"
+import { RequestError } from "@/components/request-error"
+import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
+import { resolveWorkspace } from "@/data/workspaces"
+import { ensureTenant, type ResourceCapabilities } from "@/lib/gateway/client"
+import { getGatewayServerClient } from "@/lib/gateway/server-client"
+
+const tenantCapabilities = {
+  inference_pools: "inference_pool_capabilities",
+  inference_providers: "inference_provider_capabilities",
+  mcp_connections: "mcp_connection_capabilities",
+  sandboxes: "sandbox_capabilities",
+  skills: "skill_capabilities",
+} as const
+
+export type ResourceScope = {
+  /** The Organization or Workspace route that owns the resource. */
+  basePath: string
+  capabilities: ResourceCapabilities
+  organizationId: string
+  pageScope: AdministrationPageScope
+  workspaceId?: string
+}
+
+export type ScopeParams = Promise<{ orgSlug: string; workspaceSlug?: string; name?: string }>
+
+/** ScopedResourcePage serves one resource page for both Organization and Workspace routes. */
+export function ScopedResourcePage(props: {
+  params: ScopeParams
+  resource: keyof typeof tenantCapabilities
+  require?: "read" | "create"
+  title: string
+  children: (scope: ResourceScope) => ReactNode
+}) {
+  return (
+    <Suspense fallback={<AdministrationLoadingState scope title={props.title} />}>
+      <ScopedResource {...props} />
+    </Suspense>
+  )
+}
+
+async function ScopedResource({
+  params,
+  resource,
+  require = "read",
+  children,
+}: Parameters<typeof ScopedResourcePage>[0]) {
+  const { orgSlug, workspaceSlug } = await params
+  if (workspaceSlug) {
+    const scope = await resolveWorkspace(orgSlug, workspaceSlug)
+    if (scope.kind === "error")
+      return <RequestError title="Could not load this workspace" error={scope.error} />
+    if (scope.kind !== "ready" || !scope.workspace.capabilities[resource][require])
+      return <AdministrationState kind="forbidden" />
+    const { organization } = scope.scope
+    return children({
+      basePath: `/orgs/${organization.slug}/workspaces/${scope.workspace.slug}`,
+      capabilities: scope.workspace.capabilities[resource],
+      organizationId: organization.id,
+      pageScope: {
+        kind: "workspace",
+        organizationName: organization.name,
+        workspaceName: scope.workspace.name,
+      },
+      workspaceId: scope.workspace.id,
+    })
+  }
+  const scope = await resolveOrganizationSlug(orgSlug)
+  if (scope.kind !== "ready") return <AdministrationState kind="forbidden" />
+  await activateOrganization(scope.organization.id)
+  const tenant = await ensureTenant({ client: getGatewayServerClient() })
+  if (tenant.error)
+    return <RequestError title="Could not load this organization" error={tenant.error} />
+  const capabilities = tenant.data[tenantCapabilities[resource]]
+  if (!capabilities[require]) return <AdministrationState kind="forbidden" />
+  return children({
+    basePath: `/orgs/${scope.organization.slug}`,
+    capabilities,
+    organizationId: scope.organization.id,
+    pageScope: { kind: "organization", organizationName: scope.organization.name },
+  })
+}

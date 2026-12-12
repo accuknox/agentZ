@@ -80,7 +80,7 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 	}
 	provider := &agentzv1alpha1.InferenceProvider{}
 	key := ctrlclient.ObjectKey{Namespace: attrs.namespace, Name: attrs.provider}
-	if err := s.kube.Get(ctx, key, provider); err != nil {
+	if err := s.authorityReader().Get(ctx, key, provider); err != nil || !provider.DeletionTimestamp.IsZero() {
 		return denyDecision(
 			codes.Unavailable,
 			typev3.StatusCode_ServiceUnavailable,
@@ -146,20 +146,24 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 	// header instead of treating the observed peer IP as workload identity.
 	sandbox := &agentzv1alpha1.Sandbox{}
 	key := ctrlclient.ObjectKey{Namespace: sandboxNamespace, Name: sandboxName}
-	if err := s.kube.Get(ctx, key, sandbox); err != nil {
+	if err := s.authorityReader().Get(ctx, key, sandbox); err != nil {
 		return fmt.Errorf("get inference target sandbox: %w: %w", err, errCredentialUnavailable)
+	}
+	selected := func(resourceScope agentzv1alpha1.ResourceScope) bool {
+		var reader ctrlclient.Reader = s.kube
+		if resourceScope == agentzv1alpha1.ResourceScopeOrganisation {
+			reader = s.authorityReader()
+		}
+		ns, err := scope.SelectedNamespace(ctx, reader, sandboxNamespace, scope.Selection{
+			Scope: resourceScope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+			Name:  providerName,
+		})
+		return err == nil && ns == providerNamespace
 	}
 	if poolName == "" {
 		for _, model := range sandbox.Spec.Inference.Models {
-			if model.Provider != providerName {
-				continue
-			}
-			ns, err := scope.SelectedNamespace(ctx, s.kube, sandboxNamespace, scope.Selection{
-				Scope: model.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-				Name:  model.Provider,
-			})
-			if err == nil && ns == providerNamespace {
+			if model.Provider == providerName && selected(model.Scope) {
 				return nil
 			}
 		}
@@ -181,19 +185,11 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 	pool := &agentzv1alpha1.InferencePool{}
 	key.Namespace = sandboxNamespace
 	key.Name = poolName
-	if err := s.kube.Get(ctx, key, pool); err != nil {
+	if err := s.authorityReader().Get(ctx, key, pool); err != nil {
 		return fmt.Errorf("get inference pool: %w: %w", err, errCredentialUnavailable)
 	}
 	for _, member := range pool.Spec.Members {
-		if member.Provider != providerName {
-			continue
-		}
-		ns, err := scope.SelectedNamespace(ctx, s.kube, sandboxNamespace, scope.Selection{
-			Scope: member.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-			Name:  member.Provider,
-		})
-		if err == nil && ns == providerNamespace {
+		if member.Provider == providerName && selected(member.Scope) {
 			return nil
 		}
 	}

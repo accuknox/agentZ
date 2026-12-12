@@ -34,7 +34,6 @@ export default {
       path: { agentName: agentName(), workflowName: workflow_name, scheduleName: name },
       body: { schedule: schedule.trim(), inputs: runInputs(args), timeout_seconds },
       signal: context.signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError(`Updating workflow schedule ${name}`, result.error)

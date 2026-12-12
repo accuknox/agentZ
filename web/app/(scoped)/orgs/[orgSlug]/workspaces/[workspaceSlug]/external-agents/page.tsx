@@ -4,7 +4,10 @@ import { connection } from "next/server"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { listExternalAgents } from "@/data/external-agents"
-import { ExternalAgents, ExternalAgentsTableSkeleton } from "./external-agents"
+import {
+  ExternalAgents,
+  ExternalAgentsTableSkeleton,
+} from "@/features/external-agents/external-agents"
 
 export const metadata = { title: "External agents" }
 

@@ -2,7 +2,7 @@ import { Suspense } from "react"
 import type { Route } from "next"
 import { redirect } from "next/navigation"
 import { searchParamStringSchema } from "@/lib/search-params"
-import { UserDetail } from "./user-detail"
+import { UserDetail } from "@/features/members/user-detail"
 
 type Props = PageProps<"/orgs/[orgSlug]/users/[memberId]">
 

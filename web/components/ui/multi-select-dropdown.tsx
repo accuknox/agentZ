@@ -59,7 +59,6 @@ export type MultiSelectDropdownOption = MultiSelectDropdownOptionIdentity & {
 function MultiSelectDropdown({
   allowCustomValues = false,
   className,
-  closeOnSelect = false,
   contentClassName,
   disabled,
   emptyMessage = "No options found.",
@@ -77,7 +76,6 @@ function MultiSelectDropdown({
   allowCustomValues?: boolean
   className?: string
   /** Closes after a choice. Event trail filters use this compact interaction. */
-  closeOnSelect?: boolean
   contentClassName?: string
   disabled?: boolean
   emptyMessage?: string
@@ -186,9 +184,6 @@ function MultiSelectDropdown({
                   onSelect={() => {
                     onValueChangeAction([...value, customValue].toSorted())
                     setSearch("")
-                    if (closeOnSelect) {
-                      setOpen(false)
-                    }
                   }}
                 >
                   <PlusIcon />
@@ -216,7 +211,6 @@ function MultiSelectDropdown({
                       onSelect={() => {
                         if (option.disabled) return
                         onValueChangeAction(nextValue)
-                        if (closeOnSelect) setOpen(false)
                       }}
                     >
                       <Checkbox

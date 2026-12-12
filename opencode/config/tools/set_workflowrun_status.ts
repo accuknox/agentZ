@@ -40,7 +40,6 @@ export default (ctx: Plugin.Context) =>
           ...run,
           path: { ...run.path, nodeName: node_name },
           body: { phase, message },
-          throwOnError: false,
         })
         if (result.error) {
           throw gatewayError(`Marking node ${node_name} ${phase}`, result.error)
@@ -55,7 +54,6 @@ export default (ctx: Plugin.Context) =>
       const result = await patchWorkflowRunStatus({
         ...run,
         body: { phase, message },
-        throwOnError: false,
       })
       if (result.error) {
         throw gatewayError(`Marking the run ${phase}`, result.error)

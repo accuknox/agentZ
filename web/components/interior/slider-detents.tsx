@@ -2,7 +2,6 @@
 
 import type { ComponentProps } from "react"
 import { Slider as SliderPrimitive } from "radix-ui"
-import { motion, useReducedMotion } from "motion/react"
 import { cn } from "@/lib/utils"
 
 export function SliderDetents({
@@ -23,7 +22,6 @@ export function SliderDetents({
   onValueChange: (value: number) => void
   detents?: readonly number[]
 }) {
-  const reduced = useReducedMotion()
   return (
     <SliderPrimitive.Root
       {...props}
@@ -66,14 +64,9 @@ export function SliderDetents({
         aria-invalid={props["aria-invalid"]}
         aria-required={props["aria-required"]}
         aria-valuetext={props["aria-valuetext"]}
-        className="relative block h-5 w-4.5 shrink-0 cursor-grab rounded-md border border-input bg-linear-to-b from-background to-muted shadow-xs ring-ring/50 outline-none after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-3 active:cursor-grabbing active:ring-3 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+        className="relative block h-5 w-4.5 shrink-0 cursor-grab rounded-md border border-input bg-linear-to-b from-background to-muted shadow-xs ring-ring/50 transition-[scale,box-shadow] outline-none after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-3 active:scale-108 active:cursor-grabbing active:ring-3 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
       >
-        <motion.span
-          whileTap={reduced || props.disabled ? undefined : { scale: 1.08 }}
-          transition={
-            reduced ? { duration: 0 } : { type: "spring", stiffness: 700, damping: 46, mass: 0.5 }
-          }
-        />
+        <span />
       </SliderPrimitive.Thumb>
     </SliderPrimitive.Root>
   )

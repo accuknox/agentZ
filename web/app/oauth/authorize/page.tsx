@@ -13,9 +13,9 @@ import {
   externalAgentAccess,
   type DelegationRequest,
 } from "@/lib/delegation"
-import { Consent, ResumeAuthorization } from "./consent"
-import { AuthorizationState } from "./authorization-state"
-import { DeviceCodeForm } from "./device-code-form"
+import { Consent, ResumeAuthorization } from "@/features/oauth/consent"
+import { AuthorizationState } from "@/features/auth/authorization-state"
+import { DeviceCodeForm } from "@/features/oauth/device-code-form"
 
 export const metadata = { title: "Authorize application", robots: { index: false, follow: false } }
 

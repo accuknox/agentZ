@@ -6,19 +6,15 @@ import * as z from "zod"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
-import { getMcpGraphAction } from "@/data/lens.actions"
-import {
-  McpEmptyState,
-  McpGraph,
-  McpGraphSkeleton,
-} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/mcp/mcp-graph"
-import {
-  LensFilters,
-  LensFiltersSkeleton,
-} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
-import { lensDateRange } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/search-params"
+import { readMcpGraph } from "@/features/lens/queries"
+import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { McpEmptyState, McpGraph } from "@/features/lens/mcp/mcp-graph"
+import { McpGraphSkeleton } from "@/features/lens/mcp/mcp-graph-skeleton"
+import { LensFilters } from "@/features/lens/lens-filters"
+import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
+import { lensDateRange } from "@/features/lens/search-params"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import type { WorkspaceType } from "@/lib/gateway/client"
 
 export const metadata: Metadata = {
@@ -54,7 +50,7 @@ export default async function McpPage({
   searchParams: Promise<McpSearchParams>
 }) {
   const { orgSlug, workspaceSlug } = await params
-  const workspace = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const workspace = await resolveWorkspace(orgSlug, workspaceSlug)
   if (workspace.kind === "error")
     return <RequestError title="Could not load this workspace" error={workspace.error} />
   if (workspace.kind !== "ready") {
@@ -179,10 +175,10 @@ async function Graph({
     )
   }
 
-  const result = await getMcpGraphAction(
+  const result = await readMcpGraph(
     scope.subject,
     { from: range.from, to: range.to, session_id: scope.selected.session_id },
-    workspaceId
+    { client: getGatewayServerClient(workspaceId) }
   )
   if (result.error) {
     return <RequestError title="Could not load MCP activity" error={result.error} />

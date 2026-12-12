@@ -4,8 +4,8 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import { getWorkflowCachedQuery } from "@/data/workflow.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { Evaluations, EvaluationsSkeleton } from "./evaluations"
+import { resolveWorkspace } from "@/data/workspaces"
+import { Evaluations, EvaluationsSkeleton } from "@/features/workflows/evaluations/evaluations"
 
 export const metadata: Metadata = { title: "Evaluations" }
 
@@ -22,7 +22,7 @@ export default function EvaluationsPage(props: Props) {
 
 async function Content({ params }: Props) {
   const { orgSlug, workspaceSlug, agentName, workflowName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") notFound()
   const { workflow, error } = await getWorkflowCachedQuery(
     agentName,

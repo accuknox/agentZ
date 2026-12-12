@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { useIsMobile } from "@/hooks/use-mobile"
+import { useIsMobile } from "@/hooks/use-media-query"
 import { nanoid } from "nanoid"
 import { v4 as uuidv4 } from "uuid"
 import type { ChatInputRequest } from "@/lib/gateway/client"
@@ -26,6 +26,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -142,10 +143,6 @@ export const PromptInput = ({
   )
   const [isDraggingFiles, setIsDraggingFiles] = useState(false)
   const filesRef = useRef(items)
-  const messageChange = useRef(onMessageChange)
-  useEffect(() => {
-    messageChange.current = onMessageChange
-  }, [onMessageChange])
 
   const replaceItems = useCallback((next: PromptInputItem[]) => {
     filesRef.current = next
@@ -230,10 +227,13 @@ export const PromptInput = ({
     [replaceItems]
   )
 
-  useEffect(() => {
+  const reportItems = useEffectEvent((files: PromptInputItem[]) => {
     if (!formRef.current) return
     const text = formRef.current.querySelector("textarea")?.value ?? ""
-    messageChange.current?.({ requestID: requestID.current, text, files: items })
+    onMessageChange?.({ requestID: requestID.current, text, files })
+  })
+  useEffect(() => {
+    reportItems(items)
   }, [items])
 
   useLayoutEffect(() => {
@@ -356,7 +356,7 @@ export const PromptInput = ({
         }
         setHasText(false)
         replaceItems([])
-        messageChange.current?.({ requestID: requestID.current, text: "", files: [] })
+        onMessageChange?.({ requestID: requestID.current, text: "", files: [] })
       }
       try {
         await onSubmit(message, event, nextDelivery)
@@ -370,7 +370,16 @@ export const PromptInput = ({
         }
       }
     },
-    [disabled, submitDisabled, clearOnSubmit, delivery, onSubmit, onSubmitError, replaceItems]
+    [
+      disabled,
+      submitDisabled,
+      clearOnSubmit,
+      delivery,
+      onMessageChange,
+      onSubmit,
+      onSubmitError,
+      replaceItems,
+    ]
   )
 
   return (
@@ -402,7 +411,7 @@ export const PromptInput = ({
               onInput?.(event)
               const text = event.currentTarget.querySelector("textarea")?.value ?? ""
               setHasText(Boolean(text.trim()))
-              messageChange.current?.({
+              onMessageChange?.({
                 requestID: requestID.current,
                 text,
                 files: filesRef.current,

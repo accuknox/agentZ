@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { listTeams } from "@/data/teams"
 import { searchParamStringSchema } from "@/lib/search-params"
-import { TeamTable } from "./team-table"
+import { TeamTable } from "@/features/teams/team-table"
 
 export const metadata = { title: "Teams" }
 

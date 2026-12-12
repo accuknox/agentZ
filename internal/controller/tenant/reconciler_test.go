@@ -83,8 +83,8 @@ func TestTenantIsolationExcludesPrivateRuntimes(t *testing.T) {
 	if err := c.Get(t.Context(), key, baseline); err != nil {
 		t.Fatal(err)
 	}
-	if !*baseline.Spec.EnableDefaultDeny.Ingress {
-		t.Fatal("private runtime ingress is not isolated without grants")
+	if !*baseline.Spec.EnableDefaultDeny.Ingress || !*baseline.Spec.EnableDefaultDeny.Egress {
+		t.Fatal("private runtime traffic is not isolated without grants")
 	}
 	owner := baseline.OwnerReferences[0]
 	if owner.Kind != "Namespace" || owner.UID != namespace.UID {

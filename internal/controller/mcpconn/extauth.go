@@ -8,13 +8,10 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"slices"
 	"strings"
 	"text/template"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
-	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
-	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	baoapi "github.com/openbao/openbao/api/v2"
 	appsv1 "k8s.io/api/apps/v1"
@@ -26,11 +23,12 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	sandboxcontroller "github.com/accuknox/agentz/internal/controller/sandbox"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
@@ -203,8 +201,12 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		}
 		return ctrl.Result{}, r.deleteExtAuthRuntime(ctx, ns.Name)
 	}
+	return ctrl.Result{}, r.reconcileSpec(ctx, ns, tier.Placement)
+}
+
+func (r *ExtAuthRuntimeReconciler) reconcileSpec(ctx context.Context, ns *corev1.Namespace, placement agentzv1alpha1.Placement) error {
 	if r.ControllerImage == "" {
-		return ctrl.Result{}, errors.New("controller image is required for ext auth runtime")
+		return errors.New("controller image is required for ext auth runtime")
 	}
 	ownerRefs := []metav1.OwnerReference{*metav1.NewControllerRef(ns, corev1.SchemeGroupVersion.WithKind("Namespace"))}
 
@@ -215,383 +217,37 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	workspaces, err := r.workspaceAccess(ctx, ns)
 	if err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 	scope := extAuthScope{
 		namespace:  ns.Name,
 		workspaces: workspaces,
 		labels:     labels,
 		ownerRefs:  ownerRefs,
-		placement:  tier.Placement,
+		placement:  placement,
 	}
 
 	if err := networkpolicy.ReconcileRuntimeIsolation(ctx, r.Client, ns); err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 	if err := r.reconcileExtAuthPolicy(ctx, scope); err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 	if r.DelegationNamespace != "" {
-		if err := r.reconcileDelegationRuntime(ctx, ns, tier.Placement); err != nil {
-			return ctrl.Result{}, err
+		if err := r.reconcileDelegationRuntime(ctx, ns, placement); err != nil {
+			return err
 		}
 	}
-	if err := r.reconcileExtAuthServiceAccount(ctx, scope); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileExtAuthRole(ctx, scope); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileExtAuthRoleBinding(ctx, scope); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileExtAuthScopeReader(ctx, scope); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileExtAuthWorkspaceAccess(ctx, scope); err != nil {
-		return ctrl.Result{}, err
+	if err := r.reconcileExtAuthAccess(ctx, scope); err != nil {
+		return err
 	}
 	if err := r.reconcileExtAuthOpenBao(ctx, ns.Name); err != nil {
-		return ctrl.Result{}, err
+		return err
 	}
 	if err := r.reconcileExtAuthService(ctx, scope); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileExtAuthDeployment(ctx, scope); err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
-}
-
-func (r *ExtAuthRuntimeReconciler) workspaceAccess(ctx context.Context, ns *corev1.Namespace) ([]workspaceAccess, error) {
-	if ns.Labels[agentzv1alpha1.WorkspaceNameLabel] != "" {
-		return nil, nil
-	}
-	organizationID := ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation]
-	if organizationID == "" {
-		return nil, errors.New("tenant namespace has no organization identity")
-	}
-	providers := &agentzv1alpha1.InferenceProviderList{}
-	if err := r.List(ctx, providers, client.InNamespace(ns.Name)); err != nil {
-		return nil, fmt.Errorf("list organization inference providers: %w", err)
-	}
-	subscriptions := make(map[string]struct{}, len(providers.Items))
-	for i := range providers.Items {
-		provider := &providers.Items[i]
-		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
-			subscriptions[provider.Name] = struct{}{}
-		}
-	}
-	workspaces := &agentzv1alpha1.WorkspaceList{}
-	if err := r.List(ctx, workspaces); err != nil {
-		return nil, fmt.Errorf("list organization workspaces: %w", err)
-	}
-
-	access := make([]workspaceAccess, 0, len(workspaces.Items))
-	for i := range workspaces.Items {
-		workspace := &workspaces.Items[i]
-		if workspace.Spec.OrganizationID != organizationID {
-			continue
-		}
-		expected := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspace.Spec.WorkspaceID)
-		if workspace.Name != expected {
-			continue
-		}
-		selected := workspace.Spec.SelectedOrganizationResources
-		inferenceAccess := slices.ContainsFunc(selected.InferenceProviders, func(name string) bool {
-			_, ok := subscriptions[name]
-			return ok
-		})
-		access = append(access, workspaceAccess{
-			name:      workspace.Name,
-			namespace: expected,
-			mcp:       len(selected.MCPConnections) > 0,
-			inference: inferenceAccess,
-			owner:     *metav1.NewControllerRef(workspace, agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace")),
-		})
-	}
-	slices.SortFunc(access, func(a, b workspaceAccess) int {
-		return strings.Compare(a.namespace, b.namespace)
-	})
-	return access, nil
-}
-
-func (r *ExtAuthRuntimeReconciler) reconcileExtAuthServiceAccount(ctx context.Context, scope extAuthScope) error {
-	ns, labels, ownerRefs := scope.namespace, scope.labels, scope.ownerRefs
-	sa := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
-	}
-
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, sa, func() error {
-		sa.Labels = maps.Clone(labels)
-		sa.OwnerReferences = ownerRefs
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("create or patch ext auth service account: %w", err)
-	}
-
-	return nil
-}
-
-func (r *ExtAuthRuntimeReconciler) reconcileExtAuthRole(ctx context.Context, scope extAuthScope) error {
-	ns, labels, ownerRefs := scope.namespace, scope.labels, scope.ownerRefs
-	role := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
-	}
-
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, role, func() error {
-		role.Labels = maps.Clone(labels)
-		role.OwnerReferences = ownerRefs
-		role.Rules = []rbacv1.PolicyRule{
-			{
-				APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
-				Resources: []string{
-					"sandboxes",
-					"inferenceproviders",
-					"inferencepools",
-					"guardrailpolicies",
-					"guardrailconnections",
-				},
-				Verbs: []string{"get"},
-			},
-			{
-				APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
-				Resources: []string{"mcpconnections"},
-				Verbs:     []string{"get", "list", "watch"},
-			},
-			{
-				APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
-				Resources: []string{"mcpconnections/status"},
-				Verbs:     []string{"get", "update", "patch"},
-			},
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("create or patch ext auth role: %w", err)
-	}
-
-	return nil
-}
-
-func (r *ExtAuthRuntimeReconciler) reconcileExtAuthScopeReader(ctx context.Context, scope extAuthScope) error {
-	ns, workspaces := scope.namespace, scope.workspaces
-	labels, ownerRefs := scope.labels, scope.ownerRefs
-	name := mcp.ExtAuthOpenBaoName(ns) + "-scope-reader"
-	organizationNamespace, err := resourcescope.Namespace(ctx, r.Client, ns, agentzv1alpha1.ResourceScopeOrganisation)
-	if err != nil {
 		return err
 	}
-	guardrailRole := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: name + "-guardrails", Namespace: organizationNamespace},
-	}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, guardrailRole, func() error {
-		guardrailRole.Labels = maps.Clone(labels)
-		guardrailRole.OwnerReferences = ownerRefs
-		guardrailRole.Rules = []rbacv1.PolicyRule{{
-			APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
-			Resources: []string{"guardrailpolicies", "guardrailconnections"},
-			Verbs:     []string{"get"},
-		}}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	guardrailBinding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: name + "-guardrails", Namespace: organizationNamespace},
-	}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, guardrailBinding, func() error {
-		guardrailBinding.Labels = maps.Clone(labels)
-		guardrailBinding.OwnerReferences = ownerRefs
-		guardrailBinding.RoleRef = rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "Role",
-			Name:     guardrailRole.Name,
-		}
-		guardrailBinding.Subjects = []rbacv1.Subject{
-			{Kind: "ServiceAccount", Name: mcp.ExtAuthServiceName, Namespace: ns},
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-
-	namespaces := make([]string, 1, len(workspaces)+1)
-	namespaces[0] = ns
-	workspaceNames := make([]string, 0, len(workspaces))
-	if ns != organizationNamespace {
-		namespaces = append(namespaces, organizationNamespace)
-		workspaceNames = append(workspaceNames, ns)
-	}
-	for _, workspace := range workspaces {
-		if !workspace.mcp && !workspace.inference {
-			continue
-		}
-		namespaces = append(namespaces, workspace.namespace)
-		workspaceNames = append(workspaceNames, workspace.name)
-	}
-	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, role, func() error {
-		role.Labels = maps.Clone(labels)
-		role.OwnerReferences = ownerRefs
-		role.Rules = []rbacv1.PolicyRule{
-			{
-				APIGroups:     []string{agentzv1alpha1.SchemeGroupVersion.Group},
-				Resources:     []string{"tenants"},
-				ResourceNames: []string{organizationNamespace},
-				Verbs:         []string{"get"},
-			},
-			{
-				APIGroups:     []string{""},
-				Resources:     []string{"namespaces"},
-				ResourceNames: namespaces,
-				Verbs:         []string{"get"},
-			},
-		}
-		if len(workspaceNames) > 0 {
-			role.Rules = append(role.Rules, rbacv1.PolicyRule{
-				APIGroups:     []string{"agentz.accuknox.com"},
-				Resources:     []string{"workspaces"},
-				ResourceNames: workspaceNames,
-				Verbs:         []string{"get"},
-			})
-		}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("create or patch ext auth scope reader role: %w", err)
-	}
-
-	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name}}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, binding, func() error {
-		binding.Labels = maps.Clone(labels)
-		binding.OwnerReferences = ownerRefs
-		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name}
-		binding.Subjects = []rbacv1.Subject{{
-			Kind:      rbacv1.ServiceAccountKind,
-			Name:      mcp.ExtAuthServiceName,
-			Namespace: ns,
-		}}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("create or patch ext auth scope reader binding: %w", err)
-	}
-	return nil
-}
-
-func (r *ExtAuthRuntimeReconciler) reconcileExtAuthWorkspaceAccess(ctx context.Context, scope extAuthScope) error {
-	org, workspaces, labels := scope.namespace, scope.workspaces, scope.labels
-	name := mcp.ExtAuthOpenBaoName(org)
-	for _, workspace := range workspaces {
-		grant := &gwv1.ReferenceGrant{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      mcp.ExtAuthServiceName + "-" + workspace.name,
-				Namespace: org,
-			},
-		}
-		if workspace.mcp {
-			_, err := ctrlutil.CreateOrPatch(ctx, r.Client, grant, func() error {
-				service := gwv1.ObjectName(mcp.ExtAuthServiceName)
-				grant.Labels = maps.Clone(labels)
-				grant.OwnerReferences = []metav1.OwnerReference{workspace.owner}
-				grant.Spec = gwv1.ReferenceGrantSpec{
-					From: []gwv1.ReferenceGrantFrom{{
-						Group:     "agentgateway.dev",
-						Kind:      "AgentgatewayPolicy",
-						Namespace: gwv1.Namespace(workspace.namespace),
-					}},
-					To: []gwv1.ReferenceGrantTo{{Kind: "Service", Name: &service}},
-				}
-				return nil
-			})
-			if err != nil {
-				return fmt.Errorf("reconcile workspace ext auth reference grant: %w", err)
-			}
-		}
-		if !workspace.mcp {
-			err := r.Delete(ctx, grant)
-			if err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete workspace ext auth reference grant: %w", err)
-			}
-		}
-
-		role := &rbacv1.Role{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: workspace.namespace},
-		}
-		binding := &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: workspace.namespace},
-		}
-		if !workspace.mcp && !workspace.inference {
-			if err := r.Delete(ctx, binding); err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete workspace ext auth role binding: %w", err)
-			}
-			if err := r.Delete(ctx, role); err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete workspace ext auth role: %w", err)
-			}
-			continue
-		}
-		_, err := ctrlutil.CreateOrPatch(ctx, r.Client, role, func() error {
-			role.Labels = maps.Clone(labels)
-			role.OwnerReferences = []metav1.OwnerReference{workspace.owner}
-			resources := []string{"sandboxes"}
-			if workspace.inference {
-				resources = append(resources, "inferencepools")
-			}
-			role.Rules = []rbacv1.PolicyRule{{
-				APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
-				Resources: resources,
-				Verbs:     []string{"get"},
-			}}
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("reconcile workspace ext auth role: %w", err)
-		}
-
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, binding, func() error {
-			binding.Labels = maps.Clone(labels)
-			binding.OwnerReferences = []metav1.OwnerReference{workspace.owner}
-			binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
-			binding.Subjects = []rbacv1.Subject{{
-				Kind:      rbacv1.ServiceAccountKind,
-				Name:      mcp.ExtAuthServiceName,
-				Namespace: org,
-			}}
-			return nil
-		})
-		if err != nil {
-			return fmt.Errorf("reconcile workspace ext auth role binding: %w", err)
-		}
-	}
-	return nil
-}
-
-func (r *ExtAuthRuntimeReconciler) reconcileExtAuthRoleBinding(ctx context.Context, scope extAuthScope) error {
-	ns, labels, ownerRefs := scope.namespace, scope.labels, scope.ownerRefs
-	roleBinding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
-	}
-
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, roleBinding, func() error {
-		roleBinding.Labels = maps.Clone(labels)
-		roleBinding.OwnerReferences = ownerRefs
-		roleBinding.RoleRef = rbacv1.RoleRef{
-			APIGroup: rbacv1.GroupName,
-			Kind:     "Role",
-			Name:     mcp.ExtAuthServiceName,
-		}
-		roleBinding.Subjects = []rbacv1.Subject{{Kind: "ServiceAccount", Name: mcp.ExtAuthServiceName, Namespace: ns}}
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("create or patch ext auth role binding: %w", err)
-	}
-
-	return nil
+	return r.reconcileExtAuthDeployment(ctx, scope)
 }
 
 func (r *ExtAuthRuntimeReconciler) reconcileExtAuthService(ctx context.Context, scope extAuthScope) error {
@@ -600,9 +256,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthService(ctx context.Context, 
 		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
 	}
 
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, svc, func() error {
-		svc.Labels = maps.Clone(labels)
-		svc.OwnerReferences = ownerRefs
+	return r.apply(ctx, svc, labels, ownerRefs, func() {
 		svc.Spec = corev1.ServiceSpec{
 			Selector: maps.Clone(labels),
 			Ports: []corev1.ServicePort{
@@ -627,13 +281,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthService(ctx context.Context, 
 				Protocol: corev1.ProtocolTCP,
 			})
 		}
-		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("create or patch ext auth service: %w", err)
-	}
-
-	return nil
 }
 
 func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Context, scope extAuthScope) error {
@@ -657,44 +305,15 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 	if r.DelegationNamespace != "" {
 		args = append(args, "--delegation-enabled")
 	}
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, deployment, func() error {
-		deployment.Labels = maps.Clone(labels)
-		deployment.OwnerReferences = ownerRefs
-		deployment.Spec = appsv1.DeploymentSpec{
-			Replicas: new(int32(1)),
-			Selector: &metav1.LabelSelector{MatchLabels: maps.Clone(labels)},
-			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(labels)},
-				Spec: corev1.PodSpec{
-					ServiceAccountName:            mcp.ExtAuthServiceName,
-					AutomountServiceAccountToken:  new(true),
-					TerminationGracePeriodSeconds: new(int64(5)),
-					NodeSelector:                  scope.placement.NodeSelector,
-					Tolerations:                   scope.placement.Tolerations,
-					SecurityContext: &corev1.PodSecurityContext{
-						RunAsNonRoot:   new(true),
-						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
-					},
-					Containers: []corev1.Container{{
-						Name:            "extauth",
-						Image:           r.ControllerImage,
-						ImagePullPolicy: corev1.PullIfNotPresent,
-						Args:            args,
-						Resources:       *r.Resources.DeepCopy(),
-						Ports: []corev1.ContainerPort{
-							{Name: "grpc", ContainerPort: mcp.ExtAuthPort, Protocol: corev1.ProtocolTCP},
-							{Name: "mcp", ContainerPort: mcp.ExtAuthMCPPort, Protocol: corev1.ProtocolTCP},
-						},
-						SecurityContext: &corev1.SecurityContext{
-							AllowPrivilegeEscalation: new(false),
-							ReadOnlyRootFilesystem:   new(true),
-							RunAsNonRoot:             new(true),
-							Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-						},
-					}},
-				},
+	return r.apply(ctx, deployment, labels, ownerRefs, func() {
+		deployment.Spec = ctrlutil.CredentialProxy(mcp.ExtAuthServiceName, labels, labels, 1, scope.placement, corev1.Container{
+			Name: "extauth", Image: r.ControllerImage, ImagePullPolicy: corev1.PullIfNotPresent,
+			Args: args, Resources: *r.Resources.DeepCopy(),
+			Ports: []corev1.ContainerPort{
+				{Name: "grpc", ContainerPort: mcp.ExtAuthPort, Protocol: corev1.ProtocolTCP},
+				{Name: "mcp", ContainerPort: mcp.ExtAuthMCPPort, Protocol: corev1.ProtocolTCP},
 			},
-		}
+		})
 		if r.DelegationNamespace != "" {
 			spec := &deployment.Spec.Template.Spec
 			spec.Containers[0].Ports = append(spec.Containers[0].Ports, corev1.ContainerPort{
@@ -702,13 +321,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 				ContainerPort: 18084,
 			})
 		}
-		return nil
 	})
-	if err != nil {
-		return fmt.Errorf("create or patch ext auth deployment: %w", err)
-	}
-
-	return nil
 }
 
 func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, scope extAuthScope) error {
@@ -765,111 +378,60 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 		return fmt.Errorf("resolve ext auth OpenBao target: %w", err)
 	}
 
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, policy, func() error {
-		policy.Labels = maps.Clone(labels)
-		policy.OwnerReferences = ownerRefs
+	return r.apply(ctx, policy, labels, ownerRefs, func() {
 		policy.Spec = extAuthPolicySpec(ns, workspaces)
 		if r.DelegationNamespace != "" {
-			policy.Spec.Ingress = append(policy.Spec.Ingress, ciliumapi.IngressRule{
-				IngressCommonRule: ciliumapi.IngressCommonRule{
-					FromEndpoints: []ciliumapi.EndpointSelector{
-						ciliumapi.NewESFromLabels(
-							k8sLabel("io.kubernetes.pod.namespace", ns),
-							k8sLabel("io.cilium.k8s.policy.serviceaccount", "mcp"),
-							k8sLabel("gateway.networking.k8s.io/gateway-name", mcp.GatewayName),
-						),
-						ciliumapi.NewESFromLabels(
-							k8sLabel("io.kubernetes.pod.namespace", ns),
-							k8sLabel("io.cilium.k8s.policy.serviceaccount", "inference"),
-							k8sLabel("gateway.networking.k8s.io/gateway-name", inference.GatewayName),
-						),
-					},
-				},
-				ToPorts: []ciliumapi.PortRule{{
-					Ports: []ciliumapi.PortProtocol{{Port: "18084", Protocol: ciliumapi.ProtoTCP}},
-				}},
-			})
+			policy.Spec.Ingress = append(policy.Spec.Ingress, networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{
+				networkpolicy.NamespacedGateway(ns, mcp.GatewayName), networkpolicy.NamespacedGateway(ns, inference.GatewayName),
+			}, "18084"))
 		}
 		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ExternalEgress(targets)...)
 		parts := strings.Split(openBao.Host, ".")
 		if len(parts) >= 4 && parts[2] == "svc" {
 			policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ServiceEgress(parts[1], parts[0], openBao.Port)...)
-			return nil
+			return
 		}
 		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ExternalEgress([]networkpolicy.Target{openBao})...)
+	})
+}
+
+// apply creates or patches obj, labelled with labels and owned by owners,
+// after mutate sets the rest of it.
+func (r *ExtAuthRuntimeReconciler) apply(ctx context.Context, obj client.Object, labels map[string]string, owners []metav1.OwnerReference, mutate func()) error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, obj, func() error {
+		obj.SetLabels(maps.Clone(labels))
+		obj.SetOwnerReferences(owners)
+		mutate()
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("create or patch ext auth cilium network policy: %w", err)
+		return fmt.Errorf("create or patch ext auth %T %s: %w", obj, obj.GetName(), err)
 	}
-
 	return nil
 }
 
-func k8sLabel(key, value string) ciliumlabels.Label {
-	return ciliumlabels.NewLabel(key, value, ciliumlabels.LabelSourceK8s)
-}
-
 func extAuthPolicySpec(ns string, workspaces []workspaceAccess) *ciliumapi.Rule {
-	mcpGateways := []ciliumapi.EndpointSelector{
-		ciliumapi.NewESFromLabels(
-			k8sLabel("io.kubernetes.pod.namespace", ns),
-			k8sLabel("app.kubernetes.io/name", mcp.GatewayName),
-			k8sLabel("io.cilium.k8s.policy.serviceaccount", "mcp"),
-			k8sLabel("gateway.networking.k8s.io/gateway-name", mcp.GatewayName),
-		),
+	mcpGateway := func(namespace string) ciliumapi.EndpointSelector {
+		return networkpolicy.NamespacedGateway(namespace, mcp.GatewayName, networkpolicy.PodLabel("app.kubernetes.io/name", mcp.GatewayName))
 	}
-	inferenceGateways := []ciliumapi.EndpointSelector{
-		ciliumapi.NewESFromLabels(
-			k8sLabel("io.kubernetes.pod.namespace", ns),
-			k8sLabel("io.cilium.k8s.policy.serviceaccount", "inference"),
-			k8sLabel("gateway.networking.k8s.io/gateway-name", inference.GatewayName),
-		),
-	}
+	mcpGateways := []ciliumapi.EndpointSelector{mcpGateway(ns)}
+	inferenceGateways := []ciliumapi.EndpointSelector{networkpolicy.NamespacedGateway(ns, inference.GatewayName)}
 	for _, workspace := range workspaces {
 		if workspace.mcp {
-			mcpGateways = append(mcpGateways, ciliumapi.NewESFromLabels(
-				k8sLabel("io.kubernetes.pod.namespace", workspace.namespace),
-				k8sLabel("app.kubernetes.io/name", mcp.GatewayName),
-				k8sLabel("io.cilium.k8s.policy.serviceaccount", "mcp"),
-				k8sLabel("gateway.networking.k8s.io/gateway-name", mcp.GatewayName),
-			))
+			mcpGateways = append(mcpGateways, mcpGateway(workspace.namespace))
 		}
 		if workspace.inference {
-			inferenceGateways = append(inferenceGateways, ciliumapi.NewESFromLabels(
-				k8sLabel("io.kubernetes.pod.namespace", workspace.namespace),
-				k8sLabel("io.cilium.k8s.policy.serviceaccount", "inference"),
-				k8sLabel("gateway.networking.k8s.io/gateway-name", inference.GatewayName),
-			))
+			inferenceGateways = append(inferenceGateways, networkpolicy.NamespacedGateway(workspace.namespace, inference.GatewayName))
 		}
 	}
 	return &ciliumapi.Rule{
-		EndpointSelector: ciliumapi.NewESFromLabels(k8sLabel("app.kubernetes.io/name", extAuthLabelName)),
+		EndpointSelector: ciliumapi.NewESFromLabels(networkpolicy.PodLabel("app.kubernetes.io/name", extAuthLabelName)),
 		Ingress: []ciliumapi.IngressRule{
-			{
-				IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: mcpGateways},
-				ToPorts: ciliumapi.PortRules{{
-					Ports: []ciliumapi.PortProtocol{
-						{Port: "18081", Protocol: ciliumapi.ProtoTCP},
-						{Port: "18082", Protocol: ciliumapi.ProtoTCP},
-					},
-				}},
-			},
-			{
-				IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: inferenceGateways},
-				ToPorts: ciliumapi.PortRules{{
-					Ports: []ciliumapi.PortProtocol{{Port: "18081", Protocol: ciliumapi.ProtoTCP}},
-				}},
-			},
+			networkpolicy.TCPIngress(mcpGateways, "18081", "18082"),
+			networkpolicy.TCPIngress(inferenceGateways, "18081"),
 		},
 		Egress: []ciliumapi.EgressRule{
-			{
-				EgressCommonRule: ciliumapi.EgressCommonRule{
-					ToEndpoints: []ciliumapi.EndpointSelector{
-						ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{}),
-					},
-				},
-			},
+			networkpolicy.NamespaceEgress(),
 			{
 				EgressCommonRule: ciliumapi.EgressCommonRule{
 					ToEntities: ciliumapi.EntitySlice{ciliumapi.EntityKubeAPIServer},
@@ -933,32 +495,15 @@ func (r *MCPConnectionReconciler) extAuthReady(ctx context.Context, ns string) (
 }
 
 func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns string) error {
-	deployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
-	}
-	if err := r.Delete(ctx, deployment); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete ext auth deployment: %w", err)
-	}
-
-	service := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
-	}
-	if err := r.Delete(ctx, service); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete ext auth service: %w", err)
-	}
-
-	roleBinding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
-	}
-	if err := r.Delete(ctx, roleBinding); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete ext auth role binding: %w", err)
-	}
-
-	role := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
-	}
-	if err := r.Delete(ctx, role); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete ext auth role: %w", err)
+	runtimeMeta := metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns}
+	err := ctrlutil.Delete(ctx, r.Client,
+		&appsv1.Deployment{ObjectMeta: runtimeMeta},
+		&corev1.Service{ObjectMeta: runtimeMeta},
+		&rbacv1.RoleBinding{ObjectMeta: runtimeMeta},
+		&rbacv1.Role{ObjectMeta: runtimeMeta},
+	)
+	if err != nil {
+		return err
 	}
 
 	accessName := mcp.ExtAuthOpenBaoName(ns)
@@ -990,21 +535,14 @@ func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns 
 		}
 	}
 
-	scopeReaderName := accessName + "-scope-reader"
-	scopeReaderBinding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: scopeReaderName}}
-	if err := r.Delete(ctx, scopeReaderBinding); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete ext auth scope reader binding: %w", err)
-	}
-	scopeReader := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: scopeReaderName}}
-	if err := r.Delete(ctx, scopeReader); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete ext auth scope reader role: %w", err)
-	}
-
-	serviceAccount := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns},
-	}
-	if err := r.Delete(ctx, serviceAccount); err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete ext auth service account: %w", err)
+	scopeReader := metav1.ObjectMeta{Name: accessName + "-scope-reader"}
+	err = ctrlutil.Delete(ctx, r.Client,
+		&rbacv1.ClusterRoleBinding{ObjectMeta: scopeReader},
+		&rbacv1.ClusterRole{ObjectMeta: scopeReader},
+		&corev1.ServiceAccount{ObjectMeta: runtimeMeta},
+	)
+	if err != nil {
+		return err
 	}
 
 	if r.Bao == nil {

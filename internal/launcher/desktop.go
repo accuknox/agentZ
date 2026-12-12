@@ -112,24 +112,17 @@ func (installed *installation) claudeDesktop(ctx context.Context, command *cli.C
 		Models: desktopModels{List: []desktopModel{}},
 	}
 	for _, model := range catalog.Models {
-		if model.ModelInfo == nil || model.ApiCompatibility == nil {
+		if model.ModelInfo == nil || !model.ModelInfo.Capabilities.ToolCall || !strings.HasPrefix(model.Model, "claude-") {
 			continue
 		}
-		if !model.ModelInfo.Capabilities.ToolCall || !strings.HasPrefix(model.Model, "claude-") {
+		if !supportsAPI(model, gatewayapi.Messages, false) {
 			continue
 		}
-		for _, compatibility := range *model.ApiCompatibility {
-			unsupported := compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportUnsupported
-			if compatibility.Api != gatewayapi.Messages || unsupported {
-				continue
-			}
-			config.Models.List = append(config.Models.List, desktopModel{
-				Name:          model.Id,
-				LabelOverride: model.ModelDisplayName,
-				BehavesAs:     model.Model,
-			})
-			break
-		}
+		config.Models.List = append(config.Models.List, desktopModel{
+			Name:          model.Id,
+			LabelOverride: model.ModelDisplayName,
+			BehavesAs:     model.Model,
+		})
 	}
 	if len(config.Models.List) == 0 {
 		return errors.New("approve a tool-capable Claude model with Messages API support, then reconnect")

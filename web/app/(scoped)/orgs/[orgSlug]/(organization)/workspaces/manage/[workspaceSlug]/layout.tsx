@@ -13,13 +13,13 @@ import { Status, statuses } from "@/components/status"
 import { RouteTabs } from "@/components/route-tabs"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 
 type Props = LayoutProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]">
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { orgSlug, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") return { title: "Workspace" }
   return {
     title: {
@@ -49,7 +49,7 @@ export default function ManageWorkspaceLayout(props: Props) {
 
 async function ManageWorkspace({ children, params }: Props) {
   const { orgSlug, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.scope.kind !== "ready" || !scope.scope.organization.superadmin) {

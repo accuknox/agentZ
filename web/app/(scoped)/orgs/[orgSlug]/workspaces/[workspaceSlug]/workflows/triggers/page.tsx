@@ -6,17 +6,21 @@ import { Suspense } from "react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import * as z from "zod"
 import { Skeleton } from "@/components/ui/skeleton"
-import {
-  createWorkflowScheduleFormAction,
-  getWorkflowInputContractAction,
-} from "@/data/workflow-schedule.actions"
+import { createWorkflowScheduleFormAction } from "@/features/workflows/triggers/actions"
 import { resolvePageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
 import type { WorkflowActionScope } from "@/data/types"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { NewScheduleButton } from "./new-schedule-button"
-import { TriggersFilters, TriggersFiltersSkeleton } from "./triggers-filters"
-import { scheduleWorkflows, TriggerList, TriggerListSkeleton } from "./trigger-list"
+import { resolveWorkspace } from "@/data/workspaces"
+import { NewScheduleButton } from "@/features/workflows/triggers/new-schedule-button"
+import {
+  TriggersFilters,
+  TriggersFiltersSkeleton,
+} from "@/features/workflows/triggers/triggers-filters"
+import {
+  scheduleWorkflows,
+  TriggerList,
+  TriggerListSkeleton,
+} from "@/features/workflows/triggers/trigger-list"
 import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
 
@@ -58,7 +62,7 @@ async function WorkspaceTriggers({
   searchParams,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/triggers">) {
   const [route, search] = await Promise.all([params, searchParams])
-  const workspace = await getWorkspaceScope(route.orgSlug, route.workspaceSlug)
+  const workspace = await resolveWorkspace(route.orgSlug, route.workspaceSlug)
   if (workspace.kind === "error")
     return <RequestError title="Could not load this workspace" error={workspace.error} />
   if (workspace.kind !== "ready" || workspace.workspace.type === "coding") notFound()
@@ -148,7 +152,7 @@ async function NewSchedule({
       key={agentName}
       agentName={agentName}
       createWorkflowScheduleAction={createWorkflowScheduleFormAction.bind(null, actionScope)}
-      getWorkflowInputContractAction={getWorkflowInputContractAction.bind(null, actionScope)}
+      workspaceId={actionScope.workspaceId}
       workflows={await scheduleWorkflows(agentName, undefined, actionScope.workspaceId)}
     />
   )

@@ -73,7 +73,6 @@ export async function listSchedules(signal: AbortSignal) {
       path: { agentName: agentName() },
       query: { limit: 200, page_token },
       signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError("Listing workflow schedules", result.error)

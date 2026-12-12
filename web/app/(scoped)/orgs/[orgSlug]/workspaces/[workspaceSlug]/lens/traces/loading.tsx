@@ -1,7 +1,7 @@
 import { AdministrationPageHeader } from "@/components/administration"
 import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
-import { LensFiltersSkeleton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
-import { TracesTableSkeleton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/traces/traces-table"
+import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
+import { TracesTableSkeleton } from "@/features/lens/traces/traces-grid"
 
 export default function Loading() {
   return (

@@ -1099,3 +1099,24 @@ func TestExpiredRunIsNotResumed(t *testing.T) {
 		t.Fatalf("status %q %q after %d resumes", run.Status.Phase, ready.Reason, len(h.resumes()))
 	}
 }
+
+func TestTerminalDeliveryWaitsForSleepingAgent(t *testing.T) {
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{Delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "target"}},
+		Status:     agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseSucceeded, SessionID: "source"},
+	})
+	agent := &agentzv1alpha1.Agent{}
+	if err := h.r.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "agent"}, agent); err != nil {
+		t.Fatal(err)
+	}
+	agent.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: agentzv1alpha1.ReasonAsleep}}
+	if err := h.r.Update(t.Context(), agent); err != nil {
+		t.Fatal(err)
+	}
+	h.r.GatewayClient = nil
+	result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key})
+	if err != nil || result.RequeueAfter == 0 {
+		t.Fatalf("sleeping agent: result %v, error %v", result, err)
+	}
+}

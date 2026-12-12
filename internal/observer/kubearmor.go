@@ -4,71 +4,42 @@ import (
 	"strings"
 	"time"
 
+	observerdb "github.com/accuknox/agentz/internal/observer/db"
 	pb "github.com/kubearmor/KubeArmor/protobuf"
 )
 
-func kubeArmorLogEvent(item *pb.Log, agentName string) (event, bool) {
-	if item == nil || item.GetType() != "ContainerLog" {
-		return event{}, false
-	}
+type kubeArmorRecord interface {
+	GetNamespaceName() string
+	GetPodName() string
+	GetLabels() string
+	GetOwner() *pb.Podowner
+	GetUpdatedTime() string
+	GetTimestamp() int64
+	GetOperation() string
+	GetProcessName() string
+	GetParentProcessName() string
+	GetResource() string
+	GetSource() string
+}
 
-	ts := eventTime(item.GetUpdatedTime(), item.GetTimestamp())
-	switch item.GetOperation() {
-	case "Process":
-		process := processName(item.GetProcessName(), item.GetResource())
-		if process == "" {
-			return event{}, false
-		}
-		return event{
-			process: &processEvent{
-				tenantNamespace:   item.GetNamespaceName(),
-				agentName:         agentName,
-				eventTime:         ts,
-				podNamespace:      item.GetNamespaceName(),
-				podName:           item.GetPodName(),
-				process:           process,
-				parentProcess:     item.GetParentProcessName(),
-				commandInvocation: commandLine(item.GetResource(), process),
-				action:            actionAllowed,
-				source:            sourceKubeArmorLog,
-			},
-		}, true
-	case "File":
-		path := firstToken(item.GetResource())
-		process := commandLine(item.GetProcessName(), firstToken(item.GetSource()))
-		if path == "" || process == "" {
-			return event{}, false
-		}
-		return event{
-			file: &fileEvent{
-				tenantNamespace:   item.GetNamespaceName(),
-				agentName:         agentName,
-				eventTime:         ts,
-				podNamespace:      item.GetNamespaceName(),
-				podName:           item.GetPodName(),
-				filePathAccessed:  path,
-				process:           process,
-				commandInvocation: commandLine(item.GetSource(), process),
-				action:            actionAllowed,
-				source:            sourceKubeArmorLog,
-			},
-		}, true
-	default:
+func kubeArmorLogEvent(item *pb.Log, agentName string) (event, bool) {
+	if item.GetType() != "ContainerLog" {
 		return event{}, false
 	}
+	return kubeArmorEvent(item, agentName, actionAllowed, sourceKubeArmorLog)
 }
 
 func kubeArmorAlertEvent(item *pb.Alert, agentName string) (event, bool) {
-	if item == nil {
-		return event{}, false
-	}
-
-	ns := item.GetNamespaceName()
-	ts := eventTime(item.GetUpdatedTime(), item.GetTimestamp())
 	action := actionAllowed
 	if strings.Contains(item.GetAction(), "Block") {
 		action = actionBlocked
 	}
+	return kubeArmorEvent(item, agentName, action, sourceKubeArmorAlert)
+}
+
+func kubeArmorEvent(item kubeArmorRecord, agentName, action, source string) (event, bool) {
+	ns := item.GetNamespaceName()
+	ts := eventTime(item.GetUpdatedTime(), item.GetTimestamp())
 	switch item.GetOperation() {
 	case "Process":
 		process := processName(item.GetProcessName(), item.GetResource())
@@ -76,17 +47,17 @@ func kubeArmorAlertEvent(item *pb.Alert, agentName string) (event, bool) {
 			return event{}, false
 		}
 		return event{
-			process: &processEvent{
-				tenantNamespace:   ns,
-				agentName:         agentName,
-				eventTime:         ts,
-				podNamespace:      ns,
-				podName:           item.GetPodName(),
-				process:           process,
-				parentProcess:     item.GetParentProcessName(),
-				commandInvocation: commandLine(item.GetResource(), process),
-				action:            action,
-				source:            sourceKubeArmorAlert,
+			process: &observerdb.InsertProcessEventsParams{
+				TenantNamespace:   ns,
+				AgentName:         agentName,
+				EventTime:         ts,
+				PodNamespace:      ns,
+				PodName:           item.GetPodName(),
+				Process:           process,
+				ParentProcess:     item.GetParentProcessName(),
+				CommandInvocation: commandLine(item.GetResource(), process),
+				Action:            action,
+				Source:            source,
 			},
 		}, true
 	case "File":
@@ -96,17 +67,17 @@ func kubeArmorAlertEvent(item *pb.Alert, agentName string) (event, bool) {
 			return event{}, false
 		}
 		return event{
-			file: &fileEvent{
-				tenantNamespace:   ns,
-				agentName:         agentName,
-				eventTime:         ts,
-				podNamespace:      ns,
-				podName:           item.GetPodName(),
-				filePathAccessed:  path,
-				process:           process,
-				commandInvocation: commandLine(item.GetSource(), process),
-				action:            action,
-				source:            sourceKubeArmorAlert,
+			file: &observerdb.InsertFileEventsParams{
+				TenantNamespace:   ns,
+				AgentName:         agentName,
+				EventTime:         ts,
+				PodNamespace:      ns,
+				PodName:           item.GetPodName(),
+				FilePathAccessed:  path,
+				Process:           process,
+				CommandInvocation: commandLine(item.GetSource(), process),
+				Action:            action,
+				Source:            source,
 			},
 		}, true
 	default:

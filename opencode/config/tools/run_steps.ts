@@ -84,7 +84,7 @@ export default (ctx: Plugin.Context) =>
       await context.progress({ title: `Run ${steps.length} steps` })
       const started = new Map<string, string>()
       for (const request of requests) {
-        const result = await submitSteps({ ...run, body: request, throwOnError: false })
+        const result = await submitSteps({ ...run, body: request })
         if (!result.data) {
           const error = batchError("Starting steps", request, result.error)
           if (started.size === 0) {

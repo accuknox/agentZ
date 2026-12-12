@@ -349,3 +349,37 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 		t.Fatalf("delegation tracing retained: %v", err)
 	}
 }
+
+func TestPruneAuthPoliciesRespectsConnectionScope(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := agw.Install(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	conn := &agentzv1alpha1.MCPConnection{ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "org"}}
+	conn.Spec.Endpoint.Headers = map[string]string{"X-Provider": "value"}
+	sandbox := agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "workspace"}}
+	r := &MCPConnectionReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&sandbox).Build(), Scheme: scheme}
+	for range 2 {
+		if _, err := r.reconcileConnectionPolicies(t.Context(), conn, []agentzv1alpha1.Sandbox{sandbox}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	local := conn.DeepCopy()
+	local.Namespace = sandbox.Namespace
+	if err := r.pruneAuthPolicies(t.Context(), local, nil); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: sandbox.Namespace, Name: mcp.SandboxAuthPolicyName(sandbox.Name, conn.Name)}
+	if err := r.Get(t.Context(), key, &agw.AgentgatewayPolicy{}); err != nil {
+		t.Fatalf("workspace cleanup removed inherited policy: %v", err)
+	}
+	if err := r.pruneAuthPolicies(t.Context(), conn, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(t.Context(), key, &agw.AgentgatewayPolicy{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("owner cleanup left stale policy: %v", err)
+	}
+}

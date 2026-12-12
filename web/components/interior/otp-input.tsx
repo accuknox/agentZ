@@ -1,7 +1,6 @@
 "use client"
 
 import { useState, type ComponentProps } from "react"
-import { motion, useReducedMotion } from "motion/react"
 import { cn } from "@/lib/utils"
 
 export function OtpInput({
@@ -21,7 +20,6 @@ export function OtpInput({
   alphanumeric?: boolean
 }) {
   const [active, setActive] = useState(0)
-  const reduced = useReducedMotion()
   return (
     <div className={cn("group/otp relative flex h-8 gap-1.5", disabled && "opacity-50", className)}>
       <input
@@ -60,14 +58,12 @@ export function OtpInput({
                 "group-focus-within/otp:border-primary group-focus-within/otp:shadow-[0_0_0_2px_color-mix(in_oklab,var(--primary)_15%,transparent)]"
             )}
           >
-            <motion.span
+            <span
               key={value[index] ?? "empty"}
-              initial={{ opacity: 0, y: 3 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: reduced ? 0 : 0.12 }}
+              className="animate-in duration-120 fade-in-0 slide-in-from-bottom-[3px]"
             >
               {value[index] ?? ""}
-            </motion.span>
+            </span>
           </span>
         ))}
       </div>

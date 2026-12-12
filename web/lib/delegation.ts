@@ -15,7 +15,7 @@ import {
   type OAuthRefreshToken,
 } from "@better-auth/oauth-provider"
 import { z } from "zod"
-import { apiKeyExpiries, apiKeyGrantType, delegationScopes } from "@/data/schema"
+import { apiKeyExpiries, apiKeyGrantType, delegationScopes } from "@/lib/validation/delegation"
 import { getDB, schema } from "@/db"
 import { getEnv } from "@/lib/env"
 import { getDelegationCatalog, getWorkspace, type DelegationCatalog } from "@/lib/gateway/client"

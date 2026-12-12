@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -21,7 +22,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
-	"k8s.io/client-go/tools/cache"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -29,7 +29,6 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	listersv1alpha1 "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
 
 const (
@@ -144,10 +143,13 @@ func (q *readinessQueries) GatewayHeadChatInput(context.Context, gatewaydb.Gatew
 	return q.input, nil
 }
 
-func (q *readinessQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.ChatInput, error) {
+func (q *readinessQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.GatewayUpdateChatInputRow, error) {
+	if arg.State == "sending" {
+		q.busy = true
+	}
 	q.input.State, q.input.MessageID, q.input.Error = arg.State, arg.MessageID, arg.Error
 	q.input.Revision++
-	return q.input, nil
+	return gatewaydb.GatewayUpdateChatInputRow(q.input), nil
 }
 
 func (*readinessQueries) GatewayChatInputsStopping(context.Context, gatewaydb.GatewayChatInputsStoppingParams) (bool, error) {
@@ -300,14 +302,8 @@ func hibernatingAgent(reason string) *agentzv1alpha1.Agent {
 
 // readinessService serves agent with its OpenCode credential, routes its pod
 // traffic to upstream and keeps its activity Lease an hour old.
-func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1alpha1.Agent) (*Service, *readinessQueries, cache.Indexer) {
+func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1alpha1.Agent) (*Service, *readinessQueries, agentStore) {
 	t.Helper()
-	agents := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{
-		cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
-	})
-	if err := agents.Add(agent); err != nil {
-		t.Fatal(err)
-	}
 	queries := &readinessQueries{sandboxQueries: sandboxQueries{
 		permissions: []gatewaydb.GatewayResolvePermissionsRow{{
 			Active:      true,
@@ -345,20 +341,34 @@ func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1
 		Data: map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("agent-password")},
 	}
 	for _, object := range []ctrlclient.Object{agent.DeepCopy(), secret} {
-		if err := svc.k8sClient.Create(t.Context(), object); err != nil {
+		if err := svc.kube.client.Create(t.Context(), object); err != nil {
 			t.Fatal(err)
 		}
 	}
-	svc.agentHTTP = upstream.Client()
-	svc.k8s = k8sfake.NewClientset(&coordinationv1.Lease{
+	svc.agents.http = upstream.Client()
+	svc.kube.clientset = k8sfake.NewClientset(&coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{Name: activityLeaseName, Namespace: testWorkspaceNS},
 		Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}},
 	})
-	svc.resolver = &resolver{
+	svc.kube.resolver = &resolver{
 		targetOverride: strings.TrimPrefix(upstream.URL, "http://"),
-		agents:         listersv1alpha1.NewAgentLister(agents),
+		cache:          svc.kube.client,
 	}
-	return svc, queries, agents
+	svc.streams.resetAuthority(t.Context())
+	return svc, queries, agentStore{svc.kube.client}
+}
+
+// agentStore replaces the Agent a test service reads.
+type agentStore struct{ client ctrlclient.Client }
+
+func (s agentStore) Update(agent *agentzv1alpha1.Agent) error {
+	current := &agentzv1alpha1.Agent{}
+	if err := s.client.Get(context.Background(), ctrlclient.ObjectKeyFromObject(agent), current); err != nil {
+		return err
+	}
+	agent = agent.DeepCopy()
+	agent.ResourceVersion = current.ResourceVersion
+	return s.client.Update(context.Background(), agent)
 }
 
 func readinessUserContext(ctx context.Context) context.Context {
@@ -398,7 +408,10 @@ func callAgent(svc *Service, method, path string) *httptest.ResponseRecorder {
 		svc.proxyFilesystem(w, r, readinessAgentName, "/file")
 	})
 	res := httptest.NewRecorder()
-	router.ServeHTTP(res, systemRequest(httptest.NewRequest(method, path, strings.NewReader("{}")), ""))
+	req := systemRequest(httptest.NewRequest(method, path, strings.NewReader("{}")), "")
+	auth, _ := requestAuthState(req.Context())
+	auth.authority = svc.streams.authority.Load()
+	router.ServeHTTP(res, req.WithContext(context.WithValue(req.Context(), authContextKey{}, auth)))
 	return res
 }
 
@@ -582,12 +595,8 @@ func (q *projectQueries) GatewayGetCodingProject(context.Context, gatewaydb.Gate
 	return project, nil
 }
 
-func (*projectQueries) GatewayCodingProjectAgents(context.Context, string) ([]string, error) {
-	return []string{readinessAgentName}, nil
-}
-
-func (*projectQueries) GatewayAgentExists(context.Context, gatewaydb.GatewayAgentExistsParams) (bool, error) {
-	return true, nil
+func (*projectQueries) GatewayCodingProjectAgents(context.Context, gatewaydb.GatewayCodingProjectAgentsParams) ([]gatewaydb.GatewayCodingProjectAgentsRow, error) {
+	return []gatewaydb.GatewayCodingProjectAgentsRow{{AgentName: readinessAgentName, AgentExists: true}}, nil
 }
 
 func (q *projectQueries) GatewayBeginCodingProjectDeletion(context.Context, string) error {
@@ -622,7 +631,7 @@ func TestDeleteCodingProjectWhileAsleep(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, readiness, agents := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
 	readiness.workspace.Type = gatewaydb.WorkspaceTypeCoding
-	svc.queries = &projectQueries{readinessQueries: readiness}
+	svc.db.queries = &projectQueries{readinessQueries: readiness}
 	svc.cfg.FilesystemTargetOverride = upstream.URL
 	slept := renewedAt(t, svc)
 	ctx := readinessUserContext(t.Context())
@@ -647,22 +656,43 @@ func TestDeleteCodingProjectWhileAsleep(t *testing.T) {
 	}
 }
 
-func TestBroadcastDisconnectsAWatcherThatFallsBehind(t *testing.T) {
-	r := &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
-	slow, cancelSlow := r.watchWorkflowRuns()
-	defer cancelSlow()
-	run := &agentzv1alpha1.WorkflowRun{}
-	for range cap(slow) + 1 {
-		r.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, run)
-	}
-	received := 0
-	for range slow {
-		received++
-	}
-	if received != cap(slow) {
-		t.Fatalf("received %d events before the channel closed, want %d", received, cap(slow))
-	}
-	if len(r.runWatchers) != 0 {
-		t.Fatalf("%d watchers remain, want the slow one dropped", len(r.runWatchers))
-	}
+// TestBroadcastCoalescesABurst publishes a burst of changes: the watcher
+// wakes once and takes each matching object's latest change.
+func TestBroadcastCoalescesABurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var b broadcaster[*agentzv1alpha1.WorkflowRun]
+		ctx, cancel := context.WithCancel(t.Context())
+		wake := make(chan struct{}, 1)
+		w := b.watch(ctx, "tenant", func(run *agentzv1alpha1.WorkflowRun) bool { return run.Name != "skipped" }, wake)
+		run := func(namespace, name string, phase agentzv1alpha1.WorkflowRunPhase) *agentzv1alpha1.WorkflowRun {
+			run := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+			run.Status.Phase = phase
+			return run
+		}
+		b.publish(run("tenant", "a", agentzv1alpha1.WorkflowRunPhaseRunning), false)
+		b.publish(run("tenant", "a", agentzv1alpha1.WorkflowRunPhaseSucceeded), false)
+		b.publish(run("tenant", "b", agentzv1alpha1.WorkflowRunPhaseRunning), true)
+		b.publish(run("tenant", "skipped", agentzv1alpha1.WorkflowRunPhaseRunning), false)
+		b.publish(run("other", "c", agentzv1alpha1.WorkflowRunPhaseRunning), false)
+		if len(wake) != 1 {
+			t.Fatal("burst did not wake the watcher")
+		}
+		changes := w.take()
+		slices.SortFunc(changes, func(x, y change[*agentzv1alpha1.WorkflowRun]) int {
+			return strings.Compare(x.object.Name, y.object.Name)
+		})
+		succeeded := len(changes) == 2 && changes[0].object.Status.Phase == agentzv1alpha1.WorkflowRunPhaseSucceeded
+		if !succeeded || changes[0].deleted || changes[1].object.Name != "b" || !changes[1].deleted {
+			t.Fatalf("changes = %+v, want a's latest change and b's deletion", changes)
+		}
+		if len(w.take()) != 0 {
+			t.Fatal("taken changes were returned again")
+		}
+
+		cancel()
+		synctest.Wait()
+		if len(b.watchers) != 0 {
+			t.Fatal("canceled watcher was retained")
+		}
+	})
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -36,7 +37,7 @@ func (s *Service) chatAccess(ctx context.Context, agent, session string) (access
 	if _, _, err := s.authorizeChat(ctx, access, agent, session); err != nil {
 		return access, "", "", err
 	}
-	workspace, err := s.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+	workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
 		ID:             access.workspaceID,
 		OrganizationID: access.organizationID,
 	})
@@ -65,7 +66,7 @@ func (s *Service) reachChatAgent(ctx context.Context, agent, session string) (ac
 	if err != nil {
 		return access, "", "", err
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agents.http)
 	if err != nil {
 		return access, "", "", err
 	}
@@ -98,7 +99,7 @@ func (s *Service) lockChatInputs(ctx context.Context, workspace, agent, session,
 			unlock()
 		}
 	}()
-	root, err := s.queries.GatewayChatRoot(ctx, gatewaydb.GatewayChatRootParams{
+	root, err := s.db.queries.GatewayChatRoot(ctx, gatewaydb.GatewayChatRootParams{
 		WorkspaceID: workspace,
 		AgentName:   agent,
 		SessionID:   session,
@@ -107,7 +108,7 @@ func (s *Service) lockChatInputs(ctx context.Context, workspace, agent, session,
 		return nil, err
 	}
 	if project != "" {
-		q, release, err := lockGatewayResource(ctx, s.lockDB, project, true)
+		q, release, err := lockGatewayResource(ctx, s.db.locks, project, true)
 		if err != nil {
 			return nil, err
 		}
@@ -115,13 +116,13 @@ func (s *Service) lockChatInputs(ctx context.Context, workspace, agent, session,
 		ctx = context.WithValue(ctx, gatewayLockKey{}, q)
 	}
 	if root.SessionID != "" && root.SessionID != session {
-		q, release, err := lockGatewayResource(ctx, s.controlDB, "session-admission/"+workspace+"/"+agent+"/"+root.SessionID, false)
+		q, release, err := lockGatewayResource(ctx, s.db.control, "session-admission/"+workspace+"/"+agent+"/"+root.SessionID, false)
 		if err != nil {
 			return nil, err
 		}
 		releases = append(releases, release)
 		ctx = context.WithValue(ctx, gatewayLockKey{}, q)
-		root, err = s.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
+		root, err = s.db.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
 			WorkspaceID: workspace,
 			AgentName:   agent,
 			SessionID:   root.SessionID,
@@ -133,7 +134,7 @@ func (s *Service) lockChatInputs(ctx context.Context, workspace, agent, session,
 			return nil, pgx.ErrNoRows
 		}
 	}
-	_, release, err = lockGatewayResource(ctx, s.controlDB, "session-admission/"+workspace+"/"+agent+"/"+session, false)
+	_, release, err = lockGatewayResource(ctx, s.db.control, "session-admission/"+workspace+"/"+agent+"/"+session, false)
 	if err != nil {
 		return nil, err
 	}
@@ -165,30 +166,30 @@ func (s *Service) ListChatInputs(w http.ResponseWriter, r *http.Request, agent s
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
 	}
-	rows, err := s.queries.GatewayListChatInputs(r.Context(), gatewaydb.GatewayListChatInputsParams{
+	rows, err := s.db.queries.GatewayListChatInputs(r.Context(), gatewaydb.GatewayListChatInputsParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 		SessionID:   session,
 		AuthorID:    access.userID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	result := gatewayapi.ChatInputs{Items: make([]gatewayapi.ChatInput, 0, len(rows))}
-	result.Stopping, err = s.queries.GatewayChatInputsStopping(r.Context(), gatewaydb.GatewayChatInputsStoppingParams{
+	result.Stopping, err = s.db.queries.GatewayChatInputsStopping(r.Context(), gatewaydb.GatewayChatInputsStoppingParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 		SessionID:   session,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	for _, row := range rows {
 		item, err := chatInputView(row)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		result.Items = append(result.Items, item)
@@ -213,7 +214,8 @@ func validateChatInput(input gatewayapi.ChatInputContent) error {
 // SubmitChatInput durably records intent before acknowledging the composer.
 func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent string, session string) {
 	var input gatewayapi.ChatInputRequest
-	if !decodeJSONBody(w, r, &input, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if err := validateChatInput(input.Content); err != nil {
@@ -247,11 +249,11 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 	}
 	raw, err := json.Marshal(input.Content)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	auth, _ := requestAuthState(r.Context())
-	row, err := s.queries.GatewayCreateChatInput(r.Context(), gatewaydb.GatewayCreateChatInputParams{
+	row, err := s.db.queries.GatewayCreateChatInput(r.Context(), gatewaydb.GatewayCreateChatInputParams{
 		ID:             input.Id,
 		WorkspaceID:    access.workspaceID,
 		AgentName:      agent,
@@ -264,19 +266,17 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 		Delivery:       string(input.Delivery),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict, "input_conflict", "This request ID belongs to another message.", err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "input_conflict", "This request ID belongs to another message.", err))
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	s.notifyChatInput(r.Context(), row)
 	result, err := chatInputView(row)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusAccepted, result)
@@ -285,7 +285,8 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 // UpdateChatInput changes an unsent message under authorship and revision checks.
 func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent string, session string, id string) {
 	var input gatewayapi.ChatInputUpdate
-	if !decodeJSONBody(w, r, &input, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	inputID, err := uuid.Parse(id)
@@ -305,7 +306,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		return
 	}
 	defer release()
-	row, err := s.queries.GatewayGetChatInput(r.Context(), gatewaydb.GatewayGetChatInputParams{
+	row, err := s.db.queries.GatewayGetChatInput(r.Context(), gatewaydb.GatewayGetChatInputParams{
 		ID:          inputID,
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
@@ -322,9 +323,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		editable = false
 	}
 	if row.Revision != input.Revision || row.MessageID != "" || !editable {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict, "input_changed", "This message changed or is already being sent.", nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "input_changed", "This message changed or is already being sent.", nil))
 		return
 	}
 	switch input.Action {
@@ -339,14 +338,14 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		}
 		var content gatewayapi.ChatInputContent
 		if err := json.Unmarshal(row.Content, &content); err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		content.Text = input.Content.Text
 		content.Attachments = input.Content.Attachments
 		row.Content, err = json.Marshal(content)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	case gatewayapi.ChatInputUpdateActionSteer:
@@ -369,7 +368,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 	}
 	result, err := chatInputView(row)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
@@ -383,14 +382,12 @@ func (s *Service) stopOpenCodeSession(w http.ResponseWriter, r *http.Request, ro
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
 	}
-	ctx, closeLocks, err := gatewayLocks(r.Context(), s.controlDB)
+	ctx, _, closeLocks, err := gatewayLocks(r.Context(), s.db.control)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("stop chat", err))
 		return
 	}
-	if closeLocks != nil {
-		defer closeLocks()
-	}
+	defer closeLocks()
 	r = r.WithContext(ctx)
 	release, err := s.lockChatInputs(r.Context(), access.workspaceID, agent, session, "")
 	if err != nil {
@@ -413,7 +410,7 @@ func (s *Service) stopOpenCodeSession(w http.ResponseWriter, r *http.Request, ro
 
 // settleChatStop reconciles durable cancellation intent while the caller holds the admission lock.
 func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, agent, session, directory string) (bool, error) {
-	indexed, err := s.queries.GatewayChatSessionExists(ctx, gatewaydb.GatewayChatSessionExistsParams{
+	indexed, err := s.db.queries.GatewayChatSessionExists(ctx, gatewaydb.GatewayChatSessionExistsParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 		SessionID:   session,
@@ -428,18 +425,18 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 		Stopping:    true,
 	}
 	if indexed {
-		err = s.queries.GatewayStopChatInputs(ctx, params)
+		err = s.db.queries.GatewayStopChatInputs(ctx, params)
 		if err != nil {
 			return false, err
 		}
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agents.http)
 	if err != nil {
 		return false, err
 	}
 	var rows []gatewaydb.ChatInput
 	if indexed {
-		rows, err = s.queries.GatewayListChatInputs(ctx, gatewaydb.GatewayListChatInputsParams{
+		rows, err = s.db.queries.GatewayListChatInputs(ctx, gatewaydb.GatewayListChatInputsParams{
 			WorkspaceID: access.workspaceID,
 			AgentName:   agent,
 			SessionID:   session,
@@ -479,7 +476,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 			break
 		}
 		_, running := status.JSON200.Data[session]
-		active, err := s.queries.GatewayResourceBusy(ctx, "session-execution/"+access.workspaceID+"/"+agent+"/"+session)
+		active, err := s.db.queries.GatewayResourceBusy(ctx, "session-execution/"+access.workspaceID+"/"+agent+"/"+session)
 		if err != nil {
 			break
 		}
@@ -506,7 +503,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 	}
 
 	if indexed {
-		err = s.queries.GatewayRecoverChatInputs(ctx, gatewaydb.GatewayRecoverChatInputsParams{
+		err = s.db.queries.GatewayRecoverChatInputs(ctx, gatewaydb.GatewayRecoverChatInputsParams{
 			WorkspaceID: access.workspaceID,
 			AgentName:   agent,
 			SessionID:   session,
@@ -515,7 +512,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 			return false, err
 		}
 		params.Stopping = false
-		err = s.queries.GatewayStopChatInputs(ctx, params)
+		err = s.db.queries.GatewayStopChatInputs(ctx, params)
 		if err != nil {
 			return false, err
 		}
@@ -542,7 +539,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 }
 
 func (s *Service) notifyChatInput(ctx context.Context, row gatewaydb.ChatInput) {
-	err := s.queries.GatewayNotifyChatInputs(ctx, gatewaydb.GatewayNotifyChatInputsParams{
+	err := s.db.queries.GatewayNotifyChatInputs(ctx, gatewaydb.GatewayNotifyChatInputsParams{
 		WorkspaceID: row.WorkspaceID,
 		AgentName:   row.AgentName,
 		SessionID:   pgtype.Text{String: row.SessionID, Valid: true},
@@ -550,14 +547,11 @@ func (s *Service) notifyChatInput(ctx context.Context, row gatewaydb.ChatInput) 
 	if err != nil {
 		slog.ErrorContext(ctx, "notify chat input", "error", err)
 	}
-	select {
-	case s.chatInputWake <- struct{}{}:
-	default:
-	}
+	nudge(s.chat.inputWake)
 }
 
 func (s *Service) saveChatInput(ctx context.Context, row gatewaydb.ChatInput) (gatewaydb.ChatInput, error) {
-	saved, err := s.queries.GatewayUpdateChatInput(ctx, gatewaydb.GatewayUpdateChatInputParams{
+	saved, err := s.db.queries.GatewayUpdateChatInput(ctx, gatewaydb.GatewayUpdateChatInputParams{
 		ID:        row.ID,
 		Content:   row.Content,
 		Delivery:  row.Delivery,
@@ -568,54 +562,60 @@ func (s *Service) saveChatInput(ctx context.Context, row gatewaydb.ChatInput) (g
 		Resume:    row.Resume,
 	})
 	if err == nil {
-		s.notifyChatInput(ctx, saved)
+		nudge(s.chat.inputWake)
 	}
-	return saved, err
+	return gatewaydb.ChatInput(saved), err
 }
 
 func (s *Service) runChatInputs(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	cursor := ""
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	slots := make(chan struct{}, 8)
+	var running sync.Map
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-s.chatInputWake:
+		case <-s.chat.inputWake:
 		case <-ticker.C:
 		}
-		rows, err := s.queries.GatewayPendingChatInputs(ctx, cursor)
+		rows, err := s.db.queries.GatewayPendingChatInputs(ctx, cursor)
 		if err != nil {
 			slog.ErrorContext(ctx, "read pending chat inputs", "error", err)
 			continue
 		}
-		if len(rows) == 0 {
-			cursor = ""
-		}
-		var wg sync.WaitGroup
-		slots := make(chan struct{}, 4)
 		for _, row := range rows {
 			cursor = row.WorkspaceID + "/" + row.AgentName + "/" + row.SessionID
 			state := gatewayapi.ChatInputState(row.State)
 			unsent := row.Origin == gatewaydb.ChatInputOriginUser && state == gatewayapi.ChatInputStateFailed && row.MessageID == ""
+			key := cursor
 			if unsent {
+				continue
+			}
+			if _, busy := running.LoadOrStore(key, struct{}{}); busy {
 				continue
 			}
 			select {
 			case slots <- struct{}{}:
 			case <-ctx.Done():
-				wg.Wait()
 				return
 			}
 			wg.Go(func() {
-				defer func() { <-slots }()
+				defer func() { running.Delete(key); <-slots }()
 				err := s.deliverChatInput(ctx, row)
 				if err != nil && ctx.Err() == nil && !agentNotReady(err) {
 					slog.ErrorContext(ctx, "deliver chat input", "input", row.ID, "error", err)
 				}
 			})
 		}
-		wg.Wait()
+		if len(rows) < 64 {
+			cursor = ""
+		} else {
+			nudge(s.chat.inputWake)
+		}
 	}
 }
 
@@ -623,7 +623,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if row.Origin != gatewaydb.ChatInputOriginUser {
-		owner, err := s.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
+		owner, err := s.db.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
 			OrganizationID: row.OrganizationID,
 			WorkspaceID:    row.WorkspaceID,
 			AgentName:      row.AgentName,
@@ -648,7 +648,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		workspaceID:    row.WorkspaceID,
 		organizationID: row.OrganizationID,
 	})
-	access, directory, project, err := s.reachChatAgent(ctx, row.AgentName, row.SessionID)
+	access, directory, project, err := s.chatAccess(ctx, row.AgentName, row.SessionID)
 	if (err == nil || agentNotReady(err)) && row.State == string(gatewayapi.ChatInputStateQueued) {
 		// A waiting prompt is user activity; this retries a wake its admission
 		// lost, and keeps the prompt from an Agent that is stopping.
@@ -684,7 +684,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		return nil
 	}
 	defer release()
-	row, err = s.queries.GatewayGetChatInput(ctx, gatewaydb.GatewayGetChatInputParams{
+	row, err = s.db.queries.GatewayGetChatInput(ctx, gatewaydb.GatewayGetChatInputParams{
 		ID:          row.ID,
 		WorkspaceID: row.WorkspaceID,
 		AgentName:   row.AgentName,
@@ -702,7 +702,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 			if row.CompletedAt.Valid {
 				return nil
 			}
-			_, saveErr := s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
+			_, saveErr := s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 				ID:    row.ID,
 				Error: "The destination is no longer available",
 			})
@@ -722,7 +722,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	default:
 		return nil
 	}
-	stopping, err := s.queries.GatewayChatInputsStopping(ctx, gatewaydb.GatewayChatInputsStoppingParams{
+	stopping, err := s.db.queries.GatewayChatInputsStopping(ctx, gatewaydb.GatewayChatInputsStoppingParams{
 		WorkspaceID: row.WorkspaceID,
 		AgentName:   row.AgentName,
 		SessionID:   row.SessionID,
@@ -730,12 +730,22 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	if err != nil {
 		return err
 	}
-	if stopping {
-		_, err := s.settleChatStop(ctx, access, row.AgentName, row.SessionID, directory)
+	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.agents.http)
+	if err != nil {
 		return err
 	}
-	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.agentHTTP)
-	if err != nil {
+	if stopping {
+		if directory == "" {
+			session, err := client.SessionGetWithResponse(ctx, row.AgentName, row.SessionID)
+			if err != nil {
+				return err
+			}
+			if session.JSON200 == nil {
+				return pgx.ErrNoRows
+			}
+			directory = session.JSON200.Data.Location.Directory
+		}
+		_, err := s.settleChatStop(ctx, access, row.AgentName, row.SessionID, directory)
 		return err
 	}
 	if row.MessageID != "" {
@@ -743,7 +753,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		return err
 	}
 
-	head, err := s.queries.GatewayHeadChatInput(ctx, gatewaydb.GatewayHeadChatInputParams{
+	head, err := s.db.queries.GatewayHeadChatInput(ctx, gatewaydb.GatewayHeadChatInputParams{
 		WorkspaceID: row.WorkspaceID,
 		AgentName:   row.AgentName,
 		SessionID:   row.SessionID,
@@ -754,54 +764,9 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	if head.ID != row.ID {
 		return nil
 	}
-	// Input must never be injected while the agent waits for an answer.
-	permissions, err := client.SessionPermissionListWithResponse(ctx, row.AgentName, row.SessionID)
-	if err != nil {
+	ready, err := s.chatInputReady(ctx, client, row)
+	if !ready || err != nil {
 		return err
-	}
-	if permissions.JSON200 == nil {
-		return errors.New("could not read pending permissions")
-	}
-	forms, err := client.SessionFormListWithResponse(ctx, row.AgentName, row.SessionID)
-	if err != nil {
-		return err
-	}
-	if forms.JSON200 == nil {
-		return errors.New("could not read pending questions")
-	}
-	if len(permissions.JSON200.Data) > 0 || len(forms.JSON200.Data) > 0 {
-		return nil
-	}
-	if gatewayapi.ChatInputDelivery(row.Delivery) == gatewayapi.ChatInputDeliveryQueue {
-		status, err := client.SessionActiveWithResponse(ctx, row.AgentName)
-		if err != nil {
-			return err
-		}
-		if status.JSON200 == nil {
-			return errors.New("could not read agent status")
-		}
-		if _, running := status.JSON200.Data[row.SessionID]; running {
-			return nil
-		}
-		session, err := client.SessionGetWithResponse(ctx, row.AgentName, row.SessionID)
-		if err != nil {
-			return err
-		}
-		if session.JSON200 == nil {
-			return errors.New("could not verify the previous turn")
-		}
-		// OpenCode resumes a turn an agent restart cut short.
-		if inputworkflow.SessionBusy(session.JSON200.Data) {
-			return nil
-		}
-		outcome := session.JSON200.Data.Outcome
-		failed := outcome != nil && *outcome == gatewayapi.OpencodeSessionInfoOutcomeFailed
-		if failed && !row.Resume && row.Origin == gatewaydb.ChatInputOriginUser {
-			row.State = string(gatewayapi.ChatInputStateFailed)
-			row.Error = "The previous run stopped with an error. Remove or retry this message to continue."
-			_, err = s.saveChatInput(ctx, row)
-			return err
-		}
 	}
 	if row.Origin == gatewaydb.ChatInputOriginUser {
 		var content gatewayapi.ChatInputContent
@@ -838,14 +803,6 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	// Match OpenCode's ascending id prefix, but allocate at admission, since a
 	// follow-up may have waited while later steers were submitted.
 	row.MessageID = inputworkflow.MessageID(time.Now(), rand.Text()[:14])
-	err = s.queries.GatewayMarkChatSessionBusy(ctx, gatewaydb.GatewayMarkChatSessionBusyParams{
-		WorkspaceID: row.WorkspaceID,
-		AgentName:   row.AgentName,
-		SessionID:   row.SessionID,
-	})
-	if err != nil {
-		return err
-	}
 	row.State = string(gatewayapi.ChatInputStateSending)
 	row, err = s.saveChatInput(ctx, row)
 	if err != nil {
@@ -954,4 +911,83 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 		row.Error = fmt.Sprintf("The agent rejected this message (%d). Remove or retry it.", status)
 	}
 	return s.saveChatInput(ctx, row)
+}
+
+func (s *Service) chatInputReady(ctx context.Context, client gatewayapi.ClientWithResponsesInterface, row gatewaydb.ChatInput) (bool, error) {
+	var pendingPermissions, pendingForms, running bool
+	var session *gatewayapi.SessionGetResp
+	queue := gatewayapi.ChatInputDelivery(row.Delivery) == gatewayapi.ChatInputDeliveryQueue
+	checks, checkCtx := errgroup.WithContext(ctx)
+	checks.Go(func() error {
+		permissions, err := client.SessionPermissionListWithResponse(checkCtx, row.AgentName, row.SessionID)
+		if err != nil {
+			return err
+		}
+		if permissions.JSON200 == nil {
+			return errors.New("could not read pending permissions")
+		}
+		pendingPermissions = len(permissions.JSON200.Data) > 0
+		return nil
+	})
+	checks.Go(func() error {
+		forms, err := client.SessionFormListWithResponse(checkCtx, row.AgentName, row.SessionID)
+		if err != nil {
+			return err
+		}
+		if forms.JSON200 == nil {
+			return errors.New("could not read pending questions")
+		}
+		pendingForms = len(forms.JSON200.Data) > 0
+		return nil
+	})
+	if queue {
+		checks.Go(func() error {
+			status, err := client.SessionActiveWithResponse(checkCtx, row.AgentName)
+			if err != nil {
+				return err
+			}
+			if status.JSON200 == nil {
+				return errors.New("could not read agent status")
+			}
+			_, running = status.JSON200.Data[row.SessionID]
+			return nil
+		})
+	}
+	if queue || row.Directory == "" {
+		checks.Go(func() error {
+			var err error
+			session, err = client.SessionGetWithResponse(checkCtx, row.AgentName, row.SessionID)
+			return err
+		})
+	}
+	if err := checks.Wait(); err != nil {
+		return false, err
+	}
+	if session != nil && session.JSON200 == nil {
+		if session.JSON404 != nil && row.Origin == gatewaydb.ChatInputOriginUser {
+			row.State = string(gatewayapi.ChatInputStateFailed)
+			row.Error = "The author no longer has access to this conversation or its agent. Restore access before retrying."
+			_, err := s.saveChatInput(ctx, row)
+			return false, err
+		}
+		return false, errors.New("could not verify the previous turn")
+	}
+	if pendingPermissions || pendingForms || running {
+		return false, nil
+	}
+	if queue {
+		// OpenCode resumes a turn an agent restart cut short.
+		if inputworkflow.SessionBusy(session.JSON200.Data) {
+			return false, nil
+		}
+		outcome := session.JSON200.Data.Outcome
+		failed := outcome != nil && *outcome == gatewayapi.OpencodeSessionInfoOutcomeFailed
+		if failed && !row.Resume && row.Origin == gatewaydb.ChatInputOriginUser {
+			row.State = string(gatewayapi.ChatInputStateFailed)
+			row.Error = "The previous run stopped with an error. Remove or retry this message to continue."
+			_, err := s.saveChatInput(ctx, row)
+			return false, err
+		}
+	}
+	return true, nil
 }

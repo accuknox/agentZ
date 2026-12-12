@@ -1,9 +1,9 @@
 "use client"
 
 import { useEffect, useRef, useState, type MouseEvent } from "react"
-import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import { Check, Copy, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 
 export function CopyButton({
   content,
@@ -14,7 +14,6 @@ export function CopyButton({
 }) {
   const [status, setStatus] = useState<"idle" | "copied" | "error">("idle")
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const reduced = useReducedMotion()
 
   useEffect(
     () => () => {
@@ -65,23 +64,16 @@ export function CopyButton({
       title={message}
       onClick={copy}
     >
-      <span className="relative grid size-4 place-items-center" aria-hidden="true">
-        <AnimatePresence initial={false} mode="popLayout">
-          <motion.span
-            key={status}
-            className="col-start-1 row-start-1 inline-flex"
-            initial={{ opacity: 0, scale: 0.7 }}
-            animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: 0.7 }}
-            transition={
-              reduced
-                ? { duration: 0 }
-                : { type: "spring", stiffness: 520, damping: 34, mass: 0.45 }
-            }
-          >
-            <Icon />
-          </motion.span>
-        </AnimatePresence>
+      <span className="grid size-4 place-items-center" aria-hidden="true">
+        <span
+          key={status}
+          className={cn(
+            "inline-flex",
+            status !== "idle" && "animate-in duration-150 fade-in-0 zoom-in-75"
+          )}
+        >
+          <Icon />
+        </span>
       </span>
       <span role="status" className="sr-only">
         {status === "idle" ? "" : message}

@@ -27,8 +27,8 @@ import (
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -54,12 +54,8 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if secret.DeletionTimestamp.IsZero() {
-		if !ctrlutil.ContainsFinalizer(secret, secretFinalizer) {
-			patch := client.MergeFrom(secret.DeepCopy())
-			ctrlutil.AddFinalizer(secret, secretFinalizer)
-			if err := r.Patch(ctx, secret, patch); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
-			}
+		if err := ctrlutil.AddFinalizer(ctx, r.Client, secret, secretFinalizer); err != nil {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.reconcileActive(ctx, secret)
 	}
@@ -67,14 +63,7 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.deleteRuntime(ctx, secret); err != nil {
 		return ctrl.Result{}, err
 	}
-	if ctrlutil.ContainsFinalizer(secret, secretFinalizer) {
-		patch := client.MergeFrom(secret.DeepCopy())
-		ctrlutil.RemoveFinalizer(secret, secretFinalizer)
-		if err := r.Patch(ctx, secret, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
-		}
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, secret, secretFinalizer)
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -108,13 +97,7 @@ func (r *SecretReconciler) reconcileActive(ctx context.Context, secret *agentzv1
 		status.LastRefreshFailureReason = ""
 		status.LastRefreshFailureMessage = ""
 		status.LastRefreshFailureTime = nil
-		secretstore.SetCondition(&status, metav1.Condition{
-			Type:               agentzv1alpha1.SecretConditionAccepted,
-			Status:             metav1.ConditionTrue,
-			Reason:             agentzv1alpha1.SecretReasonAccepted,
-			Message:            "Secret runtime is pending",
-			ObservedGeneration: current.Generation,
-		})
+		secretstore.SetCondition(&status, ctrlutil.Condition(current.Generation, agentzv1alpha1.SecretConditionAccepted, metav1.ConditionTrue, agentzv1alpha1.SecretReasonAccepted, "Secret runtime is pending"))
 
 		oldStatus := current.Status
 		oldStatus.LastRuntimeUpdateTime = nil

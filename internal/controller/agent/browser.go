@@ -10,8 +10,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -30,7 +31,7 @@ func (r *Reconciler) reconcileBrowser(ctx context.Context, agt *agentzv1alpha1.A
 			Namespace: agt.Namespace,
 		},
 	}
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, secret, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, secret, func() error {
 		if secret.ResourceVersion != "" && !metav1.IsControlledBy(secret, agt) {
 			return fmt.Errorf("secret %q already exists and is not controlled by this Agent", secret.Name)
 		}
@@ -110,14 +111,8 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         []string{"node", "-e", "require('node:fs').mkdirSync('/pvc/browser', {recursive:true,mode:448})"},
 		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
-		SecurityContext: &corev1.SecurityContext{
-			RunAsNonRoot:             new(true),
-			RunAsUser:                new(agentRuntimeUID),
-			ReadOnlyRootFilesystem:   new(true),
-			AllowPrivilegeEscalation: new(false),
-			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		},
-		VolumeMounts: []corev1.VolumeMount{{Name: agentClaimVolume, MountPath: claimRootMount}},
+		SecurityContext: ctrlutil.RestrictedContainer(new(true), new(agentRuntimeUID), nil),
+		VolumeMounts:    []corev1.VolumeMount{{Name: agentClaimVolume, MountPath: claimRootMount}},
 	})
 	agent := &pod.Containers[0]
 	agent.Env = append(agent.Env, corev1.EnvVar{
@@ -139,6 +134,8 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 			LocalhostProfile: &r.Config.BrowserSeccompProfile,
 		}
 	}
+	security := agentSecurityContext(new(true))
+	security.SeccompProfile = seccomp
 	pod.Containers = append(pod.Containers, corev1.Container{
 		Name:            "browser",
 		Image:           r.Config.BrowserImage,
@@ -155,17 +152,9 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 				Value: agt.Name + "." + agt.Namespace + ".svc.cluster.local",
 			},
 		},
-		Ports:     []corev1.ContainerPort{{Name: "browser", ContainerPort: agentzv1alpha1.BrowserPort}},
-		Resources: *r.Config.TenantPods.Browser.DeepCopy(),
-		SecurityContext: &corev1.SecurityContext{
-			RunAsNonRoot:             new(true),
-			RunAsUser:                new(agentRuntimeUID),
-			RunAsGroup:               new(agentRuntimeGID),
-			ReadOnlyRootFilesystem:   new(true),
-			SeccompProfile:           seccomp,
-			AllowPrivilegeEscalation: new(false),
-			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		},
+		Ports:           []corev1.ContainerPort{{Name: "browser", ContainerPort: agentzv1alpha1.BrowserPort}},
+		Resources:       *r.Config.TenantPods.Browser.DeepCopy(),
+		SecurityContext: security,
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: authVolume, MountPath: tokenDir, ReadOnly: true},
 			{Name: agentClaimVolume, MountPath: "/var/lib/browser", SubPath: "browser"},

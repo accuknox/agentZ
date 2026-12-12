@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
@@ -27,9 +28,6 @@ import (
 	baoclient "github.com/accuknox/agentz/internal/openbao"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	agentzclientset "github.com/accuknox/agentz/pkg/controller/clientset/versioned"
-	agentzinformers "github.com/accuknox/agentz/pkg/controller/informers/externalversions"
-	agentzlisters "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
 
 const (
@@ -66,7 +64,7 @@ type resolver struct {
 	agentName     string
 	http          *http.Client
 	k8sClient     ctrlclient.Client
-	secrets       agentzlisters.SecretNamespaceLister
+	secrets       ctrlclient.Reader
 	probeQueue    workqueue.TypedInterface[string]
 	probeInterval time.Duration
 	probeTimes    map[string]time.Time
@@ -111,20 +109,21 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("create kubernetes client: %w", err)
 	}
-	agentzClient, err := agentzclientset.NewForConfig(kubeCfg)
-	if err != nil {
-		return fmt.Errorf("create agentz clientset: %w", err)
-	}
 	namespace, err := podNamespace()
 	if err != nil {
 		return err
 	}
-	informerFactory := agentzinformers.NewSharedInformerFactoryWithOptions(
-		agentzClient,
-		cfg.SecretProbeInterval,
-		agentzinformers.WithNamespace(namespace),
-	)
-	secretInformer := informerFactory.Agentz().V1alpha1().Secrets()
+	secrets, err := ctrlcache.New(kubeCfg, ctrlcache.Options{
+		Scheme:            scheme,
+		DefaultNamespaces: map[string]ctrlcache.Config{namespace: {}},
+	})
+	if err != nil {
+		return fmt.Errorf("create secret cache: %w", err)
+	}
+	secretInformer, err := secrets.GetInformer(ctx, &agentzv1alpha1.Secret{})
+	if err != nil {
+		return fmt.Errorf("watch secrets: %w", err)
+	}
 
 	ca, err := tls.LoadX509KeyPair(cfg.CACertPath, cfg.CAKeyPath)
 	if err != nil {
@@ -137,12 +136,12 @@ func Serve(ctx context.Context, cfg Config) error {
 		agentName:     cfg.AgentName,
 		http:          http.DefaultClient,
 		k8sClient:     k8sClient,
-		secrets:       secretInformer.Lister().Secrets(namespace),
+		secrets:       secrets,
 		probeQueue:    workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{Name: probeQueueName}),
 		probeInterval: cfg.SecretProbeInterval,
 		probeTimes:    map[string]time.Time{},
 	}
-	_, err = secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	_, err = secretInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			secret, ok := obj.(*agentzv1alpha1.Secret)
 			if ok && secret.Spec.AgentRef.Name == cfg.AgentName {
@@ -182,9 +181,14 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("register secret informer handler: %w", err)
 	}
-	informerFactory.Start(ctx.Done())
-	if !cache.WaitForCacheSync(ctx.Done(), secretInformer.Informer().HasSynced) {
-		return fmt.Errorf("sync secret informer cache")
+	go func() {
+		if err := secrets.Start(ctx); err != nil {
+			slog.ErrorContext(ctx, "run secret cache", slog.Any("err", err))
+			cancel()
+		}
+	}()
+	if !secrets.WaitForCacheSync(ctx) {
+		return fmt.Errorf("sync secret cache")
 	}
 
 	p := &proxy{
@@ -397,6 +401,7 @@ func podNamespace() (string, error) {
 
 func rewriteRequest(req *http.Request, res secretResolver, target string) *http.Request {
 	ctx := req.Context()
+	res = &requestSecrets{secretResolver: res}
 
 	if req.URL != nil {
 		path, changed := replacePath(ctx, req.URL.Path, res, target)

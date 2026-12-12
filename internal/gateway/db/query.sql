@@ -148,7 +148,7 @@ WHERE client.reference_id = sqlc.arg(organization_id)
 ORDER BY workspace_id;
 
 -- name: GatewayGetAPIKeyByHash :one
-SELECT id, reference_id, name
+SELECT id, reference_id, name, expires_at
 FROM apikeys
 WHERE key = sqlc.arg(key)
   AND config_id = sqlc.arg(config_id)
@@ -178,6 +178,14 @@ RETURNING *;
 
 -- name: GatewayNotifyChatSessionPolicy :exec
 SELECT pg_notify('agentz_chat_sessions', '');
+
+-- name: GatewayAgentNamespaces :many
+SELECT DISTINCT tenant_namespace FROM agents;
+
+-- name: GatewayLockAgentRow :one
+SELECT agent_name FROM agents
+WHERE tenant_namespace = $1 AND agent_name = $2
+FOR UPDATE;
 
 -- name: GatewayDeleteAgent :execrows
 DELETE FROM agents
@@ -1371,6 +1379,7 @@ SELECT
   ) AS can_administer
 FROM workspaces
 WHERE workspaces.organization_id = sqlc.arg(organization_id)
+  AND (sqlc.narg(selected_id)::text IS NULL OR workspaces.id = sqlc.narg(selected_id))
   AND workspaces.deleted_at IS NULL
   AND EXISTS (
     SELECT 1
@@ -2095,7 +2104,7 @@ ON CONFLICT DO NOTHING;
 SELECT agent_share_grants.share_id, agent_share_grants.capability
 FROM agent_share_grants
 JOIN agent_shares ON agent_shares.id = agent_share_grants.share_id
-WHERE agent_share_grants.share_id = sqlc.arg(share_id)
+WHERE agent_share_grants.share_id = ANY(sqlc.arg(share_ids)::text[])
   AND agent_shares.organization_id = sqlc.arg(organization_id)
   AND agent_shares.workspace_id = sqlc.arg(workspace_id)
 ORDER BY agent_share_grants.capability;
@@ -2632,8 +2641,11 @@ JOIN workspaces w ON w.id = p.workspace_id
 WHERE p.deleting ORDER BY p.id;
 
 -- name: GatewayCodingProjectAgents :many
-SELECT DISTINCT agent_name FROM coding_worktrees WHERE project_id = @project_id
-ORDER BY agent_name;
+SELECT DISTINCT t.agent_name, (a.agent_name IS NOT NULL)::boolean AS agent_exists
+FROM coding_worktrees t
+LEFT JOIN agents a ON a.tenant_namespace = @tenant_namespace AND a.agent_name = t.agent_name
+WHERE t.project_id = @project_id
+ORDER BY t.agent_name;
 
 -- name: GatewayDeleteCodingAgentCheckouts :exec
 WITH threads AS (
@@ -2896,6 +2908,23 @@ WHERE coding_worktrees.workspace_id = @workspace_id
 ORDER BY length(coding_worktrees.directory) DESC
 LIMIT 1;
 
+-- name: GatewayCodingSessionsInDirectory :many
+WITH RECURSIVE ancestors(requested, session_id) AS (
+  SELECT id, id FROM unnest(@session_ids::text[]) AS ids(id)
+  UNION
+  SELECT ancestors.requested, s.parent_session_id
+  FROM chat_sessions s JOIN ancestors ON ancestors.session_id = s.session_id
+  WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
+    AND s.parent_session_id IS NOT NULL
+)
+SELECT DISTINCT ancestors.requested::text AS session_id
+FROM ancestors
+JOIN coding_threads t ON t.session_id = ancestors.session_id
+JOIN coding_worktrees w ON w.id = t.worktree_id
+JOIN coding_projects p ON p.id = w.project_id
+WHERE t.workspace_id = @workspace_id AND t.agent_name = @agent_name
+  AND p.owner_id = @owner_id AND w.directory = @directory;
+
 -- name: GatewayResolveCodingSession :one
 WITH RECURSIVE ancestors(session_id) AS (
   SELECT @session_id::text
@@ -2940,10 +2969,23 @@ SELECT * FROM chat_inputs WHERE id = @id AND workspace_id = @workspace_id
   AND agent_name = @agent_name AND session_id = @session_id;
 
 -- name: GatewayUpdateChatInput :one
+WITH changed AS (
 UPDATE chat_inputs SET state = @state, error = @error,
   content = @content, delivery = @delivery,
   message_id = @message_id, resume = @resume, revision = revision + 1, updated_at = now()
-WHERE id = @id AND revision = @revision RETURNING *;
+WHERE chat_inputs.id = @id AND chat_inputs.revision = @revision RETURNING *
+), busy AS (
+  UPDATE chat_sessions s SET status = 'busy', updated_at = now()
+  FROM changed c WHERE c.state = 'sending' AND s.status = 'idle'
+    AND (s.workspace_id,s.agent_name,s.session_id) = (c.workspace_id,c.agent_name,c.session_id)
+), notified AS (
+  SELECT pg_notify('agentz_chat_sessions', c.workspace_id || coalesce('/' || p.owner_id, ''))
+  FROM changed c
+  LEFT JOIN coding_threads t ON t.workspace_id = c.workspace_id AND t.agent_name = c.agent_name AND t.session_id = c.session_id
+  LEFT JOIN coding_worktrees tree ON tree.id = t.worktree_id
+  LEFT JOIN coding_projects p ON p.id = tree.project_id
+)
+SELECT changed.* FROM changed CROSS JOIN notified;
 
 -- name: GatewayAgentActivity :one
 -- Busy checkouts are where a Coding Agent may run turns; the caller confirms
@@ -3031,9 +3073,45 @@ END, sequence
 LIMIT 1;
 
 -- name: GatewayGetDelegationGrant :one
-SELECT g.*
+SELECT sqlc.embed(g), a.organization_id AS agent_organization_id, a.workspace_id, a.user_id AS agent_user_id, a.kind,
+  (w.id IS NOT NULL)::boolean AS workspace_ready, access.policies, app.policies AS app_policies,
+  (@session_id::text = '' OR EXISTS (
+    SELECT 1 FROM sessions WHERE id = @session_id AND user_id = g.user_id AND expires_at > now()
+  ))::boolean AS session_active,
+  (@key_hash::text = '' OR EXISTS (
+    SELECT 1 FROM delegation_api_keys k WHERE k.hash = @key_hash AND k.grant_id = g.id
+      AND (k.expires_at IS NULL OR k.expires_at > now())
+  ))::boolean AS key_active,
+  authority.inference_workspaces::text[] AS inference_workspaces,
+  authority.mcp_workspaces::text[] AS mcp_workspaces
 FROM delegation_grants g
 JOIN oauth_clients c ON c.client_id = g.client_id AND c.disabled IS NOT TRUE AND g.scopes <@ c.scopes
+LEFT JOIN external_agents a ON a.client_id = g.client_id
+LEFT JOIN workspaces w ON w.id = a.workspace_id AND w.organization_id = a.organization_id
+  AND w.deleted_at IS NULL AND w.state = 'ready'
+LEFT JOIN guardrail_client_access access ON access.client_id = a.client_id
+  AND access.organization_id = a.organization_id AND access.workspace_id = a.workspace_id
+LEFT JOIN application_guardrails app ON app.client_id = c.client_id AND c.reference_id = g.organization_id
+CROSS JOIN LATERAL (
+  SELECT array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'inference_provider' OR
+      (r.immutable AND ((r.system_role = 'superadmin' AND r.workspace_id IS NULL) OR
+        (r.system_role = 'workspace_admin' AND r.workspace_id = ws.id)))) AS inference_workspaces,
+    array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'mcp_connection' OR
+      (r.immutable AND ((r.system_role = 'superadmin' AND r.workspace_id IS NULL) OR
+        (r.system_role = 'workspace_admin' AND r.workspace_id = ws.id)))) AS mcp_workspaces
+  FROM members m
+  JOIN member_role_assignments ma ON ma.member_id = m.id AND ma.organization_id = m.organization_id
+  JOIN role_scopes r ON r.role_id = ma.role_id AND r.organization_id = ma.organization_id
+  JOIN workspaces ws ON ws.organization_id = r.organization_id AND (r.workspace_id IS NULL OR r.workspace_id = ws.id)
+  LEFT JOIN permission_grants p ON p.role_id = r.role_id AND p.organization_id = r.organization_id
+    AND p.workspace_id = ws.id AND p.action = 'delegate'
+  WHERE m.user_id = g.user_id AND m.organization_id = coalesce(a.organization_id, g.organization_id)
+    AND m.disabled_at IS NULL AND ws.deleted_at IS NULL AND ws.state = 'ready'
+    AND ws.id = ANY(CASE WHEN a.workspace_id IS NOT NULL THEN ARRAY[a.workspace_id]
+      ELSE ARRAY(SELECT item->>'workspace_id' FROM jsonb_array_elements(
+        coalesce(g.selection->'models', '[]') || coalesce(g.selection->'mcp', '[]')
+      ) item) END)
+) authority
 WHERE g.id = sqlc.arg(id) AND g.client_id = sqlc.arg(client_id)
   AND g.user_id = sqlc.arg(user_id)
   AND (
@@ -3073,6 +3151,15 @@ WITH key AS (
     AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')
 )
 SELECT id, client_id, user_id, scopes FROM key;
+
+-- name: GatewayGetDelegationAgent :one
+SELECT a.organization_id, a.workspace_id, a.user_id, a.kind,
+  EXISTS (
+    SELECT 1 FROM workspaces w
+    WHERE w.id = a.workspace_id AND w.organization_id = a.organization_id
+      AND w.deleted_at IS NULL AND w.state = 'ready'
+  ) AS workspace_ready
+FROM external_agents a WHERE a.client_id = @client_id;
 
 -- name: GatewayGetExternalAgent :one
 SELECT * FROM external_agents WHERE client_id = sqlc.arg(client_id);
@@ -3132,9 +3219,6 @@ DELETE FROM delegation_mcp_sessions WHERE expires_at <= now();
 
 -- name: GatewayPruneDelegationTransactions :exec
 DELETE FROM delegation_transactions WHERE expires_at <= now();
-
--- name: GatewayCheckDelegationSession :one
-SELECT EXISTS(SELECT 1 FROM sessions WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id) AND expires_at > now());
 
 -- name: GatewayGetBrowserSessionExpiry :one
 SELECT (expires_at AT TIME ZONE 'UTC')::timestamptz AS expires_at
@@ -3641,6 +3725,19 @@ LEFT JOIN coding_projects project ON project.id = tree.project_id;
 UPDATE chat_sessions SET pending_title = NULL
 WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id
   AND pending_title = @title;
+
+-- name: GatewaySessionMetadata :many
+SELECT s.session_id, s.parent_session_id, s.title, s.source_created_at, s.source_updated_at
+FROM chat_sessions s
+WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
+  AND s.session_id = ANY(@session_ids::text[]) AND NOT s.deleting
+  AND (@directory::text = '' OR EXISTS (
+    SELECT 1 FROM coding_threads t
+    JOIN coding_worktrees w ON w.id = t.worktree_id
+    JOIN coding_projects p ON p.id = w.project_id
+    WHERE t.workspace_id = s.workspace_id AND t.agent_name = s.agent_name AND t.session_id = s.session_id
+      AND p.owner_id = @owner_id AND w.directory = @directory AND w.ready AND NOT w.deleting AND NOT p.deleting
+  ));
 
 -- name: GatewayGetChatSession :one
 SELECT * FROM chat_sessions

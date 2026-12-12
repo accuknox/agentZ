@@ -16,7 +16,6 @@ export default {
     const result = await getDashboard({
       path: { agentName: agentName(), dashboardName: dashboard_name },
       signal: context.signal,
-      throwOnError: false,
     })
     if (!result.data) {
       throw gatewayError(`Reading dashboard ${dashboard_name}`, result.error)

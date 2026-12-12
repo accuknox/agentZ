@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -17,13 +20,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/tools/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	listersv1alpha1 "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
 
 type ptyWebSocketCase struct {
@@ -60,7 +61,7 @@ func (q *chatQueries) GatewayGetChatSession(context.Context, gatewaydb.GatewayGe
 	return gatewaydb.ChatSession{}, pgx.ErrNoRows
 }
 
-func (q *chatQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.ChatInput, error) {
+func (q *chatQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.GatewayUpdateChatInputRow, error) {
 	row := gatewaydb.ChatInput{
 		ID:        arg.ID,
 		Content:   arg.Content,
@@ -72,7 +73,7 @@ func (q *chatQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.Ga
 		Resume:    arg.Resume,
 	}
 	q.saved = append(q.saved, row)
-	return row, nil
+	return gatewaydb.GatewayUpdateChatInputRow(row), nil
 }
 
 func (*chatQueries) GatewayNotifyChatInputs(context.Context, gatewaydb.GatewayNotifyChatInputsParams) error {
@@ -226,6 +227,9 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	agent := &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "coder",
@@ -251,15 +255,11 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 		},
 		Data: map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("agent-password")},
 	}
-	agents := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
-	if err := agents.Add(agent); err != nil {
-		t.Fatal(err)
-	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, agent).Build()
 	return &Service{
-		k8sClient: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build(),
-		resolver:  &resolver{targetOverride: target, agents: listersv1alpha1.NewAgentLister(agents)},
-		queries:   &chatQueries{},
-		agentHTTP: &http.Client{Transport: agentTransport()},
+		db:     database{queries: &chatQueries{}},
+		kube:   kubeClients{client: k8sClient, resolver: &resolver{targetOverride: target, cache: k8sClient}},
+		agents: agentConnections{http: &http.Client{Transport: agentTransport()}},
 	}
 }
 
@@ -302,7 +302,7 @@ func TestPromptAttribution(t *testing.T) {
 // message id, so the agent holds one message attributed to its author.
 func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 	queries := &chatQueries{}
-	service := &Service{queries: queries}
+	service := &Service{db: database{queries: queries}}
 	agent := &v2Agent{messages: map[string]string{}, lose: true}
 	row := chatInputRow(t, gatewaydb.ChatInputOriginUser)
 
@@ -336,7 +336,7 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 // TestRejectedInputReleasesMessageID lets a retry use a new id only when the
 // agent refused the original one.
 func TestRejectedInputReleasesMessageID(t *testing.T) {
-	service := &Service{queries: &chatQueries{}}
+	service := &Service{db: database{queries: &chatQueries{}}}
 	agent := &v2Agent{messages: map[string]string{}, status: http.StatusBadRequest}
 	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginUser), true)
 	if err != nil {
@@ -349,7 +349,7 @@ func TestRejectedInputReleasesMessageID(t *testing.T) {
 
 // TestWorkflowResultIsSynthetic delivers background results as AgentZ input.
 func TestWorkflowResultIsSynthetic(t *testing.T) {
-	service := &Service{queries: &chatQueries{}}
+	service := &Service{db: database{queries: &chatQueries{}}}
 	agent := &v2Agent{messages: map[string]string{}}
 	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult), true)
 	if err != nil {
@@ -402,4 +402,105 @@ func messageActor(t *testing.T, metadata map[string]any) gatewayapi.MessageActor
 		t.Fatal(err)
 	}
 	return actor
+}
+
+type metadataQueries struct {
+	gatewaydb.Querier
+	stored  []gatewaydb.GatewayUpsertChatSessionParams
+	request gatewaydb.GatewaySessionMetadataParams
+}
+
+func (q *metadataQueries) GatewayUpsertChatSession(_ context.Context, data gatewaydb.GatewayUpsertChatSessionParams) error {
+	q.stored = append(q.stored, data)
+	return nil
+}
+
+func (q *metadataQueries) GatewaySessionMetadata(_ context.Context, arg gatewaydb.GatewaySessionMetadataParams) ([]gatewaydb.GatewaySessionMetadataRow, error) {
+	q.request = arg
+	session := q.stored[0]
+	return []gatewaydb.GatewaySessionMetadataRow{{SessionID: session.SessionID, Title: session.Title, SourceCreatedAt: session.SourceCreatedAt, SourceUpdatedAt: session.SourceUpdatedAt}}, nil
+}
+
+func TestSessionGetAndUnchangedListReuseMetadata(t *testing.T) {
+	q := new(metadataQueries)
+	s := &Service{db: database{queries: q}}
+	route := &opencodeRouteMatch{Method: http.MethodGet, ID: "session.get", Params: map[string]string{"sessionID": "ses_one"}}
+	target := &url.URL{Scheme: "http", Host: "agent.invalid"}
+	check := func(body string) error {
+		resp := &http.Response{StatusCode: 200, Header: make(http.Header), Request: &http.Request{URL: target}, Body: io.NopCloser(strings.NewReader(body))}
+		err := s.openCodeModifyResponse(t.Context(), route, target, requestAuth{}, "ws", "agent")(resp)
+		if err == nil {
+			got, readErr := io.ReadAll(resp.Body)
+			if readErr != nil || string(got) != body {
+				t.Fatalf("proxy response %s, %v", got, readErr)
+			}
+		}
+		return err
+	}
+	if err := check(`{"data":{"id":"ses_one","title":"one"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := check(`{"data":{"id":"ses_other"}}`); err == nil {
+		t.Fatal("mismatched session persisted")
+	}
+	route.ID = "session.list"
+	route.Params = nil
+	if err := check(`{"data":[{"id":"ses_one","title":"one"},{"id":"ses_one","title":"one"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.stored) != 1 || q.request.WorkspaceID != "ws" || q.request.AgentName != "agent" || !slices.Equal(q.request.SessionIds, []string{"ses_one"}) {
+		t.Fatalf("stored %v, request %+v", q.stored, q.request)
+	}
+}
+
+type pendingChats struct {
+	gatewaydb.Querier
+	pass    int
+	started chan string
+}
+
+func (q *pendingChats) GatewayPendingChatInputs(context.Context, string) ([]gatewaydb.ChatInput, error) {
+	q.pass++
+	rows := []gatewaydb.ChatInput{{SessionID: "slow", AgentName: "slow", Origin: gatewaydb.ChatInputOriginWorkflowResult}}
+	if q.pass > 1 {
+		rows = append(rows, gatewaydb.ChatInput{SessionID: "fast", AgentName: "fast", Origin: gatewaydb.ChatInputOriginWorkflowResult})
+	}
+	return rows, nil
+}
+
+func (q *pendingChats) GatewayGetAgentOwner(ctx context.Context, arg gatewaydb.GatewayGetAgentOwnerParams) (gatewaydb.AgentOwner, error) {
+	q.started <- arg.AgentName
+	<-ctx.Done()
+	return gatewaydb.AgentOwner{}, ctx.Err()
+}
+
+func TestChatWorkerContinuesPastBusySession(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := &pendingChats{started: make(chan string, 3)}
+		s := &Service{
+			db:   database{queries: q},
+			chat: chatWorkers{inputWake: make(chan struct{}, 1)},
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); s.runChatInputs(ctx) }()
+		for _, want := range []string{"slow", "fast"} {
+			nudge(s.chat.inputWake)
+			synctest.Wait()
+			select {
+			case got := <-q.started:
+				if got != want {
+					t.Fatalf("started %s, want %s", got, want)
+				}
+			default:
+				t.Fatalf("%s blocked behind earlier delivery", want)
+			}
+		}
+		cancel()
+		<-done
+		if len(q.started) != 0 {
+			t.Fatal("overlapping delivery for a session")
+		}
+	})
 }

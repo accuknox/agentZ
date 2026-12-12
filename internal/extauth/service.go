@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -29,20 +30,20 @@ import (
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	baoclient "github.com/accuknox/agentz/internal/openbao"
+	"github.com/accuknox/agentz/internal/scope"
 	mcpconnwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/mcpconn"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	agentzclientset "github.com/accuknox/agentz/pkg/controller/clientset/versioned"
-	agentzinformers "github.com/accuknox/agentz/pkg/controller/informers/externalversions"
-	agentzlisters "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
 
 const (
@@ -92,8 +93,6 @@ type Config struct {
 }
 
 // Serve starts the Envoy-compatible ext-auth gRPC service.
-//
-//nolint:gocyclo
 func Serve(ctx context.Context, cfg Config) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -139,14 +138,45 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("load kube config: %w", err)
 	}
 
-	kubeClient, err := ctrlclient.New(kubeCfg, ctrlclient.Options{Scheme: scheme})
+	direct, err := ctrlclient.New(kubeCfg, ctrlclient.Options{Scheme: scheme})
 	if err != nil {
-		return fmt.Errorf("create kube client: %w", err)
+		return fmt.Errorf("create scope reader: %w", err)
 	}
-
-	agentzClient, err := agentzclientset.NewForConfig(kubeCfg)
+	org, err := scope.Namespace(ctx, direct, namespace, agentzv1alpha1.ResourceScopeOrganisation)
 	if err != nil {
-		return fmt.Errorf("create agentz clientset: %w", err)
+		return fmt.Errorf("resolve ext auth scope: %w", err)
+	}
+	named := func(name string) ctrlcache.ByObject {
+		return ctrlcache.ByObject{Field: fields.OneTermEqualSelector("metadata.name", name)}
+	}
+	objects := map[ctrlclient.Object]ctrlcache.ByObject{
+		&corev1.Namespace{}:                   named(namespace),
+		&agentzv1alpha1.Tenant{}:              named(org),
+		&agentzv1alpha1.Sandbox{}:             {},
+		&agentzv1alpha1.InferenceProvider{}:   {},
+		&agentzv1alpha1.InferencePool{}:       {},
+		&agentzv1alpha1.MCPConnection{}:       {},
+		&agentzv1alpha1.GuardrailConnection{}: {},
+		&agentzv1alpha1.GuardrailPolicy{}:     {},
+	}
+	if namespace != org {
+		objects[&agentzv1alpha1.Workspace{}] = named(namespace)
+	}
+	kubeCache, err := ctrlcache.New(kubeCfg, ctrlcache.Options{Scheme: scheme, ReaderFailOnMissingInformer: true,
+		DefaultNamespaces: map[string]ctrlcache.Config{namespace: {}}, ByObject: objects})
+	if err != nil {
+		return fmt.Errorf("create ext auth cache: %w", err)
+	}
+	for obj := range objects {
+		if _, err := kubeCache.GetInformer(ctx, obj); err != nil {
+			return fmt.Errorf("watch %T: %w", obj, err)
+		}
+	}
+	kubeClient, err := ctrlclient.New(kubeCfg, ctrlclient.Options{Scheme: scheme, Cache: &ctrlclient.CacheOptions{
+		Reader: scopeReader{Reader: kubeCache, direct: direct, namespace: namespace, org: org}, DisableFor: []ctrlclient.Object{&corev1.Secret{}, &corev1.ConfigMap{}},
+	}})
+	if err != nil {
+		return fmt.Errorf("create cached ext auth client: %w", err)
 	}
 
 	baoClient, err := baoclient.NewClient(
@@ -178,21 +208,19 @@ func Serve(ctx context.Context, cfg Config) error {
 		probeInterval: cfg.MCPProbeInterval,
 		probeTimeout:  cfg.MCPProbeTimeout,
 		kube:          kubeClient,
+		liveReader:    direct,
 		kv:            baoClient.KVv2(cfg.OpenBaoSecretMountPath),
 		http:          &http.Client{Timeout: httpClientTimeout},
 		probeQueue:    workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{Name: probeQueueName}),
 	}
 
-	informerFactory := agentzinformers.NewSharedInformerFactoryWithOptions(
-		agentzClient,
-		cfg.MCPProbeInterval,
-		agentzinformers.WithNamespace(namespace),
-	)
-	mcpInformer := informerFactory.Agentz().V1alpha1().MCPConnections()
-	svc.mcpConnections = mcpInformer.Lister().MCPConnections(namespace)
+	mcpInformer, err := kubeCache.GetInformer(ctx, &agentzv1alpha1.MCPConnection{})
+	if err != nil {
+		return err
+	}
 	svc.probeTimes = map[string]time.Time{}
 
-	mcpInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	_, err = mcpInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			conn, ok := obj.(*agentzv1alpha1.MCPConnection)
 			if !ok {
@@ -235,9 +263,20 @@ func Serve(ctx context.Context, cfg Config) error {
 			svc.probeTimesMu.Unlock()
 		},
 	})
-	informerFactory.Start(ctx.Done())
-	if !cache.WaitForCacheSync(ctx.Done(), mcpInformer.Informer().HasSynced) {
-		return fmt.Errorf("sync mcpconnection informer cache")
+	if err != nil {
+		return fmt.Errorf("subscribe to MCP connections: %w", err)
+	}
+	go func() {
+		if err := kubeCache.Start(ctx); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "ext auth cache stopped", "error", err)
+		}
+		cancel()
+	}()
+	syncCtx, cancelSync := context.WithTimeout(ctx, 2*time.Minute)
+	synced := kubeCache.WaitForCacheSync(syncCtx)
+	cancelSync()
+	if !synced || ctx.Err() != nil {
+		return errors.New("sync ext auth cache")
 	}
 
 	// agentgateway forwards bodies of up to 32Mi as lossy UTF-8, which turns
@@ -251,7 +290,7 @@ func Serve(ctx context.Context, cfg Config) error {
 			return err
 		}
 		defer delegatedListener.Close()
-		delegatedServer = grpc.NewServer(maxCheck)
+		delegatedServer = grpc.NewServer()
 		authv3.RegisterAuthorizationServer(delegatedServer, &delegationServer{Service: svc})
 	}
 	srv := grpc.NewServer(maxCheck)
@@ -327,17 +366,18 @@ func Serve(ctx context.Context, cfg Config) error {
 type Service struct {
 	authv3.UnimplementedAuthorizationServer
 
-	namespace      string
-	probeInterval  time.Duration
-	probeTimeout   time.Duration
-	kube           ctrlclient.Client
-	kv             *baoapi.KVv2
-	http           *http.Client
-	oauthRefresh   singleflight.Group
-	mcpConnections agentzlisters.MCPConnectionNamespaceLister
-	probeQueue     workqueue.TypedInterface[string]
-	probeTimes     map[string]time.Time
-	probeTimesMu   sync.Mutex
+	namespace     string
+	probeInterval time.Duration
+	probeTimeout  time.Duration
+	kube          ctrlclient.Client
+	liveReader    ctrlclient.Reader
+	kv            *baoapi.KVv2
+	http          *http.Client
+	oauthRefresh  singleflight.Group
+
+	probeQueue   workqueue.TypedInterface[string]
+	probeTimes   map[string]time.Time
+	probeTimesMu sync.Mutex
 }
 
 var _ authv3.AuthorizationServer = (*Service)(nil)
@@ -388,7 +428,7 @@ func (s *Service) inferenceCredentials(ctx context.Context, provider *agentzv1al
 		return response, nil
 	}
 	if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		err := inference.AuthorizeClaudeSubscription(ctx, s.kube, provider.Namespace)
+		err := inference.AuthorizeClaudeSubscription(ctx, s.authorityReader(), provider.Namespace)
 		if err != nil {
 			return nil, err
 		}
@@ -589,14 +629,14 @@ func (s *Service) authorizeMCPTarget(ctx context.Context, sandboxNamespace, sand
 
 	sandbox := &agentzv1alpha1.Sandbox{}
 	sandboxKey := ctrlclient.ObjectKey{Namespace: sandboxNamespace, Name: sandboxName}
-	if err := s.kube.Get(targetCtx, sandboxKey, sandbox); err != nil {
+	if err := s.authorityReader().Get(targetCtx, sandboxKey, sandbox); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("sandbox %q does not exist", sandboxName)
 		}
 		return nil, fmt.Errorf("get sandbox %q: %w: %w", sandboxName, err, errCredentialUnavailable)
 	}
 
-	connections, err := mcp.LoadConnections(targetCtx, s.kube, sandbox)
+	connections, err := mcp.LoadConnections(targetCtx, scope.Snapshot(s.authorityReader()), sandbox)
 	if err != nil {
 		return nil, fmt.Errorf("load sandbox mcp connections: %w: %w", err, errCredentialUnavailable)
 	}
@@ -800,35 +840,44 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 	}
 	operation := extensions["agentz.operation"]
 	var endpoint inference.ModelPath
-	var input *inference.DelegatedRequest
 	if operation == "inference" {
 		path, rawQuery, _ := strings.Cut(httpRequest.GetPath(), "?")
+		if prefix := extensions["agentz.route"]; prefix != "" && strings.HasPrefix(path, prefix+"/") {
+			path = strings.TrimPrefix(path, prefix)
+			if !strings.HasPrefix(path, "/model/") {
+				path = "/v1" + path
+			}
+		}
 		decoded, err := url.PathUnescape(path)
-		endpoint, _ = inference.ParseModelPath(decoded)
-		for _, candidate := range inference.DelegatedOperations {
-			if strings.HasSuffix(path, string(candidate)) && len(candidate) > len(endpoint.Operation) {
-				endpoint.Operation = candidate
+		var addressed bool
+		endpoint, addressed = inference.ParseModelPath(decoded)
+		if addressed && !strings.HasPrefix(decoded, "/v1/models/") && !strings.HasPrefix(decoded, "/v1/projects/") && !strings.HasPrefix(decoded, "/model/") {
+			endpoint.Operation = ""
+		}
+		if !addressed {
+			suffix, ok := strings.CutPrefix(path, "/v1")
+			if path == "/v2/rerank" {
+				suffix, ok = "/rerank", true
+			}
+			endpoint.Operation = inference.Operation(suffix)
+			if !ok || !slices.Contains(inference.DelegatedOperations, endpoint.Operation) {
+				endpoint.Operation = ""
 			}
 		}
 		if err != nil || endpoint.Operation == "" || httpRequest.GetMethod() != endpoint.Operation.Method() {
-			return denyDecision(
-				codes.PermissionDenied, typev3.StatusCode_Forbidden,
-				"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
-			).response, nil
+			return denyDecision(codes.PermissionDenied, typev3.StatusCode_Forbidden, "inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn).response, nil
 		}
-		body := httpRequest.GetRawBody()
-		if len(body) == 0 {
-			body = []byte(httpRequest.GetBody())
-		}
+		target := extensions["agentz.target"]
 		query, err := url.ParseQuery(rawQuery)
-		if err == nil {
-			input, err = inference.ValidateDelegated(endpoint, query, httpRequest.GetHeaders()["content-type"], body)
+		mismatch := target == "" || httpRequest.GetHeaders()[inference.DelegatedTargetHeader] != url.QueryEscape(target)
+		if addressed {
+			mismatch = mismatch || endpoint.Model != target
 		}
-		if err != nil || input.Model != extensions["agentz.target"] {
-			return denyDecision(
-				codes.PermissionDenied, typev3.StatusCode_Forbidden,
-				"invalid delegated inference request", "delegation_body", slog.LevelWarn,
-			).response, nil
+		if endpoint.Operation == inference.Realtime {
+			mismatch = mismatch || len(query["model"]) != 1 || query.Get("model") != target || extensions["agentz.model"] == ""
+		}
+		if err != nil || mismatch {
+			return denyDecision(codes.PermissionDenied, typev3.StatusCode_Forbidden, "invalid delegated inference request", "delegation_target", slog.LevelWarn).response, nil
 		}
 	}
 	// A spec change must reach the native route before it can receive current
@@ -839,13 +888,13 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 	switch operation {
 	case "inference":
 		provider := &agentzv1alpha1.InferenceProvider{}
-		err = s.kube.Get(ctx, key, provider)
-		changed := string(provider.UID) != extensions["agentz.uid"] ||
+		err = s.authorityReader().Get(ctx, key, provider)
+		changed := !provider.DeletionTimestamp.IsZero() || string(provider.UID) != extensions["agentz.uid"] ||
 			strconv.FormatInt(provider.Generation, 10) != extensions["agentz.generation"]
 		if err == nil && changed {
 			err = errors.New("provider changed, waiting for its delegated route")
 		}
-		if err == nil && input.ValidateProvider(provider.Spec) != nil {
+		if err == nil && !slices.Contains(inference.ProviderOperations(provider.Spec), endpoint.Operation) {
 			return denyDecision(
 				codes.PermissionDenied, typev3.StatusCode_Forbidden,
 				"inference endpoint is not served by the provider", "delegation_endpoint", slog.LevelWarn,
@@ -853,6 +902,9 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		}
 		if err == nil {
 			injection, err = s.inferenceCredentials(ctx, provider)
+			if err == nil {
+				injection.HeadersToRemove = append(injection.HeadersToRemove, inference.DelegatedTargetHeader, "x-goog-api-key")
+			}
 		}
 		// agentgateway pins the upstream model in bodies only.
 		if err == nil && endpoint.Operation == inference.Realtime {
@@ -863,8 +915,8 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		}
 	case "mcp":
 		connection := &agentzv1alpha1.MCPConnection{}
-		err = s.kube.Get(ctx, key, connection)
-		changed := string(connection.UID) != extensions["agentz.uid"] ||
+		err = s.authorityReader().Get(ctx, key, connection)
+		changed := !connection.DeletionTimestamp.IsZero() || string(connection.UID) != extensions["agentz.uid"] ||
 			strconv.FormatInt(connection.Generation, 10) != extensions["agentz.generation"]
 		if err == nil && changed {
 			err = errors.New("MCP connection changed, waiting for its delegated route")
@@ -889,4 +941,37 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		Status:       &statuspb.Status{Code: int32(codes.OK)},
 		HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: injection},
 	}, nil
+}
+
+// Cross-namespace access is granted and revoked by individual RoleBindings.
+// Never keep those resources in the local runtime's watch cache.
+type scopeReader struct {
+	ctrlclient.Reader
+	direct         ctrlclient.Reader
+	namespace, org string
+}
+
+func (r scopeReader) Get(ctx context.Context, key ctrlclient.ObjectKey, obj ctrlclient.Object, opts ...ctrlclient.GetOption) error {
+	local := key.Namespace == r.namespace
+	switch obj.(type) {
+	case *corev1.Namespace:
+		local = key.Name == r.namespace
+	case *agentzv1alpha1.Workspace:
+		local = r.namespace != r.org && key.Name == r.namespace
+	case *agentzv1alpha1.Tenant:
+		local = key.Name == r.org
+	}
+	if !local {
+		return r.direct.Get(ctx, key, obj, opts...)
+	}
+	return r.Reader.Get(ctx, key, obj, opts...)
+}
+
+// The watch is eventually consistent. A cached grant or credential revision
+// alone cannot authorize injection after a revocation on another replica.
+func (s *Service) authorityReader() ctrlclient.Reader {
+	if s.liveReader != nil {
+		return s.liveReader
+	}
+	return s.kube
 }

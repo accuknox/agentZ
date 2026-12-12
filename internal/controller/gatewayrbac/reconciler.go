@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -85,12 +86,7 @@ func Reconcile(ctx context.Context, c client.Client, cfg Config) error {
 	_, err = controllerutil.CreateOrPatch(ctx, c, binding, func() error {
 		binding.Labels = maps.Clone(cfg.Labels)
 		binding.OwnerReferences = []metav1.OwnerReference{cfg.Owner}
-		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: accessName}
-		binding.Subjects = []rbacv1.Subject{{
-			Kind:      rbacv1.ServiceAccountKind,
-			Name:      cfg.ServiceAccountName,
-			Namespace: cfg.ServiceAccountNamespace,
-		}}
+		ctrlutil.BindRole(binding, accessName, cfg.ServiceAccountName, cfg.ServiceAccountNamespace)
 		return nil
 	})
 	if err != nil {

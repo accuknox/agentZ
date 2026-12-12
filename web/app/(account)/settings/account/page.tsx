@@ -1,19 +1,19 @@
-import { GitHubConnection, GitHubSection } from "./github-connection"
+import { GitHubConnection, GitHubSection } from "@/features/account/github-connection"
 import type { Metadata } from "next"
 import { cache, Suspense, type ReactNode } from "react"
 import * as z from "zod"
-import { GitHubDark, GitHubLight, Google } from "@ridemountainpig/svgl-react"
+import { GitHubIcon, GoogleIcon } from "@/components/brand-icons"
 import { Mail } from "lucide-react"
 import { RequestError } from "@/components/request-error"
 import { RestoredRoute } from "@/components/scope-transition"
 import { AdministrationPageHeader } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { headers } from "next/headers"
-import { authErrorParamSchema, socialProviderSchema } from "@/app/(auth)/shared"
+import { authErrorParamSchema, socialProviderSchema } from "@/lib/auth-params"
 import { getAuth } from "@/lib/auth"
 import { searchParamStringSchema } from "@/lib/search-params"
-import { PasswordSettings } from "./password-settings"
-import { TwoFactorSettings } from "./two-factor-settings"
+import { PasswordSettings } from "@/features/account/password-settings"
+import { TwoFactorSettings } from "@/features/account/two-factor-settings"
 
 export const metadata: Metadata = {
   title: "Account",
@@ -35,12 +35,11 @@ const signInMethods: Record<string, { label: string; icon: ReactNode }> = {
     label: "GitHub",
     icon: (
       <>
-        <GitHubLight className="size-5 shrink-0 dark:hidden" />
-        <GitHubDark className="hidden size-5 shrink-0 dark:block" />
+        <GitHubIcon className="size-5 shrink-0" />
       </>
     ),
   },
-  google: { label: "Google", icon: <Google className="size-5 shrink-0" /> },
+  google: { label: "Google", icon: <GoogleIcon className="size-5 shrink-0" /> },
 }
 
 const listAccounts = cache(async () => {

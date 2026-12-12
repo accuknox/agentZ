@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
@@ -15,9 +16,11 @@ import (
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	jwtrequest "github.com/golang-jwt/jwt/v5/request"
-	"gocloud.dev/blob"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -28,13 +31,22 @@ import (
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/steps"
+	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // artifactURLTTL bounds how long a leaked presigned URL stays usable. A
 // transfer only has to start within it.
 const artifactURLTTL = 10 * time.Minute
+
+// stepFileStore is the part of the S3 API that step files use.
+type stepFileStore interface {
+	s3.HeadObjectAPIClient
+	s3.ListObjectsV2APIClient
+	GetObject(context.Context, *s3.GetObjectInput, ...func(*s3.Options)) (*s3.GetObjectOutput, error)
+	PutObject(context.Context, *s3.PutObjectInput, ...func(*s3.Options)) (*s3.PutObjectOutput, error)
+	DeleteObject(context.Context, *s3.DeleteObjectInput, ...func(*s3.Options)) (*s3.DeleteObjectOutput, error)
+}
 
 // stepArtifact mints the presigned URL a step pod's artifact plugin moves
 // one file with. The bytes never pass through the gateway. The caller must
@@ -45,11 +57,12 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	token, err := jwtrequest.BearerExtractor{}.ExtractToken(r)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err))
+		apiutil.WriteError(w, r, apiutil.Unauthorized("missing or invalid bearer token", err))
 		return
 	}
 	var req steps.ArtifactRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	review, err := s.reviewServiceAccountToken(ctx, token)
@@ -59,7 +72,7 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	key, apiErr := s.stepArtifactKey(ctx, review.Status.User, req)
@@ -69,7 +82,7 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 	}
 	url, err := s.signArtifact(ctx, key, req.Save, req.Size)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	slog.InfoContext(ctx, "minted step artifact URL", "key", key, "save", req.Save, "size", req.Size)
@@ -81,7 +94,7 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 // Workflow's WorkflowRun. The returned key lies in that run's prefix.
 func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.UserInfo, req steps.ArtifactRequest) (string, *apiutil.APIError) {
 	forbidden := func(reason string) *apiutil.APIError {
-		return apiutil.NewError(http.StatusForbidden, "forbidden", "this pod may not transfer this file", errors.New(reason))
+		return apiutil.Forbidden("this pod may not transfer this file", errors.New(reason))
 	}
 	podName := user.Extra["authentication.kubernetes.io/pod-name"]
 	podUID := user.Extra["authentication.kubernetes.io/pod-uid"]
@@ -92,10 +105,10 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	account, _ := serviceAccountUser(user.Username)
 	// Only a missing record denies. Failing to read one is the gateway's fault.
 	unreadable := func(err error) *apiutil.APIError {
-		return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+		return apiutil.Internal("unexpected server error", err)
 	}
 	pod := &corev1.Pod{}
-	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: account.namespace, Name: podName[0]}, pod)
+	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Namespace: account.namespace, Name: podName[0]}, pod)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", unreadable(err)
 	}
@@ -140,7 +153,7 @@ func (s *Service) owned(ctx context.Context, obj metav1.Object, gvk schema.Group
 	if ref == nil || ref.APIVersion != gvk.GroupVersion().String() || ref.Kind != gvk.Kind {
 		return false, nil
 	}
-	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: obj.GetNamespace(), Name: ref.Name}, owner)
+	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Namespace: obj.GetNamespace(), Name: ref.Name}, owner)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
@@ -158,7 +171,7 @@ func (s *Service) runPrefix(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 // runTenant names the Tenant whose Workspace namespace holds run.
 func (s *Service) runTenant(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (string, error) {
 	ns := &corev1.Namespace{}
-	if err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: run.Namespace}, ns); err != nil {
+	if err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: run.Namespace}, ns); err != nil {
 		return "", err
 	}
 	tenant := ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel]
@@ -169,26 +182,24 @@ func (s *Service) runTenant(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 }
 
 func (s *Service) signArtifact(ctx context.Context, key string, put bool, size int64) (gatewayapi.ArtifactURL, error) {
-	opts := &blob.SignedURLOptions{Expiry: artifactURLTTL, Method: http.MethodGet}
+	bucket := aws.String(s.cfg.SkillStore.Bucket)
+	expires := time.Now().Add(artifactURLTTL)
+	var signed *v4.PresignedHTTPRequest
+	var err error
 	if put {
-		opts.Method = http.MethodPut
 		// S3 signs the length, so the upload must be exactly the size
 		// checked against the cap.
-		opts.BeforeSign = func(as func(any) bool) error {
-			var in *s3.PutObjectInput
-			if as(&in) {
-				in.ContentLength = &size
-			}
-			return nil
-		}
+		in := &s3.PutObjectInput{Bucket: bucket, Key: &key, ContentLength: &size}
+		signed, err = s.storage.fileSigner.PresignPutObject(ctx, in, s3.WithPresignExpires(artifactURLTTL))
+	} else {
+		in := &s3.GetObjectInput{Bucket: bucket, Key: &key}
+		signed, err = s.storage.fileSigner.PresignGetObject(ctx, in, s3.WithPresignExpires(artifactURLTTL))
 	}
-	expires := time.Now().Add(artifactURLTTL)
-	url, err := s.files.SignedURL(ctx, key, opts)
 	if err != nil {
 		return gatewayapi.ArtifactURL{}, fmt.Errorf("sign %s: %w", key, err)
 	}
 	return gatewayapi.ArtifactURL{
-		Url:       url,
+		Url:       signed.URL,
 		ExpiresAt: expires,
 		Type:      gatewayapi.StepOutputTypeFile,
 	}, nil
@@ -207,7 +218,7 @@ func (s *Service) stageSkills(ctx context.Context, prefix string, wf *wfv1.Workf
 			}
 			seen[version] = true
 			key := prefix + art.Plugin.Key
-			staged, err := s.files.Exists(ctx, key)
+			staged, err := s.fileExists(ctx, key)
 			if err != nil {
 				return fmt.Errorf("stage %s: %w", key, err)
 			}
@@ -222,52 +233,59 @@ func (s *Service) stageSkills(ctx context.Context, prefix string, wf *wfv1.Workf
 	return nil
 }
 
+func (s *Service) fileExists(ctx context.Context, key string) (bool, error) {
+	_, err := s.storage.files.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(s.cfg.SkillStore.Bucket), Key: &key})
+	if errors.As(err, new(*s3types.NotFound)) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // archiveSkill writes the files under version to key as a gzipped tarball
-// of one directory, which Argo unpacks to the step's input path.
-func (s *Service) archiveSkill(ctx context.Context, version, key string) (err error) {
-	ctx, abort := context.WithCancel(ctx)
-	defer abort()
-	w, err := s.files.NewWriter(ctx, key, &blob.WriterOptions{ContentType: "application/gzip"})
-	if err != nil {
+// of one directory, which Argo unpacks to the step's input path. A skill
+// version is small, so the archive is built in memory and never stored
+// partially.
+func (s *Service) archiveSkill(ctx context.Context, version, key string) error {
+	bucket := aws.String(s.cfg.SkillStore.Bucket)
+	var archive bytes.Buffer
+	zw := gzip.NewWriter(&archive)
+	tw := tar.NewWriter(zw)
+	pages := s3.NewListObjectsV2Paginator(s.storage.files, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: &version})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
+		if err != nil {
+			return err
+		}
+		for _, obj := range page.Contents {
+			header := &tar.Header{
+				Name:    path.Join("skill", strings.TrimPrefix(aws.ToString(obj.Key), version)),
+				Mode:    0o644,
+				Size:    aws.ToInt64(obj.Size),
+				ModTime: aws.ToTime(obj.LastModified),
+			}
+			if err := tw.WriteHeader(header); err != nil {
+				return err
+			}
+			file, err := s.storage.files.GetObject(ctx, &s3.GetObjectInput{Bucket: bucket, Key: obj.Key})
+			if err != nil {
+				return err
+			}
+			_, err = io.Copy(tw, file.Body)
+			if err := errors.Join(err, file.Body.Close()); err != nil {
+				return err
+			}
+		}
+	}
+	if err := errors.Join(tw.Close(), zw.Close()); err != nil {
 		return err
 	}
-	defer func() {
-		// Aborting before closing discards a partial archive.
-		if err != nil {
-			abort()
-		}
-		err = errors.Join(err, w.Close())
-	}()
-	zw := gzip.NewWriter(w)
-	tw := tar.NewWriter(zw)
-	iter := s.files.List(&blob.ListOptions{Prefix: version})
-	for {
-		obj, err := iter.Next(ctx)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		header := &tar.Header{
-			Name:    path.Join("skill", strings.TrimPrefix(obj.Key, version)),
-			Mode:    0o644,
-			Size:    obj.Size,
-			ModTime: obj.ModTime,
-		}
-		if err := tw.WriteHeader(header); err != nil {
-			return err
-		}
-		r, err := s.files.NewReader(ctx, obj.Key, nil)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(tw, r)
-		if err := errors.Join(err, r.Close()); err != nil {
-			return err
-		}
-	}
-	return errors.Join(tw.Close(), zw.Close())
+	_, err := s.storage.files.PutObject(ctx, &s3.PutObjectInput{
+		Bucket:      bucket,
+		Key:         &key,
+		Body:        bytes.NewReader(archive.Bytes()),
+		ContentType: aws.String("application/gzip"),
+	})
+	return err
 }
 
 // CreateArtifactDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download.
@@ -279,7 +297,8 @@ func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	var ref gatewayapi.ArtifactRef
-	if !decodeJSONBody(w, r, &ref, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &ref, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	file, apiErr := s.locate(ctx, run, ref)
@@ -301,7 +320,8 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	var ref gatewayapi.ArtifactRef
-	if !decodeJSONBody(w, r, &ref, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &ref, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	file, apiErr := s.locate(ctx, run, ref)
@@ -315,13 +335,13 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	key := prefix + file.Key
-	stored, err := s.files.Exists(ctx, key)
+	stored, err := s.fileExists(ctx, key)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if !stored {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "this file was never stored", nil))
+		apiutil.WriteError(w, r, apiutil.NotFound("this file was never stored", nil))
 		return
 	}
 	name := path.Base(file.Key)
@@ -333,23 +353,22 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 		name += ".tar.gz"
 	}
 	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name})
-	url, err := s.downloads.SignedURL(ctx, key, &blob.SignedURLOptions{
-		Expiry: artifactURLTTL,
-		Method: http.MethodGet,
-		BeforeSign: func(as func(any) bool) error {
-			var in *s3.GetObjectInput
-			if as(&in) {
-				in.ResponseContentDisposition = &disposition
-			}
-			return nil
-		},
+	public := s3.WithPresignClientFromClientOptions(func(options *s3.Options) {
+		if s.cfg.FilesPublicEndpoint != "" {
+			options.BaseEndpoint = aws.String(s.cfg.FilesPublicEndpoint)
+		}
 	})
+	signed, err := s.storage.fileSigner.PresignGetObject(ctx, &s3.GetObjectInput{
+		Bucket:                     aws.String(s.cfg.SkillStore.Bucket),
+		Key:                        &key,
+		ResponseContentDisposition: &disposition,
+	}, public, s3.WithPresignExpires(artifactURLTTL))
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("sign %s: %w", key, err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("sign %s: %w", key, err)))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ArtifactURL{
-		Url:       url,
+		Url:       signed.URL,
 		ExpiresAt: time.Now().Add(artifactURLTTL),
 		Type:      file.Type,
 	})
@@ -358,12 +377,12 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 // locate resolves a reference to a file of run.
 func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.WorkflowRun, ref gatewayapi.ArtifactRef) (steps.File, *apiutil.APIError) {
 	batches := &wfv1.WorkflowList{}
-	if err := s.steps.List(ctx, batches, steps.OfRun(run)...); err != nil {
-		return steps.File{}, apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+	if err := s.kube.cache.List(ctx, batches, steps.OfRun(run)...); err != nil {
+		return steps.File{}, apiutil.Internal("unexpected server error", err)
 	}
 	file, err := steps.Locate(ref, batches.Items)
 	if err != nil {
-		return steps.File{}, apiutil.NewError(http.StatusBadRequest, "invalid_request", err.Error(), errBadRequest)
+		return steps.File{}, apiutil.BadRequest(err.Error(), errBadRequest)
 	}
 	return file, nil
 }
@@ -376,7 +395,8 @@ func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	var req gatewayapi.ArtifactUploadRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	file, _ := steps.Locate(gatewayapi.ArtifactRef{Upload: &req.Name}, nil)
@@ -391,7 +411,7 @@ func (s *Service) writeArtifactURL(w http.ResponseWriter, r *http.Request, run *
 	}
 	url, err := s.signArtifact(r.Context(), prefix+file.Key, put, size)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	url.Type = file.Type
@@ -436,7 +456,7 @@ func (s *Service) sweepStepFiles(ctx context.Context) error {
 			}
 			runs := &agentzv1alpha1.WorkflowRunList{}
 			namespace := strings.TrimSuffix(strings.TrimPrefix(workspace, tenant), "/")
-			if err := s.k8sClient.List(ctx, runs, ctrlclient.InNamespace(namespace)); err != nil {
+			if err := s.kube.client.List(ctx, runs, ctrlclient.InNamespace(namespace)); err != nil {
 				return fmt.Errorf("list WorkflowRuns in %s: %w", namespace, err)
 			}
 			live := make(map[string]struct{}, len(runs.Items))
@@ -459,33 +479,36 @@ func (s *Service) sweepStepFiles(ctx context.Context) error {
 
 func (s *Service) subdirs(ctx context.Context, prefix string) ([]string, error) {
 	var dirs []string
-	iter := s.files.List(&blob.ListOptions{Prefix: prefix, Delimiter: "/"})
-	for {
-		obj, err := iter.Next(ctx)
-		if errors.Is(err, io.EOF) {
-			return dirs, nil
-		}
+	pages := s3.NewListObjectsV2Paginator(s.storage.files, &s3.ListObjectsV2Input{
+		Bucket:    aws.String(s.cfg.SkillStore.Bucket),
+		Prefix:    &prefix,
+		Delimiter: aws.String("/"),
+	})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("list %s: %w", prefix, err)
 		}
-		if obj.IsDir {
-			dirs = append(dirs, obj.Key)
+		for _, dir := range page.CommonPrefixes {
+			dirs = append(dirs, aws.ToString(dir.Prefix))
 		}
 	}
+	return dirs, nil
 }
 
 func (s *Service) deletePrefix(ctx context.Context, prefix string) error {
-	iter := s.files.List(&blob.ListOptions{Prefix: prefix})
-	for {
-		obj, err := iter.Next(ctx)
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
+	bucket := aws.String(s.cfg.SkillStore.Bucket)
+	pages := s3.NewListObjectsV2Paginator(s.storage.files, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: &prefix})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(ctx)
 		if err != nil {
 			return fmt.Errorf("list %s: %w", prefix, err)
 		}
-		if err := s.files.Delete(ctx, obj.Key); err != nil {
-			return fmt.Errorf("delete %s: %w", obj.Key, err)
+		for _, obj := range page.Contents {
+			if _, err := s.storage.files.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: obj.Key}); err != nil {
+				return fmt.Errorf("delete %s: %w", aws.ToString(obj.Key), err)
+			}
 		}
 	}
+	return nil
 }

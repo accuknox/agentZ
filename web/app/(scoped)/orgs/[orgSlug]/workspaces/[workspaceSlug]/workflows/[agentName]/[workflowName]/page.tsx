@@ -3,11 +3,11 @@ import { missingRoute, RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
-import Workflow from "@/components/blocks/workflow/workflow"
+import Workflow from "@/features/workflows/workflow"
 import { ChevronRight } from "lucide-react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkflowCachedQuery } from "@/data/workflow.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import type { Workflow as WorkflowDefinition, WorkflowInputSchema } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
 
@@ -42,7 +42,7 @@ export default function WorkflowGraphPage(props: Props) {
 
 async function Graph({ params }: Props) {
   const { orgSlug, workspaceSlug, agentName, workflowName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") notFound()
   const { workflow, error } = await getWorkflowCachedQuery(
     agentName,

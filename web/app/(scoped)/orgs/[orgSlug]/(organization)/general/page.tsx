@@ -3,7 +3,7 @@ import { Suspense } from "react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { resolveOrganizationSlug } from "@/data/organizations"
-import { OrganizationForm } from "./organization-form"
+import { OrganizationForm } from "@/features/organizations/organization-form"
 
 export const metadata = { title: "General" }
 

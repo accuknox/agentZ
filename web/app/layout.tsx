@@ -3,11 +3,12 @@ import { Archivo } from "next/font/google"
 import { cookies } from "next/headers"
 import { connection } from "next/server"
 import { Suspense } from "react"
-import { AgentZTransition } from "@/components/scope-transition"
+import { AgentZSplash } from "@/components/scope-transition"
 import { getEnv } from "@/lib/env"
 import "./globals.css"
-import Providers from "./providers"
+import Providers from "@/components/providers"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
+import { getAuthSession } from "@/lib/auth"
 
 const archivo = Archivo({
   axes: ["wdth"],
@@ -67,7 +68,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         >
           Skip to content
         </a>
-        <Suspense fallback={<AgentZTransition />}>
+        <Suspense fallback={<AgentZSplash />}>
           <RequestProviders>{children}</RequestProviders>
         </Suspense>
       </body>
@@ -76,17 +77,23 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
 }
 
 async function RequestProviders({ children }: { children: React.ReactNode }) {
-  const [store, preferences] = await Promise.all([
+  const [store, preferences, authSession] = await Promise.all([
     cookies(),
     getCurrentUserPreferences({ required: false }),
+    getAuthSession(),
   ])
+  const session = authSession && {
+    user: authSession.session.user,
+    session: { ...authSession.session.session, token: "" },
+  }
 
   return (
     <Providers
+      session={session ?? null}
       hideSidebarScrollbar={preferences.hideLeftNavScrollbar}
       sidebarDefaultOpen={store.get("sidebar_state")?.value !== "false"}
     >
-      <Suspense fallback={<AgentZTransition />}>{children}</Suspense>
+      <Suspense fallback={<AgentZSplash />}>{children}</Suspense>
     </Providers>
   )
 }

@@ -35,6 +35,7 @@ SKILLS_S3_SECRET_ACCESS_KEY ?= admin
 # Host development uses the same gateway for management and delegated requests.
 DELEGATION_NAMESPACE ?= agentz-delegations
 DELEGATION_GATEWAY_URL ?= http://localhost:8080
+INFERENCE_TARGET_OVERRIDE ?= localhost:8081
 DELEGATION_GATEWAY_IMAGE_TAG ?=
 GATEWAY_FLAGS ?=
 
@@ -66,9 +67,9 @@ generate:
 	go run ./hack/openapi/generate_opencode_gateway.go
 	$(YAMLFMT) openapi/gateway.yaml
 	$(MAKE) generate-codex
-	$(OAPI_CODEGEN) \
-		--include-tags guardrails,coding,agents,tenants,workspaces,event-trail,lens,secrets,sandboxes,inference,skills,mcp-connections,workflows,workflow-schedules,workflow-runs,workflow-webhooks,chat-sessions,session,server,model,permission,form,pty,dashboards \
-		-config oapi-codegen.gateway.yaml openapi/gateway.yaml
+	$(OAPI_CODEGEN) -config oapi-codegen.gateway.yaml openapi/gateway.yaml
+	$(OAPI_CODEGEN) -config oapi-codegen.gateway-server.yaml openapi/gateway.yaml
+	$(OAPI_CODEGEN) -config oapi-codegen.gateway-client.yaml openapi/gateway.yaml
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./pkg/apis/..."
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd:allowDangerousTypes=false webhook \
 		paths="./pkg/apis/...;./internal/controller/...;./internal/webhook/..." \
@@ -113,6 +114,7 @@ fmt-markdown lint-markdown:
 .PHONY: test
 test:
 	go test -race -shuffle=on $(GO_PKGS) -coverprofile cover.out
+	cd web && bun run test
 	cd opencode/config && bun run test
 	cd opencode/browser && bun run test
 
@@ -150,6 +152,7 @@ run-gateway:
 		--browser-target-override=localhost:4098 \
 		--delegation-namespace="$(DELEGATION_NAMESPACE)" \
 		--delegation-gateway-url="$(DELEGATION_GATEWAY_URL)" \
+		--inference-target-override="$(INFERENCE_TARGET_OVERRIDE)" \
 		--postgres-dsn="$(POSTGRES_DSN)" \
 		--external-jwt-jwks-url=$(BETTER_AUTH_URL)/api/auth/.well-known/jwks.json \
 		--external-jwt-issuer=$(BETTER_AUTH_URL) \
@@ -291,12 +294,3 @@ deploy: generate
 .PHONY: undeploy
 undeploy:
 	$(KUSTOMIZE) build deploy/kustomize/default | $(KUBECTL) delete --ignore-not-found=$(IGNORE_NOT_FOUND) -f -
-
-.PHONY: codegen
-codegen:
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	git clone --depth 1 \
-		--branch "$$(go list -m -f '{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}' k8s.io/client-go)" \
-		https://github.com/kubernetes/code-generator "$$tmp/code-generator"; \
-	CODEGEN_PKG="$$tmp/code-generator" hack/update-codegen.sh

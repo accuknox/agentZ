@@ -17,6 +17,53 @@ dayjs.extend(timezone)
 
 export { dayjs }
 
+// ECMA-402 exposes CLDR time-zone names, some of which IANA has superseded.
+// These aliases are the entries whose CLDR canonical name differs from IANA's.
+const ianaTimeZones: Record<string, string> = {
+  "Africa/Asmera": "Africa/Asmara",
+  "America/Argentina/ComodRivadavia": "America/Argentina/Catamarca",
+  "America/Buenos_Aires": "America/Argentina/Buenos_Aires",
+  "America/Catamarca": "America/Argentina/Catamarca",
+  "America/Coral_Harbour": "America/Atikokan",
+  "America/Cordoba": "America/Argentina/Cordoba",
+  "America/Fort_Wayne": "America/Indiana/Indianapolis",
+  "America/Godthab": "America/Nuuk",
+  "America/Indianapolis": "America/Indiana/Indianapolis",
+  "America/Jujuy": "America/Argentina/Jujuy",
+  "America/Louisville": "America/Kentucky/Louisville",
+  "America/Mendoza": "America/Argentina/Mendoza",
+  "America/Rosario": "America/Argentina/Cordoba",
+  "Asia/Calcutta": "Asia/Kolkata",
+  "Asia/Katmandu": "Asia/Kathmandu",
+  "Asia/Rangoon": "Asia/Yangon",
+  "Asia/Saigon": "Asia/Ho_Chi_Minh",
+  "Atlantic/Faeroe": "Atlantic/Faroe",
+  "Europe/Kiev": "Europe/Kyiv",
+  "Europe/Uzhgorod": "Europe/Kyiv",
+  "Europe/Zaporozhye": "Europe/Kyiv",
+  "Pacific/Enderbury": "Pacific/Kanton",
+  "Pacific/Ponape": "Pacific/Pohnpei",
+  "Pacific/Truk": "Pacific/Chuuk",
+  "Pacific/Yap": "Pacific/Chuuk",
+  "US/East-Indiana": "America/Indiana/Indianapolis",
+}
+
+/** ianaTimeZone maps a CLDR time-zone name to the IANA name the gateway expects. */
+export function ianaTimeZone(timeZone: string) {
+  return ianaTimeZones[timeZone] ?? timeZone
+}
+
+/** guessTimeZone returns the browser's time zone by its IANA name. */
+export function guessTimeZone() {
+  return ianaTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone)
+}
+
+/** timeZoneNames lists every supported IANA time zone, including UTC. */
+export function timeZoneNames() {
+  const names = Intl.supportedValuesOf("timeZone").map(ianaTimeZone)
+  return [...new Set(["UTC", ...names])].sort()
+}
+
 const compactNumberFormatter = new Intl.NumberFormat("en", {
   notation: "compact",
   maximumFractionDigits: 1,

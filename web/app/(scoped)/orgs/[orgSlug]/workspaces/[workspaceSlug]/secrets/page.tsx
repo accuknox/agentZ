@@ -15,12 +15,12 @@ import {
   deleteSecretFormAction,
   putSecretFormAction,
   startOAuthSecretFormAction,
-} from "@/data/secret.actions"
+} from "@/features/secrets/actions"
 import { listSecretsCachedQuery } from "@/data/secret.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { SecretsFilters } from "./secrets-filters"
-import { NewSecretButton } from "./new-secret-button"
-import { SecretTable } from "./secret-table"
+import { resolveWorkspace } from "@/data/workspaces"
+import { SecretsFilters } from "@/features/secrets/secrets-filters"
+import { NewSecretButton } from "@/features/secrets/new-secret-button"
+import { SecretTable } from "@/features/secrets/secret-table"
 import { searchParamStringSchema } from "@/lib/search-params"
 import type { ListSecretsData } from "@/lib/gateway/client"
 
@@ -50,7 +50,7 @@ async function WorkspaceSecrets({
   searchParams,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/secrets">) {
   const [{ orgSlug, workspaceSlug }, search] = await Promise.all([params, searchParams])
-  const workspace = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const workspace = await resolveWorkspace(orgSlug, workspaceSlug)
   if (workspace.kind === "error")
     return <RequestError title="Could not load this workspace" error={workspace.error} />
   if (workspace.kind !== "ready") {

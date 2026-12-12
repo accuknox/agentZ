@@ -4,7 +4,6 @@ import { cn } from "@/lib/utils"
 import type { CSSProperties, HTMLAttributes } from "react"
 import { memo, useEffect, useMemo, useState } from "react"
 import type { BundledLanguage, BundledTheme, HighlighterGeneric, ThemedToken } from "shiki"
-import { createHighlighter } from "shiki"
 
 const TokenSpan = ({ token }: { token: ThemedToken }) => {
   const fontStyle = token.fontStyle ?? 0
@@ -57,10 +56,12 @@ const getHighlighter = (
     return cached
   }
 
-  const highlighterPromise = createHighlighter({
-    langs: [language],
-    themes: ["github-light", "github-dark"],
-  })
+  const highlighterPromise = import("shiki").then(({ createHighlighter }) =>
+    createHighlighter({
+      langs: [language],
+      themes: ["github-light", "github-dark"],
+    })
+  )
 
   highlighterCache.set(language, highlighterPromise)
   return highlighterPromise

@@ -1,3 +1,26 @@
+const reactQueryOperations = {
+  createAgentDirectory: ["mutation"],
+  createAgentFile: ["mutation"],
+  deleteAgentEntry: ["mutation"],
+  getGuardrailEvent: ["query"],
+  getSteps: ["query"],
+  getWorkflowEvaluation: ["query"],
+  getWorkflowRun: ["query"],
+  getWorkflowRunDefinition: ["query"],
+  listAgentModelCatalog: ["query"],
+  listAgentMutableSkills: ["query"],
+  listAgents: ["query"],
+  listImmutableSkillSummaries: ["query"],
+  listImmutableSkillVersions: ["query"],
+  listWorkflowEvaluations: ["query"],
+  readAgentFile: ["query"],
+  readAgentFileRaw: ["query"],
+  renameAgentEntry: ["mutation"],
+  statAgentFile: ["query"],
+  wakeAgent: ["mutation"],
+  writeAgentFile: ["mutation"],
+}
+
 /** @type {import('@hey-api/openapi-ts').UserConfig} */
 const config = {
   input: "../openapi/base.yaml",
@@ -47,7 +70,13 @@ const config = {
       },
     },
     { name: "@hey-api/client-next", runtimeConfigPath: "@/lib/gateway/hey-api" },
-    "@tanstack/react-query",
+    {
+      name: "@tanstack/react-query",
+      infiniteQueryKeys: false,
+      infiniteQueryOptions: false,
+      // Generate helpers only for operations the app reads through TanStack Query.
+      $hooks: { operations: { getKind: (operation) => reactQueryOperations[operation.id] ?? [] } },
+    },
   ],
 }
 

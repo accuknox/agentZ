@@ -18,12 +18,9 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -34,27 +31,22 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apierr "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/inference"
-	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
-	skillpkg "github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -105,74 +97,92 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if !agt.DeletionTimestamp.IsZero() {
-		if ctrlutil.ContainsFinalizer(agt, sinjectorFinalizer) {
-			if err := r.cleanupSinjector(ctx, agt); err != nil {
-				return ctrl.Result{}, fmt.Errorf("cleanup sinjector: %w", err)
-			}
-			patch := client.MergeFrom(agt.DeepCopy())
-			ctrlutil.RemoveFinalizer(agt, sinjectorFinalizer)
-			if err := r.Patch(ctx, agt, patch); err != nil {
-				return ctrl.Result{}, fmt.Errorf("remove sinjector finalizer: %w", err)
-			}
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.reconcileDelete(ctx, agt)
 	}
+	return r.reconcileSpec(ctx, agt)
+}
 
-	degraded := func(step string, err error) (ctrl.Result, error) {
-		if updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err); updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("%s: %w", step, err)
+func (r *Reconciler) reconcileDelete(ctx context.Context, agt *agentzv1alpha1.Agent) error {
+	if !controllerutil.ContainsFinalizer(agt, sinjectorFinalizer) {
+		return nil
 	}
+	if err := r.cleanupSinjector(ctx, agt); err != nil {
+		return fmt.Errorf("cleanup sinjector: %w", err)
+	}
+	return ctrlutil.RemoveFinalizer(ctx, r.Client, agt, sinjectorFinalizer)
+}
 
+func (r *Reconciler) degraded(ctx context.Context, agt *agentzv1alpha1.Agent, step string, err error) error {
+	if updateErr := r.setDegradedStatus(ctx, client.ObjectKeyFromObject(agt), agt.Generation, err); updateErr != nil {
+		return fmt.Errorf("set degraded status: %w", updateErr)
+	}
+	return fmt.Errorf("%s: %w", step, err)
+}
+
+type deploymentInputs struct {
+	sandbox      sandboxConfig
+	tier         agentzv1alpha1.TierSpec
+	opencode     []byte
+	instructions []opencodeInstructionFile
+}
+
+func (r *Reconciler) reconcileSpec(ctx context.Context, agt *agentzv1alpha1.Agent) (ctrl.Result, error) {
 	envCfg, err := r.resolveSandbox(ctx, agt)
 	if err != nil {
-		return degraded("resolve sandbox", err)
+		return ctrl.Result{}, r.degraded(ctx, agt, "resolve sandbox", err)
 	}
 	tier, err := r.Config.Tiers.ForNamespace(ctx, r.Client, agt.Namespace)
 	if err != nil {
-		return degraded("resolve tier", err)
+		return ctrl.Result{}, r.degraded(ctx, agt, "resolve tier", err)
 	}
 	opencodeCfg, instructionFiles, err := renderOpencodeConfig(agt, envCfg)
 	if err != nil {
-		return degraded("render opencode config", err)
+		return ctrl.Result{}, r.degraded(ctx, agt, "render opencode config", err)
 	}
-	if err := r.reconcileConfigMap(ctx, agt, string(opencodeCfg), instructionFiles, envCfg.Skills); err != nil {
-		return degraded("reconcile configmap", err)
+	cfg := deploymentInputs{sandbox: envCfg, tier: tier, opencode: opencodeCfg, instructions: instructionFiles}
+	if err := r.reconcileResources(ctx, agt, &cfg); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := ctrlutil.AddFinalizer(ctx, r.Client, agt, sinjectorFinalizer); err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return r.reconcileRuntime(ctx, agt, &cfg)
+}
+
+func (r *Reconciler) reconcileResources(ctx context.Context, agt *agentzv1alpha1.Agent, cfg *deploymentInputs) error {
+	if err := r.reconcileConfigMap(ctx, agt, string(cfg.opencode), cfg.instructions, cfg.sandbox.Skills); err != nil {
+		return r.degraded(ctx, agt, "reconcile configmap", err)
 	}
 	if err := r.reconcileImmutableSkillsBucketSecret(ctx, agt); err != nil {
-		return degraded("reconcile immutable skills bucket secret", err)
+		return r.degraded(ctx, agt, "reconcile immutable skills bucket secret", err)
 	}
 	if err := r.reconcileServiceAccount(ctx, agt, agt.Name, resourceLabels(agt)); err != nil {
-		return degraded("reconcile agent serviceaccount", err)
+		return r.degraded(ctx, agt, "reconcile agent serviceaccount", err)
 	}
 	if err := r.reconcileGatewayAccess(ctx, agt); err != nil {
-		return degraded("reconcile agent gateway access", err)
+		return r.degraded(ctx, agt, "reconcile agent gateway access", err)
 	}
 	if err := r.reconcileOpenCodeSecret(ctx, agt); err != nil {
-		return degraded("reconcile opencode secret", err)
+		return r.degraded(ctx, agt, "reconcile opencode secret", err)
 	}
 	if err := r.reconcileBrowser(ctx, agt); err != nil {
-		return degraded("reconcile browser", err)
+		return r.degraded(ctx, agt, "reconcile browser", err)
 	}
 	if err := r.reconcileService(ctx, agt); err != nil {
-		return degraded("reconcile service", err)
+		return r.degraded(ctx, agt, "reconcile service", err)
 	}
 	if err := r.reconcilePVCs(ctx, agt); err != nil {
-		return degraded("reconcile agent pvcs", err)
+		return r.degraded(ctx, agt, "reconcile agent pvcs", err)
 	}
 
-	if !ctrlutil.ContainsFinalizer(agt, sinjectorFinalizer) {
-		patch := client.MergeFrom(agt.DeepCopy())
-		ctrlutil.AddFinalizer(agt, sinjectorFinalizer)
-		if err := r.Patch(ctx, agt, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add sinjector finalizer: %w", err)
-		}
-	}
+	return nil
+}
 
-	replicas, requeueAfter, err := r.reconcileActivity(ctx, agt, tier.Agents.IdleTimeout.Duration)
+func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.Agent, cfg *deploymentInputs) (ctrl.Result, error) {
+	replicas, requeueAfter, err := r.reconcileActivity(ctx, agt, cfg.tier.Agents.IdleTimeout.Duration)
 	if err != nil {
-		return degraded("reconcile activity", err)
+		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile activity", err)
 	}
 	awake := replicas > 0
 	if awake {
@@ -185,31 +195,31 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	if err := r.reconcileSinjector(ctx, agt, tier, replicas, envCfg.AllowedHosts); err != nil {
-		return degraded("reconcile sinjector", err)
+	if err := r.reconcileSinjector(ctx, agt, cfg.tier, replicas, cfg.sandbox.AllowedHosts); err != nil {
+		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile sinjector", err)
 	}
 	if replicas > 0 {
 		ready, err := r.sinjectorReady(ctx, agt)
 		if err != nil {
-			return degraded("check sinjector readiness", err)
+			return ctrl.Result{}, r.degraded(ctx, agt, "check sinjector readiness", err)
 		}
 		if !ready {
-			if _, err := r.updateAgentStatus(ctx, req.NamespacedName, nil, awake); err != nil {
+			if _, err := r.updateAgentStatus(ctx, client.ObjectKeyFromObject(agt), nil, awake); err != nil {
 				return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 			}
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 		}
 	}
 
-	if err := r.reconcileEgressPolicy(ctx, agt, envCfg); err != nil {
-		return degraded("reconcile egress policy", err)
+	if err := r.reconcileEgressPolicy(ctx, agt, cfg.sandbox); err != nil {
+		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile egress policy", err)
 	}
-	skills, err := r.reconcileSkillsJob(ctx, agt, envCfg.Skills, tier.Placement)
+	skills, err := r.reconcileSkillsJob(ctx, agt, cfg.sandbox.Skills, cfg.tier.Placement)
 	if err != nil {
-		return degraded("reconcile skills job", err)
+		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile skills job", err)
 	}
 
-	hash := configHash(opencodeCfg, instructionFiles, agt.Spec.Env, envCfg, agt.Spec.Tools)
+	hash := configHash(cfg.opencode, cfg.instructions, agt.Spec.Env, cfg.sandbox, agt.Spec.Tools)
 	// The sync Job writes into the Agent's ReadWriteOnce claim. Scaling to
 	// zero frees the claim and keeps the template's environment.
 	if skills != nil {
@@ -229,29 +239,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	environment, err := r.reconcileDeployment(ctx, agt, tier, replicas, hash, envCfg)
+	environment, err := r.reconcileDeployment(ctx, agt, cfg.tier, replicas, hash, cfg.sandbox)
 	if err != nil {
-		return degraded("reconcile deployment", err)
+		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile deployment", err)
 	}
 
-	if environment != "" && envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
-		if err := r.reconcileSteps(ctx, agt, tier, envCfg, environment); err != nil {
-			return degraded("reconcile steps", err)
+	if environment != "" && cfg.sandbox.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
+		if err := r.reconcileSteps(ctx, agt, cfg.tier, cfg.sandbox, environment); err != nil {
+			return ctrl.Result{}, r.degraded(ctx, agt, "reconcile steps", err)
 		}
 	}
 
-	blocked := skills
 	if environment == "" {
-		blocked = &blocker{
-			reason:  agentzv1alpha1.ReasonEnvironmentNotReady,
-			message: "Waiting for the Sandbox environment",
-		}
-		if ready := envCfg.EnvironmentReady; ready != nil {
-			blocked.message = ready.Message
-			blocked.failed = ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
-		}
+		skills = environmentBlocker(cfg.sandbox.EnvironmentReady)
 	}
-	waking, err := r.updateAgentStatus(ctx, req.NamespacedName, blocked, awake)
+	return r.reconcileStatus(ctx, agt, skills, awake, requeueAfter)
+}
+
+func environmentBlocker(ready *metav1.Condition) *blocker {
+	blocked := &blocker{reason: agentzv1alpha1.ReasonEnvironmentNotReady, message: "Waiting for the Sandbox environment"}
+	if ready != nil {
+		blocked.message = ready.Message
+		blocked.failed = ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
+	}
+	return blocked
+}
+
+func (r *Reconciler) reconcileStatus(ctx context.Context, agt *agentzv1alpha1.Agent, blocked *blocker, awake bool, requeueAfter time.Duration) (ctrl.Result, error) {
+	waking, err := r.updateAgentStatus(ctx, client.ObjectKeyFromObject(agt), blocked, awake)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 	}
@@ -294,380 +309,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-type sandboxConfig struct {
-	WorkspaceType agentzv1alpha1.WorkspaceType
-	// Environment is the Sandbox's environment image, set only while its
-	// EnvironmentReady condition is true.
-	Environment             string
-	EnvironmentReady        *metav1.Condition
-	AllowedHosts            []string
-	Model                   string
-	SmallModel              string
-	AttachmentModel         string
-	Providers               map[string]*opencodeProviderFile
-	OpenAICodexProviderIDs  []string
-	OpenAICodexPoolIDs      []string
-	InferenceURL            string
-	MCPURL                  string
-	SandboxNamespace        string
-	MCPConsentPermissionIDs []string
-	MCPRefs                 []mcpRefConfig
-	Skills                  []skillpkg.ManifestSkill
-}
-
-type mcpRefConfig struct {
-	Name  string
-	Tools []mcpToolConfig
-}
-
-type mcpToolConfig struct {
-	Name           string
-	RequireConsent bool
-}
-
-func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Agent) (sandboxConfig, error) {
-	cfg := sandboxConfig{
-		AllowedHosts:            []string{},
-		Providers:               map[string]*opencodeProviderFile{},
-		OpenAICodexProviderIDs:  []string{},
-		OpenAICodexPoolIDs:      []string{},
-		MCPConsentPermissionIDs: []string{},
-		MCPRefs:                 []mcpRefConfig{},
-		Skills:                  []skillpkg.ManifestSkill{},
-	}
-	var workspace agentzv1alpha1.Workspace
-	err := r.Get(ctx, client.ObjectKey{Name: agt.Namespace}, &workspace)
-	if err != nil {
-		return cfg, fmt.Errorf("get Agent Workspace: %w", err)
-	}
-	cfg.WorkspaceType = workspace.Spec.Type
-	skillKeys := make([]types.NamespacedName, 0, len(agt.Spec.Skills))
-	seenSkills := make(map[types.NamespacedName]struct{}, len(agt.Spec.Skills))
-	for _, ref := range agt.Spec.Skills {
-		if ref.Name == "" {
-			continue
-		}
-		ns, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
-			Scope: ref.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-			Name:  ref.Name,
-		})
-		if err != nil {
-			return sandboxConfig{}, fmt.Errorf("resolve skill %q scope: %w", ref.Name, err)
-		}
-		key := types.NamespacedName{Namespace: ns, Name: ref.Name}
-		if _, ok := seenSkills[key]; ok {
-			continue
-		}
-		seenSkills[key] = struct{}{}
-		skillKeys = append(skillKeys, key)
-	}
-
-	ref := agt.Spec.SandboxRef
-	sandboxNamespace, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
-		Scope: ref.Scope,
-		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-		Name:  ref.Name,
-	})
-	if err != nil {
-		return sandboxConfig{}, fmt.Errorf("resolve sandbox scope: %w", err)
-	}
-	sandbox := &agentzv1alpha1.Sandbox{}
-	key := types.NamespacedName{Name: ref.Name, Namespace: sandboxNamespace}
-	if err := r.Get(ctx, key, sandbox); err != nil {
-		return sandboxConfig{}, fmt.Errorf("get sandbox %q: %w", ref.Name, err)
-	}
-	providers := make(map[string]*agentzv1alpha1.InferenceProvider)
-	for _, modelRef := range sandbox.Spec.Inference.Models {
-		modelNamespace, err := scope.Namespace(ctx, r.Client, sandboxNamespace, modelRef.Scope)
-		if err != nil {
-			return sandboxConfig{}, fmt.Errorf("resolve inference model scope: %w", err)
-		}
-		if modelRef.Provider == agentzv1alpha1.InferencePoolProvider {
-			pool := &agentzv1alpha1.InferencePool{}
-			key := types.NamespacedName{Name: modelRef.Model, Namespace: modelNamespace}
-			if err := r.Get(ctx, key, pool); err != nil {
-				return sandboxConfig{}, fmt.Errorf("get inference pool %q: %w", modelRef.Model, err)
-			}
-			if pool.Status.Contract == nil {
-				return sandboxConfig{}, fmt.Errorf("inference pool %q contract is not ready", modelRef.Model)
-			}
-
-			provider := cfg.Providers[agentzv1alpha1.InferencePoolProvider]
-			if provider == nil {
-				provider = &opencodeProviderFile{
-					Name:   "Pools",
-					Models: map[string]opencodeModelFile{},
-					Options: &opencodeProviderOptionsFile{
-						APIKey: "inference-gateway",
-					},
-				}
-				cfg.Providers[agentzv1alpha1.InferencePoolProvider] = provider
-			}
-
-			npm := "@ai-sdk/openai-compatible"
-			if pool.Status.Contract.API == agentzv1alpha1.InferenceModelAPIResponses {
-				npm = "@ai-sdk/openai"
-			}
-			if pool.Status.Contract.API == agentzv1alpha1.InferenceModelAPIMessages {
-				npm = "@ai-sdk/anthropic"
-			}
-
-			path := inference.SandboxPoolPath(sandbox.Name, pool.Name)
-			path = inference.AgentRoutePath(agt.Namespace, agt.Name, path)
-			contract := pool.Status.Contract
-			var options *opencodeModelOptionsFile
-			if contract.Capabilities.Reasoning && contract.API == agentzv1alpha1.InferenceModelAPIResponses {
-				options = &opencodeModelOptionsFile{ReasoningSummary: "auto"}
-			}
-
-			provider.Models[pool.Name] = opencodeModelFile{
-				ID:          pool.Name,
-				Name:        pool.Spec.DisplayName,
-				Attachment:  contract.Capabilities.Attachment,
-				Reasoning:   contract.Capabilities.Reasoning,
-				Options:     options,
-				Temperature: contract.Capabilities.Temperature,
-				ToolCall:    contract.Capabilities.ToolCall,
-				Limit: opencodeModelLimitFile{
-					Context: contract.Limits.Context,
-					Input:   contract.Limits.Input,
-					Output:  contract.Limits.Output,
-				},
-				Modalities: opencodeModelModalitiesFile{
-					Input:  slices.Clone(contract.Modalities.Input),
-					Output: slices.Clone(contract.Modalities.Output),
-				},
-				Provider: &opencodeModelProviderFile{
-					NPM: npm,
-					API: "http://" + inference.GatewayName + "." + sandboxNamespace + ".svc.cluster.local" + path,
-				},
-			}
-			for _, member := range pool.Spec.Members {
-				memberNamespace, err := scope.SelectedNamespace(ctx, r.Client, pool.Namespace, scope.Selection{
-					Scope: member.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-					Name:  member.Provider,
-				})
-				if err != nil {
-					return sandboxConfig{}, fmt.Errorf("resolve inference pool %q provider scope: %w", pool.Name, err)
-				}
-				memberProvider := &agentzv1alpha1.InferenceProvider{}
-				key := types.NamespacedName{Name: member.Provider, Namespace: memberNamespace}
-				if err := r.Get(ctx, key, memberProvider); err != nil {
-					return sandboxConfig{}, fmt.Errorf("get inference pool %q provider %q: %w", pool.Name, member.Provider, err)
-				}
-				if memberProvider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
-					cfg.OpenAICodexPoolIDs = append(cfg.OpenAICodexPoolIDs, modelRef.Provider+"/"+pool.Name)
-				}
-			}
-			continue
-		}
-		modelNamespace, err = scope.SelectedNamespace(ctx, r.Client, sandboxNamespace, scope.Selection{
-			Scope: modelRef.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-			Name:  modelRef.Provider,
-		})
-		if err != nil {
-			return sandboxConfig{}, fmt.Errorf("resolve inference provider scope: %w", err)
-		}
-		providerKey := modelNamespace + "/" + modelRef.Provider
-		provider := providers[providerKey]
-		if provider == nil {
-			provider = &agentzv1alpha1.InferenceProvider{}
-			key := types.NamespacedName{Name: modelRef.Provider, Namespace: modelNamespace}
-			if err := r.Get(ctx, key, provider); err != nil {
-				return sandboxConfig{}, fmt.Errorf("get inference provider %q: %w", modelRef.Provider, err)
-			}
-			providers[providerKey] = provider
-			if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
-				cfg.OpenAICodexProviderIDs = append(cfg.OpenAICodexProviderIDs, modelRef.Provider)
-			}
-			if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-				return sandboxConfig{}, errors.New("claude subscriptions are only available to external Claude agents")
-			}
-		}
-		var selected *agentzv1alpha1.InferenceModel
-		for i := range provider.Spec.Models {
-			if provider.Spec.Models[i].ID == modelRef.Model {
-				selected = &provider.Spec.Models[i]
-				break
-			}
-		}
-		if selected == nil {
-			return sandboxConfig{}, fmt.Errorf("inference provider %q does not enable model %q", modelRef.Provider, modelRef.Model)
-		}
-		if !inference.ChatModel(*selected) {
-			continue
-		}
-		if cfg.Providers[modelRef.Provider] == nil {
-			path := inference.SandboxProviderPath(sandbox.Name, modelRef.Provider)
-			path = inference.AgentRoutePath(agt.Namespace, agt.Name, path)
-			npm := "@ai-sdk/openai-compatible"
-			var apiKey string
-			switch provider.Spec.Kind {
-			case agentzv1alpha1.InferenceProviderKindOpenAI,
-				agentzv1alpha1.InferenceProviderKindOpenAICodex:
-				npm = "@ai-sdk/openai"
-				apiKey = "inference-gateway"
-			case agentzv1alpha1.InferenceProviderKindAnthropic,
-				agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
-				npm = "@ai-sdk/anthropic"
-				apiKey = "inference-gateway"
-			}
-			cfg.Providers[modelRef.Provider] = &opencodeProviderFile{
-				Name:   provider.Spec.DisplayName,
-				NPM:    npm,
-				Models: map[string]opencodeModelFile{},
-				Options: &opencodeProviderOptionsFile{
-					APIKey:  apiKey,
-					BaseURL: "http://" + inference.GatewayName + "." + sandboxNamespace + ".svc.cluster.local" + path,
-				},
-			}
-		}
-		var options *opencodeModelOptionsFile
-		// Responses reasoning is opaque unless summaries are explicitly requested.
-		if selected.Capabilities.Reasoning && cfg.Providers[modelRef.Provider].NPM == "@ai-sdk/openai" {
-			options = &opencodeModelOptionsFile{ReasoningSummary: "auto"}
-		}
-		cfg.Providers[modelRef.Provider].Models[modelRef.Model] = opencodeModelFile{
-			ID:          modelRef.Model,
-			Name:        selected.DisplayName,
-			Attachment:  selected.Capabilities.Attachment,
-			Reasoning:   selected.Capabilities.Reasoning,
-			Options:     options,
-			Temperature: selected.Capabilities.Temperature,
-			ToolCall:    selected.Capabilities.ToolCall,
-			Limit: opencodeModelLimitFile{
-				Context: selected.Limits.Context,
-				Input:   selected.Limits.Input,
-				Output:  selected.Limits.Output,
-			},
-			Modalities: opencodeModelModalitiesFile{
-				Input:  slices.Clone(selected.Modalities.Input),
-				Output: slices.Clone(selected.Modalities.Output),
-			},
-		}
-	}
-	slices.Sort(cfg.OpenAICodexProviderIDs)
-	slices.Sort(cfg.OpenAICodexPoolIDs)
-	cfg.OpenAICodexPoolIDs = slices.Compact(cfg.OpenAICodexPoolIDs)
-	cfg.Model = sandbox.Spec.Inference.DefaultModel.Provider + "/" + sandbox.Spec.Inference.DefaultModel.Model
-	if sandbox.Spec.Inference.SmallModel != nil {
-		cfg.SmallModel = sandbox.Spec.Inference.SmallModel.Provider + "/" + sandbox.Spec.Inference.SmallModel.Model
-	}
-	attachmentModel := sandbox.Spec.Inference.AttachmentModel
-	if attachmentModel == nil {
-		attachmentModel = &sandbox.Spec.Inference.DefaultModel
-	}
-	var capable bool
-	provider := cfg.Providers[attachmentModel.Provider]
-	if provider != nil {
-		model, ok := provider.Models[attachmentModel.Model]
-		imageInput := slices.Contains(model.Modalities.Input, agentzv1alpha1.InferenceModelModalityImage)
-		capable = ok && model.Attachment && imageInput
-	}
-	if capable {
-		cfg.AttachmentModel = attachmentModel.Provider + "/" + attachmentModel.Model
-	}
-	if sandbox.Spec.Inference.AttachmentModel != nil && !capable {
-		return sandboxConfig{}, fmt.Errorf(
-			"attachment model %q does not support image input",
-			attachmentModel.Provider+"/"+attachmentModel.Model,
-		)
-	}
-	cfg.InferenceURL = "http://" + inference.GatewayName + "." + sandboxNamespace + ".svc.cluster.local"
-	for _, ref := range sandbox.Spec.Skills {
-		if ref.Name == "" {
-			continue
-		}
-		ns, err := scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
-			Scope: ref.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-			Name:  ref.Name,
-		})
-		if err != nil {
-			return sandboxConfig{}, fmt.Errorf("resolve skill %q scope: %w", ref.Name, err)
-		}
-		key := types.NamespacedName{Namespace: ns, Name: ref.Name}
-		if _, ok := seenSkills[key]; ok {
-			continue
-		}
-		seenSkills[key] = struct{}{}
-		skillKeys = append(skillKeys, key)
-	}
-	allowedHosts := make([]string, len(sandbox.Spec.AllowedHosts))
-	copy(allowedHosts, sandbox.Spec.AllowedHosts)
-	mcpConsentPermissionIDs := make([]string, 0, len(sandbox.Spec.MCPConnectionRefs))
-	mcpRefs := make([]mcpRefConfig, 0, len(sandbox.Spec.MCPConnectionRefs))
-	for _, ref := range sandbox.Spec.MCPConnectionRefs {
-		tools := make([]mcpToolConfig, 0, len(ref.Tools))
-		for _, tool := range ref.Tools {
-			tools = append(tools, mcpToolConfig{
-				Name:           tool.Name,
-				RequireConsent: tool.RequireConsent,
-			})
-			if !tool.RequireConsent {
-				continue
-			}
-			mcpConsentPermissionIDs = append(mcpConsentPermissionIDs, ref.Name+"_"+tool.Name)
-		}
-		mcpRefs = append(mcpRefs, mcpRefConfig{
-			Name:  ref.Name,
-			Tools: tools,
-		})
-	}
-	slices.Sort(mcpConsentPermissionIDs)
-	skills, err := r.resolveImmutableSkills(ctx, skillKeys)
-	if err != nil {
-		return sandboxConfig{}, err
-	}
-	cfg.EnvironmentReady = apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
-	if cfg.EnvironmentReady != nil && cfg.EnvironmentReady.Status == metav1.ConditionTrue {
-		cfg.Environment = sandbox.Status.Environment.Image
-	}
-	cfg.AllowedHosts = allowedHosts
-	cfg.MCPURL = r.sandboxMCPURL(ctx, agt, sandbox)
-	cfg.SandboxNamespace = sandboxNamespace
-	cfg.MCPConsentPermissionIDs = mcpConsentPermissionIDs
-	cfg.MCPRefs = mcpRefs
-	cfg.Skills = skills
-	return cfg, nil
-}
-
-func (r *Reconciler) resolveImmutableSkills(ctx context.Context, keys []types.NamespacedName) ([]skillpkg.ManifestSkill, error) {
-	skills := make([]skillpkg.ManifestSkill, 0, len(keys))
-	for _, key := range keys {
-		skill := &agentzv1alpha1.Skill{}
-		if err := r.Get(ctx, key, skill); err != nil {
-			return nil, fmt.Errorf("get immutable skill %q: %w", key.Name, err)
-		}
-		skills = append(skills, skillpkg.ManifestSkill{
-			Namespace:   skill.Namespace,
-			Name:        skill.Name,
-			Version:     skill.Spec.Version,
-			StoragePath: skill.Spec.StoragePath,
-		})
-	}
-	slices.SortFunc(skills, func(a, b skillpkg.ManifestSkill) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	return skills, nil
-}
-
-func (r *Reconciler) sandboxMCPURL(ctx context.Context, agt *agentzv1alpha1.Agent, sandbox *agentzv1alpha1.Sandbox) string {
-	conns, err := mcp.LoadConnections(ctx, r.Client, sandbox)
-	if err != nil || len(conns) == 0 {
-		return ""
-	}
-	return fmt.Sprintf(
-		"http://%s.%s.svc.cluster.local%s",
-		mcp.GatewayName,
-		sandbox.Namespace,
-		mcp.AgentRoutePath(sandbox.Name, agt.Namespace, agt.Name),
-	)
-}
-
 func (r *Reconciler) agentsForSandbox(ctx context.Context, obj client.Object) []reconcile.Request {
 	sandbox, ok := obj.(*agentzv1alpha1.Sandbox)
 	if !ok {
@@ -703,8 +344,7 @@ func (r *Reconciler) agentsForSandbox(ctx context.Context, obj client.Object) []
 
 func (r *Reconciler) agentsForInferenceProvider(ctx context.Context, obj client.Object) []reconcile.Request {
 	provider := obj.(*agentzv1alpha1.InferenceProvider)
-	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(ctx, sandboxes, client.MatchingFields{inference.SandboxByProviderIndex: provider.Name})
+	sandboxes, err := ctrlutil.ProviderSandboxes(ctx, r.Client, provider)
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -715,35 +355,12 @@ func (r *Reconciler) agentsForInferenceProvider(ctx context.Context, obj client.
 		)
 		return nil
 	}
-	requests := make([]reconcile.Request, 0, len(sandboxes.Items))
-	for i := range sandboxes.Items {
-		var matched bool
-		for _, model := range sandboxes.Items[i].Spec.Inference.Models {
-			if model.Provider != provider.Name {
-				continue
-			}
-			ns, err := scope.SelectedNamespace(ctx, r.Client, sandboxes.Items[i].Namespace, scope.Selection{
-				Scope: model.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-				Name:  model.Provider,
-			})
-			if err == nil && ns == provider.Namespace {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		requests = append(requests, r.agentsForSandbox(ctx, &sandboxes.Items[i])...)
-	}
-	return requests
+	return r.agentsForSandboxes(ctx, sandboxes)
 }
 
 func (r *Reconciler) agentsForInferencePool(ctx context.Context, obj client.Object) []reconcile.Request {
 	pool := obj.(*agentzv1alpha1.InferencePool)
-	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(ctx, sandboxes, client.MatchingFields{inference.SandboxByPoolIndex: pool.Name})
+	sandboxes, err := ctrlutil.PoolSandboxes(ctx, r.Client, pool)
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -754,91 +371,40 @@ func (r *Reconciler) agentsForInferencePool(ctx context.Context, obj client.Obje
 		)
 		return nil
 	}
-	requests := []reconcile.Request{}
-	for i := range sandboxes.Items {
-		var matched bool
-		for _, model := range sandboxes.Items[i].Spec.Inference.Models {
-			if model.Provider != agentzv1alpha1.InferencePoolProvider || model.Model != pool.Name {
-				continue
-			}
-			ns, err := scope.Namespace(ctx, r.Client, sandboxes.Items[i].Namespace, model.Scope)
-			if err == nil && ns == pool.Namespace {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			continue
-		}
-		requests = append(requests, r.agentsForSandbox(ctx, &sandboxes.Items[i])...)
+	return r.agentsForSandboxes(ctx, sandboxes)
+}
+
+func (r *Reconciler) agentsForSandboxes(ctx context.Context, sandboxes []agentzv1alpha1.Sandbox) []reconcile.Request {
+	requests := make([]reconcile.Request, 0, len(sandboxes))
+	for i := range sandboxes {
+		requests = append(requests, r.agentsForSandbox(ctx, &sandboxes[i])...)
 	}
 	return requests
 }
 
 func (r *Reconciler) agentsForSkill(ctx context.Context, obj client.Object) []reconcile.Request {
-	skill, ok := obj.(*agentzv1alpha1.Skill)
-	if !ok {
-		return []reconcile.Request{}
-	}
-
 	agents := &agentzv1alpha1.AgentList{}
-	err := r.List(ctx, agents)
-	if err != nil {
-		return []reconcile.Request{}
+	if err := r.List(ctx, agents); err != nil {
+		return nil
 	}
-
-	requests := []reconcile.Request{}
+	target := client.ObjectKeyFromObject(obj)
+	references := func(namespace string, refs []agentzv1alpha1.ResourceReference) bool {
+		return slices.ContainsFunc(refs, func(ref agentzv1alpha1.ResourceReference) bool {
+			key, err := r.skillKey(ctx, namespace, ref)
+			return err == nil && key == target
+		})
+	}
+	var requests []reconcile.Request
 	for i := range agents.Items {
 		agt := &agents.Items[i]
-		var referenced bool
-		for _, ref := range agt.Spec.Skills {
-			ns, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-				Name:  ref.Name,
-			})
-			if err == nil && ns == skill.Namespace && ref.Name == skill.Name {
-				referenced = true
-				break
-			}
-		}
+		referenced := references(agt.Namespace, agt.Spec.Skills)
 		if !referenced {
-			ns, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
-				Scope: agt.Spec.SandboxRef.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-				Name:  agt.Spec.SandboxRef.Name,
-			})
-			if err == nil {
-				sandbox := &agentzv1alpha1.Sandbox{}
-				sandboxKey := client.ObjectKey{
-					Namespace: ns,
-					Name:      agt.Spec.SandboxRef.Name,
-				}
-				err = r.Get(ctx, sandboxKey, sandbox)
-				if err == nil {
-					for _, ref := range sandbox.Spec.Skills {
-						skillNamespace, err := scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
-							Scope: ref.Scope,
-							Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-							Name:  ref.Name,
-						})
-						if err == nil && skillNamespace == skill.Namespace && ref.Name == skill.Name {
-							referenced = true
-							break
-						}
-					}
-				}
-			}
+			sandbox, err := r.agentSandbox(ctx, agt)
+			referenced = err == nil && references(sandbox.Namespace, sandbox.Spec.Skills)
 		}
-		if !referenced {
-			continue
+		if referenced {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(agt)})
 		}
-		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{
-				Name:      agt.Name,
-				Namespace: agt.Namespace,
-			},
-		})
 	}
 	return requests
 }
@@ -868,7 +434,7 @@ func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agen
 			Namespace: agt.Namespace,
 		},
 	}
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, nixPVC, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, nixPVC, func() error {
 		nixPVC.Labels = resourceLabels(agt)
 		nixPVC.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{
 			corev1.ReadWriteOnce,
@@ -887,156 +453,4 @@ func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agen
 
 func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {
 	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", sinjectorName(agt), agt.Namespace, 4096)
-}
-
-// blocker is what keeps an Agent from running.
-type blocker struct {
-	reason  string
-	message string
-	failed  bool
-}
-
-// updateAgentStatus records the Agent's conditions and reports whether it is
-// waking, which needs polling for the time limits on a wake.
-func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, blocked *blocker, awake bool) (bool, error) {
-	var waking bool
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		waking = false
-		agt := &agentzv1alpha1.Agent{}
-		err := r.Get(ctx, key, agt)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
-
-		svc := &corev1.Service{}
-		svcErr := r.Get(ctx, key, svc)
-		if svcErr != nil && !apierr.IsNotFound(svcErr) {
-			return fmt.Errorf("get service: %w", svcErr)
-		}
-
-		dep := &appsv1.Deployment{}
-		depErr := r.Get(ctx, key, dep)
-		if depErr != nil && !apierr.IsNotFound(depErr) {
-			return fmt.Errorf("get deployment: %w", depErr)
-		}
-
-		status := agt.Status.DeepCopy()
-		status.ServiceName = ""
-		status.URL = ""
-		if svcErr == nil {
-			status.ServiceName = svc.Name
-			status.URL = fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", svc.Name, svc.Namespace, 4096)
-		}
-		status.ObservedGeneration = agt.Generation
-		set := func(t agentzv1alpha1.ConditionType, s metav1.ConditionStatus, reason, message string) {
-			status.SetCondition(metav1.Condition{
-				Type:               t.String(),
-				Status:             s,
-				Reason:             reason,
-				Message:            message,
-				ObservedGeneration: agt.Generation,
-			})
-		}
-		ready, degraded := agentzv1alpha1.ConditionTypeReady, agentzv1alpha1.ConditionTypeDegraded
-		progressing := agentzv1alpha1.ConditionTypeProgressing
-		yes, no := metav1.ConditionTrue, metav1.ConditionFalse
-		// Only a wake from sleep reads as Waking; rollouts keep their own reasons.
-		lastReady := apimeta.FindStatusCondition(agt.Status.Conditions, ready.String())
-		wasAsleep := lastReady != nil && (lastReady.Reason == agentzv1alpha1.ReasonAsleep || lastReady.Reason == agentzv1alpha1.ReasonWaking)
-		switch {
-		case blocked != nil:
-			moving, failing := yes, no
-			if blocked.failed {
-				moving, failing = no, yes
-			}
-			set(ready, no, blocked.reason, blocked.message)
-			set(progressing, moving, blocked.reason, blocked.message)
-			set(degraded, failing, blocked.reason, blocked.message)
-		case !awake:
-			const message = "Agent is asleep after its idle timeout"
-			set(ready, no, agentzv1alpha1.ReasonAsleep, message)
-			set(progressing, no, agentzv1alpha1.ReasonAsleep, message)
-			set(degraded, no, agentzv1alpha1.ReasonAsleep, "Agent is asleep")
-		case dep.Name == "":
-			set(progressing, yes, agentzv1alpha1.ReasonDeploymentCreating, "Waiting for deployment to be created")
-			set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Deployment has not been created yet")
-			set(degraded, no, agentzv1alpha1.ReasonDeploymentCreating, "Agent is being created")
-		case dep.Status.ReadyReplicas > 0:
-			set(ready, yes, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is ready")
-			set(progressing, no, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is ready")
-			set(degraded, no, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is healthy")
-		case wasAsleep:
-			pods := &corev1.PodList{}
-			err := r.List(ctx, pods, client.InNamespace(agt.Namespace), client.MatchingLabels(selectorLabels(agt)))
-			if err != nil {
-				return fmt.Errorf("list agent pods: %w", err)
-			}
-			sinjectorPods := &corev1.PodList{}
-			err = r.List(ctx, sinjectorPods, client.InNamespace(agt.Namespace), client.MatchingLabels(sinjectorSelectorLabels(agt)))
-			if err != nil {
-				return fmt.Errorf("list sinjector pods: %w", err)
-			}
-			failed := agt.Status.FailedWake() != ""
-			progress, cause := wakeProgress(pods.Items, sinjectorPods.Items, failed, time.Now())
-			waking = progress != agentzv1alpha1.ReasonWakeFailed
-			message, progressState, degradedState := "Agent is waking up", yes, no
-			if !waking {
-				message, progressState, degradedState = "Agent could not wake up", no, yes
-				if !failed {
-					slog.WarnContext(ctx, "Agent wake failed",
-						slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
-				}
-			}
-			set(ready, no, agentzv1alpha1.ReasonWaking, message)
-			set(progressing, progressState, progress, message)
-			set(degraded, degradedState, progress, message)
-		default:
-			set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Waiting for agent pods to become ready")
-			set(progressing, yes, agentzv1alpha1.ReasonDeploymentUpdating, "Waiting for deployment rollout")
-			set(degraded, no, agentzv1alpha1.ReasonDeploymentUpdating, "Agent deployment is progressing")
-		}
-		if reflect.DeepEqual(agt.Status, *status) {
-			return nil
-		}
-		patch := client.MergeFrom(agt.DeepCopy())
-		agt.Status = *status
-		return r.Status().Patch(ctx, agt, patch)
-	})
-	return waking, err
-}
-
-func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.NamespacedName, gen int64, recErr error) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		agt := &agentzv1alpha1.Agent{}
-		err := r.Get(ctx, key, agt)
-		if err != nil {
-			return client.IgnoreNotFound(err)
-		}
-
-		status := agt.Status.DeepCopy()
-		status.ObservedGeneration = gen
-		degradedReason := agentzv1alpha1.ReasonReconcileFailed
-		if errors.Is(recErr, errPodCreateFailed) {
-			degradedReason = agentzv1alpha1.ReasonPodCreateFailed
-		}
-		set := func(t agentzv1alpha1.ConditionType, s metav1.ConditionStatus, reason, message string) {
-			status.SetCondition(metav1.Condition{
-				Type:               t.String(),
-				Status:             s,
-				Reason:             reason,
-				Message:            message,
-				ObservedGeneration: gen,
-			})
-		}
-		failed := agentzv1alpha1.ReasonReconcileFailed
-		set(agentzv1alpha1.ConditionTypeReady, metav1.ConditionFalse, failed, "Agent reconcile failed")
-		set(agentzv1alpha1.ConditionTypeProgressing, metav1.ConditionFalse, failed, "Agent reconcile failed")
-		set(agentzv1alpha1.ConditionTypeDegraded, metav1.ConditionTrue, degradedReason, recErr.Error())
-		if reflect.DeepEqual(agt.Status, *status) {
-			return nil
-		}
-		patch := client.MergeFrom(agt.DeepCopy())
-		agt.Status = *status
-		return r.Status().Patch(ctx, agt, patch)
-	})
 }

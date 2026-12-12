@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,9 +26,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/tmaxmax/go-sse"
+	"golang.org/x/sync/errgroup"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -86,21 +89,20 @@ type opencodeRouteMatch struct {
 
 // handleOpenCodeProxy resolves and proxies supported OpenCode requests.
 func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
-	agentName, ok := validAgentName(w, r, chi.URLParam(r, "agentName"), "agentName")
-	if !ok {
+	agentName, apiErr := validAgentName(chi.URLParam(r, "agentName"), "agentName")
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	route, methodAllowed := matchOpenCodeRoute(r.Method, r.URL.Path)
 	if route == nil {
 		if methodAllowed {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil))
 			return
 		}
 
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "route not found", nil))
+		apiutil.WriteError(w, r, apiutil.NotFound("route not found", nil))
 		return
 	}
 	endpoint := strings.TrimPrefix(route.Path, opencodePrefix+"/{agentName}")
@@ -134,23 +136,18 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
 		if r.ContentLength > opencodeProxyBodyLimitBytes {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusRequestEntityTooLarge, "request_too_large",
-				"request body exceeds the maximum allowed size", nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum allowed size", nil))
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, opencodeProxyBodyLimitBytes)
 	}
 	if route.ID == "session.create" {
-		ctx, release, err := gatewayLocks(r.Context(), s.controlDB)
+		ctx, _, release, err := gatewayLocks(r.Context(), s.db.control)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		if release != nil {
-			defer release()
-		}
+		defer release()
 		r = r.WithContext(ctx)
 	}
 	guardRelease, guardErr := s.guardChat(r, access, route, agentName)
@@ -189,18 +186,18 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	// events use separate capacity, including for non-Coding workspaces.
 	input := openCodeInput(route.ID)
 	if input {
-		ctx, release, err := gatewayLocks(r.Context(), s.lockDB)
+		ctx, _, release, err := gatewayLocks(r.Context(), s.db.locks)
 		if err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("submit input", err))
 			return
 		}
-		if release != nil {
-			defer release()
-		}
+		defer release()
 		r = r.WithContext(ctx)
 	}
 	if authenticated && auth.actorType != requestActorSystem {
-		release, apiErr := s.enforceCodingSession(r, access, route, agentName)
+		var release func()
+		var apiErr *apiutil.APIError
+		r, release, apiErr = s.enforceCodingSession(r, access, route, agentName)
 		if release != nil {
 			defer release()
 		}
@@ -220,14 +217,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID := route.Params["sessionID"]
 	if sessionID != "" && changesInput {
-		ctx, releaseLocks, err := gatewayLocks(r.Context(), s.controlDB)
+		ctx, _, releaseLocks, err := gatewayLocks(r.Context(), s.db.control)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		if releaseLocks != nil {
-			defer releaseLocks()
-		}
+		defer releaseLocks()
 		r = r.WithContext(ctx)
 		release, err := s.lockChatInputs(r.Context(), access.workspaceID, agentName, sessionID, "")
 		if err != nil {
@@ -250,14 +245,14 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		// Any root session, a workflow run's too, is deleted without its Agent.
 		if route.ID == "session.remove" && root.SessionID == sessionID && !root.ParentSessionID.Valid {
-			_, err := s.queries.GatewayMarkChatDeleting(r.Context(), gatewaydb.GatewayMarkChatDeletingParams{
+			_, err := s.db.queries.GatewayMarkChatDeleting(r.Context(), gatewaydb.GatewayMarkChatDeletingParams{
 				WorkspaceID: access.workspaceID,
 				AgentName:   agentName,
 				SessionID:   sessionID,
 			})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				release()
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
 			s.notifyChatInput(r.Context(), gatewaydb.ChatInput{
@@ -277,7 +272,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		case !input:
 			defer release()
 		default:
-			stopping, err := s.queries.GatewayChatInputsStopping(r.Context(), gatewaydb.GatewayChatInputsStoppingParams{
+			stopping, err := s.db.queries.GatewayChatInputsStopping(r.Context(), gatewaydb.GatewayChatInputsStoppingParams{
 				WorkspaceID: access.workspaceID,
 				AgentName:   agentName,
 				SessionID:   sessionID,
@@ -285,17 +280,15 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			if err != nil || stopping {
 				release()
 				if err != nil {
-					apiutil.WriteInternalError(w, r, err)
+					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 					return
 				}
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusConflict, "session_stopping",
-					"The session is stopping. Retry Stop before sending another input", nil,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "session_stopping",
+					"The session is stopping. Retry Stop before sending another input", nil))
 				return
 			}
 			identity := "session-execution/" + access.workspaceID + "/" + agentName + "/" + sessionID
-			_, finish, err := lockGatewayResource(r.Context(), s.lockDB, identity, true)
+			_, finish, err := lockGatewayResource(r.Context(), s.db.locks, identity, true)
 			release()
 			if err != nil {
 				apiutil.WriteError(w, r, mapGatewayStoreError("submit input", err))
@@ -307,9 +300,9 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 
 	if route.ID == "session.active" {
 		identity := "session-status/" + access.workspaceID + "/" + agentName
-		_, release, err := lockGatewayResource(r.Context(), s.controlDB, identity, false)
+		_, release, err := lockGatewayResource(r.Context(), s.db.control, identity, false)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		defer release()
@@ -331,21 +324,31 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
 	}
+	var releaseMetadata func()
 	if route.ID == "session.get" {
 		// A rename made while the Agent slept reaches it before the session is read.
 		err := s.syncChatTitle(r.Context(), access, agentName, route.Params["sessionID"])
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			slog.WarnContext(r.Context(), "rename chat on Agent", "session", route.Params["sessionID"], "error", err)
 		}
+		// Read and persist the same snapshot under the cross-replica metadata lock.
+		q, release, err := lockGatewayResource(r.Context(), s.db.control, sessionMetadataKey(access.workspaceID, agentName, sessionID), false)
+		if err != nil {
+			apiutil.WriteError(w, r, mapGatewayStoreError("lock session metadata", err))
+			return
+		}
+		releaseMetadata = sync.OnceFunc(release)
+		defer releaseMetadata()
+		r = r.WithContext(context.WithValue(r.Context(), gatewayLockKey{}, q))
 	}
 	if input {
-		err := s.queries.GatewayMarkChatSessionBusy(r.Context(), gatewaydb.GatewayMarkChatSessionBusyParams{
+		err := s.db.queries.GatewayMarkChatSessionBusy(r.Context(), gatewaydb.GatewayMarkChatSessionBusyParams{
 			WorkspaceID: access.workspaceID,
 			AgentName:   agentName,
 			SessionID:   sessionID,
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
@@ -364,7 +367,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	prefix := opencodePrefix + "/" + agentName
 	path, ok := strings.CutPrefix(r.URL.Path, prefix)
 	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "route not found", nil))
+		apiutil.WriteError(w, r, apiutil.NotFound("route not found", nil))
 		return
 	}
 	rawPath := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
@@ -373,8 +376,10 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "bad_request", "invalid OpenCode prompt", err))
 		return
 	}
+	modify := s.openCodeModifyResponse(r.Context(), route, target, auth, access.workspaceID, agentName)
 	proxy := &httputil.ReverseProxy{
-		Transport: s.agentHTTP.Transport,
+		BufferPool: &proxyBuffers,
+		Transport:  s.agents.http.Transport,
 		Rewrite: func(preq *httputil.ProxyRequest) {
 			preq.Out.URL.Scheme = target.Scheme
 			preq.Out.URL.Host = target.Host
@@ -398,14 +403,17 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			preq.SetXForwarded()
 			preq.Out.Header.Set("X-Request-ID", requestID(preq.In))
 		},
-		ModifyResponse: s.openCodeModifyResponse(r.Context(), route, target, auth, access.workspaceID, agentName),
-		FlushInterval:  -1,
+		ModifyResponse: func(resp *http.Response) error {
+			if releaseMetadata != nil {
+				defer releaseMetadata()
+			}
+			return modify(resp)
+		},
+		FlushInterval: -1,
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
 			if _, ok := errors.AsType[*http.MaxBytesError](proxyErr); ok {
-				apiutil.WriteError(rw, req, apiutil.NewError(
-					http.StatusRequestEntityTooLarge, "request_too_large",
-					"request body exceeds the maximum allowed size", proxyErr,
-				))
+				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large",
+					"request body exceeds the maximum allowed size", proxyErr))
 				return
 			}
 
@@ -415,9 +423,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			}
 
 			if dialErr, ok := errors.AsType[*net.OpError](proxyErr); ok && dialErr.Op == "dial" {
-				apiutil.WriteError(rw, req, apiutil.NewError(
-					http.StatusBadGateway, apiutil.AgentUnreachableCode, "Agent is not reachable", proxyErr,
-				))
+				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, "Agent is not reachable", proxyErr))
 				return
 			}
 			apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, "proxy_error", "request failed", proxyErr))
@@ -448,11 +454,11 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 	stream := upstream.JoinPath("api", "event")
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, stream.String(), nil)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	client := *s.agentHTTP
+	client := *s.agents.http
 	client.Timeout = 0
 	resp, err := client.Do(req)
 	if err != nil {
@@ -460,7 +466,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	defer resp.Body.Close()
-	s.forgetOpenCodePassword(resp)
+	s.agents.forgetPassword(resp)
 	if resp.StatusCode != http.StatusOK {
 		w.WriteHeader(resp.StatusCode)
 		io.Copy(w, resp.Body)
@@ -483,10 +489,6 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 		}
 		if err != nil {
 			slog.ErrorContext(r.Context(), "read agent events", "agent", agentName, "error", err)
-			return
-		}
-		_, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
-		if apiErr != nil {
 			return
 		}
 		var event openCodeEvent
@@ -525,6 +527,9 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 		}
 		if err != nil {
 			slog.ErrorContext(r.Context(), "persist agent event", "agent", agentName, "session", sessionID, "error", err)
+			return
+		}
+		if r.Context().Err() != nil {
 			return
 		}
 		var message sse.Message
@@ -574,12 +579,12 @@ func (s *Service) codingEventVisible(ctx context.Context, access resourceAccess,
 // refreshOpenCodeStatus reads runtime status after mutation and stream observations.
 func (s *Service) refreshOpenCodeStatus(ctx context.Context, target *url.URL, workspaceID, agentName string) error {
 	identity := "session-status/" + workspaceID + "/" + agentName
-	_, release, err := lockGatewayResource(ctx, s.controlDB, identity, false)
+	_, release, err := lockGatewayResource(ctx, s.db.control, identity, false)
 	if err != nil {
 		return err
 	}
 	defer release()
-	client, err := s.openCodeClient(target, agentName, s.agentHTTP)
+	client, err := s.openCodeClient(target, agentName, s.agents.http)
 	if err != nil {
 		return err
 	}
@@ -609,24 +614,21 @@ func codingDirectory(ctx context.Context, target *url.URL) pgtype.Text {
 // syncOpenCodeStatuses records which sessions run. It removes sessions of
 // other checkouts from active when directory is valid.
 func (s *Service) syncOpenCodeStatuses(ctx context.Context, active map[string]gatewayapi.OpencodeSessionActive, workspaceID, agentName string, directory pgtype.Text) error {
-	if directory.Valid {
+	if directory.Valid && len(active) > 0 {
 		auth, _ := requestAuthState(ctx)
-		for sessionID := range active {
-			row, err := s.queries.GatewayResolveCodingSession(ctx, gatewaydb.GatewayResolveCodingSessionParams{
-				WorkspaceID: workspaceID,
-				AgentName:   agentName,
-				OwnerID:     auth.userID,
-				SessionID:   sessionID,
-			})
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			if errors.Is(err, pgx.ErrNoRows) || row.CodingWorktree.Directory != directory.String {
-				delete(active, sessionID)
-			}
+		ids, err := s.db.queries.GatewayCodingSessionsInDirectory(ctx, gatewaydb.GatewayCodingSessionsInDirectoryParams{
+			WorkspaceID: workspaceID, AgentName: agentName, OwnerID: auth.userID, Directory: directory.String, SessionIds: slices.Collect(maps.Keys(active)),
+		})
+		if err != nil {
+			return err
 		}
+		visible := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			visible[id] = true
+		}
+		maps.DeleteFunc(active, func(id string, _ gatewayapi.OpencodeSessionActive) bool { return !visible[id] })
 	}
-	err := s.queries.GatewaySyncAgentChatSessionStatuses(ctx, gatewaydb.GatewaySyncAgentChatSessionStatusesParams{
+	err := s.db.queries.GatewaySyncAgentChatSessionStatuses(ctx, gatewaydb.GatewaySyncAgentChatSessionStatusesParams{
 		CodingDirectory: directory,
 		WorkspaceID:     workspaceID,
 		AgentName:       agentName,
@@ -713,7 +715,7 @@ func attributeMessage(metadata *map[string]any, auth requestAuth, inputID string
 // openCodeModifyResponse persists native mutations without changing their wire contracts.
 func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRouteMatch, upstream *url.URL, auth requestAuth, workspaceID, agentName string) func(*http.Response) error {
 	return func(resp *http.Response) error {
-		s.forgetOpenCodePassword(resp)
+		s.agents.forgetPassword(resp)
 		stripOpenCodeCORSHeaders(resp)
 		if resp.StatusCode == http.StatusSwitchingProtocols {
 			if resp.Request.Header.Get("Sec-WebSocket-Protocol") == "agentz.pty" {
@@ -803,13 +805,7 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 			if err != nil {
 				return err
 			}
-			for _, session := range result.Data {
-				err := s.refreshOpenCodeSession(ctx, &target, workspaceID, agentName, session.Id)
-				if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-					return err
-				}
-			}
-			return nil
+			return s.refreshListedSessions(ctx, &target, workspaceID, agentName, result.Data)
 		case "session.active":
 			result, err := gatewayapi.ParseSessionActiveResp(resp)
 			if err != nil {
@@ -831,7 +827,18 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 		if route.Method == http.MethodGet && route.ID != "session.get" {
 			return nil
 		}
-		err := s.refreshOpenCodeSession(ctx, &target, workspaceID, agentName, sessionID)
+		var err error
+		if route.ID == "session.get" {
+			result, decodeErr := decodeOpenCodeResponse[struct {
+				Data gatewayapi.OpencodeSessionInfo `json:"data"`
+			}](resp)
+			err = decodeErr
+			if err == nil {
+				err = s.persistSession(ctx, workspaceID, agentName, sessionID, result.Data)
+			}
+		} else {
+			err = s.refreshOpenCodeSession(ctx, &target, workspaceID, agentName, sessionID)
+		}
 		// Interrupting an already removed native session is successful. Do not
 		// turn that idempotent cleanup into a persistence failure.
 		if errors.Is(err, pgx.ErrNoRows) && route.ID == "session.interrupt" {
@@ -869,7 +876,7 @@ func (s *Service) recordOpenCodePrompt(ctx context.Context, route *opencodeRoute
 	if route.Method != http.MethodPost || auth.actorType == requestActorSystem || !openCodeInput(route.ID) {
 		return nil
 	}
-	err := s.queries.GatewayTouchChatSessionParticipant(ctx, gatewaydb.GatewayTouchChatSessionParticipantParams{
+	err := s.db.queries.GatewayTouchChatSessionParticipant(ctx, gatewaydb.GatewayTouchChatSessionParticipantParams{
 		WorkspaceID: workspaceID,
 		AgentName:   agentName,
 		SessionID:   route.Params["sessionID"],
@@ -882,14 +889,70 @@ func (s *Service) recordOpenCodePrompt(ctx context.Context, route *opencodeRoute
 	return nil
 }
 
+func sessionMetadataKey(workspace, agent, id string) string {
+	return "session-metadata/" + workspace + "/" + agent + "/" + id
+}
+
+func (s *Service) refreshListedSessions(ctx context.Context, target *url.URL, workspace, agent string, sessions []gatewayapi.OpencodeSessionInfo) error {
+	if len(sessions) == 0 {
+		return nil
+	}
+	pending := make(map[string]gatewayapi.OpencodeSessionInfo, len(sessions))
+	for _, session := range sessions {
+		pending[session.Id] = session
+	}
+	auth, _ := requestAuthState(ctx)
+	directory := codingDirectory(ctx, target)
+	rows, err := s.db.queries.GatewaySessionMetadata(ctx, gatewaydb.GatewaySessionMetadataParams{
+		WorkspaceID: workspace, AgentName: agent, SessionIds: slices.Collect(maps.Keys(pending)), OwnerID: auth.userID, Directory: directory.String,
+	})
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		session := pending[row.SessionID]
+		if directory.Valid && (directory.String == "" || session.Location.Directory != "/home/agentz/"+directory.String) {
+			continue
+		}
+		params := sessionParams(workspace, agent, gatewaydb.ChatSessionKindChat, session)
+		if params.ParentSessionID == row.ParentSessionID && params.Title == row.Title && params.SourceCreatedAt.Time.Equal(row.SourceCreatedAt.Time) && !params.SourceUpdatedAt.Time.After(row.SourceUpdatedAt.Time) {
+			delete(pending, row.SessionID)
+		}
+	}
+	// A changed list entry may predate a concurrent rename or deletion. Only
+	// refresh it from the agent after acquiring its own metadata lock.
+	group, refreshCtx := errgroup.WithContext(ctx)
+	group.SetLimit(4)
+	for _, session := range sessions {
+		if _, ok := pending[session.Id]; !ok {
+			continue
+		}
+		delete(pending, session.Id)
+		if refreshCtx.Err() != nil {
+			break
+		}
+		group.Go(func() error {
+			err := s.refreshOpenCodeSession(refreshCtx, target, workspace, agent, session.Id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 func (s *Service) refreshOpenCodeSession(ctx context.Context, target *url.URL, workspaceID, agentName, sessionID string) error {
-	identity := "session-metadata/" + workspaceID + "/" + agentName + "/" + sessionID
-	_, release, err := lockGatewayResource(ctx, s.controlDB, identity, false)
+	identity := sessionMetadataKey(workspaceID, agentName, sessionID)
+	_, release, err := lockGatewayResource(ctx, s.db.control, identity, false)
 	if err != nil {
 		return err
 	}
 	defer release()
-	client, err := s.openCodeClient(target, agentName, s.agentHTTP)
+	client, err := s.openCodeClient(target, agentName, s.agents.http)
 	if err != nil {
 		return err
 	}
@@ -902,7 +965,7 @@ func (s *Service) refreshOpenCodeSession(ctx context.Context, target *url.URL, w
 		if err != nil {
 			return err
 		}
-		err = s.queries.GatewayDeleteChatSession(ctx, gatewaydb.GatewayDeleteChatSessionParams{
+		err = s.db.queries.GatewayDeleteChatSession(ctx, gatewaydb.GatewayDeleteChatSessionParams{
 			WorkspaceID:     workspaceID,
 			AgentName:       agentName,
 			SessionID:       pgtype.Text{String: sessionID, Valid: true},
@@ -916,14 +979,21 @@ func (s *Service) refreshOpenCodeSession(ctx context.Context, target *url.URL, w
 	if result.JSON200 == nil {
 		return fmt.Errorf("refresh OpenCode session: unexpected status %s", result.Status())
 	}
+	return s.persistSession(ctx, workspaceID, agentName, sessionID, result.JSON200.Data)
+}
+
+func (s *Service) persistSession(ctx context.Context, workspaceID, agentName, sessionID string, session gatewayapi.OpencodeSessionInfo) error {
+	if session.Id == "" || session.Id != sessionID {
+		return errors.New("OpenCode returned a different session")
+	}
 	kind := gatewaydb.ChatSessionKindChat
 	if auth, ok := requestAuthState(ctx); ok && auth.actorType == requestActorSystem {
 		kind = gatewaydb.ChatSessionKindWorkflowRun
 	}
-	return s.storeOpenCodeSession(ctx, workspaceID, agentName, kind, result.JSON200.Data)
+	return s.storeOpenCodeSession(ctx, workspaceID, agentName, kind, session)
 }
 
-func (s *Service) storeOpenCodeSession(ctx context.Context, workspaceID, agentName string, kind gatewaydb.ChatSessionKind, session gatewayapi.OpencodeSessionInfo) error {
+func sessionParams(workspaceID, agentName string, kind gatewaydb.ChatSessionKind, session gatewayapi.OpencodeSessionInfo) gatewaydb.GatewayUpsertChatSessionParams {
 	var parentID pgtype.Text
 	if session.ParentID != nil {
 		parentID = pgtype.Text{String: *session.ParentID, Valid: true}
@@ -934,47 +1004,7 @@ func (s *Service) storeOpenCodeSession(ctx context.Context, workspaceID, agentNa
 	if session.Title != nil && strings.TrimSpace(*session.Title) != "" {
 		title = *session.Title
 	}
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	q := gatewaydb.New(tx)
-	auth, _ := requestAuthState(ctx)
-	userCodingSession := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding &&
-		auth.actorType != requestActorSystem
-	if userCodingSession {
-		tree, err := q.GatewayOwnedCodingDirectory(ctx, gatewaydb.GatewayOwnedCodingDirectoryParams{
-			WorkspaceID: workspaceID,
-			AgentName:   agentName,
-			OwnerID:     auth.userID,
-			Directory:   strings.TrimPrefix(session.Location.Directory, "/home/agentz/"),
-		})
-		if err != nil {
-			return err
-		}
-		if tree.Deleting || !tree.Ready {
-			return errors.New("checkout is unavailable")
-		}
-		if session.ParentID == nil {
-			// Lock before the insertion statement so concurrent first bindings
-			// see each other when deciding whether revert is still safe.
-			if err := q.GatewayLockCodingWorktree(ctx, tree.ID); err != nil {
-				return err
-			}
-			err = q.GatewayBindCodingSession(ctx, gatewaydb.GatewayBindCodingSessionParams{
-				ID:          uuid.NewString(),
-				WorkspaceID: workspaceID,
-				AgentName:   agentName,
-				WorktreeID:  tree.ID,
-				SessionID:   pgtype.Text{String: session.Id, Valid: true},
-			})
-			if err != nil {
-				return err
-			}
-		}
-	}
-	err = q.GatewayUpsertChatSession(ctx, gatewaydb.GatewayUpsertChatSessionParams{
+	return gatewaydb.GatewayUpsertChatSessionParams{
 		WorkspaceID:     workspaceID,
 		AgentName:       agentName,
 		SessionID:       session.Id,
@@ -987,7 +1017,54 @@ func (s *Service) storeOpenCodeSession(ctx context.Context, workspaceID, agentNa
 			Time:  time.UnixMilli(int64(session.Time.Updated)),
 			Valid: true,
 		},
+	}
+}
+
+func (s *Service) storeOpenCodeSession(ctx context.Context, workspaceID, agentName string, kind gatewaydb.ChatSessionKind, session gatewayapi.OpencodeSessionInfo) error {
+	auth, _ := requestAuthState(ctx)
+	userCodingSession := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding &&
+		auth.actorType != requestActorSystem
+	params := sessionParams(workspaceID, agentName, kind, session)
+	if !userCodingSession {
+		return s.db.queries.GatewayUpsertChatSession(ctx, params)
+	}
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	q := gatewaydb.New(tx)
+
+	tree, err := q.GatewayOwnedCodingDirectory(ctx, gatewaydb.GatewayOwnedCodingDirectoryParams{
+		WorkspaceID: workspaceID,
+		AgentName:   agentName,
+		OwnerID:     auth.userID,
+		Directory:   strings.TrimPrefix(session.Location.Directory, "/home/agentz/"),
 	})
+	if err != nil {
+		return err
+	}
+	if tree.Deleting || !tree.Ready {
+		return errors.New("checkout is unavailable")
+	}
+	if session.ParentID == nil {
+		// Lock before the insertion statement so concurrent first bindings
+		// see each other when deciding whether revert is still safe.
+		if err := q.GatewayLockCodingWorktree(ctx, tree.ID); err != nil {
+			return err
+		}
+		err = q.GatewayBindCodingSession(ctx, gatewaydb.GatewayBindCodingSessionParams{
+			ID:          uuid.NewString(),
+			WorkspaceID: workspaceID,
+			AgentName:   agentName,
+			WorktreeID:  tree.ID,
+			SessionID:   pgtype.Text{String: session.Id, Valid: true},
+		})
+		if err != nil {
+			return err
+		}
+	}
+	err = q.GatewayUpsertChatSession(ctx, params)
 	if err != nil {
 		return fmt.Errorf("store OpenCode session: %w", err)
 	}
@@ -1076,34 +1153,13 @@ type openCodeCredential struct {
 // Passwords are cached by server address until the server refuses one. The
 // Agent UID tells a recreated Agent apart.
 func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName string) (*url.URL, error) {
-	resolved, err := s.resolver.resolveAgent(ctx, namespace, agentName)
+	resolved, err := s.kube.resolver.resolveAgent(ctx, namespace, agentName)
 	if err != nil {
 		return nil, err
 	}
-	agent := resolved.Agent
-	s.openCodePasswordsMu.Lock()
-	cached, ok := s.openCodePasswords[resolved.Target]
-	s.openCodePasswordsMu.Unlock()
-	password := cached.password
-	if !ok || cached.agent != agent.UID {
-		var secret corev1.Secret
-		key := types.NamespacedName{
-			Namespace: agent.Namespace,
-			Name:      agent.Name + agentzv1alpha1.OpenCodeSecretSuffix,
-		}
-		if err := s.k8sClient.Get(ctx, key, &secret); err != nil {
-			return nil, fmt.Errorf("get OpenCode credential: %w", err)
-		}
-		password = string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])
-		if !metav1.IsControlledBy(&secret, agent) || password == "" {
-			return nil, errors.New("OpenCode credential is not ready")
-		}
-		s.openCodePasswordsMu.Lock()
-		if s.openCodePasswords == nil {
-			s.openCodePasswords = make(map[string]openCodeCredential)
-		}
-		s.openCodePasswords[resolved.Target] = openCodeCredential{agent: agent.UID, password: password}
-		s.openCodePasswordsMu.Unlock()
+	password, err := s.agents.password(ctx, s.kube.client, resolved)
+	if err != nil {
+		return nil, err
 	}
 	return &url.URL{
 		Scheme: "http",
@@ -1112,15 +1168,67 @@ func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName strin
 	}, nil
 }
 
-// forgetOpenCodePassword drops the cached password an OpenCode server
+func (a *agentConnections) password(ctx context.Context, reader ctrlclient.Reader, resolved *resolvedAgent) (string, error) {
+	agent := resolved.Agent
+	lookup := func() string {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		cached := a.passwords[resolved.Target]
+		if cached.agent != agent.UID {
+			return ""
+		}
+		return cached.password
+	}
+	password := lookup()
+	if password == "" {
+		result := a.loads.DoChan(resolved.Target+"/"+string(agent.UID), func() (any, error) {
+			if cached := lookup(); cached != "" {
+				return cached, nil
+			}
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer cancel()
+			var secret corev1.Secret
+			key := types.NamespacedName{
+				Namespace: agent.Namespace,
+				Name:      agent.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+			}
+			if err := reader.Get(ctx, key, &secret); err != nil {
+				return nil, fmt.Errorf("get OpenCode credential: %w", err)
+			}
+			password := string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])
+			if !metav1.IsControlledBy(&secret, agent) || password == "" {
+				return nil, errors.New("OpenCode credential is not ready")
+			}
+			a.mu.Lock()
+			if a.passwords == nil {
+				a.passwords = make(map[string]openCodeCredential)
+			}
+			a.passwords[resolved.Target] = openCodeCredential{agent: agent.UID, password: password}
+			a.mu.Unlock()
+			return password, nil
+		})
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case value := <-result:
+			if value.Err != nil {
+				return "", value.Err
+			}
+			password = value.Val.(string)
+		}
+	}
+	return password, nil
+}
+
+// forgetPassword drops the cached password an OpenCode server
 // refused, so the next call rereads the Agent's Secret.
-func (s *Service) forgetOpenCodePassword(resp *http.Response) {
+func (s *agentConnections) forgetPassword(resp *http.Response) {
 	if resp.StatusCode != http.StatusUnauthorized {
 		return
 	}
-	s.openCodePasswordsMu.Lock()
-	delete(s.openCodePasswords, resp.Request.URL.Host)
-	s.openCodePasswordsMu.Unlock()
+	s.mu.Lock()
+	delete(s.passwords, resp.Request.URL.Host)
+	s.mu.Unlock()
 }
 
 // openCodeTransport forgets a password its OpenCode server refuses.
@@ -1133,7 +1241,7 @@ type openCodeTransport struct {
 func (t openCodeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(req)
 	if err == nil {
-		t.s.forgetOpenCodePassword(resp)
+		t.s.agents.forgetPassword(resp)
 	}
 	return resp, err
 }

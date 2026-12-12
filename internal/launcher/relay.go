@@ -434,16 +434,8 @@ func (installed *installation) serveCatalog(w http.ResponseWriter, r *http.Reque
 		ModelPicker:          modelPicker{Options: []modelOption{}, ReplaceBuiltInOptions: true},
 	}
 	list := modelList{Data: []modelListItem{}}
-	messages := func(item gatewayapi.DelegationAPICompatibility) bool {
-		supported := item.Support != gatewayapi.DelegationAPICompatibilitySupportUnsupported
-		return item.Api == gatewayapi.Messages && supported
-	}
 	for _, model := range catalog.JSON200.Models {
-		if model.ApiCompatibility == nil {
-			continue
-		}
-		supported := slices.ContainsFunc(*model.ApiCompatibility, messages)
-		if !supported {
+		if !supportsAPI(model, gatewayapi.Messages, false) {
 			continue
 		}
 		option := modelOption{

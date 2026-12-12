@@ -148,6 +148,30 @@ func (q *Queries) GatewayAgentExists(ctx context.Context, arg GatewayAgentExists
 	return exists, err
 }
 
+const gatewayAgentNamespaces = `-- name: GatewayAgentNamespaces :many
+SELECT DISTINCT tenant_namespace FROM agents
+`
+
+func (q *Queries) GatewayAgentNamespaces(ctx context.Context) ([]string, error) {
+	rows, err := q.db.Query(ctx, gatewayAgentNamespaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var tenant_namespace string
+		if err := rows.Scan(&tenant_namespace); err != nil {
+			return nil, err
+		}
+		items = append(items, tenant_namespace)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const gatewayAssignWorkspaceAdmins = `-- name: GatewayAssignWorkspaceAdmins :execrows
 INSERT INTO member_roles(member_id, role_id, organization_id)
 SELECT members.id, role_scopes.role_id, members.organization_id
@@ -359,22 +383,6 @@ func (q *Queries) GatewayCheckDelegationOrigin(ctx context.Context, origin strin
 	return exists, err
 }
 
-const gatewayCheckDelegationSession = `-- name: GatewayCheckDelegationSession :one
-SELECT EXISTS(SELECT 1 FROM sessions WHERE id = $1 AND user_id = $2 AND expires_at > now())
-`
-
-type GatewayCheckDelegationSessionParams struct {
-	ID     string `json:"id"`
-	UserID string `json:"user_id"`
-}
-
-func (q *Queries) GatewayCheckDelegationSession(ctx context.Context, arg GatewayCheckDelegationSessionParams) (bool, error) {
-	row := q.db.QueryRow(ctx, gatewayCheckDelegationSession, arg.ID, arg.UserID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const gatewayClaimCleanupJob = `-- name: GatewayClaimCleanupJob :one
 WITH next_job AS (
   SELECT id
@@ -570,23 +578,36 @@ func (q *Queries) GatewayCodingCooldown(ctx context.Context, ownerID string) (ti
 }
 
 const gatewayCodingProjectAgents = `-- name: GatewayCodingProjectAgents :many
-SELECT DISTINCT agent_name FROM coding_worktrees WHERE project_id = $1
-ORDER BY agent_name
+SELECT DISTINCT t.agent_name, (a.agent_name IS NOT NULL)::boolean AS agent_exists
+FROM coding_worktrees t
+LEFT JOIN agents a ON a.tenant_namespace = $1 AND a.agent_name = t.agent_name
+WHERE t.project_id = $2
+ORDER BY t.agent_name
 `
 
-func (q *Queries) GatewayCodingProjectAgents(ctx context.Context, projectID string) ([]string, error) {
-	rows, err := q.db.Query(ctx, gatewayCodingProjectAgents, projectID)
+type GatewayCodingProjectAgentsParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	ProjectID       string `json:"project_id"`
+}
+
+type GatewayCodingProjectAgentsRow struct {
+	AgentName   string `json:"agent_name"`
+	AgentExists bool   `json:"agent_exists"`
+}
+
+func (q *Queries) GatewayCodingProjectAgents(ctx context.Context, arg GatewayCodingProjectAgentsParams) ([]GatewayCodingProjectAgentsRow, error) {
+	rows, err := q.db.Query(ctx, gatewayCodingProjectAgents, arg.TenantNamespace, arg.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []string{}
+	items := []GatewayCodingProjectAgentsRow{}
 	for rows.Next() {
-		var agent_name string
-		if err := rows.Scan(&agent_name); err != nil {
+		var i GatewayCodingProjectAgentsRow
+		if err := rows.Scan(&i.AgentName, &i.AgentExists); err != nil {
 			return nil, err
 		}
-		items = append(items, agent_name)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -621,6 +642,58 @@ func (q *Queries) GatewayCodingProjectIdentity(ctx context.Context, id string) (
 		&i.OrganizationID,
 	)
 	return i, err
+}
+
+const gatewayCodingSessionsInDirectory = `-- name: GatewayCodingSessionsInDirectory :many
+WITH RECURSIVE ancestors(requested, session_id) AS (
+  SELECT id, id FROM unnest($5::text[]) AS ids(id)
+  UNION
+  SELECT ancestors.requested, s.parent_session_id
+  FROM chat_sessions s JOIN ancestors ON ancestors.session_id = s.session_id
+  WHERE s.workspace_id = $1 AND s.agent_name = $2
+    AND s.parent_session_id IS NOT NULL
+)
+SELECT DISTINCT ancestors.requested::text AS session_id
+FROM ancestors
+JOIN coding_threads t ON t.session_id = ancestors.session_id
+JOIN coding_worktrees w ON w.id = t.worktree_id
+JOIN coding_projects p ON p.id = w.project_id
+WHERE t.workspace_id = $1 AND t.agent_name = $2
+  AND p.owner_id = $3 AND w.directory = $4
+`
+
+type GatewayCodingSessionsInDirectoryParams struct {
+	WorkspaceID string   `json:"workspace_id"`
+	AgentName   string   `json:"agent_name"`
+	OwnerID     string   `json:"owner_id"`
+	Directory   string   `json:"directory"`
+	SessionIds  []string `json:"session_ids"`
+}
+
+func (q *Queries) GatewayCodingSessionsInDirectory(ctx context.Context, arg GatewayCodingSessionsInDirectoryParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, gatewayCodingSessionsInDirectory,
+		arg.WorkspaceID,
+		arg.AgentName,
+		arg.OwnerID,
+		arg.Directory,
+		arg.SessionIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var session_id string
+		if err := rows.Scan(&session_id); err != nil {
+			return nil, err
+		}
+		items = append(items, session_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const gatewayCodingWorktreeBound = `-- name: GatewayCodingWorktreeBound :one
@@ -2140,7 +2213,7 @@ func (q *Queries) GatewayFinishChatCleanup(ctx context.Context, arg GatewayFinis
 }
 
 const gatewayGetAPIKeyByHash = `-- name: GatewayGetAPIKeyByHash :one
-SELECT id, reference_id, name
+SELECT id, reference_id, name, expires_at
 FROM apikeys
 WHERE key = $1
   AND config_id = $2
@@ -2158,15 +2231,21 @@ type GatewayGetAPIKeyByHashParams struct {
 }
 
 type GatewayGetAPIKeyByHashRow struct {
-	ID          string      `json:"id"`
-	ReferenceID string      `json:"reference_id"`
-	Name        pgtype.Text `json:"name"`
+	ID          string           `json:"id"`
+	ReferenceID string           `json:"reference_id"`
+	Name        pgtype.Text      `json:"name"`
+	ExpiresAt   pgtype.Timestamp `json:"expires_at"`
 }
 
 func (q *Queries) GatewayGetAPIKeyByHash(ctx context.Context, arg GatewayGetAPIKeyByHashParams) (GatewayGetAPIKeyByHashRow, error) {
 	row := q.db.QueryRow(ctx, gatewayGetAPIKeyByHash, arg.Key, arg.ConfigID, arg.NowAt)
 	var i GatewayGetAPIKeyByHashRow
-	err := row.Scan(&i.ID, &i.ReferenceID, &i.Name)
+	err := row.Scan(
+		&i.ID,
+		&i.ReferenceID,
+		&i.Name,
+		&i.ExpiresAt,
+	)
 	return i, err
 }
 
@@ -3094,19 +3173,86 @@ func (q *Queries) GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash stri
 	return i, err
 }
 
+const gatewayGetDelegationAgent = `-- name: GatewayGetDelegationAgent :one
+SELECT a.organization_id, a.workspace_id, a.user_id, a.kind,
+  EXISTS (
+    SELECT 1 FROM workspaces w
+    WHERE w.id = a.workspace_id AND w.organization_id = a.organization_id
+      AND w.deleted_at IS NULL AND w.state = 'ready'
+  ) AS workspace_ready
+FROM external_agents a WHERE a.client_id = $1
+`
+
+type GatewayGetDelegationAgentRow struct {
+	OrganizationID string            `json:"organization_id"`
+	WorkspaceID    string            `json:"workspace_id"`
+	UserID         string            `json:"user_id"`
+	Kind           ExternalAgentKind `json:"kind"`
+	WorkspaceReady bool              `json:"workspace_ready"`
+}
+
+func (q *Queries) GatewayGetDelegationAgent(ctx context.Context, clientID string) (GatewayGetDelegationAgentRow, error) {
+	row := q.db.QueryRow(ctx, gatewayGetDelegationAgent, clientID)
+	var i GatewayGetDelegationAgentRow
+	err := row.Scan(
+		&i.OrganizationID,
+		&i.WorkspaceID,
+		&i.UserID,
+		&i.Kind,
+		&i.WorkspaceReady,
+	)
+	return i, err
+}
+
 const gatewayGetDelegationGrant = `-- name: GatewayGetDelegationGrant :one
-SELECT g.id, g.client_id, g.user_id, g.organization_id, g.scopes, g.resources, g.selection, g.created_at, g.approved_at, g.revoked_at
+SELECT g.id, g.client_id, g.user_id, g.organization_id, g.scopes, g.resources, g.selection, g.created_at, g.approved_at, g.revoked_at, a.organization_id AS agent_organization_id, a.workspace_id, a.user_id AS agent_user_id, a.kind,
+  (w.id IS NOT NULL)::boolean AS workspace_ready, access.policies, app.policies AS app_policies,
+  ($1::text = '' OR EXISTS (
+    SELECT 1 FROM sessions WHERE id = $1 AND user_id = g.user_id AND expires_at > now()
+  ))::boolean AS session_active,
+  ($2::text = '' OR EXISTS (
+    SELECT 1 FROM delegation_api_keys k WHERE k.hash = $2 AND k.grant_id = g.id
+      AND (k.expires_at IS NULL OR k.expires_at > now())
+  ))::boolean AS key_active,
+  authority.inference_workspaces::text[] AS inference_workspaces,
+  authority.mcp_workspaces::text[] AS mcp_workspaces
 FROM delegation_grants g
 JOIN oauth_clients c ON c.client_id = g.client_id AND c.disabled IS NOT TRUE AND g.scopes <@ c.scopes
-WHERE g.id = $1 AND g.client_id = $2
-  AND g.user_id = $3
+LEFT JOIN external_agents a ON a.client_id = g.client_id
+LEFT JOIN workspaces w ON w.id = a.workspace_id AND w.organization_id = a.organization_id
+  AND w.deleted_at IS NULL AND w.state = 'ready'
+LEFT JOIN guardrail_client_access access ON access.client_id = a.client_id
+  AND access.organization_id = a.organization_id AND access.workspace_id = a.workspace_id
+LEFT JOIN application_guardrails app ON app.client_id = c.client_id AND c.reference_id = g.organization_id
+CROSS JOIN LATERAL (
+  SELECT array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'inference_provider' OR
+      (r.immutable AND ((r.system_role = 'superadmin' AND r.workspace_id IS NULL) OR
+        (r.system_role = 'workspace_admin' AND r.workspace_id = ws.id)))) AS inference_workspaces,
+    array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'mcp_connection' OR
+      (r.immutable AND ((r.system_role = 'superadmin' AND r.workspace_id IS NULL) OR
+        (r.system_role = 'workspace_admin' AND r.workspace_id = ws.id)))) AS mcp_workspaces
+  FROM members m
+  JOIN member_role_assignments ma ON ma.member_id = m.id AND ma.organization_id = m.organization_id
+  JOIN role_scopes r ON r.role_id = ma.role_id AND r.organization_id = ma.organization_id
+  JOIN workspaces ws ON ws.organization_id = r.organization_id AND (r.workspace_id IS NULL OR r.workspace_id = ws.id)
+  LEFT JOIN permission_grants p ON p.role_id = r.role_id AND p.organization_id = r.organization_id
+    AND p.workspace_id = ws.id AND p.action = 'delegate'
+  WHERE m.user_id = g.user_id AND m.organization_id = coalesce(a.organization_id, g.organization_id)
+    AND m.disabled_at IS NULL AND ws.deleted_at IS NULL AND ws.state = 'ready'
+    AND ws.id = ANY(CASE WHEN a.workspace_id IS NOT NULL THEN ARRAY[a.workspace_id]
+      ELSE ARRAY(SELECT item->>'workspace_id' FROM jsonb_array_elements(
+        coalesce(g.selection->'models', '[]') || coalesce(g.selection->'mcp', '[]')
+      ) item) END)
+) authority
+WHERE g.id = $3 AND g.client_id = $4
+  AND g.user_id = $5
   AND (
-    $4::text = ''
+    $6::text = ''
     OR (
       c.application_type = 'web' AND c.token_endpoint_auth_method = 'none'
       AND EXISTS (
         SELECT 1 FROM oauth_client_origins o
-        WHERE o.client_id = c.client_id AND o.origin = $4
+        WHERE o.client_id = c.client_id AND o.origin = $6
       )
     )
   )
@@ -3123,31 +3269,61 @@ WHERE g.id = $1 AND g.client_id = $2
 `
 
 type GatewayGetDelegationGrantParams struct {
-	ID       string `json:"id"`
-	ClientID string `json:"client_id"`
-	UserID   string `json:"user_id"`
-	Origin   string `json:"origin"`
+	SessionID string `json:"session_id"`
+	KeyHash   string `json:"key_hash"`
+	ID        string `json:"id"`
+	ClientID  string `json:"client_id"`
+	UserID    string `json:"user_id"`
+	Origin    string `json:"origin"`
 }
 
-func (q *Queries) GatewayGetDelegationGrant(ctx context.Context, arg GatewayGetDelegationGrantParams) (DelegationGrant, error) {
+type GatewayGetDelegationGrantRow struct {
+	DelegationGrant     DelegationGrant              `json:"delegation_grant"`
+	AgentOrganizationID pgtype.Text                  `json:"agent_organization_id"`
+	WorkspaceID         pgtype.Text                  `json:"workspace_id"`
+	AgentUserID         pgtype.Text                  `json:"agent_user_id"`
+	Kind                NullExternalAgentKind        `json:"kind"`
+	WorkspaceReady      bool                         `json:"workspace_ready"`
+	Policies            []v1alpha1.ResourceReference `json:"policies"`
+	AppPolicies         []v1alpha1.ResourceReference `json:"app_policies"`
+	SessionActive       bool                         `json:"session_active"`
+	KeyActive           bool                         `json:"key_active"`
+	InferenceWorkspaces []string                     `json:"inference_workspaces"`
+	McpWorkspaces       []string                     `json:"mcp_workspaces"`
+}
+
+func (q *Queries) GatewayGetDelegationGrant(ctx context.Context, arg GatewayGetDelegationGrantParams) (GatewayGetDelegationGrantRow, error) {
 	row := q.db.QueryRow(ctx, gatewayGetDelegationGrant,
+		arg.SessionID,
+		arg.KeyHash,
 		arg.ID,
 		arg.ClientID,
 		arg.UserID,
 		arg.Origin,
 	)
-	var i DelegationGrant
+	var i GatewayGetDelegationGrantRow
 	err := row.Scan(
-		&i.ID,
-		&i.ClientID,
-		&i.UserID,
-		&i.OrganizationID,
-		&i.Scopes,
-		&i.Resources,
-		&i.Selection,
-		&i.CreatedAt,
-		&i.ApprovedAt,
-		&i.RevokedAt,
+		&i.DelegationGrant.ID,
+		&i.DelegationGrant.ClientID,
+		&i.DelegationGrant.UserID,
+		&i.DelegationGrant.OrganizationID,
+		&i.DelegationGrant.Scopes,
+		&i.DelegationGrant.Resources,
+		&i.DelegationGrant.Selection,
+		&i.DelegationGrant.CreatedAt,
+		&i.DelegationGrant.ApprovedAt,
+		&i.DelegationGrant.RevokedAt,
+		&i.AgentOrganizationID,
+		&i.WorkspaceID,
+		&i.AgentUserID,
+		&i.Kind,
+		&i.WorkspaceReady,
+		&i.Policies,
+		&i.AppPolicies,
+		&i.SessionActive,
+		&i.KeyActive,
+		&i.InferenceWorkspaces,
+		&i.McpWorkspaces,
 	)
 	return i, err
 }
@@ -3976,7 +4152,7 @@ WITH actor_roles AS (
   JOIN members
     ON members.id = member_role_assignments.member_id
     AND members.organization_id = member_role_assignments.organization_id
-  WHERE members.user_id = $6
+  WHERE members.user_id = $7
     AND members.organization_id = $1
     AND members.disabled_at IS NULL
 )
@@ -4013,6 +4189,7 @@ SELECT
   ) AS can_administer
 FROM workspaces
 WHERE workspaces.organization_id = $1
+  AND ($2::text IS NULL OR workspaces.id = $2)
   AND workspaces.deleted_at IS NULL
   AND EXISTS (
     SELECT 1
@@ -4034,24 +4211,25 @@ WHERE workspaces.organization_id = $1
       )
   )
   AND (
-    NOT $2::bool
-    OR workspaces.name > $3
+    NOT $3::bool
+    OR workspaces.name > $4
     OR (
-      workspaces.name = $3
-      AND workspaces.id > $4
+      workspaces.name = $4
+      AND workspaces.id > $5
     )
   )
 ORDER BY workspaces.name, workspaces.id
-LIMIT $5
+LIMIT $6
 `
 
 type GatewayListAccessibleWorkspacesParams struct {
-	OrganizationID string `json:"organization_id"`
-	CursorSet      bool   `json:"cursor_set"`
-	CursorName     string `json:"cursor_name"`
-	CursorID       string `json:"cursor_id"`
-	PageSize       int32  `json:"page_size"`
-	UserID         string `json:"user_id"`
+	OrganizationID string      `json:"organization_id"`
+	SelectedID     pgtype.Text `json:"selected_id"`
+	CursorSet      bool        `json:"cursor_set"`
+	CursorName     string      `json:"cursor_name"`
+	CursorID       string      `json:"cursor_id"`
+	PageSize       int32       `json:"page_size"`
+	UserID         string      `json:"user_id"`
 }
 
 type GatewayListAccessibleWorkspacesRow struct {
@@ -4063,6 +4241,7 @@ type GatewayListAccessibleWorkspacesRow struct {
 func (q *Queries) GatewayListAccessibleWorkspaces(ctx context.Context, arg GatewayListAccessibleWorkspacesParams) ([]GatewayListAccessibleWorkspacesRow, error) {
 	rows, err := q.db.Query(ctx, gatewayListAccessibleWorkspaces,
 		arg.OrganizationID,
+		arg.SelectedID,
 		arg.CursorSet,
 		arg.CursorName,
 		arg.CursorID,
@@ -4323,20 +4502,20 @@ const gatewayListAgentShareGrants = `-- name: GatewayListAgentShareGrants :many
 SELECT agent_share_grants.share_id, agent_share_grants.capability
 FROM agent_share_grants
 JOIN agent_shares ON agent_shares.id = agent_share_grants.share_id
-WHERE agent_share_grants.share_id = $1
+WHERE agent_share_grants.share_id = ANY($1::text[])
   AND agent_shares.organization_id = $2
   AND agent_shares.workspace_id = $3
 ORDER BY agent_share_grants.capability
 `
 
 type GatewayListAgentShareGrantsParams struct {
-	ShareID        string `json:"share_id"`
-	OrganizationID string `json:"organization_id"`
-	WorkspaceID    string `json:"workspace_id"`
+	ShareIds       []string `json:"share_ids"`
+	OrganizationID string   `json:"organization_id"`
+	WorkspaceID    string   `json:"workspace_id"`
 }
 
 func (q *Queries) GatewayListAgentShareGrants(ctx context.Context, arg GatewayListAgentShareGrantsParams) ([]AgentShareGrant, error) {
-	rows, err := q.db.Query(ctx, gatewayListAgentShareGrants, arg.ShareID, arg.OrganizationID, arg.WorkspaceID)
+	rows, err := q.db.Query(ctx, gatewayListAgentShareGrants, arg.ShareIds, arg.OrganizationID, arg.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
@@ -7937,6 +8116,24 @@ func (q *Queries) GatewayLockAgentOwner(ctx context.Context, arg GatewayLockAgen
 	return i, err
 }
 
+const gatewayLockAgentRow = `-- name: GatewayLockAgentRow :one
+SELECT agent_name FROM agents
+WHERE tenant_namespace = $1 AND agent_name = $2
+FOR UPDATE
+`
+
+type GatewayLockAgentRowParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+}
+
+func (q *Queries) GatewayLockAgentRow(ctx context.Context, arg GatewayLockAgentRowParams) (string, error) {
+	row := q.db.QueryRow(ctx, gatewayLockAgentRow, arg.TenantNamespace, arg.AgentName)
+	var agent_name string
+	err := row.Scan(&agent_name)
+	return agent_name, err
+}
+
 const gatewayLockAgentShares = `-- name: GatewayLockAgentShares :many
 SELECT
   id,
@@ -9460,6 +9657,68 @@ func (q *Queries) GatewaySeedCodingSnapshots(ctx context.Context) error {
 	return err
 }
 
+const gatewaySessionMetadata = `-- name: GatewaySessionMetadata :many
+SELECT s.session_id, s.parent_session_id, s.title, s.source_created_at, s.source_updated_at
+FROM chat_sessions s
+WHERE s.workspace_id = $1 AND s.agent_name = $2
+  AND s.session_id = ANY($3::text[]) AND NOT s.deleting
+  AND ($4::text = '' OR EXISTS (
+    SELECT 1 FROM coding_threads t
+    JOIN coding_worktrees w ON w.id = t.worktree_id
+    JOIN coding_projects p ON p.id = w.project_id
+    WHERE t.workspace_id = s.workspace_id AND t.agent_name = s.agent_name AND t.session_id = s.session_id
+      AND p.owner_id = $5 AND w.directory = $4 AND w.ready AND NOT w.deleting AND NOT p.deleting
+  ))
+`
+
+type GatewaySessionMetadataParams struct {
+	WorkspaceID string   `json:"workspace_id"`
+	AgentName   string   `json:"agent_name"`
+	SessionIds  []string `json:"session_ids"`
+	Directory   string   `json:"directory"`
+	OwnerID     string   `json:"owner_id"`
+}
+
+type GatewaySessionMetadataRow struct {
+	SessionID       string             `json:"session_id"`
+	ParentSessionID pgtype.Text        `json:"parent_session_id"`
+	Title           string             `json:"title"`
+	SourceCreatedAt pgtype.Timestamptz `json:"source_created_at"`
+	SourceUpdatedAt pgtype.Timestamptz `json:"source_updated_at"`
+}
+
+func (q *Queries) GatewaySessionMetadata(ctx context.Context, arg GatewaySessionMetadataParams) ([]GatewaySessionMetadataRow, error) {
+	rows, err := q.db.Query(ctx, gatewaySessionMetadata,
+		arg.WorkspaceID,
+		arg.AgentName,
+		arg.SessionIds,
+		arg.Directory,
+		arg.OwnerID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GatewaySessionMetadataRow{}
+	for rows.Next() {
+		var i GatewaySessionMetadataRow
+		if err := rows.Scan(
+			&i.SessionID,
+			&i.ParentSessionID,
+			&i.Title,
+			&i.SourceCreatedAt,
+			&i.SourceUpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const gatewaySetChatSessionState = `-- name: GatewaySetChatSessionState :one
 WITH changed AS (
   UPDATE chat_sessions SET
@@ -9946,10 +10205,23 @@ func (q *Queries) GatewayUnlockResources(ctx context.Context) error {
 }
 
 const gatewayUpdateChatInput = `-- name: GatewayUpdateChatInput :one
+WITH changed AS (
 UPDATE chat_inputs SET state = $1, error = $2,
   content = $3, delivery = $4,
   message_id = $5, resume = $6, revision = revision + 1, updated_at = now()
-WHERE id = $7 AND revision = $8 RETURNING id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name
+WHERE chat_inputs.id = $7 AND chat_inputs.revision = $8 RETURNING id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name
+), busy AS (
+  UPDATE chat_sessions s SET status = 'busy', updated_at = now()
+  FROM changed c WHERE c.state = 'sending' AND s.status = 'idle'
+    AND (s.workspace_id,s.agent_name,s.session_id) = (c.workspace_id,c.agent_name,c.session_id)
+), notified AS (
+  SELECT pg_notify('agentz_chat_sessions', c.workspace_id || coalesce('/' || p.owner_id, ''))
+  FROM changed c
+  LEFT JOIN coding_threads t ON t.workspace_id = c.workspace_id AND t.agent_name = c.agent_name AND t.session_id = c.session_id
+  LEFT JOIN coding_worktrees tree ON tree.id = t.worktree_id
+  LEFT JOIN coding_projects p ON p.id = tree.project_id
+)
+SELECT changed.id, changed.sequence, changed.workspace_id, changed.agent_name, changed.session_id, changed.organization_id, changed.author_id, changed.author_name, changed.directory, changed.resume, changed.content, changed.delivery, changed.state, changed.revision, changed.message_id, changed.error, changed.created_at, changed.updated_at, changed.origin, changed.source_id, changed.part_id, changed.generation, changed.completed_at, changed.outcome, changed.workflow_name, changed.workflow_run_name FROM changed CROSS JOIN notified
 `
 
 type GatewayUpdateChatInputParams struct {
@@ -9963,7 +10235,36 @@ type GatewayUpdateChatInputParams struct {
 	Revision  int64     `json:"revision"`
 }
 
-func (q *Queries) GatewayUpdateChatInput(ctx context.Context, arg GatewayUpdateChatInputParams) (ChatInput, error) {
+type GatewayUpdateChatInputRow struct {
+	ID              uuid.UUID                 `json:"id"`
+	Sequence        pgtype.Int8               `json:"sequence"`
+	WorkspaceID     string                    `json:"workspace_id"`
+	AgentName       string                    `json:"agent_name"`
+	SessionID       string                    `json:"session_id"`
+	OrganizationID  string                    `json:"organization_id"`
+	AuthorID        string                    `json:"author_id"`
+	AuthorName      string                    `json:"author_name"`
+	Directory       string                    `json:"directory"`
+	Resume          bool                      `json:"resume"`
+	Content         []byte                    `json:"content"`
+	Delivery        string                    `json:"delivery"`
+	State           string                    `json:"state"`
+	Revision        int64                     `json:"revision"`
+	MessageID       string                    `json:"message_id"`
+	Error           string                    `json:"error"`
+	CreatedAt       time.Time                 `json:"created_at"`
+	UpdatedAt       time.Time                 `json:"updated_at"`
+	Origin          ChatInputOrigin           `json:"origin"`
+	SourceID        pgtype.Text               `json:"source_id"`
+	PartID          pgtype.Text               `json:"part_id"`
+	Generation      int64                     `json:"generation"`
+	CompletedAt     pgtype.Timestamptz        `json:"completed_at"`
+	Outcome         NullChatBackgroundOutcome `json:"outcome"`
+	WorkflowName    pgtype.Text               `json:"workflow_name"`
+	WorkflowRunName pgtype.Text               `json:"workflow_run_name"`
+}
+
+func (q *Queries) GatewayUpdateChatInput(ctx context.Context, arg GatewayUpdateChatInputParams) (GatewayUpdateChatInputRow, error) {
 	row := q.db.QueryRow(ctx, gatewayUpdateChatInput,
 		arg.State,
 		arg.Error,
@@ -9974,7 +10275,7 @@ func (q *Queries) GatewayUpdateChatInput(ctx context.Context, arg GatewayUpdateC
 		arg.ID,
 		arg.Revision,
 	)
-	var i ChatInput
+	var i GatewayUpdateChatInputRow
 	err := row.Scan(
 		&i.ID,
 		&i.Sequence,

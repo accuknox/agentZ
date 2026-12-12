@@ -5,14 +5,14 @@ import { Suspense } from "react"
 import { UsersRound } from "lucide-react"
 import { AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
-import type { AgentActionScope } from "@/data/agent.actions"
+import type { AgentActionScope } from "@/features/agents/actions"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import {
   AgentShareDialog,
   AgentSharesTable,
   AgentSharesTableSkeleton,
-} from "../../agent-access-forms"
+} from "@/features/agents/agent-access-forms"
 
 export const metadata = { title: "Sharing" }
 
@@ -47,7 +47,7 @@ async function AgentSharingContent({
     params,
     searchParams,
   ])
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready") {

@@ -15,9 +15,9 @@ import { UserIdentity } from "@/components/ui/avatar"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
-import type { AgentActionScope } from "@/data/agent.actions"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { AgentOwnerForm } from "../../agent-access-forms"
+import type { AgentActionScope } from "@/features/agents/actions"
+import { resolveWorkspace } from "@/data/workspaces"
+import { AgentOwnerForm } from "@/features/agents/agent-access-forms"
 
 export const metadata = { title: "Ownership" }
 
@@ -55,7 +55,7 @@ async function AgentOwnershipContent({
   params,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/ownership">) {
   const { orgSlug, workspaceSlug, agentName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready") {

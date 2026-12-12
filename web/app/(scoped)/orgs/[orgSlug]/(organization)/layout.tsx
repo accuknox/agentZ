@@ -3,14 +3,14 @@ import { Suspense } from "react"
 import type { Route } from "next"
 import type { Metadata } from "next"
 import { redirect } from "next/navigation"
-import { AgentZTransition } from "@/components/scope-transition"
+import { AppShellSkeleton } from "@/components/scope-transition"
 import {
   AdministrationLayout,
   AdministrationPageHeader,
   AdministrationState,
 } from "@/components/administration"
-import { AppShell } from "@/components/blocks/app-shell"
-import { AppSidebar } from "@/components/blocks/sidebar/sidebar"
+import { AppShell } from "@/components/layout/app-shell"
+import { AppSidebar } from "@/features/sidebar/sidebar"
 import { ThemeSync } from "@/components/theme-sync"
 import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
@@ -36,7 +36,7 @@ export async function generateMetadata({
 
 export default function OrganizationLayout(props: LayoutProps<"/orgs/[orgSlug]">) {
   return (
-    <Suspense fallback={<AgentZTransition />}>
+    <Suspense fallback={<AppShellSkeleton />}>
       <OrganizationContent {...props} />
     </Suspense>
   )
@@ -122,9 +122,12 @@ async function OrganizationContent({ children, params }: LayoutProps<"/orgs/[org
 
   await activateOrganization(result.organization.id)
 
-  const tenant = await ensureTenant({
-    client: getGatewayServerClient(),
-  })
+  // A Tenant reports ready only after reconciliation, so the directory read
+  // never depends on this call creating it.
+  const [tenant, workspaceResult] = await Promise.all([
+    ensureTenant({ client: getGatewayServerClient() }),
+    getWorkspaceDirectory(result.organization.slug),
+  ])
   if (tenant.error) {
     return (
       <AppShell
@@ -145,7 +148,6 @@ async function OrganizationContent({ children, params }: LayoutProps<"/orgs/[org
     redirect(`/orgs/${result.organization.slug}/setting-up` as Route)
   }
 
-  const workspaceResult = await getWorkspaceDirectory(result.organization.slug)
   if (workspaceResult.error)
     return (
       <AppShell

@@ -45,7 +45,6 @@ export default (ctx: Plugin.Context) =>
       const result = await deleteWorkflowSchedule({
         path: { agentName: agentName(), workflowName: schedule.workflow_name, scheduleName: name },
         signal: context.signal,
-        throwOnError: false,
       })
       if (result.error) {
         throw gatewayError(`Deleting workflow schedule ${name}`, result.error)

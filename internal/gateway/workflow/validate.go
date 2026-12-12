@@ -33,15 +33,6 @@ func ValidateLookupRequest(agtName, wfName string) []gatewayapi.FieldError {
 	return fields
 }
 
-// ValidateNodeName validates one workflow graph node name.
-func ValidateNodeName(name string) []gatewayapi.FieldError {
-	if isDNSLabel(name, 64) {
-		return nil
-	}
-
-	return []gatewayapi.FieldError{{Field: "nodeName", Message: "must be a valid DNS label"}}
-}
-
 // ValidateListRequest checks the agent name used to list workflows.
 func ValidateListRequest(agtName string) []gatewayapi.FieldError {
 	if isDNSLabel(agtName, 32) {
@@ -82,8 +73,6 @@ func ValidateDeleteRequest(agtName string, wfNames []string) []gatewayapi.FieldE
 }
 
 // ValidateCreateRequest checks the input contract and connected, acyclic graph.
-//
-//nolint:gocyclo
 func ValidateCreateRequest(agtName string, req gatewayapi.CreateWorkflowRequest) ([]gatewayapi.FieldError, error) {
 	fields := make([]gatewayapi.FieldError, 0)
 
@@ -356,41 +345,29 @@ func MapMutationError(err error) *apiutil.APIError {
 		return apiErr
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apiutil.NewError(
-			409,
-			"conflict",
-			"workflow name is already in use",
-			err,
-			gatewayapi.FieldError{Field: "workflow_name", Message: "already in-use"},
-		)
+		return apiutil.Conflict("workflow name is already in use", err, gatewayapi.FieldError{Field: "workflow_name", Message: "already in-use"})
 	}
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
 		case "23503":
-			return apiutil.NewError(404, "not_found", "agent not found", err)
+			return apiutil.NotFound("agent not found", err)
 		case "23505":
 			field := "workflow_name"
 			if strings.Contains(pgErr.ConstraintName, "workflow_nodes_pkey") {
 				field = "nodes"
 			}
-			return apiutil.NewError(
-				409,
-				"conflict",
-				"request conflicts with existing data",
-				err,
-				gatewayapi.FieldError{Field: field, Message: "already in-use"},
-			)
+			return apiutil.Conflict("request conflicts with existing data", err, gatewayapi.FieldError{Field: field, Message: "already in-use"})
 		}
 	}
 
-	return apiutil.NewError(500, "internal_error", "request failed", err)
+	return apiutil.Internal("request failed", err)
 }
 
 // MapGetError translates workflow read failures to API errors.
 func MapGetError(err error) *apiutil.APIError {
 	if errors.Is(err, ErrWorkflowNotFound) {
-		return apiutil.NewError(404, "not_found", "workflow not found", err)
+		return apiutil.NotFound("workflow not found", err)
 	}
 
-	return apiutil.NewError(500, "internal_error", "request failed", err)
+	return apiutil.Internal("request failed", err)
 }

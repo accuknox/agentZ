@@ -180,6 +180,7 @@ func validatePolicy(spec api.GuardrailPolicySpec) error {
 
 // Resolve loads the mandatory baseline and optional additions using trusted namespace identity.
 func Resolve(ctx context.Context, reader client.Reader, namespace string, assignment api.GuardrailAssignment) (*Bundle, error) {
+	reader = scope.Snapshot(reader)
 	orgNamespace, err := scope.Namespace(ctx, reader, namespace, api.ResourceScopeOrganisation)
 	if err != nil {
 		return nil, err

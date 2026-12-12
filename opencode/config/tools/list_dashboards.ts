@@ -19,7 +19,6 @@ export default {
         path: { agentName: agentName() },
         query: { page_token },
         signal: context.signal,
-        throwOnError: false,
       })
       if (!result.data) {
         throw gatewayError("Listing dashboards", result.error)

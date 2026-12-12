@@ -24,7 +24,6 @@ export default (ctx: Plugin.Context) =>
       const result = await deleteDashboard({
         path: { agentName: agentName(), dashboardName: dashboard_name },
         signal: context.signal,
-        throwOnError: false,
       })
       if (result.error) {
         throw gatewayError(`Deleting dashboard ${dashboard_name}`, result.error)

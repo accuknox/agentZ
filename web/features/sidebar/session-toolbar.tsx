@@ -43,8 +43,9 @@ import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { getCodingThread } from "@/lib/gateway/client"
 import { type SessionListState } from "./use-session-list"
 
-const MultiSelectDropdown = dynamic(() =>
-  import("@/components/ui/multi-select-dropdown").then((m) => m.MultiSelectDropdown)
+const MultiSelectDropdown = dynamic(
+  () => import("@/components/ui/multi-select-dropdown").then((m) => m.MultiSelectDropdown),
+  { loading: () => null }
 )
 
 const allAgentsValue = "__all_agents__"

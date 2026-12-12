@@ -26,8 +26,9 @@ const CodeBlock = dynamic(
   }
 )
 
-const CodeEditor = dynamic(() =>
-  import("@/components/code-editor").then((module) => module.CodeEditor)
+const CodeEditor = dynamic(
+  () => import("@/components/code-editor").then((module) => module.CodeEditor),
+  { loading: () => null }
 )
 
 export function TraceInspectorSheet({

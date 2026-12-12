@@ -169,7 +169,9 @@ export function ChatPromptInput({
   )
 }
 
-const PromptAttachmentDialog = dynamic(() => import("./prompt-attachment-dialog"))
+const PromptAttachmentDialog = dynamic(() => import("./prompt-attachment-dialog"), {
+  loading: () => null,
+})
 export function PromptInputAttachmentsDisplay({ agentName }: { agentName: string }) {
   const attachments = usePromptInputAttachments()
   const { previewFile } = useFileWorkspace()

@@ -14,10 +14,12 @@ import {
   DialogTrigger,
 } from "@/components/ui/dialog"
 
-const DestructiveConfirmationForm = dynamic(() =>
-  import("@/components/destructive-confirmation-form").then(
-    (module) => module.DestructiveConfirmationForm
-  )
+const DestructiveConfirmationForm = dynamic(
+  () =>
+    import("@/components/destructive-confirmation-form").then(
+      (module) => module.DestructiveConfirmationForm
+    ),
+  { loading: () => null }
 )
 
 export type DestructiveConfirmationProps = {

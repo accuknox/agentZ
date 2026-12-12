@@ -54,8 +54,9 @@ import { approveConsentAction, delegationWorkspaceAction, denyDeviceConsentActio
 import { AuthorizationState } from "@/features/auth/authorization-state"
 
 // Shown only after a key is created, so key management stays out of the consent page.
-const APIKeyCreated = dynamic(() =>
-  import("@/features/applications/api-keys").then((m) => m.APIKeyCreated)
+const APIKeyCreated = dynamic(
+  () => import("@/features/applications/api-keys").then((m) => m.APIKeyCreated),
+  { loading: () => null }
 )
 
 // Only the current continuation may navigate. Automatic redirects would also

@@ -52,9 +52,9 @@ func TestDefaultFreezesSavedWorkflowOnCreate(t *testing.T) {
 			wantCalls: 1,
 		},
 		{
-			name:      "create keeps evaluation snapshot",
-			existing:  frozen,
-			want:      []string{"evaluated"},
+			name:     "create keeps evaluation snapshot",
+			existing: frozen,
+			want:     []string{"evaluated"},
 		},
 	}
 	for _, tt := range tests {

@@ -38,11 +38,13 @@ import { useSessionList } from "./use-session-list"
 import { SessionShelf, SessionGroup } from "./session-groups"
 import { SessionCard } from "./session-card"
 
-const Projects = dynamic(() =>
-  import("@/features/coding/projects").then((module) => module.Projects)
+const Projects = dynamic(
+  () => import("@/features/coding/projects").then((module) => module.Projects),
+  { loading: () => null }
 )
-const ProjectPicker = dynamic(() =>
-  import("@/features/coding/projects").then((module) => module.ProjectPicker)
+const ProjectPicker = dynamic(
+  () => import("@/features/coding/projects").then((module) => module.ProjectPicker),
+  { loading: () => null }
 )
 
 export function NavSessions(props: NavSessionsProps) {

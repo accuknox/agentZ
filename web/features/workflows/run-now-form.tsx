@@ -88,7 +88,9 @@ export function RunNowForm({
     }
   }, [contract, setError, setRunError, state.error])
 
-  async function submit(formData: FormData) {
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const formData = new FormData(event.currentTarget)
     form.clearErrors("root")
     const valid = await Promise.all([form.trigger(), runForm.trigger()])
     if (valid.includes(false)) return
@@ -112,7 +114,7 @@ export function RunNowForm({
   const rootError = form.formState.errors.root?.message
 
   return (
-    <form action={submit} className="flex min-h-0 flex-1 flex-col" noValidate>
+    <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col" noValidate>
       <SheetBody className="flex flex-col gap-4">
         <WorkflowInputsFields control={form.control} contract={contract} />
         <TimeoutField

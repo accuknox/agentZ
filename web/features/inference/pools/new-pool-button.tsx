@@ -5,7 +5,9 @@ import { Button } from "@/components/ui/button"
 import { Plus } from "lucide-react"
 import type { InferenceProvider } from "@/lib/gateway/client"
 import type { InferencePoolActionScope } from "@/features/inference/pools/actions"
-const PoolSheet = dynamic(() => import("./pool-sheet").then((m) => m.PoolSheet))
+const PoolSheet = dynamic(() => import("./pool-sheet").then((m) => m.PoolSheet), {
+  loading: () => null,
+})
 export function NewInferencePoolButton({
   providers,
   scope,

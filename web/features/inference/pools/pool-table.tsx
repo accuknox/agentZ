@@ -78,7 +78,9 @@ import {
   type WatchInferencePoolsEvent,
 } from "@/lib/gateway/client"
 import { ProviderIcon } from "../providers/provider-shared"
-const PoolSheet = dynamic(() => import("./pool-sheet").then((m) => m.PoolSheet))
+const PoolSheet = dynamic(() => import("./pool-sheet").then((m) => m.PoolSheet), {
+  loading: () => null,
+})
 
 const layout = {
   display_name: { minWidth: 224, contentMaxWidth: 320 },

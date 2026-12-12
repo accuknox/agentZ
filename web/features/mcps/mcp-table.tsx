@@ -18,7 +18,9 @@ import type { FormState } from "@/data/types"
 import { createMcpColumns, mcpColumnLayout } from "./mcp-columns"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { useStreamedRows } from "@/lib/use-streamed-rows"
-const McpViewSheet = dynamic(() => import("./mcp-view-sheet").then((m) => m.McpViewSheet))
+const McpViewSheet = dynamic(() => import("./mcp-view-sheet").then((m) => m.McpViewSheet), {
+  loading: () => null,
+})
 
 /** Without a page, the grid holds its loading layout. */
 export function McpTable({

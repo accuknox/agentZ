@@ -46,7 +46,7 @@ import { SessionContext } from "./session-queries"
 import { SessionCheckout, SessionStatus } from "./session-indicators"
 import { useSessionActions } from "./use-session-actions"
 
-const DeleteChatDialog = dynamic(() => import("./delete-chat-dialog"))
+const DeleteChatDialog = dynamic(() => import("./delete-chat-dialog"), { loading: () => null })
 function SessionCardView({
   active,
   compact = false,

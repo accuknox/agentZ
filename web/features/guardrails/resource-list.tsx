@@ -55,8 +55,12 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Status, statuses } from "@/components/status"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
-export const PolicyEditor = dynamic(() => import("./policy-editor").then((m) => m.PolicyEditor))
-const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet))
+export const PolicyEditor = dynamic(() => import("./policy-editor").then((m) => m.PolicyEditor), {
+  loading: () => null,
+})
+const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet), {
+  loading: () => null,
+})
 
 const policyColumn = createColumnHelper<AdminTableFeatures, GuardrailPolicy>()
 const connectionColumn = createColumnHelper<AdminTableFeatures, GuardrailConnection>()

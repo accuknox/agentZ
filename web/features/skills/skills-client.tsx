@@ -88,8 +88,9 @@ import { resourceLabels } from "@/lib/resource-labels"
 
 const pageSize = 50
 const allAgentsValue = "__all_agents__"
-const SkillImportDialog = dynamic(() =>
-  import("./skill-import-dialog").then((m) => m.SkillImportDialog)
+const SkillImportDialog = dynamic(
+  () => import("./skill-import-dialog").then((m) => m.SkillImportDialog),
+  { loading: () => null }
 )
 type SkillKind = "mutable" | "immutable"
 const mutableSorts = ["name", "file_count", "size_bytes", "modified_at"] as const

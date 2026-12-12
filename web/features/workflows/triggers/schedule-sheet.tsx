@@ -224,7 +224,8 @@ export function ScheduleSheet({
   const generalErrorMessage = schemaError ?? errors.root?.message
   const schemaPending = contract === undefined && !schemaError
 
-  async function submitAction() {
+  async function submitAction(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
     if (!contract) return
     const [scheduleValid, inputsValid] = await Promise.all([form.trigger(), inputsForm.trigger()])
     if (scheduleValid && inputsValid)
@@ -260,7 +261,7 @@ export function ScheduleSheet({
           <SheetTitle>{title}</SheetTitle>
           <SheetDescription>{description}</SheetDescription>
         </SheetHeader>
-        <form action={submitAction} className="flex min-h-0 flex-1 flex-col" noValidate>
+        <form onSubmit={submitAction} className="flex min-h-0 flex-1 flex-col" noValidate>
           <SheetBody className="flex flex-col gap-4">
             <FieldGroup>
               {scheduleItem?.delivery ? (

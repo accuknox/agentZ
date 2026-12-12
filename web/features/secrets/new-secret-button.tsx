@@ -13,10 +13,13 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 import type { PutSecretFormAction } from "@/data/types"
-const OAuthSecretSheet = dynamic(() =>
-  import("./oauth-secret-sheet").then((m) => m.OAuthSecretSheet)
+const OAuthSecretSheet = dynamic(
+  () => import("./oauth-secret-sheet").then((m) => m.OAuthSecretSheet),
+  { loading: () => null }
 )
-const SecretSheet = dynamic(() => import("./secret-sheet").then((m) => m.SecretSheet))
+const SecretSheet = dynamic(() => import("./secret-sheet").then((m) => m.SecretSheet), {
+  loading: () => null,
+})
 
 export function NewSecretButton({
   agentName,

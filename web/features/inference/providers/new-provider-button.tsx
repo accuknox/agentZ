@@ -6,7 +6,9 @@ import { Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import type { InferenceProviderActionScope } from "@/features/inference/providers/actions"
 import { resourceLabels } from "@/lib/resource-labels"
-const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet))
+const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet), {
+  loading: () => null,
+})
 
 /** NewInferenceProviderButton opens an empty provider sheet. */
 export function NewInferenceProviderButton({ scope }: { scope: InferenceProviderActionScope }) {

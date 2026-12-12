@@ -13,7 +13,9 @@ import {
 } from "@/components/ui/sheet"
 import type { RunNowForm as RunNowFormType } from "./run-now-form"
 
-const RunNowForm = dynamic(() => import("./run-now-form").then((module) => module.RunNowForm))
+const RunNowForm = dynamic(() => import("./run-now-form").then((module) => module.RunNowForm), {
+  loading: () => null,
+})
 
 export function RunNow({
   title,

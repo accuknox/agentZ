@@ -8,7 +8,9 @@ import { DisabledReason } from "@/components/ui/tooltip"
 import type { createWorkflowScheduleFormAction } from "@/features/workflows/triggers/actions"
 import type { ScopedAction } from "./schedule-sheet"
 import dynamic from "next/dynamic"
-const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.ScheduleSheet))
+const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.ScheduleSheet), {
+  loading: () => null,
+})
 
 export function NewScheduleButton({
   agentName,

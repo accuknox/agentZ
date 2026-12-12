@@ -14,8 +14,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 
-export const CreateAPIKeyDialog = dynamic(() =>
-  import("@/features/api-keys/dialog").then((m) => m.CreateAPIKeyDialog)
+export const CreateAPIKeyDialog = dynamic(
+  () => import("@/features/api-keys/dialog").then((m) => m.CreateAPIKeyDialog),
+  { loading: () => null }
 )
 
 export function APIKeyWorkspaceMenu({

@@ -43,7 +43,9 @@ import {
   type AgentTools as ToolConfiguration,
 } from "@/lib/gateway/client"
 
-const ToolUpload = dynamic(() => import("./tool-upload").then((m) => m.ToolUpload))
+const ToolUpload = dynamic(() => import("./tool-upload").then((m) => m.ToolUpload), {
+  loading: () => null,
+})
 
 const layout = {
   name: { minWidth: 224, contentMaxWidth: 320 },

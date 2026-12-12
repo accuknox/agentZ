@@ -60,7 +60,9 @@ import { dayjs } from "@/lib/format"
 import { AdministrationState } from "@/components/administration"
 import { Results, ResultsSkeleton } from "./results"
 
-const EvaluationForm = dynamic(() => import("./evaluation-form").then((m) => m.EvaluationForm))
+const EvaluationForm = dynamic(() => import("./evaluation-form").then((m) => m.EvaluationForm), {
+  loading: () => null,
+})
 
 const unfinished: WorkflowEvaluationState[] = ["queued", "running", "cancelling"]
 

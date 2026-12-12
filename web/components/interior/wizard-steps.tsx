@@ -23,7 +23,7 @@ export function WizardPanel({
           key={stepKey}
           className={cn(
             "flex min-h-full w-full min-w-0 flex-col",
-            direction !== 0 && "animate-in duration-100 ease-out fade-in-0",
+            direction !== 0 && "animate-in duration-200 ease-out fade-in-0",
             direction > 0 && "slide-in-from-right-6",
             direction < 0 && "slide-in-from-left-6"
           )}

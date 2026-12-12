@@ -182,7 +182,7 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if err := r.Get(ctx, client.ObjectKey{Name: req.Name}, ns); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
-	if ns.Labels[agentzv1alpha1.TenantManagedByLabel] != agentzv1alpha1.TenantManagedByValue {
+	if ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] == "" {
 		return ctrl.Result{}, nil
 	}
 	tier, err := r.Tiers.ForNamespace(ctx, r.Client, ns.Name)

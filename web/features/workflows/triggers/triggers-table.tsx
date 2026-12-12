@@ -65,7 +65,9 @@ import type { ScopedAction } from "./schedule-sheet"
 import dynamic from "next/dynamic"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { workflowPath } from "@/lib/workflow-routes"
-const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.ScheduleSheet))
+const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.ScheduleSheet), {
+  loading: () => null,
+})
 
 // Narrow tables fold the hidden columns into the name cell.
 const layout = {

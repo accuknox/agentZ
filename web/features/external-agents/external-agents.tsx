@@ -81,11 +81,13 @@ import { loadAgents } from "./agent-query"
 import { browserCall } from "@/lib/gateway/call"
 
 import type { ExternalAgentEditorState } from "./external-agent-sheets"
-const ExternalAgentEditor = dynamic(() =>
-  import("./external-agent-sheets").then((m) => m.ExternalAgentEditor)
+const ExternalAgentEditor = dynamic(
+  () => import("./external-agent-sheets").then((m) => m.ExternalAgentEditor),
+  { loading: () => null }
 )
-const ExternalAgentDetails = dynamic(() =>
-  import("./external-agent-sheets").then((m) => m.ExternalAgentDetails)
+const ExternalAgentDetails = dynamic(
+  () => import("./external-agent-sheets").then((m) => m.ExternalAgentDetails),
+  { loading: () => null }
 )
 const layout = {
   name: { minWidth: 184, contentMaxWidth: 300 },

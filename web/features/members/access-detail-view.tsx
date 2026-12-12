@@ -2,6 +2,7 @@
 
 import dynamic from "next/dynamic"
 
-export const AccessDetailView = dynamic(() =>
-  import("./access-graph").then((module) => module.AccessDetailView)
+export const AccessDetailView = dynamic(
+  () => import("./access-graph").then((module) => module.AccessDetailView),
+  { loading: () => null }
 )

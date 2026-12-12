@@ -50,7 +50,9 @@ import { useForm, useWatch, useFieldArray } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { zGuardrailPolicyInput } from "@/lib/gateway/client/zod.gen"
 import { CheckEditor } from "./check-editor"
-const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet))
+const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet), {
+  loading: () => null,
+})
 
 type PolicyEditorProps = {
   policy?: GuardrailPolicy

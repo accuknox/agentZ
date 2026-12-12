@@ -57,7 +57,9 @@ import {
   type WatchInferenceProvidersEvent,
 } from "@/lib/gateway/client"
 import { ProviderIcon, providerKindLabels } from "./provider-shared"
-const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet))
+const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet), {
+  loading: () => null,
+})
 
 const layout = {
   display_name: { minWidth: 208, contentMaxWidth: 304 },

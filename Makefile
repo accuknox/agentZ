@@ -32,6 +32,10 @@ SKILLS_S3_BUCKET ?= agentz
 SKILLS_S3_ACCESS_KEY_ID ?= admin
 SKILLS_S3_SECRET_ACCESS_KEY ?= admin
 
+# The kind network's gateway, where cluster workloads reach processes run on the host.
+DEV_HOST_IP ?= 172.18.0.1
+DEV_WEBHOOK_CERT_DIR ?= /tmp/agentz-dev-webhook
+
 # Host development uses the same gateway for management and delegated requests.
 DELEGATION_NAMESPACE ?= agentz-delegations
 DELEGATION_GATEWAY_URL ?= http://localhost:8080
@@ -159,7 +163,7 @@ run-gateway:
 		--external-jwt-audience=$(GATEWAY_JWT_AUDIENCE) \
 		--internal-k8s-token-audience=$(GATEWAY_JWT_AUDIENCE) \
 		--allowed-web-origin=$(BETTER_AUTH_URL) \
-		--agent-trace-endpoint=172.18.0.1:4317 \
+		--agent-trace-endpoint=$(DEV_HOST_IP):4317 \
 		--openbao-addr=http://localhost:8200 \
 		--openbao-secret-mount-path=kv \
 		--openbao-k8s-auth-role=gateway \
@@ -167,19 +171,24 @@ run-gateway:
 		--skills-s3-endpoint=$(SKILLS_S3_ENDPOINT) \
 		--skills-s3-region=$(SKILLS_S3_REGION) \
 		--skills-s3-bucket=$(SKILLS_S3_BUCKET) \
-		--guardrail-stub-url=http://172.18.0.1:8090/internal/guardrails/completion \
+		--guardrail-stub-url=http://$(DEV_HOST_IP):8090/internal/guardrails/completion \
 		$(GATEWAY_FLAGS)
 
 .PHONY: run-manager
-run-manager:
+run-manager: install-dev-webhooks
 	umask 077; \
 		$(KUBECTL) -n $(K8S_NAMESPACE) create token default --duration=24h > "$(OPENBAO_TOKEN_PATH)"; \
-		$(KUBECTL) -n $(K8S_NAMESPACE) create token default --audience=$(GATEWAY_JWT_AUDIENCE) --duration=24h > /tmp/gateway-sa-token
+		$(KUBECTL) -n $(K8S_NAMESPACE) create token default --audience=$(GATEWAY_JWT_AUDIENCE) --duration=24h > /tmp/gateway-sa-token; \
+		mkdir -p "$(DEV_WEBHOOK_CERT_DIR)"; \
+		for file in tls.crt tls.key; do \
+			$(KUBECTL) -n $(K8S_NAMESPACE) get secret agentz-dev-webhook \
+				-o "go-template={{index .data \"$$file\" | base64decode}}" > "$(DEV_WEBHOOK_CERT_DIR)/$$file"; \
+		done
 	@AGENTZ_SKILLS_S3_ACCESS_KEY_ID=$(SKILLS_S3_ACCESS_KEY_ID) \
 	AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY=$(SKILLS_S3_SECRET_ACCESS_KEY) \
 		go run ./cmd/agentz manager \
 		--health-probe-bind-address=:8888 \
-		--enable-webhooks=false \
+		--webhook-cert-path="$(DEV_WEBHOOK_CERT_DIR)" \
 		--workflowrun-orphan-retention=168h \
 		--delegation-namespace="$(DELEGATION_NAMESPACE)" \
 		--controller-image=$(IMAGE) \
@@ -209,10 +218,26 @@ run-manager:
 		--skills-s3-bucket=$(SKILLS_S3_BUCKET) \
 		--tenant-sinjector-clusterissuer-name=selfsigned \
 		--agentgateway-trace-mode=static \
-		--agentgateway-trace-host=172.18.0.1 \
+		--agentgateway-trace-host=$(DEV_HOST_IP) \
 		--agentgateway-trace-port=4317 \
 		--delegation-trace-port=4318 \
-		--gateway-url=http://172.18.0.1:8090
+		--gateway-url=http://$(DEV_HOST_IP):8090
+
+# Points the cluster's admission webhooks at run-manager on the host, so agentz
+# resources cannot change while it is stopped. The host firewall must accept
+# DEV_HOST_IP:9443 from the kind network.
+DEV_WEBHOOK_CERTIFICATE = .apiVersion = "cert-manager.io/v1" | .kind = "Certificate" | \
+	.metadata.name = "agentz-dev-webhook" | .spec.secretName = "agentz-dev-webhook" | \
+	.spec.ipAddresses = ["$(DEV_HOST_IP)"] | .spec.issuerRef = {"kind": "ClusterIssuer", "name": "selfsigned"}
+DEV_WEBHOOK_CONFIGURATIONS = .metadata.name = "agentz-dev-" + .metadata.name | \
+	.metadata.annotations["cert-manager.io/inject-ca-from"] = "$(K8S_NAMESPACE)/agentz-dev-webhook" | \
+	.webhooks[].clientConfig |= {"url": "https://$(DEV_HOST_IP):9443" + .service.path}
+
+.PHONY: install-dev-webhooks
+install-dev-webhooks:
+	yq -n '$(DEV_WEBHOOK_CERTIFICATE)' | $(KUBECTL) -n "$(K8S_NAMESPACE)" apply -f -
+	$(KUBECTL) -n "$(K8S_NAMESPACE)" wait certificate/agentz-dev-webhook --for=condition=Ready --timeout=60s
+	yq '$(DEV_WEBHOOK_CONFIGURATIONS)' deploy/kustomize/webhook/manifests.yaml | $(KUBECTL) apply -f -
 
 .PHONY: install-delegations-gateway
 install-delegations-gateway:

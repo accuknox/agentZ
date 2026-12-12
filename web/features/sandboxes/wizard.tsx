@@ -1,6 +1,5 @@
 "use client"
 
-import dynamic from "next/dynamic"
 import {
   type McpConnectionSummary,
   type GuardrailAssignment,
@@ -33,26 +32,11 @@ import {
   StepActions,
 } from "./wizard-form"
 import { IdentityForm, PackageStep } from "./setup-steps"
-
-function StepLoading() {
-  return <Skeleton role="status" aria-label="Loading step" className="h-24 w-full" />
-}
-
-const McpStep = dynamic(() => import("./mcp-step").then((m) => m.McpStep), { loading: StepLoading })
-const ModelsStep = dynamic(() => import("./models-step").then((m) => m.ModelsStep), {
-  loading: StepLoading,
-})
-const SkillsStep = dynamic(() => import("./skills-step").then((m) => m.SkillsStep), {
-  loading: StepLoading,
-})
-const GuardrailSelection = dynamic(
-  () => import("./guardrail-selection").then((m) => m.GuardrailSelection),
-  { loading: StepLoading }
-)
-const AllowedHostsStep = dynamic(
-  () => import("./allowed-hosts-step").then((m) => m.AllowedHostsStep),
-  { loading: StepLoading }
-)
+import { McpStep } from "./mcp-step"
+import { ModelsStep } from "./models-step"
+import { SkillsStep } from "./skills-step"
+import { GuardrailSelection } from "./guardrail-selection"
+import { AllowedHostsStep } from "./allowed-hosts-step"
 
 type SandboxWizardProps = {
   environment?: SandboxEnvironment

@@ -392,6 +392,7 @@
               package-version-server
               kubebuilder
               kustomize
+              yq-go
               kind
               yamllint
               yaml-language-server

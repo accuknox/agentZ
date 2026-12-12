@@ -21,7 +21,9 @@ import type { SidebarScope } from "./sidebar"
 // The searchable list only shows once the popover opens, so it loads on intent instead of with
 // every page.
 const loadWorkspaceList = () => import("./workspace-list")
-const WorkspaceList = dynamic(() => loadWorkspaceList().then((m) => m.WorkspaceList))
+const WorkspaceList = dynamic(() => loadWorkspaceList().then((m) => m.WorkspaceList), {
+  loading: () => null,
+})
 
 export function WorkspaceSwitcher({ scope }: { scope: SidebarScope }) {
   const { isMobile, setOpenMobile } = useSidebar()

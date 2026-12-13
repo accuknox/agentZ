@@ -16,6 +16,7 @@ import { toast } from "sonner"
 import { type ChatProps } from "./chat"
 import type { ChatScope } from "./chat-context"
 import { type ChatDraft } from "./chat-input"
+import { sessionActivityOptions, turnActivity } from "./session-activity"
 import { sessionDrafts } from "./drafts"
 import { useFileWorkspace } from "./file-workspace-store"
 import { chatSessionWatchOptions, threadStateOptions } from "./thread"
@@ -191,7 +192,8 @@ export function useChatHistory(
   { workspaceId, agentName, sessionId }: ChatScope,
   resolvedSessionID: string | undefined,
   userId: string | undefined,
-  readiness: AgentReadiness
+  readiness: AgentReadiness,
+  stepsActive = false
 ) {
   const live = readiness.kind === "idle"
   const threadUserId = userId ?? ""
@@ -204,6 +206,7 @@ export function useChatHistory(
   })
   const accessConfirmed = Boolean(thread.data) && thread.isFetchedAfterMount
   const {
+    activeSubagents,
     blocked,
     hasEarlierMessages,
     isLoadingEarlier,
@@ -226,6 +229,7 @@ export function useChatHistory(
     streamError,
     textByPart,
     transcriptShown,
+    waitingForSteps,
   } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, userId, {
     live,
     accessConfirmed,
@@ -297,11 +301,26 @@ export function useChatHistory(
     notifyOnChangeProps: [],
   })
 
-  let waitingReason: string | undefined
-  if (retry) waitingReason = "Waiting to retry"
-  if (formRequest) waitingReason = "Waiting for your answer"
-  if (permissionRequest) waitingReason = "Waiting for approval"
-  if (streamError) waitingReason = "Reconnecting"
+  const last = messages.at(-1)
+  const { activity, waitingReason } = turnActivity({
+    reconnecting: Boolean(streamError),
+    approval: Boolean(permissionRequest),
+    input: Boolean(formRequest),
+    retrying: Boolean(retry),
+    subagents: activeSubagents,
+    steps: Boolean(waitingForSteps || (!isBusy && stepsActive)),
+    busy: isBusy,
+    outcome: last?.type === "idle" ? last.outcome : session?.outcome,
+  })
+  const queryClient = useQueryClient()
+  useEffect(() => {
+    if (!resolvedSessionID || !live || !loaded || !session) return
+    queryClient.setQueryData(
+      sessionActivityOptions(workspaceId, agentName, resolvedSessionID).queryKey,
+      activity
+    )
+  }, [activity, agentName, live, loaded, queryClient, resolvedSessionID, session, workspaceId])
+
   return {
     history: { session, messages, undelivered, textByPart } satisfies ChatHistory,
     paging: { hasEarlierMessages, isLoadingEarlier, loadEarlier } satisfies HistoryPaging,

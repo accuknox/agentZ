@@ -27,7 +27,6 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import {
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -46,7 +45,6 @@ const personalDestinations = [
 export function SettingsNavigation() {
   return (
     <SidebarGroup className="px-2 py-2">
-      <SidebarGroupLabel>Personal</SidebarGroupLabel>
       <SidebarMenu>
         {personalDestinations.map(({ href, icon: Icon, label }) => (
           <SidebarMenuItem key={href}>

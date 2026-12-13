@@ -27,7 +27,6 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -87,6 +86,13 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
       tour: "sandboxes",
     },
     {
+      href: `${root}/guardrails/${guardrailsView}`,
+      label: "Guardrails",
+      icon: BrickWallShield,
+      visible: canReadGuardrails,
+      tour: "guardrails",
+    },
+    {
       href: `${root}/skills`,
       label: resourceLabels.skill.collection,
       icon: ScrollText,
@@ -101,23 +107,7 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
       tour: "mcps",
     },
   ] as const
-  const security = [
-    {
-      href: `${root}/guardrails/${guardrailsView}`,
-      label: "Guardrails",
-      icon: BrickWallShield,
-      visible: canReadGuardrails,
-      tour: "guardrails",
-    },
-    {
-      href: `${root}/secrets`,
-      visible: showSecrets,
-      label: "Secrets",
-      icon: Lock,
-      tour: "secrets",
-    },
-  ] as const
-  const intelligence = [
+  const administration = [
     {
       href: `${root}/external-agents`,
       label: "External agents",
@@ -125,8 +115,6 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
       visible: workspace.capabilities.external_agents.read,
       tour: "external-agents",
     },
-  ] as const
-  const administration = [
     {
       href: `${root}/roles`,
       label: "Roles",
@@ -144,15 +132,14 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
   ] as const
   const destinations = [
     ...resources,
+    { href: `${root}/guardrails`, visible: canReadGuardrails },
     {
       href: `${root}/inference/providers`,
       visible: workspace.capabilities.inference_providers.read,
     },
     { href: `${root}/inference/pools`, visible: workspace.capabilities.inference_pools.read },
-    ...intelligence,
-    ...security,
+    { href: `${root}/secrets`, visible: showSecrets },
     ...administration,
-    { href: `${root}/guardrails`, visible: canReadGuardrails },
   ] as const
   // Match before filtering so denied deep links still have a way back out of settings.
   const settings = destinations.some(
@@ -216,42 +203,43 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
                 </p>
               </div>
             </div>
-            {[
-              { label: "Resources", items: resources },
-              {
-                label: "AI services",
-                items: intelligence,
-                inference:
-                  workspace.capabilities.inference_providers.read ||
-                  workspace.capabilities.inference_pools.read,
-              },
-              { label: "Security", items: security },
-              { label: "Administration", items: administration },
-            ].map(({ label, items, inference }) => {
-              const visible = items.filter((item) => item.visible)
-              if (!inference && !visible.length) return null
-              return (
-                <SidebarGroup key={label} className="py-1">
-                  <SidebarGroupLabel>{label}</SidebarGroupLabel>
-                  <SidebarMenu>
-                    {inference ? (
-                      <NavInference
-                        rootPath={root}
-                        showProviders={workspace.capabilities.inference_providers.read}
-                        showPools={workspace.capabilities.inference_pools.read}
-                      />
-                    ) : null}
-                    {visible.map(({ href, label, icon: Icon, tour }) => (
-                      <SidebarMenuItem key={href} data-tour={tour}>
-                        <SidebarNavigationLink href={href} label={label}>
-                          <Icon aria-hidden="true" />
-                        </SidebarNavigationLink>
-                      </SidebarMenuItem>
-                    ))}
-                  </SidebarMenu>
-                </SidebarGroup>
-              )
-            })}
+            <SidebarGroup className="px-2 py-2">
+              <SidebarMenu>
+                {resources
+                  .filter((item) => item.visible)
+                  .map(({ href, label, icon: Icon, tour }) => (
+                    <SidebarMenuItem key={href} data-tour={tour}>
+                      <SidebarNavigationLink href={href} label={label}>
+                        <Icon aria-hidden="true" />
+                      </SidebarNavigationLink>
+                    </SidebarMenuItem>
+                  ))}
+                {workspace.capabilities.inference_providers.read ||
+                workspace.capabilities.inference_pools.read ? (
+                  <NavInference
+                    rootPath={root}
+                    showProviders={workspace.capabilities.inference_providers.read}
+                    showPools={workspace.capabilities.inference_pools.read}
+                  />
+                ) : null}
+                {showSecrets ? (
+                  <SidebarMenuItem data-tour="secrets">
+                    <SidebarNavigationLink href={`${root}/secrets`} label="Secrets">
+                      <Lock aria-hidden="true" />
+                    </SidebarNavigationLink>
+                  </SidebarMenuItem>
+                ) : null}
+                {administration
+                  .filter((item) => item.visible)
+                  .map(({ href, label, icon: Icon, tour }) => (
+                    <SidebarMenuItem key={href} data-tour={tour}>
+                      <SidebarNavigationLink href={href} label={label}>
+                        <Icon aria-hidden="true" />
+                      </SidebarNavigationLink>
+                    </SidebarMenuItem>
+                  ))}
+              </SidebarMenu>
+            </SidebarGroup>
           </nav>
         ) : (
           <>

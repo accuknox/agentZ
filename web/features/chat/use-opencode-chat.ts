@@ -28,6 +28,7 @@ import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { follow } from "@/lib/stream"
 import { opencodeErrorMessage, opencodeUnavailable } from "@/lib/opencode/errors"
 import { sessionReads, useSessionDeletion, sessionDeletion } from "./session-deletion"
+import { backgroundActivity, sessionActivityOptions } from "./session-activity"
 import { chatCache } from "./cache"
 import { browserQueryOptions } from "./browser-query"
 
@@ -838,6 +839,20 @@ export function useOpencodeChat(
 
   const hitlStore = hitl.data ?? emptyHitlStore
 
+  useEffect(() => {
+    if (!liveSession) return
+    const pending = new Map<string, "Approval" | "Input">()
+    for (const form of hitlStore.forms) pending.set(form.sessionID, "Input")
+    for (const request of hitlStore.permissions) pending.set(request.sessionID, "Approval")
+    for (const [id, activity] of pending) {
+      if (id !== sessionID)
+        queryClient.setQueryData(
+          sessionActivityOptions(workspaceId, agentName, id).queryKey,
+          activity
+        )
+    }
+  }, [agentName, hitlStore, liveSession, queryClient, sessionID, workspaceId])
+
   const flushEvents = useEffectEvent((events: OpenCodeEvent[]) => {
     if (!sessionID || sessionDeletion(queryClient, workspaceId, agentName, sessionID)) return
 
@@ -892,7 +907,17 @@ export function useOpencodeChat(
         void chatCache.clear([workspaceId, agentName, target])
       }
       if (target === sessionID) storeEvents.push(event)
-      else inactive.set(target, [...(inactive.get(target) ?? []), event])
+      else {
+        const activity = backgroundActivity(event)
+        if (activity !== undefined)
+          queryClient.setQueryData(
+            sessionActivityOptions(workspaceId, agentName, target).queryKey,
+            activity
+          )
+        const batch = inactive.get(target)
+        if (batch) batch.push(event)
+        else inactive.set(target, [event])
+      }
     }
 
     if (refreshBrowser)
@@ -1078,12 +1103,17 @@ export function useOpencodeChat(
     messages,
     sessionID && status.data ? sessionID in status.data : undefined
   )
-  const retry = isBusy
+  const activeMessage = isBusy
     ? messages.findLast(
         (message): message is SessionMessageAssistant =>
           message.type === "assistant" && !message.time.completed
-      )?.retry
+      )
     : undefined
+  const activeSubagents =
+    sessionID && !isBusy
+      ? hitlStore.sessions.filter(({ parentID, id }) => parentID === sessionID && status.data?.[id])
+          .length
+      : 0
   const publishHistory = useEffectEvent(async (leaving: boolean) => {
     if (
       !sessionID ||
@@ -1128,7 +1158,7 @@ export function useOpencodeChat(
     workspaceId,
     agentName,
   ])
-  const bufferText = isBusy && !permissionRequest && !formRequest && !retry
+  const bufferText = isBusy && !permissionRequest && !formRequest && !activeMessage?.retry
   // Text is final once a later item starts or the provider response ends.
   const streamingText = useMemo(
     () =>
@@ -1251,7 +1281,12 @@ export function useOpencodeChat(
     previewPending: Boolean(userID && sessionID && !history.data) && preview.isPending,
     reconnectStream,
     reload,
-    retry,
+    retry: activeMessage?.retry,
+    activeSubagents,
+    waitingForSteps: activeMessage?.content.some(
+      (part) =>
+        part.type === "tool" && part.name === "wait_steps" && part.state.status === "running"
+    ),
     session: session.data ?? undefined,
     sessionUnavailable,
     streamError,

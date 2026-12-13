@@ -226,7 +226,6 @@ export function useSessionList({
       (searchLength === 0 || (searchLength >= 3 && searchLength <= 200)) &&
       (preferences.group_by !== "date" || timeZone !== ""),
     initialData:
-      !watch.data &&
       path === initialPath &&
       matchesInitialPreferences &&
       querySearch === "" &&
@@ -251,7 +250,6 @@ export function useSessionList({
       trimmedSearch === querySearch &&
       (searchLength === 0 || (searchLength >= 3 && searchLength <= 200)),
     initialData:
-      !watch.data &&
       path === initialPath &&
       matchesInitialPreferences &&
       querySearch === "" &&

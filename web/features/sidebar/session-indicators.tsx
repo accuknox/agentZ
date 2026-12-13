@@ -1,9 +1,22 @@
 import { useQuery } from "@tanstack/react-query"
-import { AlarmClock, Bot, LoaderCircle, Moon } from "lucide-react"
+import {
+  AlarmClock,
+  Bot,
+  CheckCircle2,
+  CircleAlert,
+  CircleHelp,
+  Clock3,
+  LoaderCircle,
+  Moon,
+  RotateCw,
+  ShieldCheck,
+  Unplug,
+} from "lucide-react"
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { codingGitOptions, codingThreadOptions } from "@/lib/coding/review"
 import { agentReadiness, AgentStatusGlyph, agentStatusLabels } from "@/components/agent-readiness"
+import { sessionActivityOptions, sidebarActivity } from "@/features/chat/session-activity"
 import { sessionDiffQueryOptions } from "@/features/chat/use-opencode-chat"
 import { Skeleton } from "@/components/ui/skeleton"
 import { dayjs, formatShortAge } from "@/lib/format"
@@ -95,7 +108,19 @@ export function SessionCheckout({
   )
 }
 
+const activityIcons = {
+  Working: [LoaderCircle, "text-info"],
+  Waiting: [Clock3, "text-sidebar-muted-foreground"],
+  Approval: [ShieldCheck, "text-warning-foreground"],
+  Input: [CircleHelp, "text-primary"],
+  Retrying: [RotateCw, "text-warning-foreground"],
+  Reconnecting: [Unplug, "text-sidebar-muted-foreground"],
+  Failed: [CircleAlert, "text-destructive"],
+  Done: [CheckCircle2, "text-success-foreground"],
+} as const
+
 export function SessionStatus({
+  active,
   session,
   workspaceId,
   userId,
@@ -103,7 +128,12 @@ export function SessionStatus({
   session: ChatSession
   workspaceId: string
   userId: string
+  active: boolean
 }) {
+  const { data } = useQuery(
+    sessionActivityOptions(workspaceId, session.agent_name, session.session_id)
+  )
+  const activity = sidebarActivity(session.status, data, active)
   if (session.snoozed_until) {
     const until = dayjs(session.snoozed_until)
     return (
@@ -116,14 +146,15 @@ export function SessionStatus({
       </span>
     )
   }
-  if (session.status !== "idle") {
+  if (activity) {
+    const [Icon, color] = activityIcons[activity]
     return (
-      <span
-        className="flex items-center gap-1 font-medium text-sidebar-foreground motion-safe:animate-in motion-safe:duration-150 motion-safe:fade-in-0"
-        role="status"
-      >
-        <LoaderCircle aria-hidden="true" className="size-3 motion-safe:animate-spin" />
-        Working
+      <span className={cn("flex items-center gap-1 font-medium", color)} role="status">
+        <Icon
+          aria-hidden="true"
+          className={cn("size-3", activity === "Working" && "motion-safe:animate-spin")}
+        />
+        {activity}
       </span>
     )
   }

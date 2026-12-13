@@ -54,13 +54,16 @@ export function useSettled<T>(value: T) {
   return shown
 }
 
-type BatchProps = {
-  timeoutSeconds: number
-  entering: ReadonlySet<string>
-  changed: ReadonlySet<string>
+type StepSelection = {
   supersededBy: ReadonlyMap<string, string>
   selectedStep?: string
   onSelectStep: (step: string) => void
+}
+
+type BatchProps = StepSelection & {
+  timeoutSeconds: number
+  entering: ReadonlySet<string>
+  changed: ReadonlySet<string>
 }
 
 type SpineProps = BatchProps & {
@@ -266,15 +269,7 @@ const reportDelay = 30_000
 
 const stepEnd = (step: RunStep) => step.completed_at ?? step.started_at ?? step.created_at
 
-export function Batch({
-  batch,
-  timeoutSeconds,
-  supersededBy,
-  selectedStep,
-  entering,
-  changed,
-  onSelectStep,
-}: BatchProps & { batch: BatchView }) {
+function Batch({ batch, timeoutSeconds, ...props }: BatchProps & { batch: BatchView }) {
   const outstanding = batch.queued + batch.running > 0
   const now = useNow(outstanding)
   // Time before the first step starts is the batch waiting to be scheduled, not
@@ -288,25 +283,8 @@ export function Batch({
     position(time - origin, (timeoutSeconds || maxRunTimeoutSeconds) * 1000)
   // Live bar ends read --now, so the shared clock re-renders the batch, never its rows.
   const style: React.CSSProperties & { "--now": number } = { "--now": at(now) }
-  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
-    () => new Set(selectedStep ? [selectedStep] : [])
-  )
-  const line = (step: RunStep, nested = false) => (
-    <StepLine
-      key={step.id}
-      step={step}
-      supersededBy={supersededBy.get(step.id)}
-      nested={nested}
-      selected={selectedStep === step.id}
-      entering={entering.has(step.id)}
-      changed={changed.has(step.id)}
-      at={at}
-      onSelect={onSelectStep}
-    />
-  )
-
   return (
-    <section className={cn(entering.has(batch.batch.id) && entrance)}>
+    <section className={cn(props.entering.has(batch.batch.id) && entrance)}>
       <div className="flex min-h-7 items-center gap-2 pb-1 text-xs">
         <span className="shrink-0 font-medium text-muted-foreground">Batch {batch.number}</span>
         <span className="min-w-0 truncate text-foreground" title={batch.batch.rationale}>
@@ -324,33 +302,78 @@ export function Batch({
       </div>
       <Ruler timeoutSeconds={timeoutSeconds} />
       <div className="divide-y divide-border/60 border-y border-border/60" style={style}>
-        {batch.rows.flatMap((row) => {
-          if (row.type === "step") return [line(row.step)]
-          const open = row.steps.some((step) => expanded.has(step.id))
-          return [
-            <GroupLine
-              key={`group:${row.id}`}
-              row={row}
-              open={open}
-              entering={entering.has(row.id)}
-              changed={changed.has(row.id)}
-              at={at}
-              onToggle={() => {
-                const next = new Set(expanded)
-                for (const step of row.steps) {
-                  if (open) next.delete(step.id)
-                  else next.add(step.id)
-                }
-                setExpanded(next)
-              }}
-            />,
-            ...(open ? row.steps.map((step) => line(step, true)) : []),
-          ]
-        })}
+        <StepRows {...props} rows={batch.rows} at={at} />
       </div>
     </section>
   )
 }
+
+const none: ReadonlySet<string> = new Set()
+
+type RowProps = {
+  entering: boolean
+  changed: boolean
+  at?: (time: number) => number
+}
+
+export function StepRows({
+  rows,
+  supersededBy,
+  selectedStep,
+  onSelectStep,
+  at,
+  entering = none,
+  changed = none,
+}: StepSelection & {
+  rows: StepRow[]
+  at?: (time: number) => number
+  entering?: ReadonlySet<string>
+  changed?: ReadonlySet<string>
+}) {
+  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
+    () => new Set(selectedStep ? [selectedStep] : [])
+  )
+  const line = (step: RunStep, nested = false) => (
+    <StepLine
+      key={step.id}
+      step={step}
+      supersededBy={supersededBy.get(step.id)}
+      nested={nested}
+      selected={selectedStep === step.id}
+      entering={entering.has(step.id)}
+      changed={changed.has(step.id)}
+      at={at}
+      onSelect={onSelectStep}
+    />
+  )
+
+  return rows.flatMap((row) => {
+    if (row.type === "step") return [line(row.step)]
+    const open = row.steps.some((step) => expanded.has(step.id))
+    return [
+      <GroupLine
+        key={`group:${row.id}`}
+        row={row}
+        open={open}
+        entering={entering.has(row.id)}
+        changed={changed.has(row.id)}
+        at={at}
+        onToggle={() => {
+          const next = new Set(expanded)
+          for (const step of row.steps) {
+            if (open) next.delete(step.id)
+            else next.add(step.id)
+          }
+          setExpanded(next)
+        }}
+      />,
+      ...(open ? row.steps.map((step) => line(step, true)) : []),
+    ]
+  })
+}
+
+const chatGrid =
+  "grid h-8 grid-cols-[1rem_minmax(0,1fr)_auto_fit-content(30%)] items-center gap-2 rounded-md pr-1"
 
 const rowGrid =
   "grid h-9 grid-cols-[1rem_minmax(0,1fr)_5.5rem_5rem] items-center gap-2 px-2 md:gap-3 [contain-intrinsic-size:auto_2.25rem] [content-visibility:auto] md:grid-cols-[1rem_minmax(8rem,2fr)_6.5rem_6rem_minmax(3rem,1fr)]"
@@ -362,12 +385,9 @@ function GroupLine({
   changed,
   at,
   onToggle,
-}: {
+}: RowProps & {
   row: Extract<StepRow, { type: "group" }>
   open: boolean
-  entering: boolean
-  changed: boolean
-  at: (time: number) => number
   onToggle: () => void
 }) {
   return (
@@ -375,7 +395,11 @@ function GroupLine({
       type="button"
       aria-expanded={open}
       onClick={onToggle}
-      className={cn(rowGrid, "w-full text-left hover:bg-muted/40", entering && entrance)}
+      className={cn(
+        at ? rowGrid : chatGrid,
+        "w-full text-left hover:bg-muted/40",
+        entering && entrance
+      )}
     >
       <ChevronRightIcon
         className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-90")}
@@ -385,11 +409,13 @@ function GroupLine({
         <span className="truncate font-mono text-[13px]">{row.label}</span>
         <span className="text-xs text-muted-foreground tabular-nums">×{row.steps.length}</span>
       </span>
-      <StatusCell status={statuses.step[row.status]} changed={changed} />
+      {at || row.status !== "Succeeded" ? (
+        <StatusCell status={statuses.step[row.status]} changed={changed} />
+      ) : null}
       <span className="truncate text-right text-xs text-muted-foreground tabular-nums">
         {groupTiming(row.steps)}
       </span>
-      <DurationBar steps={row.steps} status={row.status} at={at} />
+      {at ? <DurationBar steps={row.steps} status={row.status} at={at} /> : null}
     </button>
   )
 }
@@ -417,20 +443,17 @@ function StepLine({
   changed,
   at,
   onSelect,
-}: {
+}: RowProps & {
   step: RunStep
   supersededBy?: string
   nested: boolean
   selected: boolean
-  entering: boolean
-  changed: boolean
-  at: (time: number) => number
   onSelect: (step: string) => void
 }) {
   return (
     <div
       className={cn(
-        rowGrid,
+        at ? rowGrid : chatGrid,
         "cursor-pointer hover:bg-muted/40",
         nested && "pl-7",
         selected && "bg-muted/70 hover:bg-muted/70",
@@ -465,9 +488,11 @@ function StepLine({
           </LineageLink>
         ) : null}
       </span>
-      <StatusCell status={stepStatus(step)} changed={changed} message={step.reason} />
+      {at || step.status !== "Succeeded" ? (
+        <StatusCell status={stepStatus(step)} changed={changed} message={step.reason} />
+      ) : null}
       <StepTiming step={step} />
-      <DurationBar steps={[step]} status={step.status} at={at} />
+      {at ? <DurationBar steps={[step]} status={step.status} at={at} /> : null}
     </div>
   )
 }

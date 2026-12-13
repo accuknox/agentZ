@@ -91,7 +91,7 @@ export default function Chat(props: ChatProps) {
     pending: pendingMessages,
   } = send
   const rememberAgent = useRememberAgent(workspaceId, userID, props.chatPreferences)
-  const chat = useChatHistory(identity, send.resolvedSessionID, userID, readiness)
+  const chat = useChatHistory(identity, send.resolvedSessionID, userID, readiness, send.stepsActive)
   const { history, paging, isBusy, isPending, blocked, pane, waitingReason } = chat
   const background = useBackgroundTasks(
     workspaceId,
@@ -262,7 +262,7 @@ export default function Chat(props: ChatProps) {
             ) : null
           }
           activity={
-            live && isBusy ? (
+            live && (isBusy || waitingReason) ? (
               <ChatActivity
                 activity={activity}
                 showWork={showWork}

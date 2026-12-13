@@ -1,9 +1,9 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useEffect, useMemo, useRef, type ReactNode } from "react"
 import Link from "next/link"
 import { useParams } from "next/navigation"
-import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import {
   BookmarkIcon,
   BotIcon,
@@ -34,6 +34,7 @@ import type {
   ChatAttachment,
   ChatBackgroundWorkflowRun,
   GetStepsResponse,
+  SessionMessageInfo,
   Workflow,
   WorkflowRunDetail,
 } from "@/lib/gateway/client"
@@ -46,6 +47,7 @@ import {
 import { elapsedSeconds, formatDurationSeconds } from "@/lib/format"
 import { workflowRunPath } from "@/lib/workflow-routes"
 import { cn } from "@/lib/utils"
+import { ActivityEntry } from "./activity-entry"
 import { StepResults, StepsCall } from "./steps"
 import { projectTimeline, subAgentState, type TimelineRow, type ToolCall } from "./timeline"
 import { isSelected, selectedClass, WorkGroup } from "./work"
@@ -451,9 +453,6 @@ function SubAgent({
   agent: TranscriptAgent
   scope: string
 }) {
-  const queryClient = useQueryClient()
-  const key = ["chatActivityEntry", scope, call.key]
-  const [expanded, setExpanded] = useState(() => queryClient.getQueryData<boolean>(key) ?? false)
   const history = useInfiniteQuery(
     sessionMessagesQueryOptions(agent.name, agent.workspaceId, session)
   )
@@ -462,55 +461,52 @@ function SubAgent({
     [history.data]
   )
   const { status, started, completed } = subAgentState(messages)
-  const rows = useMemo(
-    () =>
-      expanded
-        ? projectTimeline({ messages, isBusy: status === "Running", showWork: true }).rows
-        : [],
-    [expanded, messages, status]
-  )
   return (
-    <section aria-label="Sub-agent" className="py-1 text-sm" data-status={status}>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        onClick={() => {
-          setExpanded(!expanded)
-          queryClient.setQueryData(key, !expanded)
-        }}
-        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
-      >
-        <BotIcon aria-hidden="true" className="size-4 shrink-0" />
-        <span className="min-w-0 flex-1 truncate">{call.label}</span>
-        {history.data ? <Status {...statuses.step[status]} className="shrink-0 text-xs" /> : null}
-        {started !== undefined && completed !== undefined ? (
-          <span className="shrink-0 text-xs tabular-nums">
-            {formatDurationSeconds(elapsedSeconds(completed - started))}
-          </span>
-        ) : null}
-        <ChevronRightIcon
-          aria-hidden="true"
-          className={cn(
-            "size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
-            expanded && "rotate-90"
-          )}
+    <ActivityEntry
+      label="Sub-agent"
+      scope={`${scope}:${call.key}`}
+      summary={
+        <>
+          <BotIcon aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 truncate">{call.label}</span>
+          {history.data ? <Status {...statuses.step[status]} /> : null}
+          {started !== undefined && completed !== undefined ? (
+            <span className="shrink-0 text-xs tabular-nums">
+              {formatDurationSeconds(elapsedSeconds(completed - started))}
+            </span>
+          ) : null}
+        </>
+      }
+    >
+      {history.status === "pending" ? (
+        <p className="text-xs text-muted-foreground">Loading transcript…</p>
+      ) : history.status === "error" ? (
+        <p className="text-xs text-destructive">{history.error.message}</p>
+      ) : (
+        <SubAgentTranscript
+          messages={messages}
+          isBusy={status === "Running"}
+          scope={`${scope}:${session}`}
         />
-      </button>
-      {expanded ? (
-        <div className="ms-2 mt-2 border-s ps-4">
-          {history.status === "pending" ? (
-            <p className="text-xs text-muted-foreground">Loading transcript…</p>
-          ) : null}
-          {history.status === "error" ? (
-            <p className="text-xs text-destructive">{history.error.message}</p>
-          ) : null}
-          {history.status === "success" ? (
-            <Transcript rows={rows} scope={`${scope}:${session}`} />
-          ) : null}
-        </div>
-      ) : null}
-    </section>
+      )}
+    </ActivityEntry>
   )
+}
+
+function SubAgentTranscript({
+  messages,
+  isBusy,
+  scope,
+}: {
+  messages: SessionMessageInfo[]
+  isBusy: boolean
+  scope: string
+}) {
+  const { rows } = useMemo(
+    () => projectTimeline({ messages, isBusy, showWork: true }),
+    [messages, isBusy]
+  )
+  return <Transcript rows={rows} scope={scope} />
 }
 
 // A report shows its run only while the run exists. Only an active run, or a

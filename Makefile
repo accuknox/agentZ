@@ -85,11 +85,15 @@ generate:
 	cd web && bun run gen:openapi-client
 	cd opencode/config && bun run gen:openapi-client
 
+MARKDOWN_PRETTIER := bun opencode/config/node_modules/prettier/bin/prettier.cjs \
+	--config opencode/config/prettier.config.mjs
+
 .PHONY: generate-codex
 generate-codex:
 	curl --fail --silent --show-error --location \
 		$(CODEX_SOURCE_URL)/models-manager/prompt.md \
 		-o internal/launcher/codex_prompt.gen.md
+	$(MARKDOWN_PRETTIER) --write internal/launcher/codex_prompt.gen.md
 	go run github.com/atombender/go-jsonschema@981317255fca \
 		--only-models --struct-name-from-title --tags json \
 		-p launcher -o internal/launcher/codex_protocol.gen.go \
@@ -109,11 +113,9 @@ fmt:
 
 .PHONY: fmt-markdown lint-markdown
 fmt-markdown lint-markdown:
-	git ls-files -z --cached --others --exclude-standard -- '*.md' \
-		':!:CLAUDE.md' ':!:internal/launcher/codex_prompt.gen.md' | \
-		xargs -0 bun opencode/config/node_modules/prettier/bin/prettier.cjs \
-		--config opencode/config/prettier.config.mjs \
-		$(if $(filter fmt-markdown,$@),--write,--check)
+	git ls-files -z --cached --others --exclude-standard -- \
+		':(icase)*.md' ':(icase)*.markdown' ':(icase)*.mdx' ':!:CLAUDE.md' | \
+		xargs -0 $(MARKDOWN_PRETTIER) $(if $(filter fmt-markdown,$@),--write,--check)
 
 .PHONY: test
 test:

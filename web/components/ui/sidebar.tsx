@@ -32,7 +32,7 @@ type SidebarContextProps = {
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
   toggleSidebar: () => void
-  syncSidebarState: (state: { open: boolean; hideScrollbar: boolean }) => void
+  setHideScrollbar: (hide: boolean) => void
 }
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
@@ -46,46 +46,31 @@ function useSidebar() {
   return context
 }
 
-function SidebarProvider({
-  defaultOpen = true,
-  className,
-  style,
-  children,
-  ...props
-}: React.ComponentProps<"div"> & {
-  defaultOpen?: boolean
-}) {
+function subscribeSidebar(listener: () => void) {
+  const observer = new MutationObserver(listener)
+  observer.observe(document.documentElement, { attributeFilter: ["data-sidebar"] })
+  return () => observer.disconnect()
+}
+
+function setOpen(open: boolean) {
+  document.documentElement.dataset.sidebar = open ? "expanded" : "collapsed"
+  document.cookie = `${SIDEBAR_COOKIE_NAME}=${open}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
+}
+
+function SidebarProvider({ className, style, children, ...props }: React.ComponentProps<"div">) {
   const isMobile = useIsMobile()
   const [openMobile, setOpenMobile] = React.useState(false)
-
-  const [open, _setOpen] = React.useState(defaultOpen)
-  const [hideScrollbar, setHideScrollbar] = React.useState(false)
-  const hasUserToggled = React.useRef(false)
-  React.useLayoutEffect(() => {
-    const collapsed = /(?:^|; )sidebar_state=false(?:;|$)/.test(document.cookie)
-    if (collapsed && !hasUserToggled.current) _setOpen(false)
-    delete document.documentElement.dataset.sidebar
-  }, [])
-  const setOpen = React.useCallback(
-    (value: boolean | ((value: boolean) => boolean)) => {
-      const openState = typeof value === "function" ? value(open) : value
-      hasUserToggled.current = true
-      _setOpen(openState)
-      delete document.documentElement.dataset.sidebar
-      document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
-    },
-    [open]
+  const open = React.useSyncExternalStore(
+    subscribeSidebar,
+    () => document.documentElement.dataset.sidebar !== "collapsed",
+    () => true
   )
+  const [hideScrollbar, setHideScrollbar] = React.useState(false)
 
-  // Helper to toggle the sidebar.
   const toggleSidebar = React.useCallback(() => {
-    return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open)
-  }, [isMobile, setOpen, setOpenMobile])
-
-  const syncSidebarState = React.useCallback((state: { open: boolean; hideScrollbar: boolean }) => {
-    setHideScrollbar(state.hideScrollbar)
-    if (!hasUserToggled.current) _setOpen(state.open)
-  }, [])
+    if (isMobile) setOpenMobile((open) => !open)
+    else setOpen(!open)
+  }, [isMobile, open])
 
   const handleKeyDown = React.useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== SIDEBAR_KEYBOARD_SHORTCUT) {
@@ -106,8 +91,6 @@ function SidebarProvider({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [])
 
-  // We add a state so that we can do data-state="expanded" or "collapsed".
-  // This makes it easier to style the sidebar with Tailwind classes.
   const state = open ? "expanded" : "collapsed"
 
   const contextValue = React.useMemo<SidebarContextProps>(
@@ -120,19 +103,9 @@ function SidebarProvider({
       openMobile,
       setOpenMobile,
       toggleSidebar,
-      syncSidebarState,
+      setHideScrollbar,
     }),
-    [
-      state,
-      hideScrollbar,
-      open,
-      setOpen,
-      isMobile,
-      openMobile,
-      setOpenMobile,
-      toggleSidebar,
-      syncSidebarState,
-    ]
+    [state, hideScrollbar, open, isMobile, openMobile, toggleSidebar]
   )
   const sidebarStyle: SidebarWrapperStyle = {
     "--sidebar-width": SIDEBAR_WIDTH,
@@ -171,17 +144,16 @@ function Sidebar({ className, children, dir, ...props }: React.ComponentProps<"d
     <div
       className="group peer hidden text-sidebar-muted-foreground md:block"
       data-state={state}
-      data-collapsible={state === "collapsed" ? "icon" : ""}
       data-slot="sidebar"
     >
       <div
         data-slot="sidebar-gap"
-        className="relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear group-data-[collapsible=icon]:w-(--sidebar-width-icon)"
+        className="relative w-(--sidebar-width) bg-transparent transition-[width] duration-200 ease-linear sidebar-collapsed:w-(--sidebar-width-icon)"
       />
       <div
         data-slot="sidebar-container"
         className={cn(
-          "fixed inset-y-0 left-0 z-10 hidden h-svh w-(--sidebar-width) border-r transition-[left,right,width] duration-200 ease-linear group-data-[collapsible=icon]:w-(--sidebar-width-icon) md:flex",
+          "fixed inset-y-0 left-0 z-10 hidden h-svh w-(--sidebar-width) border-r transition-[left,right,width] duration-200 ease-linear md:flex sidebar-collapsed:w-(--sidebar-width-icon)",
           className
         )}
         {...props}
@@ -221,11 +193,14 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       }}
       {...props}
     >
-      {isOpen ? (
-        <PanelLeftCloseIcon data-icon="inline-start" />
-      ) : (
-        <PanelLeftOpenIcon data-icon="inline-start" />
-      )}
+      <PanelLeftCloseIcon
+        data-icon="inline-start"
+        className={cn("sidebar-collapsed:hidden", !openMobile && "max-md:hidden")}
+      />
+      <PanelLeftOpenIcon
+        data-icon="inline-start"
+        className={cn("md:hidden sidebar-collapsed:block", openMobile && "max-md:hidden")}
+      />
       <span className="sr-only">{label}</span>
     </Button>
   )
@@ -243,7 +218,7 @@ function SidebarRail({ className, ...props }: React.ComponentProps<"button">) {
       onClick={toggleSidebar}
       title="Toggle Sidebar"
       className={cn(
-        "absolute inset-y-0 -right-4 z-20 hidden w-4 cursor-w-resize transition-[background-color,width] ease-linear group-data-[state=collapsed]:cursor-e-resize after:absolute after:inset-y-0 after:inset-s-1/2 after:w-0.5 hover:after:bg-sidebar-border sm:flex ltr:-translate-x-1/2 rtl:-translate-x-1/2",
+        "absolute inset-y-0 -right-4 z-20 hidden w-4 cursor-w-resize transition-[background-color,width] ease-linear after:absolute after:inset-y-0 after:inset-s-1/2 after:w-0.5 hover:after:bg-sidebar-border sm:flex ltr:-translate-x-1/2 rtl:-translate-x-1/2 sidebar-collapsed:cursor-e-resize",
         className
       )}
       {...props}
@@ -292,7 +267,7 @@ function SidebarContent({ className, ...props }: React.ComponentProps<"div">) {
       data-slot="sidebar-content"
       data-sidebar="content"
       className={cn(
-        "flex min-h-0 flex-1 flex-col gap-0 overflow-auto group-data-[collapsible=icon]:overflow-hidden",
+        "flex min-h-0 flex-1 flex-col gap-0 overflow-auto sidebar-collapsed:overflow-hidden",
         className
       )}
       {...props}
@@ -323,7 +298,7 @@ function SidebarGroupLabel({
       data-slot="sidebar-group-label"
       data-sidebar="group-label"
       className={cn(
-        "flex h-8 shrink-0 items-center rounded-md px-2 text-xs font-medium text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[margin,opacity] duration-200 ease-linear group-data-[collapsible=icon]:-mt-8 group-data-[collapsible=icon]:opacity-0 focus-visible:ring-2 [&>svg]:size-4 [&>svg]:shrink-0",
+        "flex h-8 shrink-0 items-center rounded-md px-2 text-xs font-medium text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[margin,opacity] duration-200 ease-linear focus-visible:ring-2 sidebar-collapsed:-mt-8 sidebar-collapsed:opacity-0 [&>svg]:size-4 [&>svg]:shrink-0",
         className
       )}
       {...props}
@@ -354,7 +329,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  "peer/menu-button group/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[width,height,padding,background-color,color] group-has-data-[sidebar=menu-action]/menu-item:pr-8 group-data-[collapsible=icon]:size-8! group-data-[collapsible=icon]:p-2! hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
+  "peer/menu-button group/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[width,height,padding,background-color,color] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground sidebar-collapsed:size-8! sidebar-collapsed:p-2! [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
   {
     variants: {
       variant: {
@@ -365,7 +340,7 @@ const sidebarMenuButtonVariants = cva(
       size: {
         default: "h-8 text-sm",
         sm: "h-7 text-xs",
-        lg: "h-12 text-sm group-data-[collapsible=icon]:p-0!",
+        lg: "h-12 text-sm sidebar-collapsed:p-0!",
       },
     },
     defaultVariants: {
@@ -438,7 +413,7 @@ function SidebarMenuSub({ className, ...props }: React.ComponentProps<"ul">) {
       data-slot="sidebar-menu-sub"
       data-sidebar="menu-sub"
       className={cn(
-        "mx-3.5 flex min-w-0 translate-x-px flex-col gap-1 border-l border-sidebar-border px-2.5 py-0.5 group-data-[collapsible=icon]:hidden",
+        "mx-3.5 flex min-w-0 translate-x-px flex-col gap-1 border-l border-sidebar-border px-2.5 py-0.5 sidebar-collapsed:hidden",
         className
       )}
       {...props}
@@ -483,7 +458,7 @@ function SidebarMenuSubButton({
       data-size={size}
       data-active={isActive}
       className={cn(
-        "group/menu-sub-button flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[padding,background-color,color] group-has-data-[sidebar=menu-action]/menu-sub-item:pr-8 group-data-[collapsible=icon]:hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[size=md]:text-sm data-[size=sm]:text-xs data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
+        "group/menu-sub-button flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[padding,background-color,color] group-has-data-[sidebar=menu-action]/menu-sub-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[size=md]:text-sm data-[size=sm]:text-xs data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground sidebar-collapsed:hidden [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
         className
       )}
       onClick={(event) => {

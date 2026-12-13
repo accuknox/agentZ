@@ -192,15 +192,7 @@ export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, e
 }
 
 // Observe existing watches. Organization views must not open a stream per workspace.
-export function AgentIcon({
-  name,
-  workspaceId,
-  size = 16,
-}: {
-  name: string
-  workspaceId: string
-  size?: number
-}) {
+export function useAgentSnapshot(name: string, workspaceId: string) {
   const watch = useQuery({
     ...watchAgentsQueryOptions(workspaceId),
     enabled: false,
@@ -215,12 +207,24 @@ export function AgentIcon({
     staleTime: 60_000,
     select: ({ agents }) => agents[0] ?? null,
   })
-  const agent = watch.data ?? snapshot.data
+  return watch.data ?? snapshot.data ?? undefined
+}
+
+export function AgentIcon({
+  name,
+  workspaceId,
+  size = 16,
+}: {
+  name: string
+  workspaceId: string
+  size?: number
+}) {
+  const agent = useAgentSnapshot(name, workspaceId)
   if (!agent)
     return <Bot aria-hidden="true" style={{ width: size, height: size }} className="shrink-0" />
-  return (
-    <AgentAvatar appearance={agent.appearance} asleep={agent.status === "SLEEPING"} size={size} />
-  )
+  if (agent.status === "SLEEPING")
+    return <Moon aria-label="Sleeping" style={{ width: size, height: size }} className="shrink-0" />
+  return <AgentAvatar appearance={agent.appearance} size={size} />
 }
 
 export const agentStatusLabels: Partial<Record<AgentReadiness["kind"], string>> = {

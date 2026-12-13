@@ -7,6 +7,13 @@
 @import "shadcn/tailwind.css";
 
 @custom-variant dark (&:is(.dark *));
+@custom-variant sidebar-collapsed {
+  @media (width >= theme(--breakpoint-md)) {
+    html[data-sidebar="collapsed"] [data-slot="sidebar-wrapper"] & {
+      @slot;
+    }
+  }
+}
 
 @theme inline {
   --color-background: var(--background);
@@ -207,10 +214,6 @@
   [data-sidebar="sidebar"][data-hide-scrollbar]::-webkit-scrollbar,
   [data-sidebar="sidebar"][data-hide-scrollbar] *::-webkit-scrollbar {
     display: none;
-  }
-  html[data-sidebar="collapsed"] [data-slot="sidebar-gap"],
-  html[data-sidebar="collapsed"] [data-slot="sidebar-container"] {
-    width: var(--sidebar-width-icon);
   }
   body {
     @apply bg-background text-foreground;

@@ -102,23 +102,17 @@ function SessionObserver({ onUserChange }: { onUserChange: () => void }) {
 
 export function RequestStateHydrator({
   session,
-  sidebarDefaultOpen,
   hideSidebarScrollbar,
 }: {
   session: Session | null
-  sidebarDefaultOpen: boolean
   hideSidebarScrollbar: boolean
 }) {
-  const { syncSidebarState } = useSidebar()
-  useState(() => authClient.hydrateSession(session))
-  const hydrated = useRef(session)
-  useEffect(() => {
-    if (hydrated.current === session) return
-    hydrated.current = session
+  const { setHideScrollbar } = useSidebar()
+  useLayoutEffect(() => {
     authClient.hydrateSession(session)
   }, [session])
   useLayoutEffect(() => {
-    syncSidebarState({ open: sidebarDefaultOpen, hideScrollbar: hideSidebarScrollbar })
-  }, [hideSidebarScrollbar, sidebarDefaultOpen, syncSidebarState])
+    setHideScrollbar(hideSidebarScrollbar)
+  }, [hideSidebarScrollbar, setHideScrollbar])
   return null
 }

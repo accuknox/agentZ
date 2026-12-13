@@ -1,6 +1,7 @@
 "use client"
 
 import { useReducedMotion } from "@/hooks/use-media-query"
+import { Moon } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { WakeButton, type AgentReadiness } from "@/components/agent-readiness"
@@ -31,11 +32,10 @@ function useElapsed(since: number | undefined, active: boolean) {
   return active ? seconds : 0
 }
 
-function presenceOf(readiness: AgentReadiness) {
+function presenceOf(readiness: Exclude<AgentReadiness, { kind: "asleep" }>) {
   switch (readiness.kind) {
     case "starting":
-    case "asleep":
-      return readiness.kind
+      return "starting"
     case "waking":
       return readiness.stage === "STARTING" ? "starting" : "waking"
     case "failed":
@@ -112,7 +112,11 @@ export function AgentStatusRow({
         className
       )}
     >
-      <AgentPresence state={presenceOf(readiness)} size={20} />
+      {readiness.kind === "asleep" ? (
+        <Moon aria-hidden className="size-5 shrink-0 text-muted-foreground" />
+      ) : (
+        <AgentPresence state={presenceOf(readiness)} size={20} />
+      )}
       <p role="status" aria-live="polite" className="sr-only">
         {target}
       </p>

@@ -167,11 +167,11 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
                 asChild
                 size="lg"
                 tooltip="Back to top"
-                className="group-data-[collapsible=icon]:justify-center"
+                className="sidebar-collapsed:justify-center"
               >
                 <Link aria-label="Back to top" href={back} onNavigate={() => setOpenMobile(false)}>
                   <ArrowLeft aria-hidden="true" />
-                  <span className="group-data-[collapsible=icon]:hidden">Back to top</span>
+                  <span className="sidebar-collapsed:hidden">Back to top</span>
                 </Link>
               </SidebarMenuButton>
             </SidebarMenuItem>
@@ -183,14 +183,14 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
       </SidebarHeader>
       <SidebarContent
         className={cn(
-          "overflow-x-hidden group-data-[collapsible=icon]:overflow-y-auto",
+          "overflow-x-hidden sidebar-collapsed:overflow-y-auto",
           !settings && "overflow-y-hidden"
         )}
         data-tour="navigation"
       >
         {settings ? (
           <nav aria-label="Workspace settings" className="shrink-0">
-            <div className="mx-2 my-2 flex h-9 items-center gap-2 px-2 group-data-[collapsible=icon]:hidden">
+            <div className="mx-2 my-2 flex h-9 items-center gap-2 px-2 sidebar-collapsed:hidden">
               <OrganizationAvatar
                 className="size-7"
                 logo={organization.logo}

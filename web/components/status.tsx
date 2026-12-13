@@ -1,4 +1,5 @@
 import type * as React from "react"
+import { Moon, type LucideIcon } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type {
   AgentStatus,
@@ -24,6 +25,7 @@ const disc = <circle cx="8" cy="8" r="7" fill="currentColor" stroke="none" />
 // Each shape stays distinct in grayscale, so colour is never the only signal.
 const kinds = {
   pending: { className: "text-muted-foreground", shape: ring },
+  sleeping: { className: "text-muted-foreground", icon: Moon },
   queued: {
     className: "text-muted-foreground",
     shape: <circle cx="8" cy="8" r="6" strokeDasharray="4 2.28" />,
@@ -69,7 +71,10 @@ const kinds = {
     className: "[&>svg]:text-warning",
     shape: <circle cx="8" cy="8" r="6" strokeDasharray="0 3.77" strokeWidth={2} />,
   },
-} satisfies Record<string, { className: string; shape: React.ReactNode }>
+} satisfies Record<
+  string,
+  { className: string } & ({ shape: React.ReactNode } | { icon: LucideIcon })
+>
 
 type StatusEntry = { status: keyof typeof kinds; label: string; hint?: string }
 
@@ -120,7 +125,7 @@ export const statuses = {
     UNSPECIFIED: { status: "pending", label: "Unknown" },
     PROGRESSING: { status: "running", label: "Getting ready" },
     IDLE: { status: "succeeded", label: "Idle" },
-    SLEEPING: { status: "pending", label: "Sleeping" },
+    SLEEPING: { status: "sleeping", label: "Sleeping" },
     WAKING: { status: "running", label: "Waking up" },
     DEGRADED: { status: "failed", label: "Couldn't wake" },
     DELETED: { status: "canceled", label: "Deleted" },
@@ -222,18 +227,22 @@ export function Status({
       data-status={status}
       tabIndex={detail || hint ? 0 : undefined}
     >
-      <svg
-        aria-hidden
-        className="size-[1.15em] shrink-0"
-        fill="none"
-        stroke="currentColor"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        strokeWidth={1.5}
-        viewBox="0 0 16 16"
-      >
-        {kind.shape}
-      </svg>
+      {"icon" in kind ? (
+        <kind.icon aria-hidden className="size-[1.15em] shrink-0" />
+      ) : (
+        <svg
+          aria-hidden
+          className="size-[1.15em] shrink-0"
+          fill="none"
+          stroke="currentColor"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeWidth={1.5}
+          viewBox="0 0 16 16"
+        >
+          {kind.shape}
+        </svg>
+      )}
       {label}
     </span>
   )

@@ -99,7 +99,7 @@ export function WorkspaceSwitcher({ scope }: { scope: SidebarScope }) {
                 aria-label="Choose Workspace"
                 onFocus={loadWorkspaceList}
                 onPointerEnter={loadWorkspaceList}
-                className="h-9 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0!"
+                className="h-9 sidebar-collapsed:justify-center sidebar-collapsed:p-0!"
                 tooltip={active?.name ?? scope.organization.name}
               >
                 <OrganizationAvatar
@@ -107,7 +107,7 @@ export function WorkspaceSwitcher({ scope }: { scope: SidebarScope }) {
                   logo={scope.organization.logo}
                   name={scope.organization.name}
                 />
-                <span className="grid min-w-0 flex-1 text-left text-sm leading-tight group-data-[collapsible=icon]:hidden">
+                <span className="grid min-w-0 flex-1 text-left text-sm leading-tight sidebar-collapsed:hidden">
                   <span
                     className="truncate font-medium"
                     title={active?.name ?? scope.organization.name}
@@ -118,10 +118,7 @@ export function WorkspaceSwitcher({ scope }: { scope: SidebarScope }) {
                     {active ? "Workspace" : "Organization"}
                   </span>
                 </span>
-                <ChevronsUpDown
-                  aria-hidden="true"
-                  className="ml-auto group-data-[collapsible=icon]:hidden"
-                />
+                <ChevronsUpDown aria-hidden="true" className="ml-auto sidebar-collapsed:hidden" />
               </SidebarMenuButton>
             </PopoverTrigger>
             <PopoverContent

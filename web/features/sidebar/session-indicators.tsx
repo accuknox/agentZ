@@ -26,7 +26,7 @@ export function AgentBadge({
 }) {
   const readiness = useAgentReadinessState(name, workspaceId, { initial: status })
   const label = agentStatusLabels[readiness.kind]
-  if (readiness.kind === "waking" || readiness.kind === "starting" || readiness.kind === "failed")
+  if (readiness.kind !== "idle" && readiness.kind !== "unknown")
     return <AgentStatusGlyph readiness={readiness} />
   return (
     <span

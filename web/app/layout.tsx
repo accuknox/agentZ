@@ -1,6 +1,5 @@
 import type { Metadata } from "next"
 import { Archivo } from "next/font/google"
-import { cookies } from "next/headers"
 import { connection } from "next/server"
 import { Suspense } from "react"
 import { getEnv } from "@/lib/env"
@@ -86,8 +85,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
 }
 
 async function RequestStateSync() {
-  const [store, preferences, authSession] = await Promise.all([
-    cookies(),
+  const [preferences, authSession] = await Promise.all([
     getCurrentUserPreferences({ required: false }),
     getAuthSession(),
   ])
@@ -100,7 +98,6 @@ async function RequestStateSync() {
     <RequestStateHydrator
       session={session ?? null}
       hideSidebarScrollbar={preferences.hideLeftNavScrollbar}
-      sidebarDefaultOpen={store.get("sidebar_state")?.value !== "false"}
     />
   )
 }

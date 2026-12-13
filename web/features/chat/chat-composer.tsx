@@ -1,4 +1,4 @@
-import { AgentIcon, AgentStatusGlyph, useAgentReadinessState } from "@/components/agent-readiness"
+import { agentReadiness, AgentStatusGlyph, useAgentSnapshot } from "@/components/agent-readiness"
 import { Context } from "@/components/ai-elements/context"
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import {
@@ -7,7 +7,7 @@ import {
   PromptInputButton,
   PromptInputTextarea,
 } from "@/components/ai-elements/prompt-input"
-import { AgentPresence } from "@/components/interior/agent-presence"
+import { AgentAvatar, AgentPresence } from "@/components/interior/agent-presence"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -40,9 +40,15 @@ import { WorkingShimmer } from "./timeline-row"
 import type { ComposerRef } from "./use-chat-edits"
 import type { AssistantUsage } from "./use-chat-models"
 
-function AgentNameStatus({ name, workspaceId }: { name: string; workspaceId: string }) {
-  const readiness = useAgentReadinessState(name, workspaceId)
-  return <AgentStatusGlyph readiness={readiness} className="ml-auto" />
+function AgentOption({ name, workspaceId }: { name: string; workspaceId: string }) {
+  const agent = useAgentSnapshot(name, workspaceId)
+  return (
+    <SelectItem value={name}>
+      <AgentAvatar appearance={agent?.appearance} />
+      {name}
+      <AgentStatusGlyph readiness={agentReadiness(agent)} className="ml-auto" />
+    </SelectItem>
+  )
 }
 
 export function AgentPicker({
@@ -71,11 +77,7 @@ export function AgentPicker({
       <SelectContent align="start" position="popper" side="top" sideOffset={6}>
         <SelectGroup>
           {agentNames.map((name) => (
-            <SelectItem key={name} value={name}>
-              <AgentIcon name={name} workspaceId={workspaceId} />
-              {name}
-              <AgentNameStatus name={name} workspaceId={workspaceId} />
-            </SelectItem>
+            <AgentOption key={name} name={name} workspaceId={workspaceId} />
           ))}
         </SelectGroup>
       </SelectContent>

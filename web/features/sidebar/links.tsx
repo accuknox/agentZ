@@ -8,11 +8,7 @@ import { Separator } from "@/components/ui/separator"
 import { useSidebar } from "@/components/ui/sidebar"
 
 export function SidebarLinks({ showEnterpriseUpgrade }: { showEnterpriseUpgrade: boolean }) {
-  const { isMobile, state } = useSidebar()
-
-  if (!isMobile && state === "collapsed") {
-    return null
-  }
+  const { isMobile } = useSidebar()
 
   return (
     <Popover>
@@ -20,7 +16,7 @@ export function SidebarLinks({ showEnterpriseUpgrade }: { showEnterpriseUpgrade:
         <Button
           variant="secondary"
           size="icon"
-          className="rounded-md"
+          className="rounded-md sidebar-collapsed:hidden"
           aria-label="Help and resources"
           title={showEnterpriseUpgrade ? "GitHub and Enterprise" : "Star on GitHub"}
         >

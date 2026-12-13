@@ -1,7 +1,8 @@
+import { Skeleton } from "@/components/ui/skeleton"
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationPageHeaderSkeleton, AdministrationState } from "@/components/administration"
 import { getWorkspaceCreation } from "@/data/workspaces"
 import { WorkspaceForm } from "@/features/workspaces/workspace-form"
 
@@ -9,7 +10,36 @@ export const metadata = { title: "New workspace" }
 
 export default function NewWorkspacePage(props: PageProps<"/orgs/[orgSlug]/workspaces/new">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState title="Create Workspace" />}>
+    <Suspense
+      fallback={
+        <div className="flex min-w-0 flex-col gap-6">
+          <AdministrationPageHeaderSkeleton title="Create Workspace" />
+          <div
+            role="status"
+            aria-label="Loading workspace form"
+            className="flex max-w-2xl flex-col gap-6 px-4 pb-6 md:px-6"
+          >
+            <div className="flex flex-col gap-5">
+              {["w-28", "w-12", "w-36"].map((width) => (
+                <WorkspaceFieldSkeleton key={width} width={width} />
+              ))}
+              <div className="grid gap-4 pt-2">
+                <div className="flex h-6 items-center">
+                  <Skeleton className="h-4 w-60 max-w-full" />
+                </div>
+                {["w-36", "w-32", "w-10", "w-20", "w-28", "w-34"].map((width) => (
+                  <WorkspaceFieldSkeleton key={width} width={width} />
+                ))}
+              </div>
+            </div>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Skeleton className="h-8 w-16" />
+              <Skeleton className="h-8 w-36" />
+            </div>
+          </div>
+        </div>
+      }
+    >
       <NewWorkspaceContent {...props} />
     </Suspense>
   )
@@ -36,5 +66,16 @@ async function NewWorkspaceContent({ params }: PageProps<"/orgs/[orgSlug]/worksp
         resources={result.resources}
       />
     </>
+  )
+}
+
+function WorkspaceFieldSkeleton({ width }: { width: string }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex h-5 items-center">
+        <Skeleton className={`h-3.5 ${width}`} />
+      </div>
+      <Skeleton className="h-8 w-full" />
+    </div>
   )
 }

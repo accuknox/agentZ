@@ -11,6 +11,8 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
 import { chatGoneToastId, sessionInfoQueryOptions } from "./use-opencode-chat"
 import { SidebarTrigger } from "@/components/ui/sidebar"
+import { HistorySkeleton } from "./history-skeleton"
+import styles from "./composer.module.css"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { ArrowLeftIcon, GitBranchIcon } from "lucide-react"
@@ -89,22 +91,40 @@ export function ChatFrame({ bar, children }: { bar?: ReactNode; children: ReactN
   )
 }
 
-const composerColumn = "mx-auto w-[calc(100%-1.5rem)] max-w-3xl sm:w-[calc(100%-2.5rem)]"
-
-/** A draft (`data-draft` above it) centers its greeting over the composer. A session docks the
- * composer under its transcript. */
 const chatBodySkeleton = (
-  <div role="status" aria-label="Loading chat" className="flex h-full min-h-0 flex-1 flex-col">
-    <div className={cn(composerColumn, "my-auto hidden flex-col gap-8 in-data-draft:flex")}>
-      <Skeleton className="mx-auto h-10 w-2/3" />
-      <Skeleton className="h-28 w-full rounded-2xl" />
+  <div
+    role="status"
+    aria-label="Loading chat"
+    className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden"
+  >
+    <div className="min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto in-data-draft:hidden">
+      <div className="w-[calc(100%-var(--browser-preview-right,0px))]">
+        <HistorySkeleton />
+      </div>
     </div>
-    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 px-4 pt-4 in-data-draft:hidden">
-      <Skeleton className="h-16 w-full rounded-md" />
-      <Skeleton className="h-24 w-full rounded-md" />
-      <Skeleton className="h-16 w-2/3 rounded-md" />
+    <div className="@container/chat absolute right-[var(--browser-preview-right,0px)] bottom-0 left-0 flex max-h-full min-h-0 flex-col bg-background pb-4 in-data-draft:top-1/2 in-data-draft:bottom-auto in-data-draft:-translate-y-1/2 in-data-draft:pb-0">
+      <div className="mx-auto flex min-h-0 w-[calc(100%-1.5rem)] max-w-3xl flex-col gap-8 in-data-browser-beside:mr-3 sm:w-[calc(100%-2.5rem)] sm:in-data-browser-beside:mr-5">
+        <div className="hidden justify-center px-4 in-data-draft:flex">
+          <Skeleton className="h-8 w-2/3 @xl/chat:h-9" />
+        </div>
+        <div className={cn(styles.shell, "relative w-full shrink-0")}>
+          <div
+            className={cn(
+              styles.host,
+              styles.body,
+              "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 rounded-3xl px-4 sm:px-5"
+            )}
+          >
+            <Skeleton className="col-span-full mt-1 h-4 w-1/2 self-start bg-border" />
+            <Skeleton className="size-8 bg-border @xl/chat:w-36" />
+            <div className="col-start-3 flex items-center gap-2">
+              <Skeleton className="size-8 rounded-full bg-border" />
+              <Skeleton className="size-9 shrink-0 rounded-full bg-border sm:size-8" />
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
-    <Skeleton className={cn(composerColumn, "mb-4 h-28 rounded-2xl in-data-draft:hidden")} />
   </div>
 )
 
@@ -118,9 +138,12 @@ export function ChatSkeleton({ draft }: { draft: boolean }) {
     <ChatFrame
       bar={
         <>
-          <Skeleton className="size-8 rounded-full" />
-          <Skeleton className="h-4 w-20" />
-          <Skeleton className="h-4 w-32" />
+          <Skeleton className="size-8 shrink-0 rounded-full" />
+          <Skeleton className="h-4 w-20 max-w-1/3 min-w-0" />
+          <span aria-hidden="true" className="text-sm text-muted-foreground/70">
+            /
+          </span>
+          <Skeleton className={cn("h-4 min-w-0", draft ? "w-16" : "w-32")} />
         </>
       }
     >

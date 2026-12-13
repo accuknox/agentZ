@@ -31,6 +31,7 @@ export default function WorkspaceRoleLayout(props: Props) {
       <Suspense
         fallback={
           <AdministrationPageHeaderSkeleton
+            actions={<Skeleton className="h-8 w-22 rounded-lg" />}
             breadcrumb
             description
             tabs={<Skeleton className="h-8 w-52 max-w-full rounded-lg" />}

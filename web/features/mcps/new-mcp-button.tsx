@@ -5,10 +5,9 @@ import { Button } from "@/components/ui/button"
 import { resourceLabels } from "@/lib/resource-labels"
 
 import dynamic from "next/dynamic"
-import { useState, type ComponentProps } from "react"
-const McpSheet = dynamic(() => import("./mcp-sheet").then((m) => m.McpSheet), {
-  loading: () => null,
-})
+import { McpSheetSkeleton } from "./mcp-sheet-skeleton"
+import { Suspense, useState, type ComponentProps } from "react"
+const McpSheet = dynamic(() => import("./mcp-sheet").then((m) => m.McpSheet))
 export function NewMcpButton(props: Omit<ComponentProps<typeof McpSheet>, "setOpen">) {
   const [open, setOpen] = useState(false)
   return (
@@ -17,7 +16,11 @@ export function NewMcpButton(props: Omit<ComponentProps<typeof McpSheet>, "setOp
         <Plus data-icon="inline-start" />
         {resourceLabels.mcp.action}
       </Button>
-      {open && <McpSheet {...props} setOpen={setOpen} />}
+      {open && (
+        <Suspense fallback={<McpSheetSkeleton onOpenChange={setOpen} />}>
+          <McpSheet {...props} setOpen={setOpen} />
+        </Suspense>
+      )}
     </>
   )
 }

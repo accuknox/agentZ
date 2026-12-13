@@ -28,7 +28,7 @@ export default function ProjectsPage(props: Props) {
           className="flex min-w-0 flex-1 flex-col gap-6"
         >
           <AdministrationPageHeader
-            actions={<Skeleton className="h-8 w-32 rounded-md" />}
+            actions={<Skeleton className="h-8 w-32 rounded-lg" />}
             title="Projects"
           />
           <ProjectTableSkeleton />

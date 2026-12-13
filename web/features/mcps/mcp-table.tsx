@@ -1,5 +1,6 @@
 "use client"
 import dynamic from "next/dynamic"
+import { McpSheetSkeleton } from "./mcp-sheet-skeleton"
 
 import * as React from "react"
 import { type SortingState, useTable } from "@tanstack/react-table"
@@ -18,9 +19,19 @@ import type { FormState } from "@/data/types"
 import { createMcpColumns, mcpColumnLayout } from "./mcp-columns"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { useStreamedRows } from "@/lib/use-streamed-rows"
-const McpViewSheet = dynamic(() => import("./mcp-view-sheet").then((m) => m.McpViewSheet), {
-  loading: () => null,
-})
+const McpViewSheet = dynamic(() => import("./mcp-view-sheet").then((m) => m.McpViewSheet))
+
+/** McpTableSkeleton holds the grid's loading layout before the page's scope resolves. */
+export function McpTableSkeleton({ workspace }: { workspace: boolean }) {
+  return (
+    <McpTable
+      canCreate={false}
+      deleteMcpAction={async (_name, state) => state}
+      sort={{ by: "created_at", order: "desc" }}
+      workspaceId={workspace ? "" : undefined}
+    />
+  )
+}
 
 /** Without a page, the grid holds its loading layout. */
 export function McpTable({
@@ -105,17 +116,23 @@ export function McpTable({
         table={table}
       />
       {viewConnection ? (
-        <McpViewSheet
-          name={viewConnection.name}
-          scope={viewConnection.scope}
-          workspaceId={workspaceId}
-          open
-          onOpenChangeAction={(open) => {
-            if (!open) {
-              setViewConnection(undefined)
-            }
-          }}
-        />
+        <React.Suspense
+          fallback={
+            <McpSheetSkeleton view onOpenChange={(open) => !open && setViewConnection(undefined)} />
+          }
+        >
+          <McpViewSheet
+            name={viewConnection.name}
+            scope={viewConnection.scope}
+            workspaceId={workspaceId}
+            open
+            onOpenChangeAction={(open) => {
+              if (!open) {
+                setViewConnection(undefined)
+              }
+            }}
+          />
+        </React.Suspense>
       ) : null}
     </div>
   )

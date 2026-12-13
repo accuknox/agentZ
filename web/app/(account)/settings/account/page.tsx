@@ -147,9 +147,9 @@ function AccountSkeleton() {
         <div className="flex w-full max-w-2xl flex-col gap-5">
           {[false, true, false].map((described, index) => (
             <div className="flex flex-col gap-2" key={index}>
-              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-4.75 w-40" />
               <Skeleton className="h-8" />
-              {described ? <Skeleton className="h-10 w-full max-w-md sm:h-5" /> : null}
+              {described ? <Skeleton className="h-10.5 w-full max-w-md sm:h-5.25" /> : null}
             </div>
           ))}
           <Skeleton className="h-8 w-36" />
@@ -157,7 +157,15 @@ function AccountSkeleton() {
       </section>
       <section className="flex flex-col gap-4 px-4 md:px-6">
         <h2 className="text-lg font-semibold">Two-Factor Authentication</h2>
-        <Skeleton className="h-20 w-full max-w-2xl" />
+        <div className="w-full max-w-2xl">
+          <div className="flex min-h-20 items-center justify-between gap-4 py-3">
+            <div className="flex min-w-0 flex-col gap-1">
+              <Skeleton className="h-5 w-32" />
+              <Skeleton className="h-5 w-72 max-w-full" />
+            </div>
+            <Skeleton className="h-[18.4px] w-8 shrink-0 rounded-full" />
+          </div>
+        </div>
       </section>
     </div>
   )

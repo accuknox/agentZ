@@ -8,6 +8,7 @@ import { RouteTabs } from "@/components/route-tabs"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getMemberInvitationOptions } from "@/data/members"
 import { CreateInvitationDialog } from "@/features/members/member-actions"
+import { UserDirectoryTable } from "@/features/members/user-directory-table"
 
 type Props = LayoutProps<"/orgs/[orgSlug]/users/status">
 
@@ -16,11 +17,14 @@ export default function UserStatesLayout(props: Props) {
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <Suspense
         fallback={
-          <AdministrationPageHeaderSkeleton
-            actions={<Skeleton className="h-8 w-38" />}
-            tabs={<Skeleton className="h-8 w-56 rounded-lg" />}
-            title="Users"
-          />
+          <>
+            <AdministrationPageHeaderSkeleton
+              actions={<Skeleton className="h-8 w-38 rounded-lg" />}
+              tabs={<Skeleton className="h-8 w-56 rounded-lg" />}
+              title="Users"
+            />
+            <UserDirectoryTable orgSlug="" tab="active" />
+          </>
         }
       >
         <UserStates {...props} />

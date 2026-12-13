@@ -1,8 +1,8 @@
 import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
-import { GuardrailsLayout } from "@/features/guardrails/guardrails-layout"
+import { AdministrationState } from "@/components/administration"
+import { GuardrailsLayout, GuardrailsLayoutSkeleton } from "@/features/guardrails/guardrails-layout"
 import { resolveWorkspace } from "@/data/workspaces"
 
 export const metadata = { title: "Guardrails" }
@@ -11,7 +11,7 @@ export default function WorkspaceGuardrailsLayout(
   props: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/guardrails">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<GuardrailsLayoutSkeleton workspace />}>
       <WorkspaceGuardrails {...props} />
     </Suspense>
   )

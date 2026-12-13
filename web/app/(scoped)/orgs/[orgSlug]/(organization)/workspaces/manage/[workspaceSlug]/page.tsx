@@ -1,10 +1,10 @@
+import { Skeleton } from "@/components/ui/skeleton"
 import { RequestError } from "@/components/request-error"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { deleteWorkspaceAction } from "@/features/workspaces/actions"
 import { AdministrationState } from "@/components/administration"
 import { DestructiveConfirmationDialog } from "@/components/destructive-confirmation-dialog"
-import { Skeleton } from "@/components/ui/skeleton"
 import { getDestructiveImpact } from "@/data/operations"
 import { resolveWorkspace } from "@/data/workspaces"
 import { WorkspaceGeneralForm } from "@/features/workspaces/workspace-general-form"
@@ -17,20 +17,26 @@ export default function ManageWorkspacePage(props: Props) {
   return (
     <Suspense
       fallback={
-        <div aria-label="Loading workspace" className="flex flex-col gap-4" role="status">
-          <div className="flex h-7 items-center px-4 md:px-6">
-            <Skeleton className="h-5 w-40" />
-          </div>
-          <div className="flex max-w-3xl flex-col gap-5 px-4 md:px-6">
-            <div className="flex flex-col gap-2">
-              <div className="flex h-5 items-center">
-                <Skeleton className="h-3.5 w-10" />
+        <div className="flex min-w-0 flex-col gap-10">
+          <div aria-label="Loading workspace" className="flex flex-col gap-4" role="status">
+            <div className="flex h-7 items-center px-4 md:px-6">
+              <Skeleton className="h-5 w-40" />
+            </div>
+            <div className="flex max-w-3xl flex-col gap-5 px-4 md:px-6">
+              <div className="flex flex-col gap-2">
+                <div className="flex h-5 items-center">
+                  <Skeleton className="h-3.5 w-10" />
+                </div>
+                <Skeleton className="h-8 w-full" />
               </div>
-              <Skeleton className="h-8 w-full" />
+              <div className="flex justify-end">
+                <Skeleton className="h-8 w-40" />
+              </div>
             </div>
-            <div className="flex justify-end">
-              <Skeleton className="h-8 w-40" />
-            </div>
+          </div>
+          <div className="flex max-w-3xl items-center justify-between gap-3 px-4 pb-6 md:px-6">
+            <Skeleton className="h-5 w-40" />
+            <Skeleton className="h-8 w-42" />
           </div>
         </div>
       }

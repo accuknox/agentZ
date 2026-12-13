@@ -1,10 +1,10 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
 import { resolveWorkspace } from "@/data/workspaces"
-import { SkillsClient } from "@/features/skills/skills-client"
+import { SkillsClient, SkillsSkeleton } from "@/features/skills/skills-client"
 
 export const metadata = { title: "Skills" }
 
@@ -12,7 +12,7 @@ export default function WorkspaceSkillsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/skills">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<SkillsSkeleton workspace />}>
       <WorkspaceSkills {...props} />
     </Suspense>
   )

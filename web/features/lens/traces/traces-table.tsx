@@ -69,7 +69,7 @@ import { traceLayout, useTraceTable } from "./traces-grid"
 
 const TraceConversation = dynamic(
   () => import("./trace-conversation").then((module) => module.TraceConversation),
-  { loading: () => <TraceInspectorSkeleton /> }
+  { loading: () => <TraceInspectorSkeleton conversation /> }
 )
 
 const lensStaleTime = 30_000
@@ -729,22 +729,20 @@ function RuntimeTelemetrySkeleton({ telemetryTab }: { telemetryTab: RuntimeTelem
   if (telemetryTab === "file") table = <TelemetryTable columns={fileTelemetryColumns} />
 
   return (
-    <div className="mt-4 flex h-full min-h-0 flex-col">
-      <Tabs value={telemetryTab} className="flex h-full min-h-0 flex-col">
-        <TabsList className="overflow-x-auto px-2">
-          <TabsTrigger value="process" className="gap-2 px-4" disabled>
-            <Cpu /> Process
-          </TabsTrigger>
-          <TabsTrigger value="file" className="gap-2 px-4" disabled>
-            <HardDrive /> File
-          </TabsTrigger>
-          <TabsTrigger value="network" className="gap-2 px-4" disabled>
-            <Network /> Network
-          </TabsTrigger>
-        </TabsList>
-        <div className="min-h-0 flex-1 overflow-auto px-1 py-2">{table}</div>
-      </Tabs>
-    </div>
+    <Tabs value={telemetryTab} className="mt-4 flex h-full min-h-0 flex-col">
+      <TabsList className="overflow-auto overflow-y-hidden px-2">
+        <TabsTrigger value="process" className="gap-2 px-4" disabled>
+          <Cpu /> Process
+        </TabsTrigger>
+        <TabsTrigger value="file" className="gap-2 px-4" disabled>
+          <HardDrive /> File
+        </TabsTrigger>
+        <TabsTrigger value="network" className="gap-2 px-4" disabled>
+          <Network /> Network
+        </TabsTrigger>
+      </TabsList>
+      <div className="min-h-0 flex-1 overflow-auto px-1 pt-4 pb-8">{table}</div>
+    </Tabs>
   )
 }
 

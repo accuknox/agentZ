@@ -63,11 +63,10 @@ import type {
 } from "@/features/workflows/triggers/actions"
 import type { ScopedAction } from "./schedule-sheet"
 import dynamic from "next/dynamic"
+import { ScheduleSheetSkeleton } from "./schedule-sheet-skeleton"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { workflowPath } from "@/lib/workflow-routes"
-const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.ScheduleSheet), {
-  loading: () => null,
-})
+const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.ScheduleSheet))
 
 // Narrow tables fold the hidden columns into the name cell.
 const layout = {
@@ -373,15 +372,17 @@ function ScheduleRowActions({
         </DropdownMenuContent>
       </DropdownMenu>
       {editOpen && (
-        <ScheduleSheet
-          agentName={agentName}
-          workflows={workflows}
-          scheduleItem={item}
-          saveWorkflowScheduleAction={actions.updateWorkflowScheduleAction}
-          workspaceId={actions.workspaceId}
-          open={editOpen}
-          onOpenChangeAction={setEditOpen}
-        />
+        <React.Suspense fallback={<ScheduleSheetSkeleton editing onOpenChange={setEditOpen} />}>
+          <ScheduleSheet
+            agentName={agentName}
+            workflows={workflows}
+            scheduleItem={item}
+            saveWorkflowScheduleAction={actions.updateWorkflowScheduleAction}
+            workspaceId={actions.workspaceId}
+            open={editOpen}
+            onOpenChangeAction={setEditOpen}
+          />
+        </React.Suspense>
       )}
       <RunScheduleDialog
         agentName={agentName}

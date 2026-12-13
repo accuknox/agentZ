@@ -1,3 +1,4 @@
+import { FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
@@ -21,15 +22,14 @@ export default function SocialAdmissionPage(props: Props) {
             role="status"
           >
             <div className="flex items-start gap-2">
-              <div className="flex flex-1 flex-col gap-0.5">
-                <div className="flex h-5 items-center">
-                  <Skeleton className="h-3.5 w-40" />
-                </div>
-                <div className="flex h-5 items-center">
-                  <Skeleton className="h-3.5 w-full max-w-xl" />
-                </div>
-              </div>
-              <Skeleton className="h-[18.4px] w-8 rounded-full" />
+              <FieldContent>
+                <FieldLabel>Enable Social Sign Up</FieldLabel>
+                <FieldDescription>
+                  Allow people to join this Organization when their Google or GitHub account matches
+                  a rule below.
+                </FieldDescription>
+              </FieldContent>
+              <Skeleton className="h-[18.4px] w-8 shrink-0 rounded-full" />
             </div>
             <div className="flex justify-end border-t pt-6">
               <Skeleton className="h-8 w-44" />

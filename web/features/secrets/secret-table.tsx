@@ -18,6 +18,21 @@ import type { DeleteSecretFormAction } from "@/data/types"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { useStreamedRows } from "@/lib/use-streamed-rows"
 
+/** SecretTableSkeleton holds the grid's loading layout before the page's Agent resolves. */
+export function SecretTableSkeleton() {
+  return (
+    <SecretTable
+      agentName=""
+      canCreate={false}
+      canDelete={false}
+      deleteSecretAction={async (_key, state) => state}
+      sortBy="key"
+      sortOrder="asc"
+      workspaceId=""
+    />
+  )
+}
+
 /** Without a page, the grid holds its loading layout. */
 export function SecretTable({
   agentName,

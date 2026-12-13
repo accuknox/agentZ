@@ -1,3 +1,4 @@
+import { RoleAssignmentsSkeleton } from "@/features/roles/role-skeletons"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { RoleAssignments } from "@/features/roles/role-assignments"
@@ -9,7 +10,7 @@ export default function WorkspaceRoleAssignmentsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/[roleId]/assignments">
 ) {
   return (
-    <Suspense>
+    <Suspense fallback={<RoleAssignmentsSkeleton />}>
       <WorkspaceRoleAssignmentsContent {...props} />
     </Suspense>
   )

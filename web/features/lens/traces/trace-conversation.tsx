@@ -102,7 +102,7 @@ export function TraceConversation({
   const selected = navigation.find((item) => item.step.key === selectedKey) ?? navigation[0]
   const byKey = new Map(items.map((item) => [item.step.key, item]))
 
-  if (recording.isPending) return <TraceInspectorSkeleton />
+  if (recording.isPending) return <TraceInspectorSkeleton conversation />
 
   return (
     <TraceInspectorLayout

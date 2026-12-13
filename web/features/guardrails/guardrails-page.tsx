@@ -5,7 +5,8 @@ import { dayjs } from "@/lib/format"
 import { notFound } from "next/navigation"
 import { z } from "zod"
 import { AdministrationState } from "@/components/administration"
-import { Skeleton } from "@/components/ui/skeleton"
+import { GuardrailSheetSkeleton } from "./guardrail-sheet-skeleton"
+import { GuardrailEventsSkeleton, GuardrailSettingsSkeleton } from "./guardrails-skeleton"
 import {
   listGuardrailConnectionsQuery,
   listGuardrailPoliciesQuery,
@@ -92,18 +93,7 @@ export function GuardrailsPage(props: GuardrailsPageProps) {
       )
     return (
       <Suspense
-        fallback={
-          <div className="flex min-w-0 flex-col">
-            <div className="flex min-h-12 flex-wrap items-center gap-1.5 border-b px-4 py-2 md:px-6">
-              {workspaceId ? null : <Skeleton className="h-8 w-full sm:w-48" />}
-              <Skeleton className="h-8 w-full sm:w-64" />
-              <Skeleton className="h-7 w-42" />
-              <Skeleton className="h-7 w-21.5" />
-            </div>
-            <EventsChartSkeleton />
-            <GuardrailEvents basePath={basePath} workspaceId={workspaceId} />
-          </div>
-        }
+        fallback={<GuardrailEventsSkeleton basePath={basePath} workspaceId={workspaceId} />}
       >
         <GuardrailEventsSection
           basePath={basePath}
@@ -128,20 +118,16 @@ export function GuardrailsPage(props: GuardrailsPageProps) {
       scope={scope}
     />
   )
+  if (section === "policies" && view[1])
+    fallback = (
+      <>
+        {fallback}
+        <GuardrailSheetSkeleton policy editing={view[1] !== "new"} basePath={basePath} />
+      </>
+    )
   if (section === "providers")
     fallback = <GuardrailConnectionList canCreate={connectionCapabilities.create} scope={scope} />
-  if (section === "settings")
-    fallback = (
-      <div
-        aria-label="Loading settings"
-        className="flex max-w-4xl min-w-0 flex-col gap-5 px-4 md:px-6"
-        role="status"
-      >
-        <Skeleton className="h-5 w-44" />
-        <Skeleton className="h-4 w-full max-w-xl" />
-        <Skeleton className="h-8 w-full" />
-      </div>
-    )
+  if (section === "settings") fallback = <GuardrailSettingsSkeleton />
   return (
     <Suspense fallback={fallback}>
       <GuardrailResources {...props} section={section} />

@@ -16,7 +16,34 @@ import { codingGitOptions } from "@/lib/coding/review"
 
 const GitChanges = dynamic(() => import("./git").then((module) => module.GitChanges), {
   ssr: false,
-  loading: () => <Skeleton className="m-3 h-16" />,
+  loading: () => (
+    <div role="status" aria-label="Loading repository" className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b p-2">
+        <Skeleton className="h-7 w-32" />
+        <span className="flex-1" />
+        <div className="flex items-center gap-1">
+          <Skeleton className="size-7" />
+          <Skeleton className="size-7" />
+        </div>
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+          <Skeleton className="h-7 w-16" />
+          <Skeleton className="h-7 w-16" />
+          <Skeleton className="h-7 w-28" />
+        </div>
+      </div>
+      <div className="flex min-h-0 flex-1 flex-col">
+        <Skeleton className="m-3 h-8 rounded-lg" />
+        {Array.from({ length: 3 }, (_, index) => (
+          <div key={index} className="flex h-8 items-center gap-2 px-3">
+            <Skeleton className="size-4" />
+            <Skeleton className="size-3.5" />
+            <Skeleton className="h-4 w-1/2" />
+            <Skeleton className="ml-auto h-4 w-8" />
+          </div>
+        ))}
+      </div>
+    </div>
+  ),
 })
 
 const CodingTerminal = dynamic(() => import("./terminal").then((module) => module.CodingTerminal), {

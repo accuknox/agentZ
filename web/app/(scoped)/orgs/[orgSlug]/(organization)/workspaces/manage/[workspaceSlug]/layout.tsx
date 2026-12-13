@@ -35,6 +35,7 @@ export default function ManageWorkspaceLayout(props: Props) {
       <Suspense
         fallback={
           <AdministrationPageHeaderSkeleton
+            actions={<Skeleton className="h-8 w-40" />}
             breadcrumb
             description
             tabs={<Skeleton className="h-8 w-60 max-w-full rounded-lg" />}

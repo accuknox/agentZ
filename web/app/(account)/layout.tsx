@@ -3,14 +3,14 @@ import { redirect } from "next/navigation"
 import { AdministrationLayout } from "@/components/administration"
 import { AppShell } from "@/components/layout/app-shell"
 import { AppSidebar } from "@/features/sidebar/sidebar"
-import { AppShellSkeleton } from "@/components/scope-transition"
+import { AgentZTransition } from "@/components/scope-transition"
 import { ThemeSync } from "@/components/theme-sync"
 import { getOrganizationSession } from "@/data/organizations"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 
 export default function AccountLayout({ children }: { children: React.ReactNode }) {
   return (
-    <Suspense fallback={<AppShellSkeleton />}>
+    <Suspense fallback={<AgentZTransition />}>
       <AccountGate>{children}</AccountGate>
     </Suspense>
   )

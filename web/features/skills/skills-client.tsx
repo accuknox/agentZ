@@ -32,6 +32,7 @@ import {
 } from "@/components/agent-readiness"
 import {
   AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
   AdministrationState,
   type AdministrationPageScope,
 } from "@/components/administration"
@@ -62,6 +63,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { DisabledReason } from "@/components/ui/tooltip"
 import {
@@ -88,9 +90,8 @@ import { resourceLabels } from "@/lib/resource-labels"
 
 const pageSize = 50
 const allAgentsValue = "__all_agents__"
-const SkillImportDialog = dynamic(
-  () => import("./skill-import-dialog").then((m) => m.SkillImportDialog),
-  { loading: () => null }
+const SkillImportDialog = dynamic(() =>
+  import("./skill-import-dialog").then((m) => m.SkillImportDialog)
 )
 type SkillKind = "mutable" | "immutable"
 const mutableSorts = ["name", "file_count", "size_bytes", "modified_at"] as const
@@ -119,6 +120,59 @@ export function SkillsClient(props: SkillsClientProps) {
   // Browser navigation must also clear selections and dialogs from the old scope.
   const key = JSON.stringify([props.workspaceId, search.get("type"), search.get("agent_name")])
   return <Skills key={key} {...props} />
+}
+
+const noop = () => {}
+
+/** SkillsSkeleton holds the page while its scope resolves; Workspaces open on an Agent's mutable skills. */
+export function SkillsSkeleton({ workspace }: { workspace: boolean }) {
+  const search = useSearchParams()
+  const immutable = !workspace || search.get("type") === "immutable"
+  return (
+    <>
+      <AdministrationPageHeaderSkeleton
+        actions={
+          <div className="flex items-center gap-2">
+            <Button disabled>
+              <Upload />
+              {resourceLabels.skill.action}
+            </Button>
+            <Button disabled size="icon" variant="ghost">
+              <span className="sr-only">Open skills menu</span>
+              <MoreHorizontal />
+            </Button>
+          </div>
+        }
+        scope
+        title={resourceLabels.skill.collection}
+      />
+      <div className="flex min-h-14 flex-col gap-3 bg-background px-4 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="grid w-full gap-2 sm:flex sm:w-auto sm:items-center">
+          {workspace ? <Skeleton className="h-8 w-full rounded-md sm:w-40" /> : null}
+          <Skeleton className="h-8 w-full rounded-md sm:w-64 sm:min-w-52" />
+        </div>
+      </div>
+      <SkillTable
+        data={emptySkills}
+        disabled={false}
+        error={null}
+        exporting={false}
+        hasNextPage={false}
+        loading
+        nextPageToken=""
+        selected={new Set()}
+        setSelected={noop}
+        showAgents={immutable && !search.get("agent_name")}
+        showImmutable={immutable}
+        showOrganization={workspace}
+        sortBy="name"
+        sortOrder="asc"
+        onDelete={noop}
+        onEdit={noop}
+        onExport={noop}
+      />
+    </>
+  )
 }
 
 function Skills({
@@ -501,14 +555,38 @@ function Skills({
         />
       )}
       {importOpen && (
-        <SkillImportDialog
-          agents={liveAgents}
-          canImportImmutable={canCreateImmutable && canReadImmutable}
-          open={importOpen}
-          setOpen={setImportOpen}
-          onImported={refreshSkills}
-          workspaceId={workspaceId}
-        />
+        <React.Suspense
+          fallback={
+            <Dialog open onOpenChange={setImportOpen}>
+              <DialogContent className="sm:max-w-2xl">
+                <DialogHeader>
+                  <DialogTitle>Import skills</DialogTitle>
+                  <DialogDescription asChild>
+                    <Skeleton className="h-28 w-full sm:h-20" />
+                  </DialogDescription>
+                </DialogHeader>
+                <div role="status" aria-label="Loading skill import" className="space-y-4">
+                  <div className="flex min-h-36 w-full flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed border-muted-foreground/50 p-6">
+                    <Skeleton className="size-7" />
+                    <Skeleton className="h-5 w-48 max-w-full" />
+                  </div>
+                  <DialogFooter>
+                    <Skeleton className="h-8 w-24" />
+                  </DialogFooter>
+                </div>
+              </DialogContent>
+            </Dialog>
+          }
+        >
+          <SkillImportDialog
+            agents={liveAgents}
+            canImportImmutable={canCreateImmutable && canReadImmutable}
+            open={importOpen}
+            setOpen={setImportOpen}
+            onImported={refreshSkills}
+            workspaceId={workspaceId}
+          />
+        </React.Suspense>
       )}
       <EditSkillDialog
         key={editingSkill ? `${editingSkill.name}:${editingSkill.version}` : "edit-skill"}

@@ -81,33 +81,69 @@ export function CopilotStudio({
             Policies
           </TabsTrigger>
         </TabsList>
-        <FieldGroup role="status" aria-label="Loading setup" className="pb-1">
-          {[
-            "AgentZ provider application ID",
-            "Public gateway origin",
-            "Connection name",
-            "Directory tenant ID",
-            "Application client ID",
-            "Power Platform environment ID",
-            "Failure mode",
-          ].map((label) => (
-            <Field key={label} aria-hidden>
-              <FieldLabel
-                required={
-                  label !== "AgentZ provider application ID" && label !== "Public gateway origin"
-                }
-              >
-                {label}
-              </FieldLabel>
-              <div className="flex items-center gap-2">
-                <Skeleton className="h-8 flex-1" />
-                {label === "AgentZ provider application ID" || label === "Public gateway origin" ? (
-                  <Skeleton className="size-6 shrink-0" />
-                ) : null}
+        <TabsContent
+          value="setup"
+          role="status"
+          aria-label="Loading setup"
+          className="mt-0 flex flex-col gap-5 pb-1"
+        >
+          <FieldGroup className="gap-4" aria-hidden>
+            {["AgentZ provider application ID", "Public gateway origin"].map((label) => (
+              <Field key={label}>
+                <FieldLabel>{label}</FieldLabel>
+                <div className="flex items-center gap-2">
+                  <Skeleton className="h-8 flex-1 rounded-lg" />
+                  <Skeleton className="size-6 shrink-0 rounded-lg" />
+                </div>
+              </Field>
+            ))}
+          </FieldGroup>
+          <div className="mb-5 flex items-center gap-2 border-b py-3" aria-hidden>
+            <Skeleton className="size-4" />
+            <Skeleton className="h-5 w-28" />
+            <Skeleton className="ml-auto size-4" />
+          </div>
+          <FieldSet aria-hidden>
+            <FieldGroup>
+              <Field>
+                <FieldLabel required>Connection name</FieldLabel>
+                <Skeleton className="h-8 rounded-lg" />
+              </Field>
+              <FieldGroup className="grid gap-4 sm:grid-cols-2">
+                {["Directory tenant ID", "Application client ID"].map((label) => (
+                  <Field key={label}>
+                    <FieldLabel required>{label}</FieldLabel>
+                    <Skeleton className="h-8 rounded-lg" />
+                  </Field>
+                ))}
+              </FieldGroup>
+              <Field>
+                <FieldLabel required>Power Platform environment ID</FieldLabel>
+                <Skeleton className="h-8 rounded-lg" />
+              </Field>
+              <Skeleton className="h-10 w-full" />
+              <Field>
+                <FieldLabel required>Failure mode</FieldLabel>
+                <Skeleton className="h-8 rounded-lg" />
+              </Field>
+            </FieldGroup>
+          </FieldSet>
+          <Skeleton className="h-8 rounded-lg" />
+          <Separator />
+          <FieldGroup className="gap-5" aria-hidden>
+            <Field>
+              <Skeleton className="h-5 w-48" />
+              <div className="flex items-start gap-2">
+                <Skeleton className="h-24 flex-1 rounded-lg" />
+                <Skeleton className="size-6 rounded-lg" />
               </div>
             </Field>
-          ))}
-        </FieldGroup>
+            <Field>
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-10" />
+            </Field>
+          </FieldGroup>
+        </TabsContent>
       </Tabs>
     )
   if (query.isError)

@@ -1,5 +1,6 @@
 "use client"
 
+import { InferenceSheetSkeleton } from "../inference-sheet-skeleton"
 import dynamic from "next/dynamic"
 
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
@@ -57,9 +58,7 @@ import {
   type WatchInferenceProvidersEvent,
 } from "@/lib/gateway/client"
 import { ProviderIcon, providerKindLabels } from "./provider-shared"
-const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet), {
-  loading: () => null,
-})
+const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet))
 
 const layout = {
   display_name: { minWidth: 208, contentMaxWidth: 304 },
@@ -230,16 +229,20 @@ export function InferenceProviderTable({
         table={table}
       />
       {editing && (
-        <ProviderSheet
-          provider={editing}
-          open={Boolean(editing)}
-          onOpenChange={(open) => {
-            if (!open) {
-              setEditing(undefined)
-            }
-          }}
-          scope={scope}
-        />
+        <React.Suspense
+          fallback={<InferenceSheetSkeleton editing onOpenChange={() => setEditing(undefined)} />}
+        >
+          <ProviderSheet
+            provider={editing}
+            open={Boolean(editing)}
+            onOpenChange={(open) => {
+              if (!open) {
+                setEditing(undefined)
+              }
+            }}
+            scope={scope}
+          />
+        </React.Suspense>
       )}
     </div>
   )

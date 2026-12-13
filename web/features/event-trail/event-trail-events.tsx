@@ -38,7 +38,7 @@ import { EventTrailFilters } from "./event-trail-filters"
 
 const layout = {
   created_at: { minWidth: 144, width: 144, hiddenBelow: "@xl", fold: true },
-  actor: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@4xl", fold: true },
+  actor: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@4xl", fold: true, lines: 2 },
   action: { minWidth: 192, contentMaxWidth: 288 },
   target: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@2xl", fold: true, lines: 2 },
   workspace: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@6xl" },
@@ -183,7 +183,7 @@ export function EventTrailEvents({
         <>
           <div
             aria-label="Loading event trail"
-            className="mt-4 flex min-h-12 items-center gap-1.5 border-b px-4 py-2 md:px-6"
+            className="mt-4 flex min-h-12 flex-wrap items-center gap-1.5 border-b px-4 py-2 md:px-6"
             role="status"
           >
             <Skeleton className="h-7 w-58" />

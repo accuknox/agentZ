@@ -42,7 +42,7 @@ export default function WorkspaceAgentLayout({
       <Suspense
         fallback={
           <AdministrationPageHeaderSkeleton
-            actions={<Skeleton className="size-8 rounded-md" />}
+            actions={<Skeleton className="size-8 rounded-lg" />}
             breadcrumb
             tabs={<Skeleton className="h-8 w-72 max-w-full rounded-lg" />}
           />

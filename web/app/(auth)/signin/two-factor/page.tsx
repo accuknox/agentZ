@@ -1,7 +1,7 @@
 import type { Metadata } from "next"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
-import { AuthFieldSkeleton, AuthFormSkeleton, AuthPage } from "@/features/auth/auth-page"
+import { AuthFormSkeleton, AuthPage } from "@/features/auth/auth-page"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AuthorizationState } from "@/features/auth/authorization-state"
 import { authPageParameters, getAuth } from "@/lib/auth"
@@ -19,8 +19,18 @@ export default function TwoFactorPage({ searchParams }: PageProps<"/signin/two-f
         <AuthFormSkeleton label="Loading verification">
           <div className="flex flex-col gap-5">
             <Skeleton className="h-9 rounded-lg" />
-            <AuthFieldSkeleton />
-            <Skeleton className="h-4.75 w-52" />
+            <div className="flex flex-col gap-2">
+              <Skeleton className="h-4.75 w-24" />
+              <div className="flex gap-1.5">
+                {Array.from({ length: 6 }, (_, index) => (
+                  <Skeleton className="h-8 flex-1 rounded-lg" key={index} />
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <Skeleton className="size-4 rounded-xs" />
+              <Skeleton className="h-4.75 w-56" />
+            </div>
             <div className="flex flex-col gap-3">
               <Skeleton className="h-9" />
               <Skeleton className="h-8" />

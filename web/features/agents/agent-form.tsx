@@ -57,7 +57,11 @@ import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query"
 import { browserCall, unwrap } from "@/lib/gateway/call"
 
 const AgentInstructions = dynamic(() => import("./agent-instructions"), {
-  loading: () => <div className="form-control min-h-28 rounded-lg border" />,
+  loading: () => (
+    <div className="form-control overflow-hidden rounded-lg border">
+      <div className="min-h-28" />
+    </div>
+  ),
   ssr: false,
 })
 

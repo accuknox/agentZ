@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import { finished, type RunView } from "@/features/workflows/run-view"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import {
   createRunFileDownload,
@@ -228,7 +229,7 @@ export function StepLog({ run, step }: { run: FileRun; step: RunStep }) {
   if (!ready) return <Note>The log is stored when the step finishes.</Note>
   if (log?.error) return <Unavailable step={step} error={log.error} file="log" />
   if (!log?.text && !log?.trimmed)
-    return log?.done ? <Note>The log is empty.</Note> : <Loading>Loading log...</Loading>
+    return log?.done ? <Note>The log is empty.</Note> : <LogSkeleton />
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
@@ -252,10 +253,31 @@ export function StepLog({ run, step }: { run: FileRun; step: RunStep }) {
   )
 }
 
-export function Loading({ children }: { children: React.ReactNode }) {
+function LogSkeleton() {
   return (
-    <p className="flex items-center gap-2 text-sm text-muted-foreground">
-      <Spinner className="size-3.5" /> {children}
-    </p>
+    <div role="status" aria-label="Loading log" className="flex min-w-0 flex-col gap-2">
+      <div className="flex min-h-7 items-center gap-2">
+        <Skeleton className="h-3 w-20" />
+        <Skeleton className="ml-auto h-6 w-16" />
+      </div>
+      <div className="flex flex-col gap-2 rounded-md bg-muted/60 p-3">
+        <Skeleton className="h-3 w-3/4" />
+        <Skeleton className="h-3 w-1/2" />
+      </div>
+    </div>
+  )
+}
+
+export function TranscriptSkeleton() {
+  return (
+    <div role="status" aria-label="Loading transcript" className="flex min-w-0 flex-col">
+      {[0, 1].map((index) => (
+        <div key={index} className="flex flex-col gap-2 pb-4">
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-4 w-full" />
+          <Skeleton className="h-4 w-2/3" />
+        </div>
+      ))}
+    </div>
   )
 }

@@ -159,6 +159,31 @@ const columnLayout = {
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
+const loadingColumns: ColumnDef<AdminTableFeatures, Application>[] = [
+  { id: "name", header: "Name" },
+  { id: "type", header: "Client type" },
+  { id: "disabled", header: "Status" },
+  { id: "scopes", header: "Scopes" },
+  { id: "redirectUris", header: "Callback URLs" },
+  { id: "actions", header: () => <span className="sr-only">Actions</span> },
+]
+export function ApplicationsGridSkeleton() {
+  "use no memo"
+  const table = useTable({ columns: loadingColumns, data: [], features: adminTableFeatures })
+  return (
+    <AdminDataGrid
+      ariaLabel="Registered applications"
+      className="-mx-4 md:-mx-6"
+      rows={[]}
+      table={table}
+      layout={columnLayout}
+      loading
+      loadingRows={3}
+      emptyState={null}
+    />
+  )
+}
+
 type Credential = { clientId: string; secret: string }
 
 type Application = Pick<

@@ -1,6 +1,7 @@
+import { RoleEditorSkeleton } from "@/features/roles/role-skeletons"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import { getWorkspaceRoleEditorData } from "@/data/roles"
 import { RoleEditor } from "@/features/roles/role-editor"
 
@@ -10,7 +11,7 @@ export default function NewWorkspaceRolePage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/new">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<RoleEditorSkeleton workspace create />}>
       <NewWorkspaceRoleContent {...props} />
     </Suspense>
   )

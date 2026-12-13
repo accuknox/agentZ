@@ -211,15 +211,21 @@ export function AdminDataGrid<T extends RowData>({
           )
           return (
             <TableCell key={column.id} {...columnCellProps(column)}>
-              <div className="flex flex-col gap-2">
-                <Skeleton className={cn("h-4 w-3/4", align)} style={style} />
-                {column.lines === 2 ? (
-                  <Skeleton className={cn("h-3 w-1/2", align)} style={style} />
-                ) : null}
-                {column === foldHost && foldedClassName ? (
-                  <Skeleton className={cn("h-3 w-1/2", align, foldedClassName)} style={style} />
-                ) : null}
-              </div>
+              {column.id === "select" ? (
+                <Skeleton className="size-4 rounded-xs" />
+              ) : column.id === "actions" ? (
+                <Skeleton className="ml-auto size-8 rounded-lg" />
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <Skeleton className={cn("h-4 w-3/4", align)} style={style} />
+                  {column.lines === 2 ? (
+                    <Skeleton className={cn("h-3 w-1/2", align)} style={style} />
+                  ) : null}
+                  {column === foldHost && foldedClassName ? (
+                    <Skeleton className={cn("h-3 w-1/2", align, foldedClassName)} style={style} />
+                  ) : null}
+                </div>
+              )}
             </TableCell>
           )
         })}

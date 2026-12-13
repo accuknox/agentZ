@@ -22,10 +22,10 @@ export default function ExternalAgentsPage({
         <div
           role="status"
           aria-label="Loading external agents"
-          className="flex flex-1 flex-col gap-6"
+          className="flex min-w-0 flex-1 flex-col gap-6"
         >
           <AdministrationPageHeader
-            actions={<Skeleton className="h-8 w-40 rounded-md" />}
+            actions={<Skeleton className="h-8 w-40 rounded-lg" />}
             title="External agents"
           />
           <ExternalAgentsTableSkeleton />

@@ -84,7 +84,7 @@ export function AgentToolsSkeleton() {
   return (
     <section role="status" aria-label="Loading tools" className="flex min-w-0 flex-col gap-4">
       <ToolsHeading>
-        <Skeleton className="h-8 w-28 rounded-md" />
+        <Skeleton className="h-8 w-28 rounded-lg" />
       </ToolsHeading>
       <AdminDataGrid
         ariaLabel="Custom tools"

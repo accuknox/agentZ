@@ -1,10 +1,10 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { resolveWorkspace } from "@/data/workspaces"
-import InferencePoolsPage from "@/features/inference/pools/pool-page"
+import InferencePoolsPage, { InferencePoolsSkeleton } from "@/features/inference/pools/pool-page"
 
 export const metadata = { title: "Pools" }
 
@@ -12,7 +12,7 @@ export default function WorkspaceInferencePoolsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/inference/pools">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<InferencePoolsSkeleton />}>
       <WorkspaceInferencePools {...props} />
     </Suspense>
   )

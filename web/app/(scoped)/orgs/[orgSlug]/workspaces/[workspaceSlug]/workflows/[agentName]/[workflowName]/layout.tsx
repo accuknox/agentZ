@@ -31,7 +31,12 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title: { default: workflowName, template: `${workflowName} - %s | AgentZ` } }
 }
 
-const actionsPlaceholder = <Skeleton className="h-8 w-28 rounded-md" />
+const actionsPlaceholder = (
+  <WorkflowActions>
+    <Skeleton className="size-8 rounded-lg" />
+    <Skeleton className="h-7 w-22 rounded-lg" />
+  </WorkflowActions>
+)
 
 export default function WorkflowLayout({ children, params }: Props) {
   return (

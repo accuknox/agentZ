@@ -5,7 +5,7 @@ import { TracesTableSkeleton } from "@/features/lens/traces/traces-grid"
 
 export default function Loading() {
   return (
-    <div className="flex flex-1 flex-col gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="Traces" />
       <div className="flex min-w-0 flex-1 flex-col">
         <LensFiltersSkeleton secondary />

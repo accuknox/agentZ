@@ -35,10 +35,12 @@ export function ScopedResourcePage(props: {
   resource: keyof typeof tenantCapabilities
   require?: "read" | "create"
   title: string
+  /** The page's own loading layout, when it knows more than its title. */
+  fallback?: ReactNode
   children: (scope: ResourceScope) => ReactNode
 }) {
   return (
-    <Suspense fallback={<AdministrationLoadingState scope title={props.title} />}>
+    <Suspense fallback={props.fallback ?? <AdministrationLoadingState scope title={props.title} />}>
       <ScopedResource {...props} />
     </Suspense>
   )

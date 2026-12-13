@@ -1,3 +1,4 @@
+import { RoleEditorSkeleton } from "@/features/roles/role-skeletons"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { RoleEditor } from "@/features/roles/role-editor"
@@ -9,7 +10,7 @@ export default function WorkspaceRolePermissionsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/[roleId]/permissions">
 ) {
   return (
-    <Suspense>
+    <Suspense fallback={<RoleEditorSkeleton workspace />}>
       <WorkspaceRolePermissionsContent {...props} />
     </Suspense>
   )

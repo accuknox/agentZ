@@ -2,7 +2,7 @@
 import { SortableList } from "@/components/interior/sortable-list"
 
 import { customAlphabet, nanoid } from "nanoid"
-import { useId, useState, useTransition } from "react"
+import { Suspense, useId, useState, useTransition } from "react"
 import { flushSync } from "react-dom"
 import { useRouter, useSearchParams } from "next/navigation"
 import { ChevronDown, CircleAlert, Plus, Regex, Save, BrickWallShield } from "lucide-react"
@@ -45,14 +45,13 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import { GuardrailSheetSkeleton } from "./guardrail-sheet-skeleton"
 import dynamic from "next/dynamic"
 import { useForm, useWatch, useFieldArray } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { zGuardrailPolicyInput } from "@/lib/gateway/client/zod.gen"
 import { CheckEditor } from "./check-editor"
-const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet), {
-  loading: () => null,
-})
+const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet))
 
 type PolicyEditorProps = {
   policy?: GuardrailPolicy
@@ -384,19 +383,23 @@ export function PolicyEditor(props: PolicyEditorProps) {
           ) : null}
         </form>
         {addingConnection ? (
-          <ConnectionSheet
-            scope={scope}
-            onClose={() => setAddingConnection(false)}
-            onSaved={(connection) => {
-              setConnections((items) => [
-                ...items.filter(
-                  (item) => item.scope !== connection.scope || item.name !== connection.name
-                ),
-                connection,
-              ])
-              addCheck(connection)
-            }}
-          />
+          <Suspense
+            fallback={<GuardrailSheetSkeleton onClose={() => setAddingConnection(false)} />}
+          >
+            <ConnectionSheet
+              scope={scope}
+              onClose={() => setAddingConnection(false)}
+              onSaved={(connection) => {
+                setConnections((items) => [
+                  ...items.filter(
+                    (item) => item.scope !== connection.scope || item.name !== connection.name
+                  ),
+                  connection,
+                ])
+                addCheck(connection)
+              }}
+            />
+          </Suspense>
         ) : null}
       </SheetContent>
     </Sheet>

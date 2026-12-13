@@ -117,9 +117,9 @@ export function InvitationSkeleton() {
         className="flex w-full flex-col items-center"
         role="status"
       >
-        <Skeleton className="mt-8 h-5 w-40" />
+        <Skeleton className="mt-8 h-5 w-28" />
         <Skeleton className="mt-2 h-9 w-64 max-w-full" />
-        <Skeleton className="mt-4 h-12 w-80 max-w-full" />
+        <Skeleton className="mt-4 h-6 w-72 max-w-full" />
         <Skeleton className="mt-8 h-10 w-full" />
       </div>
     </FlowPage>

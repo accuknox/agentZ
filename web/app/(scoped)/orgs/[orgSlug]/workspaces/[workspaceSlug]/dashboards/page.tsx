@@ -11,7 +11,6 @@ import {
   queryDashboardInitial,
 } from "@/data/dashboard.queries"
 import { resolveWorkspace } from "@/data/workspaces"
-import { Spinner } from "@/components/ui/spinner"
 import { dayjs } from "@/lib/format"
 import { DashboardSkeleton } from "@/features/dashboards/dashboard-skeleton"
 import { DashboardView } from "@/features/dashboards/dashboard-view"
@@ -31,17 +30,7 @@ export default function DashboardsPage(
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <AdministrationPageHeader title="Dashboards" />
-      <Suspense
-        fallback={
-          <div
-            role="status"
-            aria-label="Loading dashboards"
-            className="grid flex-1 place-items-center"
-          >
-            <Spinner className="text-muted-foreground" />
-          </div>
-        }
-      >
+      <Suspense fallback={<DashboardSkeleton />}>
         <DashboardContent {...props} />
       </Suspense>
     </div>

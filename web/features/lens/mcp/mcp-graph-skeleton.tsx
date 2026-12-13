@@ -25,10 +25,10 @@ export function McpGraphSkeleton() {
           </div>
         </div>
       </div>
-      <div className="absolute bottom-4 left-4 flex overflow-hidden rounded-md border shadow-xs">
-        <Skeleton className="size-8 rounded-none" />
-        <Skeleton className="size-8 rounded-none border-x" />
-        <Skeleton className="size-8 rounded-none" />
+      <div className="absolute bottom-[15px] left-[15px] flex flex-col gap-px rounded-md border bg-card p-1">
+        <Skeleton className="size-[26px] rounded-md" />
+        <Skeleton className="size-[26px] rounded-md" />
+        <Skeleton className="size-[26px] rounded-md" />
       </div>
     </div>
   )

@@ -44,9 +44,13 @@ export default function TriggersPage(
       <Suspense
         fallback={
           <>
-            <AdministrationPageHeader title="Triggers" />
-            <div className="mt-4" role="status" aria-label="Loading triggers">
+            <AdministrationPageHeader
+              title="Triggers"
+              actions={<Skeleton className="h-8 w-32 rounded-lg" />}
+            />
+            <div className="mt-4 flex flex-col">
               <TriggersFiltersSkeleton scoped={false} />
+              <TriggerListSkeleton type="schedule" scoped={false} />
             </div>
           </>
         }
@@ -119,7 +123,7 @@ async function WorkspaceTriggers({
       <AdministrationPageHeader
         actions={
           agentName && type === "schedule" ? (
-            <Suspense fallback={<Skeleton className="h-8 w-32 rounded-md" />}>
+            <Suspense fallback={<Skeleton className="h-8 w-32 rounded-lg" />}>
               <NewSchedule actionScope={actionScope} agentName={agentName} />
             </Suspense>
           ) : undefined

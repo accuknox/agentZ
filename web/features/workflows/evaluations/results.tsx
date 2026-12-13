@@ -99,10 +99,14 @@ export function ResultsSkeleton({ rows = 2 }: { rows?: number }) {
     <div
       role="status"
       aria-label="Loading evaluation"
-      className="motion-reduce:**:data-[slot=skeleton]:animate-none"
+      className="flex min-w-0 flex-col motion-reduce:**:data-[slot=skeleton]:animate-none"
     >
       <div aria-hidden className={judgeRow}>
-        <Skeleton className="h-4 w-36" />
+        <div className="inline-flex items-center gap-2">
+          <Skeleton className="size-4" />
+          <Skeleton className="size-4" />
+          <Skeleton className="h-4 w-28" />
+        </div>
         <Skeleton className="ml-auto h-7 w-24" />
         <Skeleton className="h-7 w-20" />
       </div>
@@ -112,10 +116,13 @@ export function ResultsSkeleton({ rows = 2 }: { rows?: number }) {
           {Array.from({ length: rows }, (_, row) => (
             <TableRow key={row}>
               <TableCell>
-                <Skeleton className="h-4 w-36" />
+                <div className="flex items-center gap-2">
+                  <Skeleton className="size-4 shrink-0" />
+                  <Skeleton className="h-4 w-36 min-w-0" />
+                </div>
               </TableCell>
               <TableCell>
-                <Skeleton className="h-5 w-20 rounded-full" />
+                <Skeleton className="h-4 w-20" />
               </TableCell>
               {Object.entries(resultColumns)
                 .slice(2)
@@ -123,7 +130,7 @@ export function ResultsSkeleton({ rows = 2 }: { rows?: number }) {
                   <TableCell key={name} className={className}>
                     <Skeleton
                       className={cn(
-                        "ml-auto",
+                        "ml-auto max-w-full",
                         name === "Score" ? "h-7 w-14 rounded-md" : "h-4 w-12"
                       )}
                     />
@@ -177,21 +184,25 @@ function ChartsSkeleton() {
         <section
           key={title}
           className={cn(
-            "h-80 overflow-hidden rounded-lg border bg-card",
+            "min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)]",
             index === 2 && "xl:col-span-2"
           )}
         >
           <header className="flex h-12 items-center gap-2.5 border-b bg-linear-to-r from-card to-muted/20 px-3.5">
             <Skeleton className="size-4" />
             <h2 className="text-sm font-semibold">{title}</h2>
-            {index > 0 ? <Skeleton className="ml-auto h-7 w-32" /> : null}
+            {index > 0 ? (
+              <Skeleton className={cn("ml-auto h-8 rounded-lg", index === 1 ? "w-40" : "w-28")} />
+            ) : null}
           </header>
-          <div className="flex h-[17rem] flex-col gap-3 p-6">
+          <div className="flex h-[17rem] flex-col gap-3 p-3">
             <div className="relative min-h-0 flex-1 border-b border-l">{plot}</div>
-            <div className="flex justify-center gap-4">
-              <Skeleton className="h-3 w-20" />
-              <Skeleton className="h-3 w-20" />
-            </div>
+            {index > 0 ? (
+              <div className="flex justify-center gap-4">
+                <Skeleton className="h-3 w-20" />
+                <Skeleton className="h-3 w-20" />
+              </div>
+            ) : null}
           </div>
         </section>
       ))}

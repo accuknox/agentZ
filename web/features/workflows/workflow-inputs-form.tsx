@@ -28,7 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Skeleton } from "@/components/ui/skeleton"
+import { InputsSkeleton } from "./form-skeleton"
 import { Textarea } from "@/components/ui/textarea"
 import {
   buildWorkflowInputFormSchema,
@@ -104,18 +104,7 @@ export function WorkflowInputsFields({
   control: WorkflowInputsControl
   contract: WorkflowInputContract | undefined
 }) {
-  if (!contract) {
-    return (
-      <Field>
-        <FieldLabel>Inputs</FieldLabel>
-        <FieldGroup>
-          <Skeleton className="h-18 w-full rounded-lg" />
-          <Skeleton className="h-18 w-full rounded-lg" />
-          <Skeleton className="h-18 w-full rounded-lg" />
-        </FieldGroup>
-      </Field>
-    )
-  }
+  if (!contract) return <InputsSkeleton />
 
   if (contract.arbitrary_json) {
     return <WorkflowArbitraryJSONField control={control} input={contract.arbitrary_json} />

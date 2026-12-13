@@ -1,3 +1,4 @@
+import { GuardrailsSkeleton } from "@/features/guardrails/guardrails-skeleton"
 import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
 import { connection } from "next/server"
@@ -8,10 +9,9 @@ import { resolveWorkspace } from "@/data/workspaces"
 
 type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/guardrails/[[...view]]">
 
-// Tab switches show the section's own body fallback once the scope resolves.
 export default function WorkspaceGuardrailsPage(props: Props) {
   return (
-    <Suspense>
+    <Suspense fallback={<GuardrailsSkeleton />}>
       <WorkspaceGuardrails {...props} />
     </Suspense>
   )

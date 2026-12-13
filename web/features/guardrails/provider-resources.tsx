@@ -27,7 +27,7 @@ import {
 } from "@/components/ui/command"
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Spinner } from "@/components/ui/spinner"
+import { Skeleton } from "@/components/ui/skeleton"
 import { authClient } from "@/lib/auth-client"
 
 type GuardrailProviderResourcesProps = {
@@ -261,11 +261,13 @@ function ResourcePicker(props: ResourcePickerProps) {
             <CommandInput aria-label={`Search ${label}`} placeholder="Search loaded resources..." />
             <CommandList id={`${id}-list`}>
               {query.isPending ? (
-                <div
-                  className="flex items-center gap-2 p-3 text-sm text-muted-foreground"
-                  role="status"
-                >
-                  <Spinner /> Loading resources...
+                <div role="status" aria-label="Loading resources" className="p-1">
+                  {[0, 1, 2].map((index) => (
+                    <div key={index} className="flex flex-col px-2 py-1.5">
+                      <Skeleton className="h-5 w-1/2" />
+                      <Skeleton className="h-4 w-3/4" />
+                    </div>
+                  ))}
                 </div>
               ) : null}
               {!query.isPending && !query.error ? (

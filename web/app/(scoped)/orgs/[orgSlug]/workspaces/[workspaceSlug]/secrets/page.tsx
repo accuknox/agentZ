@@ -5,8 +5,8 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import * as z from "zod"
 import {
-  AdministrationLoadingState,
   AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
   AdministrationState,
 } from "@/components/administration"
 import { resolvePageSelection } from "@/data/page-selection"
@@ -18,9 +18,10 @@ import {
 } from "@/features/secrets/actions"
 import { listSecretsCachedQuery } from "@/data/secret.queries"
 import { resolveWorkspace } from "@/data/workspaces"
-import { SecretsFilters } from "@/features/secrets/secrets-filters"
+import { SecretsFilters, SecretsFiltersSkeleton } from "@/features/secrets/secrets-filters"
 import { NewSecretButton } from "@/features/secrets/new-secret-button"
-import { SecretTable } from "@/features/secrets/secret-table"
+import { SecretTable, SecretTableSkeleton } from "@/features/secrets/secret-table"
+import { Skeleton } from "@/components/ui/skeleton"
 import { searchParamStringSchema } from "@/lib/search-params"
 import type { ListSecretsData } from "@/lib/gateway/client"
 
@@ -39,7 +40,18 @@ export default function SecretsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/secrets">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense
+      fallback={
+        <div className="flex min-w-0 flex-1 flex-col">
+          <AdministrationPageHeaderSkeleton
+            actions={<Skeleton className="h-8 w-28" />}
+            title="Secrets"
+          />
+          <SecretsFiltersSkeleton />
+          <SecretTableSkeleton />
+        </div>
+      }
+    >
       <WorkspaceSecrets {...props} />
     </Suspense>
   )

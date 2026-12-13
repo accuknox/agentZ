@@ -1,13 +1,18 @@
 import { RememberRoute } from "@/data/route-memory"
 import { resourceLabels } from "@/lib/resource-labels"
 import { ScopedResourcePage } from "@/components/scoped-resource-page"
-import { SkillsClient } from "@/features/skills/skills-client"
+import { SkillsClient, SkillsSkeleton } from "@/features/skills/skills-client"
 
 export const metadata = { title: "Skills" }
 
 export default function OrganizationSkillsPage({ params }: PageProps<"/orgs/[orgSlug]/skills">) {
   return (
-    <ScopedResourcePage params={params} resource="skills" title={resourceLabels.skill.collection}>
+    <ScopedResourcePage
+      fallback={<SkillsSkeleton workspace={false} />}
+      params={params}
+      resource="skills"
+      title={resourceLabels.skill.collection}
+    >
       {(scope) => (
         <>
           <RememberRoute />

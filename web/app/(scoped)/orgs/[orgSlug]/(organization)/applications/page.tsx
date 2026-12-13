@@ -1,3 +1,4 @@
+import { FieldContent, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { and, asc, eq, isNull } from "drizzle-orm"
@@ -6,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { listAPIKeys } from "@/data/delegations"
 import { resolveOrganizationSlug } from "@/data/organizations"
 import { getDB, schema } from "@/db"
-import { Applications } from "@/features/applications/applications"
+import { Applications, ApplicationsGridSkeleton } from "@/features/applications/applications"
 
 export const metadata = { title: "Applications" }
 
@@ -24,21 +25,20 @@ export default function ApplicationsPage(props: Props) {
             role="status"
           >
             <div className="flex max-w-4xl items-start gap-2">
-              <div className="flex flex-1 flex-col gap-0.5">
-                <div className="flex h-5 items-center">
-                  <Skeleton className="h-3.5 w-36" />
-                </div>
-                {["w-full", "w-2/3"].map((width) => (
-                  <div className="flex h-5 items-center" key={width}>
-                    <Skeleton className={`h-3.5 ${width}`} />
-                  </div>
-                ))}
-              </div>
-              <Skeleton className="h-[18.4px] w-8 rounded-full" />
+              <FieldContent>
+                <FieldLabel>Resource delegation</FieldLabel>
+                <FieldDescription>
+                  Allow members to grant external apps access to this organization&apos;s models and
+                  MCP capabilities. Members need the &quot;Use externally&quot; permission in the
+                  workspace. Turning this off revokes existing resource access. Turning it back on
+                  requires fresh consent.
+                </FieldDescription>
+              </FieldContent>
+              <Skeleton className="h-[18.4px] w-8 shrink-0 rounded-full" />
             </div>
-            <div className="flex flex-col gap-5">
+            <div className="flex min-w-0 flex-col gap-5">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex flex-col gap-1">
+                <div className="flex min-w-0 flex-col gap-1">
                   <div className="flex h-6 items-center">
                     <Skeleton className="h-4 w-48" />
                   </div>
@@ -48,16 +48,7 @@ export default function ApplicationsPage(props: Props) {
                 </div>
                 <Skeleton className="h-8 w-38" />
               </div>
-              <div aria-hidden="true" className="-mx-4 divide-y border-b md:-mx-6">
-                <div className="flex h-8 items-center px-4">
-                  <Skeleton className="h-3 w-24" />
-                </div>
-                {Array.from({ length: 3 }, (_, index) => (
-                  <div className="flex h-12 items-center px-4" key={index}>
-                    <Skeleton className="h-4 w-1/3 max-w-64" />
-                  </div>
-                ))}
-              </div>
+              <ApplicationsGridSkeleton />
             </div>
           </div>
         }

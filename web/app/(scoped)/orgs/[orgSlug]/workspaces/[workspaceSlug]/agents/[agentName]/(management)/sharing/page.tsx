@@ -28,7 +28,7 @@ export default function AgentSharingPage(
               <UsersRound aria-hidden className="size-4 text-muted-foreground" />
               Current shares
             </h2>
-            <Skeleton className="h-8 w-28 rounded-md" />
+            <Skeleton className="h-8 w-28 rounded-lg" />
           </div>
           <AgentSharesTableSkeleton />
         </section>

@@ -1,6 +1,12 @@
 import type { ReactNode } from "react"
 import type { Route } from "next"
-import { AdministrationPageHeader, type AdministrationPageScope } from "@/components/administration"
+import {
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
+  type AdministrationPageScope,
+} from "@/components/administration"
+import { Skeleton } from "@/components/ui/skeleton"
+import { GuardrailsSkeleton } from "./guardrails-skeleton"
 import { RouteTabs } from "@/components/route-tabs"
 import type { ResourceCapabilities } from "@/lib/gateway/client"
 
@@ -13,6 +19,36 @@ type GuardrailsLayoutProps = {
   pageScope: AdministrationPageScope
   policyCapabilities: ResourceCapabilities
   workspaceId?: string
+}
+
+export function GuardrailsLayoutSkeleton({ workspace }: { workspace: boolean }) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <AdministrationPageHeaderSkeleton
+        scope
+        tabs={
+          <div className="min-w-0 overflow-hidden">
+            <div className="flex h-8 w-fit items-center rounded-lg bg-muted p-[3px]">
+              {(workspace
+                ? ["Policies", "Providers", "Events"]
+                : ["Policies", "Providers", "Events", "Settings"]
+              ).map((label) => (
+                <Skeleton
+                  key={label}
+                  className="flex h-[calc(100%-1px)] flex-1 items-center justify-center rounded-md border border-transparent bg-background/60 px-2.5 py-0.5 text-sm font-medium text-transparent"
+                  aria-hidden
+                >
+                  {label}
+                </Skeleton>
+              ))}
+            </div>
+          </div>
+        }
+        title="Guardrails"
+      />
+      <GuardrailsSkeleton />
+    </div>
+  )
 }
 
 export function GuardrailsLayout(props: GuardrailsLayoutProps) {

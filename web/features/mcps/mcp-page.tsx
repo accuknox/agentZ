@@ -1,12 +1,18 @@
 import { RequestError } from "@/components/request-error"
 import { Suspense, type ComponentProps } from "react"
 import * as z from "zod"
-import { AdministrationPageHeader, type AdministrationPageScope } from "@/components/administration"
+import {
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
+  type AdministrationPageScope,
+} from "@/components/administration"
+import { Plus } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { deleteScopedMcpFormAction, submitScopedMcpFormAction } from "@/features/mcps/actions"
 import { listMcpConnectionsCachedQuery } from "@/data/mcp.queries"
 import type { ListMcpConnectionsData } from "@/lib/gateway/client"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
-import { McpTable } from "./mcp-table"
+import { McpTable, McpTableSkeleton } from "./mcp-table"
 import { mcpOAuthCallbackURL } from "@/lib/mcp-oauth-callback-url"
 import { NewMcpButton } from "./new-mcp-button"
 import { resourceLabels } from "@/lib/resource-labels"
@@ -28,13 +34,30 @@ type SearchParams = {
 export function McpRoute({
   params,
   searchParams,
+  workspace = false,
 }: {
   params: ScopeParams
   searchParams: Promise<SearchParams>
+  workspace?: boolean
 }) {
   return (
     <ScopedResourcePage
       params={params}
+      fallback={
+        <div className="flex min-w-0 flex-1 flex-col gap-6">
+          <AdministrationPageHeaderSkeleton
+            actions={
+              <Button disabled>
+                <Plus data-icon="inline-start" />
+                {resourceLabels.mcp.action}
+              </Button>
+            }
+            scope
+            title={resourceLabels.mcp.collection}
+          />
+          <McpTableSkeleton workspace={workspace} />
+        </div>
+      }
       resource="mcp_connections"
       title={resourceLabels.mcp.collection}
     >

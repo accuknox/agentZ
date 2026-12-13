@@ -95,6 +95,7 @@ export function TriggersFiltersSkeleton({ scoped }: { scoped: boolean }) {
         {scoped ? null : <Skeleton className={agentField} />}
         <Skeleton className={typeField} />
       </div>
+      {scoped ? <Skeleton className="h-8 w-full rounded-lg sm:w-32" /> : null}
     </div>
   )
 }

@@ -10,6 +10,7 @@ import {
   replaceWorkspaceInheritanceAction,
   type WorkspaceInheritanceFormState,
 } from "@/features/workspaces/actions"
+import { Skeleton } from "@/components/ui/skeleton"
 import { AdministrationState } from "@/components/administration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
@@ -258,7 +259,11 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
         rows={resources}
         table={table}
       />
-      {resources.length ? (
+      {!props.resources ? (
+        <div className="flex justify-end px-4 pb-6 md:px-6">
+          <Skeleton className="h-8 w-40" />
+        </div>
+      ) : resources.length ? (
         <div className="flex justify-end px-4 pb-6 md:px-6">
           <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
             <ListTree data-icon="inline-start" />

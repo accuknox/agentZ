@@ -80,10 +80,16 @@ export function GuardrailsPanel(props: GuardrailsPanelProps) {
   )
   if (query.isPending)
     return (
-      <div className="flex flex-col gap-4 p-4" role="status">
+      <div className="flex min-w-0 flex-col gap-6 p-4" role="status">
         <span className="sr-only">Loading protection settings</span>
-        <Skeleton className="h-24" />
-        <Skeleton className="h-40" />
+        <div className="flex flex-col gap-2">
+          <Skeleton className="h-5 w-20" />
+          <Skeleton className="h-8 w-full rounded-lg" />
+        </div>
+        <Separator className="-mx-4 w-[calc(100%+2rem)]" />
+        <div className="flex justify-end">
+          <Skeleton className="h-8 w-36" />
+        </div>
       </div>
     )
   if (query.error)

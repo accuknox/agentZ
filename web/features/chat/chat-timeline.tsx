@@ -1,5 +1,5 @@
 import { NewItemsPill } from "@/components/interior/new-items-pill"
-import { Skeleton } from "@/components/ui/skeleton"
+import { HistorySkeleton } from "./history-skeleton"
 import type { TimelineRow } from "@/features/transcript/timeline"
 import { cn } from "@/lib/utils"
 import { LegendList } from "@legendapp/list/react"
@@ -67,13 +67,12 @@ export function ChatTimeline({
             <div
               className={cn(
                 styles.historyLoading,
-                chatColumn,
-                "absolute inset-y-0 right-[var(--browser-preview-right,0px)] left-0 flex w-[calc(100%-var(--browser-preview-right,0px))] flex-col gap-3 px-4 pt-4 in-data-browser-beside:mr-0"
+                "absolute inset-0 [scrollbar-gutter:stable] overflow-y-auto"
               )}
             >
-              <Skeleton className="h-16 w-full rounded-md" />
-              <Skeleton className="h-24 w-full rounded-md" />
-              <Skeleton className="h-16 w-2/3 rounded-md" />
+              <div className="w-[calc(100%-var(--browser-preview-right,0px))]">
+                <HistorySkeleton />
+              </div>
             </div>
           ) : null}
           {!showHistorySkeleton ? (

@@ -24,7 +24,21 @@ type Props = PageProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]/inheri
 
 export default function InheritedResourcePage(props: Props) {
   return (
-    <Suspense>
+    <Suspense
+      fallback={
+        <div inert>
+          <InheritedResourceForm
+            icons={{}}
+            label="resources"
+            orgSlug=""
+            workspaceSlug=""
+            resourceType="skill"
+            sortBy="name"
+            sortOrder="asc"
+          />
+        </div>
+      }
+    >
       <InheritedResourceContent {...props} />
     </Suspense>
   )

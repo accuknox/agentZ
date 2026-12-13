@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/table"
 import { UserIdentity } from "@/components/ui/avatar"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { AgentIdentitySkeleton } from "@/features/agents/agent-identity-skeleton"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
 import type { AgentActionScope } from "@/features/agents/actions"
@@ -35,10 +36,12 @@ export default function AgentOwnershipPage(
                 <FieldGroup>
                   <Field>
                     <FieldLabel required>New owner</FieldLabel>
-                    <Skeleton className="h-8 w-full rounded-md" />
+                    <Skeleton className="h-8 w-full rounded-lg" />
                   </Field>
                 </FieldGroup>
-                <Skeleton className="ml-auto h-8 w-36 rounded-md" />
+                <div className="flex justify-end">
+                  <Skeleton className="h-8 w-36 rounded-lg" />
+                </div>
               </div>
             </div>
           </section>
@@ -134,7 +137,15 @@ function OwnershipSection({
             {ownershipFields.map((field) => (
               <TableRow key={field}>
                 <TableCell>{field}</TableCell>
-                <TableCell>{values ? values[field] : <Skeleton className="h-4 w-32" />}</TableCell>
+                <TableCell>
+                  {values ? (
+                    values[field]
+                  ) : field === "Owner" || field === "Creator" ? (
+                    <AgentIdentitySkeleton />
+                  ) : (
+                    <Skeleton className="h-4 w-20" />
+                  )}
+                </TableCell>
               </TableRow>
             ))}
           </TableBody>

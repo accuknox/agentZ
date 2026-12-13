@@ -333,7 +333,7 @@ export function Consent({
                     .filter((label) => label !== null)
                     .map((label) => (
                       <div key={label} aria-hidden="true" className="flex flex-col gap-2">
-                        <Skeleton className="h-4 w-24" />
+                        <Skeleton className="h-4.75 w-24" />
                         <Skeleton className="h-8 w-full" />
                       </div>
                     ))}

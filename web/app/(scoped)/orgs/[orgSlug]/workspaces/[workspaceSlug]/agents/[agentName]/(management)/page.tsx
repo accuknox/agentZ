@@ -11,6 +11,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { UserIdentity } from "@/components/ui/avatar"
+import { AgentIdentitySkeleton } from "@/features/agents/agent-identity-skeleton"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
 import { resolveWorkspace } from "@/data/workspaces"
@@ -23,20 +24,46 @@ export default function WorkspaceAgentPage(
   return (
     <Suspense
       fallback={
-        <section role="status" aria-label="Loading agent" className="min-w-0 space-y-3">
-          <h2 className="px-4 text-lg font-medium md:px-6">Runtime configuration</h2>
-          <div className="w-full min-w-0 border-b">
-            <Table aria-hidden>
-              <TableBody>
-                {["Sandbox", "Memory", "Created", "Modified", "Last activity"].map((label) => (
-                  <SummaryRow key={label} label={label}>
-                    <Skeleton className="h-4 w-32" />
-                  </SummaryRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        </section>
+        <div role="status" aria-label="Loading agent" className="flex min-w-0 flex-col gap-6">
+          <section className="min-w-0 space-y-3">
+            <h2 className="px-4 text-lg font-medium md:px-6">Runtime configuration</h2>
+            <div className="w-full min-w-0 border-b">
+              <Table aria-hidden>
+                <TableBody>
+                  {["Sandbox", "Memory", "Created", "Modified", "Last activity"].map((label) => (
+                    <SummaryRow key={label} label={label}>
+                      {label === "Sandbox" ? <Skeleton className="h-4 w-16" /> : null}
+                      <Skeleton className="h-4 w-24" />
+                    </SummaryRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </section>
+          <section className="min-w-0 space-y-3" aria-hidden>
+            <h2 className="px-4 text-lg font-medium md:px-6">Access</h2>
+            <div className="w-full min-w-0 border-b">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Source</TableHead>
+                    <TableHead>Principal</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {["Owner", "Creator"].map((label) => (
+                    <TableRow key={label}>
+                      <TableCell>{label}</TableCell>
+                      <TableCell>
+                        <AgentIdentitySkeleton />
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          </section>
+        </div>
       }
     >
       <WorkspaceAgentContent {...props} />

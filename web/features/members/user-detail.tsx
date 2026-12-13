@@ -1,3 +1,4 @@
+import { EffectiveAccessSkeleton } from "@/features/members/effective-access-skeleton"
 import Link from "next/link"
 import type { Route } from "next"
 import { Suspense, type ReactNode } from "react"
@@ -331,7 +332,13 @@ function skeletonRows(columns: Record<string, string>) {
     <TableRow aria-hidden key={index}>
       {Object.entries(columns).map(([column, className], columnIndex) => (
         <TableCell className={className} key={column}>
-          <Skeleton className="inline-block h-4 w-3/4 max-w-40 align-middle" />
+          {column === "ownership" ? (
+            <Skeleton className="ml-auto h-7 w-24" />
+          ) : column === "status" ? (
+            <Skeleton className="h-5 w-16 rounded-full" />
+          ) : (
+            <Skeleton className="inline-block h-4 w-3/4 max-w-40 align-middle" />
+          )}
           {columnIndex === 0 ? <Skeleton className="mt-2 h-3 w-1/2 max-w-32 @lg:hidden" /> : null}
         </TableCell>
       ))}
@@ -351,35 +358,53 @@ const skeletons = {
         Joined: valueSkeleton,
         "Last activity": valueSkeleton,
       }}
-    />
+    >
+      <div className="flex max-w-3xl flex-col gap-4 px-4 pt-3 pb-6 sm:flex-row sm:items-center sm:justify-between md:px-6">
+        <div className="min-w-0">
+          <div className="flex h-6 items-center">
+            <Skeleton className="h-4 w-40" />
+          </div>
+          <div className="mt-1 flex h-5 items-center">
+            <Skeleton className="h-3.5 w-96 max-w-full" />
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Skeleton className="h-8 w-46" />
+          <Skeleton className="h-8 w-46" />
+        </div>
+      </div>
+    </Membership>
   ),
   access: (
-    <div
-      aria-label="Loading roles and access"
-      className="flex max-w-3xl flex-col gap-5 px-4 pb-6 md:px-6"
-      role="status"
-    >
-      <div>
-        <div className="flex h-7 items-center">
-          <Skeleton className="h-5 w-32" />
-        </div>
-        <div className="mt-1 flex h-5 items-center">
-          <Skeleton className="h-3.5 w-80 max-w-full" />
-        </div>
-      </div>
-      <div className="grid gap-5 sm:grid-cols-2">
-        {["w-20", "w-12"].map((label) => (
-          <div className="flex flex-col gap-2" key={label}>
-            <div className="flex h-5 items-center">
-              <Skeleton className={`h-3.5 ${label}`} />
-            </div>
-            <Skeleton className="h-8 w-full" />
+    <div className="flex min-w-0 flex-col gap-8 pb-6">
+      <div
+        aria-label="Loading roles and access"
+        className="flex max-w-3xl min-w-0 flex-col gap-5 px-4 md:px-6"
+        role="status"
+      >
+        <div>
+          <div className="flex h-7 items-center">
+            <Skeleton className="h-5 w-32" />
           </div>
-        ))}
+          <div className="mt-1 flex h-5 items-center">
+            <Skeleton className="h-3.5 w-80 max-w-full" />
+          </div>
+        </div>
+        <div className="grid gap-5 sm:grid-cols-2">
+          {["w-20", "w-12"].map((label) => (
+            <div className="flex flex-col gap-2" key={label}>
+              <div className="flex h-5 items-center">
+                <Skeleton className={`h-3.5 ${label}`} />
+              </div>
+              <Skeleton className="h-8 w-full" />
+            </div>
+          ))}
+        </div>
+        <div className="flex justify-end">
+          <Skeleton className="h-8 w-40" />
+        </div>
       </div>
-      <div className="flex justify-end">
-        <Skeleton className="h-8 w-40" />
-      </div>
+      <EffectiveAccessSkeleton />
     </div>
   ),
   agents: <AgentsTable label="Loading owned Agents">{skeletonRows(agentColumns)}</AgentsTable>,

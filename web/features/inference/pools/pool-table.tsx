@@ -1,5 +1,6 @@
 "use client"
 
+import { InferenceSheetSkeleton } from "../inference-sheet-skeleton"
 import dynamic from "next/dynamic"
 
 import { useStreamedRows } from "@/lib/use-streamed-rows"
@@ -58,7 +59,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { Spinner } from "@/components/ui/spinner"
+import { Skeleton } from "@/components/ui/skeleton"
 import { RelativeDateTime } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import { TokenTablePagination } from "@/components/table-pagination"
@@ -78,9 +79,7 @@ import {
   type WatchInferencePoolsEvent,
 } from "@/lib/gateway/client"
 import { ProviderIcon } from "../providers/provider-shared"
-const PoolSheet = dynamic(() => import("./pool-sheet").then((m) => m.PoolSheet), {
-  loading: () => null,
-})
+const PoolSheet = dynamic(() => import("./pool-sheet").then((m) => m.PoolSheet))
 
 const layout = {
   display_name: { minWidth: 224, contentMaxWidth: 320 },
@@ -281,13 +280,24 @@ export function InferencePoolTable({
           scope={scope}
         />
         {editing && (
-          <PoolSheet
-            pool={editing}
-            providers={providers}
-            open={Boolean(editing)}
-            onOpenChange={(open) => !open && setEditing(undefined)}
-            scope={scope}
-          />
+          <React.Suspense
+            fallback={
+              <InferenceSheetSkeleton
+                pool
+                editing
+                memberCount={editing.members.length}
+                onOpenChange={() => setEditing(undefined)}
+              />
+            }
+          >
+            <PoolSheet
+              pool={editing}
+              providers={providers}
+              open={Boolean(editing)}
+              onOpenChange={(open) => !open && setEditing(undefined)}
+              scope={scope}
+            />
+          </React.Suspense>
         )}
       </div>
     </TooltipProvider>
@@ -481,9 +491,50 @@ function PoolViewSheet({
   const providerByID = new Map(providers.map((provider) => [provider.id, provider]))
 
   let body: React.ReactNode = (
-    <div className="flex h-full items-center justify-center">
-      <Spinner />
-    </div>
+    <>
+      <span role="status" className="sr-only">
+        Loading pool details
+      </span>
+      {Object.entries({
+        Identity: ["Name", "ID", "Status"],
+        Routing: ["Primary protocol", "Automatic failover"],
+        "Pool Contract": [
+          "Input",
+          "Output",
+          "Context",
+          "Maximum input",
+          "Maximum output",
+          "Capabilities",
+        ],
+      }).map(([title, labels]) => (
+        <DetailSection key={title} title={title}>
+          {labels.map((label) => (
+            <DetailRow
+              key={label}
+              label={label}
+              value={<Skeleton className="h-5 w-32 max-w-full" />}
+            />
+          ))}
+        </DetailSection>
+      ))}
+      <DetailSection title="Members">
+        <div className="divide-y rounded-lg border">
+          {pool?.members.map((_, index) => (
+            <div key={index} className="flex min-w-0 items-center gap-2.5 px-3 py-2.5">
+              <Skeleton className="size-4" />
+              <Skeleton className="size-4" />
+              <Skeleton className="h-5 flex-1" />
+              <Skeleton className="h-5 w-20 rounded-full" />
+            </div>
+          ))}
+        </div>
+      </DetailSection>
+      {["Compatibility", "Usage"].map((title) => (
+        <DetailSection title={title} key={title}>
+          <Skeleton className="h-5 w-64 max-w-full" />
+        </DetailSection>
+      ))}
+    </>
   )
   if (query.data) {
     const { pool, usage } = query.data

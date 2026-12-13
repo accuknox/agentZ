@@ -17,14 +17,21 @@ export default function GeneralPage(props: Props) {
         fallback={
           <div
             aria-label="Loading organization details"
-            className="flex max-w-3xl flex-col gap-8 px-4 pb-6 md:px-6"
+            className="flex max-w-3xl min-w-0 flex-col gap-8 px-4 pb-6 md:px-6"
             role="status"
           >
-            <div className="flex flex-col gap-5 rounded-xl border-2 border-dashed border-muted-foreground/50 p-5 sm:flex-row sm:items-center">
-              <Skeleton className="size-24 shrink-0 rounded-full" />
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <Skeleton className="h-4 w-40 max-w-full" />
-                <Skeleton className="h-3.5 w-72 max-w-full" />
+            <div className="flex flex-col gap-5 rounded-xl border-2 border-dashed border-muted-foreground/50 bg-card/40 p-5 sm:flex-row sm:items-center">
+              <div className="relative shrink-0">
+                <Skeleton className="size-24 rounded-full" />
+                <Skeleton className="absolute right-0 bottom-0 size-7 rounded-full ring-2 ring-background" />
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <div className="flex h-6 items-center">
+                  <Skeleton className="h-4 w-40 max-w-full" />
+                </div>
+                <div className="flex h-5 items-center">
+                  <Skeleton className="h-3.5 w-72 max-w-full" />
+                </div>
               </div>
             </div>
             <div className="flex flex-col gap-5">

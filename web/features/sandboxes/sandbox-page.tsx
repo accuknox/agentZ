@@ -8,9 +8,13 @@ import { Plus } from "lucide-react"
 import type { Route } from "next"
 import { deleteSandboxFormAction } from "@/features/sandboxes/actions"
 import { listSandboxesCachedQuery } from "@/data/sandbox.queries"
-import { AdministrationPageHeader, type AdministrationPageScope } from "@/components/administration"
+import {
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
+  type AdministrationPageScope,
+} from "@/components/administration"
 import { Button } from "@/components/ui/button"
-import { SandboxTable } from "./sandbox-table"
+import { SandboxTable, SandboxTableSkeleton } from "./sandbox-table"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
 import type { ListSandboxesData, ResourceCapabilities } from "@/lib/gateway/client"
 
@@ -119,12 +123,33 @@ async function SandboxRows({
 export function SandboxesRoute({
   params,
   searchParams,
+  workspace = false,
 }: {
   params: ScopeParams
   searchParams: Promise<Record<string, string | string[] | undefined>>
+  workspace?: boolean
 }) {
   return (
-    <ScopedResourcePage params={params} resource="sandboxes" title="Sandboxes">
+    <ScopedResourcePage
+      fallback={
+        <div className="flex min-w-0 flex-1 flex-col gap-6">
+          <AdministrationPageHeaderSkeleton
+            actions={
+              <Button disabled>
+                <Plus data-icon="inline-start" />
+                Add sandbox
+              </Button>
+            }
+            scope
+            title="Sandboxes"
+          />
+          <SandboxTableSkeleton workspace={workspace} />
+        </div>
+      }
+      params={params}
+      resource="sandboxes"
+      title="Sandboxes"
+    >
       {(scope) => (
         <>
           <RememberRoute />

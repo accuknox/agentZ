@@ -1,6 +1,12 @@
 import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
-import { AdministrationPageHeader, type AdministrationPageScope } from "@/components/administration"
+import {
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
+  type AdministrationPageScope,
+} from "@/components/administration"
+import { Plus } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { listInferenceProvidersPageCachedQuery } from "@/data/inference-provider.queries"
 import { NewInferenceProviderButton } from "./new-provider-button"
 import { InferenceProviderTable } from "./provider-table"
@@ -23,6 +29,21 @@ export function InferenceProvidersRoute({
   return (
     <ScopedResourcePage
       params={params}
+      fallback={
+        <div className="flex min-w-0 flex-1 flex-col gap-6">
+          <AdministrationPageHeaderSkeleton
+            actions={
+              <Button disabled>
+                <Plus />
+                {resourceLabels.inference.action}
+              </Button>
+            }
+            scope
+            title={resourceLabels.inference.collection}
+          />
+          <InferenceProviderTable canCreate={false} scope={{}} />
+        </div>
+      }
       resource="inference_providers"
       title={resourceLabels.inference.collection}
     >

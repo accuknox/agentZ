@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useTransition } from "react"
+import { Suspense, type ComponentProps, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import { createColumnHelper, useTable } from "@tanstack/react-table"
 import {
@@ -22,6 +22,7 @@ import {
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { useRefreshWhenSettled } from "@/hooks/use-refresh-when-settled"
+import { GuardrailSheetSkeleton } from "./guardrail-sheet-skeleton"
 import dynamic from "next/dynamic"
 import {
   deleteGuardrailConnectionAction,
@@ -55,12 +56,27 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Status, statuses } from "@/components/status"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
-export const PolicyEditor = dynamic(() => import("./policy-editor").then((m) => m.PolicyEditor), {
-  loading: () => null,
-})
-const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet), {
-  loading: () => null,
-})
+const LazyPolicyEditor = dynamic(() => import("./policy-editor").then((m) => m.PolicyEditor))
+const ConnectionSheet = dynamic(() => import("./connection-sheet").then((m) => m.ConnectionSheet))
+
+export function PolicyEditor(props: ComponentProps<typeof LazyPolicyEditor>) {
+  return (
+    <Suspense
+      fallback={
+        <GuardrailSheetSkeleton
+          policy
+          editing={!!props.policy}
+          readOnly={props.policy && !props.policy.canModify}
+          mandatory={props.policy?.mandatory}
+          onClose={props.onCancel}
+          basePath={props.basePath}
+        />
+      }
+    >
+      <LazyPolicyEditor {...props} />
+    </Suspense>
+  )
+}
 
 const policyColumn = createColumnHelper<AdminTableFeatures, GuardrailPolicy>()
 const connectionColumn = createColumnHelper<AdminTableFeatures, GuardrailConnection>()
@@ -292,11 +308,22 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
         table={table}
       />
       {editor ? (
-        <ConnectionSheet
-          connection={editor.connection}
-          scope={scope}
-          onClose={() => setEditor(undefined)}
-        />
+        <Suspense
+          fallback={
+            <GuardrailSheetSkeleton
+              connection={editor.connection}
+              editing={!!editor.connection}
+              readOnly={editor.connection && !editor.connection.canModify}
+              onClose={() => setEditor(undefined)}
+            />
+          }
+        >
+          <ConnectionSheet
+            connection={editor.connection}
+            scope={scope}
+            onClose={() => setEditor(undefined)}
+          />
+        </Suspense>
       ) : null}
       {deleting ? (
         <DeleteGuardrail

@@ -1,8 +1,8 @@
 import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
 import { connection } from "next/server"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
-import { GuardrailsLayout } from "@/features/guardrails/guardrails-layout"
+import { AdministrationState } from "@/components/administration"
+import { GuardrailsLayout, GuardrailsLayoutSkeleton } from "@/features/guardrails/guardrails-layout"
 import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
 import { ensureTenant } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
@@ -13,7 +13,7 @@ export default function OrganizationGuardrailsLayout(
   props: LayoutProps<"/orgs/[orgSlug]/guardrails">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState scope title="Guardrails" />}>
+    <Suspense fallback={<GuardrailsLayoutSkeleton workspace={false} />}>
       <OrganizationGuardrails {...props} />
     </Suspense>
   )

@@ -197,13 +197,19 @@ function WorkflowsSkeleton() {
         {Array.from({ length: 6 }, (_, index) => (
           <TableRow key={index} aria-hidden>
             <TableCell>
-              <Skeleton className="h-4 w-48" />
+              <Skeleton className="h-4 w-48 max-w-full" />
             </TableCell>
             <TableCell className="hidden md:table-cell">
-              <Skeleton className="h-4 w-24" />
+              <div className="flex min-w-0 items-center gap-2">
+                <Skeleton className="size-4 rounded-full" />
+                <Skeleton className="h-4 w-24" />
+              </div>
             </TableCell>
             <TableCell>
-              <Skeleton className="h-4 w-20" />
+              <div className="flex min-w-0 items-center gap-2">
+                <Skeleton className="h-4 w-20" />
+                <Skeleton className="hidden h-3 w-16 sm:block" />
+              </div>
             </TableCell>
             <TableCell className="hidden lg:table-cell">
               <Skeleton className="h-4 w-16" />

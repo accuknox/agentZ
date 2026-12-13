@@ -35,7 +35,7 @@ const memberLayout = {
 const invitationLayout = {
   createdAt: { minWidth: 144, width: 144 },
   assignments: { minWidth: 176, hiddenBelow: "@xl", fold: true },
-  inviter: { contentMaxWidth: 256, minWidth: 224, hiddenBelow: "@3xl" },
+  inviter: { lines: 2, contentMaxWidth: 256, minWidth: 224, hiddenBelow: "@3xl" },
   expiresAt: { minWidth: 128, width: 128 },
   actions: { align: "end", minWidth: 80, width: 80 },
 } satisfies Record<string, AdminColumnLayout>

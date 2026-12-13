@@ -30,7 +30,7 @@ export default function WorkspaceAgentsPage(
       fallback={
         <div role="status" aria-label="Loading agents" className="flex min-w-0 flex-col gap-6">
           <AdministrationPageHeader
-            actions={<Skeleton className="h-8 w-28 rounded-md" />}
+            actions={<Skeleton className="h-8 w-28 rounded-lg" />}
             title="Agents"
           />
           <AgentTableSkeleton />

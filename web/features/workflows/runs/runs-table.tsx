@@ -308,15 +308,17 @@ export function RunsTableSkeleton() {
 
   const table = useTable({ data: [], columns: skeletonColumns, features: adminTableFeatures })
   return (
-    <AdminDataGrid
-      ariaLabel="Workflow runs"
-      emptyState={null}
-      layout={layout}
-      loading
-      loadingRows={8}
-      rows={[]}
-      table={table}
-    />
+    <div className="relative">
+      <AdminDataGrid
+        ariaLabel="Workflow runs"
+        emptyState={null}
+        layout={layout}
+        loading
+        loadingRows={8}
+        rows={[]}
+        table={table}
+      />
+    </div>
   )
 }
 

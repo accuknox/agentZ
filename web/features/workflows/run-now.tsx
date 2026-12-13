@@ -6,15 +6,29 @@ import { Play } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
+  SheetFooter,
   SheetDescription,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
+import { Skeleton } from "@/components/ui/skeleton"
+import { InputsSkeleton, TimeoutSkeleton } from "./form-skeleton"
 import type { RunNowForm as RunNowFormType } from "./run-now-form"
 
 const RunNowForm = dynamic(() => import("./run-now-form").then((module) => module.RunNowForm), {
-  loading: () => null,
+  loading: () => (
+    <div role="status" aria-label="Loading run settings" className="flex min-h-0 flex-1 flex-col">
+      <SheetBody className="flex flex-col gap-4">
+        <InputsSkeleton />
+        <TimeoutSkeleton />
+      </SheetBody>
+      <SheetFooter>
+        <Skeleton className="h-8 w-full rounded-lg" />
+      </SheetFooter>
+    </div>
+  ),
 })
 
 export function RunNow({

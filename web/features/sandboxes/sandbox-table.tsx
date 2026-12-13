@@ -37,6 +37,19 @@ const layout = {
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
+/** SandboxTableSkeleton holds the grid's loading layout before the page's scope resolves. */
+export function SandboxTableSkeleton({ workspace }: { workspace: boolean }) {
+  return (
+    <SandboxTable
+      basePath=""
+      canCreate={false}
+      deleteSandboxAction={async (_name, state) => state}
+      showOrganization={workspace}
+      sort={{ by: "name", order: "asc" }}
+    />
+  )
+}
+
 /** Without a page, the grid holds its loading layout. */
 export function SandboxTable({
   basePath,

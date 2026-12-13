@@ -87,8 +87,11 @@ export function ActivityTable({
                   <TableCell className={time}>
                     <Skeleton className="h-4 w-24" />
                   </TableCell>
-                  <TableCell className={actor}>
-                    <Skeleton className="h-4 w-32" />
+                  <TableCell className={`max-w-64 ${actor}`}>
+                    <div className="flex items-center gap-2">
+                      <Skeleton className="size-6 shrink-0 rounded-full" />
+                      <Skeleton className="h-4 w-32" />
+                    </div>
                   </TableCell>
                   <TableCell>
                     <Skeleton className="inline-block h-4 w-40 align-middle" />

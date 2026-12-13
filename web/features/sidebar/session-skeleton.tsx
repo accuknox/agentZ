@@ -13,15 +13,20 @@ export function NavSessionsSkeleton({
   coding: boolean
 }) {
   return (
-    <div className="flex flex-col" data-tour="loading-chats">
+    <div className="flex min-h-0 flex-1 flex-col" data-tour="loading-chats">
       <div
         aria-hidden="true"
-        className="flex h-9 items-center gap-1 px-(--sidebar-content-inset) pb-1"
+        className="flex shrink-0 items-center gap-1 px-(--sidebar-content-inset) pb-1"
       >
         <div className="flex h-8 min-w-0 flex-1 items-center gap-2 px-2">
           <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" />
           <Skeleton className="h-4 w-20 bg-sidebar-border" />
         </div>
+        {coding && groupBy === "project" ? (
+          <div className="grid size-7 shrink-0 place-items-center">
+            <Skeleton className="size-4 rounded-sm bg-sidebar-border" />
+          </div>
+        ) : null}
         <div className="grid size-8 shrink-0 place-items-center">
           <Skeleton className="size-4 rounded-sm bg-sidebar-border" />
         </div>
@@ -29,8 +34,10 @@ export function NavSessionsSkeleton({
           <Skeleton className="size-4 rounded-sm bg-sidebar-border" />
         </div>
       </div>
-      <div className="px-(--sidebar-content-inset) pb-2">
-        <SessionListSkeleton groupBy={groupBy} coding={coding} />
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+        <div className="shrink-0 px-(--sidebar-content-inset) pb-2">
+          <SessionListSkeleton groupBy={groupBy} coding={coding} />
+        </div>
       </div>
     </div>
   )
@@ -49,7 +56,7 @@ export function SessionListSkeleton({
     return (
       <div role="status">
         <span className="sr-only">{searching ? "Searching chats" : "Loading chats"}</span>
-        <ul aria-hidden="true" className="flex min-w-0 flex-col gap-0.5">
+        <ul aria-hidden="true" className="relative flex min-w-0 flex-col gap-0.5">
           {Array.from({ length: 2 }, (_, index) => (
             <SessionCardSkeleton key={`session-${index}`} showAgent coding={coding} />
           ))}
@@ -72,6 +79,11 @@ export function SessionListSkeleton({
                 </div>
                 <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" />
               </div>
+              {groupBy === "project" ? (
+                <div className="grid size-7 shrink-0 place-items-center">
+                  <Skeleton className="size-3.5 rounded-sm bg-sidebar-border" />
+                </div>
+              ) : null}
               {groupBy === "agent" ? (
                 <div className="mr-1 grid size-7 shrink-0 place-items-center">
                   <Skeleton className="size-4 rounded-sm bg-sidebar-border" />
@@ -79,7 +91,7 @@ export function SessionListSkeleton({
               ) : null}
             </div>
             {searching ? (
-              <SidebarMenuSub className="mx-1.5 translate-x-0 gap-0.5 px-1.5 py-0 [&>li]:relative [&>li]:before:absolute [&>li]:before:top-1/2 [&>li]:before:right-full [&>li]:before:w-1.5 [&>li]:before:border-t [&>li]:before:border-sidebar-border [&>li:last-child]:after:absolute [&>li:last-child]:after:top-1/2 [&>li:last-child]:after:right-[calc(100%+0.375rem)] [&>li:last-child]:after:bottom-0 [&>li:last-child]:after:w-px [&>li:last-child]:after:bg-sidebar">
+              <SidebarMenuSub className="relative mx-1.5 translate-x-0 gap-0.5 px-1.5 py-0 [&>li]:relative [&>li]:before:absolute [&>li]:before:top-1/2 [&>li]:before:right-full [&>li]:before:w-1.5 [&>li]:before:border-t [&>li]:before:border-sidebar-border [&>li:last-child]:after:absolute [&>li:last-child]:after:top-1/2 [&>li:last-child]:after:right-[calc(100%+0.375rem)] [&>li:last-child]:after:bottom-0 [&>li:last-child]:after:w-px [&>li:last-child]:after:bg-sidebar">
                 <SessionCardSkeleton showAgent={groupBy !== "agent"} coding={coding} />
               </SidebarMenuSub>
             ) : null}
@@ -133,9 +145,11 @@ export function SessionCardSkeleton({
           <Skeleton className="h-3.5 w-4/5 bg-sidebar-border" />
         </div>
         {coding ? (
-          <div className="flex h-5 items-center gap-2">
-            <Skeleton className="h-3 w-2/3 bg-sidebar-border" />
-            <Skeleton className="ml-auto h-3 w-[7ch] bg-sidebar-border" />
+          <div className="flex h-5 min-w-0 items-center gap-2 text-xs">
+            <div className="min-w-0 flex-1">
+              <Skeleton className="h-3 w-2/3 bg-sidebar-border motion-reduce:animate-none" />
+            </div>
+            <Skeleton className="h-3 w-[7ch] shrink-0 bg-sidebar-border motion-reduce:animate-none" />
           </div>
         ) : null}
       </div>

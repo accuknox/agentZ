@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
-import { useId, useLayoutEffect, useRef, useState } from "react"
+import { Suspense, useId, useLayoutEffect, useRef, useState } from "react"
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   AgentStatusGlyph,
@@ -10,7 +10,7 @@ import {
   useAgentReadinessState,
   useWakeAgent,
 } from "@/components/agent-readiness"
-import { Scale, CalendarClock, CircleAlert, Plus, RefreshCw, Trash2 } from "lucide-react"
+import { Layers, Scale, CalendarClock, CircleAlert, Plus, RefreshCw, Trash2 } from "lucide-react"
 import {
   deleteWorkflowEvaluation,
   type EvaluationModel,
@@ -58,13 +58,67 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { dayjs } from "@/lib/format"
 import { AdministrationState } from "@/components/administration"
+import { InputsSkeleton, TimeoutSkeleton } from "../form-skeleton"
 import { Results, ResultsSkeleton } from "./results"
 
-const EvaluationForm = dynamic(() => import("./evaluation-form").then((m) => m.EvaluationForm), {
-  loading: () => null,
-})
+const EvaluationForm = dynamic(() => import("./evaluation-form").then((m) => m.EvaluationForm))
 
 const unfinished: WorkflowEvaluationState[] = ["queued", "running", "cancelling"]
+
+function EvaluationFormSkeleton({ retrying = false }: { retrying?: boolean }) {
+  return (
+    <div
+      role="status"
+      aria-label="Loading models"
+      className="flex min-h-0 flex-1 flex-col motion-reduce:**:data-[slot=skeleton]:animate-none"
+    >
+      <SheetBody aria-hidden>
+        <FieldGroup>
+          {retrying ? null : (
+            <Field>
+              <FieldLabel required>Models</FieldLabel>
+              <Skeleton className="h-8 w-full rounded-lg" />
+            </Field>
+          )}
+          <Field>
+            <FieldLabel required>
+              <Scale className="size-4 text-muted-foreground" />
+              Judge
+            </FieldLabel>
+            <Skeleton className="h-8 w-full rounded-lg" />
+            <FieldDescription>Use your strongest model.</FieldDescription>
+          </Field>
+          {retrying ? null : (
+            <>
+              <Field>
+                <div className="flex items-center justify-between gap-2">
+                  <FieldLabel required>
+                    <Layers className="size-4 text-muted-foreground" />
+                    Parallel runs
+                  </FieldLabel>
+                  <Skeleton className="h-4 w-3" />
+                </div>
+                <div className="flex h-9 items-center pb-2">
+                  <Skeleton className="h-2.5 w-full" />
+                </div>
+              </Field>
+              <TimeoutSkeleton />
+              <InputsSkeleton />
+            </>
+          )}
+          <Field>
+            <FieldLabel>Additional judge instructions</FieldLabel>
+            <Skeleton className="h-[114px] w-full rounded-lg md:h-[98px]" />
+          </Field>
+        </FieldGroup>
+      </SheetBody>
+      <SheetFooter aria-hidden>
+        <Skeleton className="h-4 w-64 max-w-full" />
+        <Skeleton className="h-8 w-full rounded-lg" />
+      </SheetFooter>
+    </div>
+  )
+}
 
 export function EvaluationsSkeleton() {
   return (
@@ -73,9 +127,13 @@ export function EvaluationsSkeleton() {
         aria-hidden
         className="flex flex-wrap items-center gap-2 px-4 pt-4 pb-1 motion-reduce:**:data-[slot=skeleton]:animate-none sm:px-6"
       >
-        <Skeleton className="h-11 w-full sm:h-8 sm:w-[28rem]" />
-        <Skeleton className="h-5 w-20 rounded-full" />
-        <Skeleton className="ml-auto h-8 w-32" />
+        <Skeleton className="h-11 w-full min-w-0 sm:h-8 sm:w-[28rem]" />
+        <Skeleton className="h-4 w-20" />
+        <div className="ml-auto flex items-center gap-2">
+          <Skeleton className="h-7 w-20" />
+          <Skeleton className="h-7 w-28" />
+          <Skeleton className="h-7 w-32" />
+        </div>
       </div>
       <ResultsSkeleton />
     </>
@@ -209,7 +267,7 @@ export function Evaluations({
 
   let picker = <span className="text-sm font-medium">Evaluations</span>
   if (history.isPending) {
-    picker = <Skeleton className="h-11 w-full sm:h-8 sm:w-[28rem]" />
+    picker = <Skeleton className="h-11 w-full min-w-0 sm:h-8 sm:w-[28rem]" />
   } else if (history.data?.length) {
     picker = (
       <Select
@@ -301,52 +359,7 @@ export function Evaluations({
   }
   let sheetBody
   if (catalog.isPending || readiness.kind !== "idle") {
-    sheetBody = (
-      <div
-        role="status"
-        aria-label="Loading models"
-        className="flex min-h-0 flex-1 flex-col motion-reduce:**:data-[slot=skeleton]:animate-none"
-      >
-        <SheetBody aria-hidden>
-          <FieldGroup>
-            {retrying ? null : (
-              <Field>
-                <FieldLabel>Models</FieldLabel>
-                <Skeleton className="h-8 w-full" />
-              </Field>
-            )}
-            <Field>
-              <FieldLabel>
-                <Scale className="size-4 text-muted-foreground" />
-                Judge
-              </FieldLabel>
-              <Skeleton className="h-8 w-full" />
-              <FieldDescription>Use your strongest model.</FieldDescription>
-            </Field>
-            {retrying ? null : (
-              <>
-                <Field>
-                  <FieldLabel>Parallel runs</FieldLabel>
-                  <Skeleton className="h-3 w-full" />
-                </Field>
-                <Field>
-                  <FieldLabel>Run timeout (seconds)</FieldLabel>
-                  <Skeleton className="h-8 w-full" />
-                </Field>
-                <Field>
-                  <FieldLabel>Inputs</FieldLabel>
-                  <Skeleton className="h-18 w-full rounded-lg" />
-                </Field>
-              </>
-            )}
-          </FieldGroup>
-        </SheetBody>
-        <SheetFooter aria-hidden>
-          <Skeleton className="h-3 w-64" />
-          <Skeleton className="h-8 w-full" />
-        </SheetFooter>
-      </div>
-    )
+    sheetBody = <EvaluationFormSkeleton retrying={retrying} />
   } else if (catalog.error) {
     sheetBody = (
       <Alert variant="destructive" className="mx-4 w-auto">
@@ -511,7 +524,7 @@ export function Evaluations({
               )}
             </p>
           ) : null}
-          {sheetBody}
+          <Suspense fallback={<EvaluationFormSkeleton retrying={retrying} />}>{sheetBody}</Suspense>
         </SheetContent>
       </Sheet>
     </>

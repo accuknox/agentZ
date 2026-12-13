@@ -10,6 +10,7 @@ import { FlowPage } from "@/features/auth/auth-page"
 import { getJoinOrganization } from "@/data/organizations"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Skeleton } from "@/components/ui/skeleton"
 
 export async function JoinOrganizationContent({
   params,
@@ -116,6 +117,30 @@ export async function JoinOrganizationContent({
           Return to sign in
         </Link>
       </Button>
+    </FlowPage>
+  )
+}
+
+export function JoinOrganizationSkeleton() {
+  return (
+    <FlowPage>
+      <StateIllustration badge="+" className="mt-10">
+        <Skeleton className="relative size-20 rotate-6 rounded-full" />
+      </StateIllustration>
+      <div
+        aria-label="Loading organisation invitation"
+        className="flex w-full flex-col items-center"
+        role="status"
+      >
+        <Skeleton className="mt-8 h-5 w-44" />
+        <Skeleton className="mt-2 h-9 w-64 max-w-full" />
+        <Skeleton className="mt-4 h-12 w-80 max-w-full" />
+        <div className="mt-8 flex w-full flex-col gap-3">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="mx-auto mt-1 h-4 w-72 max-w-full" />
+        </div>
+        <Skeleton className="mt-3 h-8 w-40" />
+      </div>
     </FlowPage>
   )
 }

@@ -25,7 +25,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { Spinner } from "@/components/ui/spinner"
+import { McpDetailsSkeleton } from "./mcp-sheet-skeleton"
 import {
   getMcpConnection,
   type McpConnectionAuthLocation,
@@ -99,11 +99,7 @@ export function McpViewSheet({
     })
   )
 
-  let body: React.ReactNode = (
-    <div className="flex h-full items-center justify-center">
-      <Spinner />
-    </div>
-  )
+  let body: React.ReactNode = <McpDetailsSkeleton />
   if (query.data) {
     const connection = query.data
     const { bearer, oauth } = connection.auth

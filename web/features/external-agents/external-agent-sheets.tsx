@@ -201,30 +201,46 @@ export function ExternalAgentDetails({
             />
           </>
         ) : (
-          <div role="status" aria-label="Loading agent" className="flex flex-col gap-4">
+          <div
+            role="status"
+            aria-label="Loading agent"
+            className="flex min-h-0 flex-1 flex-col gap-4"
+          >
             <SheetHeader>
-              <SheetTitle>
-                <Skeleton className="h-5 w-48" />
+              <SheetTitle className="flex min-w-0 items-center gap-3">
+                <Skeleton className="size-5 shrink-0" />
+                <Skeleton className="h-6 w-48" />
               </SheetTitle>
             </SheetHeader>
-            <Skeleton className="mx-4 h-8 w-52" />
-            <FieldGroup className="p-4 pt-0" aria-hidden>
-              <Field>
-                <FieldLabel>Agent ID</FieldLabel>
-                <div className="flex items-center gap-2">
-                  <Skeleton className="h-8 flex-1" />
-                  <Skeleton className="size-8 shrink-0" />
-                </div>
-              </Field>
-              <FieldGroup className="grid grid-cols-2">
-                {["Last active", "Added"].map((label) => (
-                  <Field key={label}>
-                    <FieldLabel>{label}</FieldLabel>
-                    <Skeleton className="h-5 w-24" />
-                  </Field>
-                ))}
+            <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain">
+              <Skeleton className="mx-4 h-8 w-auto shrink-0 rounded-lg" />
+              <FieldGroup className="p-4 pt-0" aria-hidden>
+                <Field>
+                  <FieldLabel>
+                    <Fingerprint aria-hidden className="size-4 text-muted-foreground" />
+                    Agent ID
+                  </FieldLabel>
+                  <div className="flex items-center gap-2">
+                    <Skeleton className="h-8 flex-1 rounded-lg" />
+                    <Skeleton className="size-6 shrink-0 rounded-lg" />
+                  </div>
+                </Field>
+                <FieldGroup className="grid grid-cols-2">
+                  {[
+                    { label: "Last active", Icon: Activity },
+                    { label: "Added", Icon: CalendarDays },
+                  ].map(({ label, Icon }) => (
+                    <Field key={label}>
+                      <FieldLabel>
+                        <Icon aria-hidden className="size-4 text-muted-foreground" />
+                        {label}
+                      </FieldLabel>
+                      <Skeleton className="h-5 w-24" />
+                    </Field>
+                  ))}
+                </FieldGroup>
               </FieldGroup>
-            </FieldGroup>
+            </div>
           </div>
         )}
       </SheetContent>

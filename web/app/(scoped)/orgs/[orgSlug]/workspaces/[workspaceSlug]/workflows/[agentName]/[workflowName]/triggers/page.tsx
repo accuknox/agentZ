@@ -39,8 +39,9 @@ export default function WorkflowTriggersPage(props: Props) {
   return (
     <Suspense
       fallback={
-        <div role="status" aria-label="Loading triggers">
+        <div className="flex flex-col">
           <TriggersFiltersSkeleton scoped />
+          <TriggerListSkeleton type="schedule" scoped />
         </div>
       }
     >

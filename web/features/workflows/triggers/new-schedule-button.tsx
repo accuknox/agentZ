@@ -8,9 +8,8 @@ import { DisabledReason } from "@/components/ui/tooltip"
 import type { createWorkflowScheduleFormAction } from "@/features/workflows/triggers/actions"
 import type { ScopedAction } from "./schedule-sheet"
 import dynamic from "next/dynamic"
-const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.ScheduleSheet), {
-  loading: () => null,
-})
+import { ScheduleSheetSkeleton } from "./schedule-sheet-skeleton"
+const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.ScheduleSheet))
 
 export function NewScheduleButton({
   agentName,
@@ -42,14 +41,16 @@ export function NewScheduleButton({
         button
       )}
       {open && (
-        <ScheduleSheet
-          agentName={agentName}
-          workflows={workflows}
-          saveWorkflowScheduleAction={createWorkflowScheduleAction}
-          workspaceId={workspaceId}
-          open={open}
-          onOpenChangeAction={setOpen}
-        />
+        <React.Suspense fallback={<ScheduleSheetSkeleton onOpenChange={setOpen} />}>
+          <ScheduleSheet
+            agentName={agentName}
+            workflows={workflows}
+            saveWorkflowScheduleAction={createWorkflowScheduleAction}
+            workspaceId={workspaceId}
+            open={open}
+            onOpenChangeAction={setOpen}
+          />
+        </React.Suspense>
       )}
     </>
   )

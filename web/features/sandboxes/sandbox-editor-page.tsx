@@ -136,6 +136,12 @@ function SandboxEditorRoute({ params, update }: { params: ScopeParams; update: b
     <ScopedResourcePage
       params={params}
       resource="sandboxes"
+      fallback={
+        <div className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
+          <AdministrationPageHeader title={update ? "Update sandbox" : "New sandbox"} />
+          <SandboxWizardSkeleton mode={update ? "update" : "create"} />
+        </div>
+      }
       require={update ? "read" : "create"}
       title={update ? "Update sandbox" : "New sandbox"}
     >

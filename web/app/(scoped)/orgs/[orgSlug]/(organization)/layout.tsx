@@ -3,7 +3,7 @@ import { Suspense } from "react"
 import type { Route } from "next"
 import type { Metadata } from "next"
 import { redirect } from "next/navigation"
-import { AppShellSkeleton } from "@/components/scope-transition"
+import { AgentZTransition } from "@/components/scope-transition"
 import {
   AdministrationLayout,
   AdministrationPageHeader,
@@ -36,7 +36,7 @@ export async function generateMetadata({
 
 export default function OrganizationLayout(props: LayoutProps<"/orgs/[orgSlug]">) {
   return (
-    <Suspense fallback={<AppShellSkeleton />}>
+    <Suspense fallback={<AgentZTransition />}>
       <OrganizationContent {...props} />
     </Suspense>
   )

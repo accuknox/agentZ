@@ -39,15 +39,20 @@ import { useIsMobile } from "@/hooks/use-media-query"
 import { dayjs, elapsedSeconds, formatCompactNumber, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { triggerIcons } from "./runs-table"
-import { Loading, RunFiles, StepFiles, StepLog, type FileRun } from "./run-files"
+import { GraphSkeleton } from "../graph-skeleton"
+import { TranscriptSkeleton, RunFiles, StepFiles, StepLog, type FileRun } from "./run-files"
 import { KindIcon, StageSpine, stageStatus, useSettled } from "./run-steps"
 
-const graphLoading = <p className="p-6 text-sm text-muted-foreground">Loading graph...</p>
+const graphLoading = (
+  <div className="relative h-full min-h-[32rem]">
+    <GraphSkeleton run />
+  </div>
+)
 
 const RunGraph = dynamic(() => import("./run-graph"), { ssr: false, loading: () => graphLoading })
 const StepTranscript = dynamic(
   () => import("./step-transcript").then((module) => module.StepTranscript),
-  { loading: () => <Loading>Loading transcript...</Loading> }
+  { loading: () => <TranscriptSkeleton /> }
 )
 
 const headerFrame = "flex flex-col gap-2 border-b px-4 py-3 md:px-6"
@@ -421,31 +426,52 @@ export function RunDetailSkeleton({ graph }: { graph: boolean }) {
           ).map(([label, width]) => (
             <div key={label}>
               <dt>{label}</dt>
-              <dd>
+              <dd className="flex min-w-0 items-center gap-1">
+                {label === "Trigger" ? <Skeleton className="size-3.5 shrink-0" /> : null}
                 <Skeleton className={cn("h-3", width)} />
               </dd>
             </div>
           ))}
         </dl>
-        <Skeleton className="h-4 w-48" />
-        <Skeleton className="my-0.5 h-4 w-64 max-w-full" />
-      </div>
-      <div className="flex h-9 shrink-0 items-center gap-6 border-b px-4 md:px-6">
-        <Skeleton className="h-4 w-10" />
-        <Skeleton className="h-4 w-10" />
-      </div>
-      {graph ? (
-        graphLoading
-      ) : (
-        <div className="flex flex-col px-2 py-3 md:px-4">
-          {Array.from({ length: 5 }, (_, index) => (
-            <div key={index} className="flex h-10 items-center gap-3 pl-2.5">
-              <Skeleton className="h-4 w-24 sm:w-28" />
-              <Skeleton className="h-4 w-40 max-w-1/3" />
-            </div>
-          ))}
+        <div className="flex items-center gap-1.5">
+          <Skeleton className="size-3.5 shrink-0" />
+          <Skeleton className="h-4 w-10" />
+          <Skeleton className="h-4 w-32" />
         </div>
-      )}
+      </div>
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="shrink-0 border-b px-2 md:px-4">
+            <div className="flex h-9 items-center gap-4 px-2.5">
+              <Skeleton className="h-4 w-10" />
+              <Skeleton className="h-4 w-10" />
+            </div>
+          </div>
+          {graph ? (
+            <div className="min-h-0 flex-1">{graphLoading}</div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <div className="relative px-2 py-3 md:px-4">
+                {Array.from({ length: 5 }, (_, index) => (
+                  <div
+                    key={index}
+                    className="relative flex min-h-10 items-center gap-3 py-2 pr-2 pl-2.5 before:absolute before:inset-y-0 before:left-[1.05rem] before:w-px before:bg-border first:before:top-4 last:before:bottom-auto last:before:h-4"
+                  >
+                    <div className="relative flex w-24 shrink-0 items-center gap-1.5 sm:w-28">
+                      <Skeleton className="size-3.5 rounded-full" />
+                      <Skeleton className="h-3 w-16" />
+                    </div>
+                    <Skeleton className="h-4 w-40 max-w-1/3" />
+                    <Skeleton className="hidden h-3 max-w-64 flex-1 sm:block" />
+                    <Skeleton className="ml-auto h-3 w-12 shrink-0" />
+                    <Skeleton className="size-3 shrink-0" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   )
 }

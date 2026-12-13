@@ -10,7 +10,7 @@ import { zSessionInfo, zSessionMessageInfo } from "@/lib/gateway/client/zod.gen"
 import {
   FileError,
   fileURL,
-  Loading,
+  TranscriptSkeleton,
   Note,
   transcriptOutput,
   Unavailable,
@@ -39,7 +39,7 @@ export function StepTranscript({ run, step }: { run: FileRun; step: RunStep }) {
     })
   )
   if (!finished(step)) return <Note>The transcript is stored when the sub-agent finishes.</Note>
-  if (transcript.isPending) return <Loading>Loading transcript...</Loading>
+  if (transcript.isPending) return <TranscriptSkeleton />
   if (transcript.isError)
     return <Unavailable step={step} error={transcript.error} file="transcript" />
   return <Transcript rows={transcript.data} scope={`step:${step.id}`} />

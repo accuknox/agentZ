@@ -40,9 +40,13 @@ import { GuardrailProviderIcon } from "./provider-shared"
 
 function GuardrailEventSkeleton() {
   return (
-    <div role="status" aria-label="Loading evaluation" className="min-h-0 flex-1 overflow-y-auto">
+    <div
+      role="status"
+      aria-label="Loading evaluation"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+    >
       <section className="flex flex-col gap-5 px-5 py-6 sm:px-7 sm:py-7">
-        <div className="flex h-5 items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <Skeleton className="h-5 w-20 rounded-full" />
           <Skeleton className="h-4 w-32" />
         </div>
@@ -67,7 +71,7 @@ function GuardrailEventSkeleton() {
       </section>
       <Separator />
       <section className="flex flex-col gap-5 px-5 py-6 sm:px-7">
-        <div className="flex h-5 items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <Skeleton className="h-5 w-28" />
           <Skeleton className="h-5 w-24" />
         </div>
@@ -285,15 +289,15 @@ export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEvents
           <SheetHeader>
             <SheetTitle>Guardrail evaluation</SheetTitle>
           </SheetHeader>
-          {detail.isPending ? <GuardrailEventSkeleton /> : null}
-          {detail.error ? (
+          {!page || detail.isPending ? <GuardrailEventSkeleton /> : null}
+          {page && detail.error ? (
             <AdministrationState
               kind="failed"
               title="Event unavailable"
               description={detail.error.message}
             />
           ) : null}
-          {detail.data ? (
+          {page && detail.data ? (
             <GuardrailEventDetail
               key={detail.data.id}
               event={detail.data}

@@ -110,7 +110,15 @@ export function AppSidebar(props: AppSidebarProps) {
   if (scope.kind === "workspace" && scope.workspace.state === "ready") {
     return (
       <Sidebar data-app-sidebar {...sidebarProps}>
-        <Suspense fallback={<WorkspaceSidebarSkeleton scope={scope} userMenu={userMenu} />}>
+        <Suspense
+          fallback={
+            <WorkspaceSidebarSkeleton
+              scope={scope}
+              showTourButton={showTourButton}
+              userMenu={userMenu}
+            />
+          }
+        >
           <WorkspaceSidebar scope={scope} showTourButton={showTourButton} userMenu={userMenu} />
         </Suspense>
         <SidebarRail />
@@ -176,7 +184,7 @@ export function AppSidebar(props: AppSidebarProps) {
 }
 
 /** Holds the workspace sidebar's frame while agent-dependent navigation resolves. */
-function WorkspaceSidebarSkeleton(props: Omit<WorkspaceSidebarProps, "showTourButton">) {
+function WorkspaceSidebarSkeleton(props: WorkspaceSidebarProps) {
   const { scope, userMenu } = props
 
   return (
@@ -185,19 +193,37 @@ function WorkspaceSidebarSkeleton(props: Omit<WorkspaceSidebarProps, "showTourBu
         <WorkspaceSwitcher scope={scope} />
         <SidebarLinks showEnterpriseUpgrade={getEnv().ENABLE_ENTERPRISE_UPGRADE} />
       </SidebarHeader>
-      <SidebarContent aria-busy="true" className="overflow-hidden">
-        <SidebarGroup className="px-2 py-2">
-          <SidebarMenu>
-            {Array.from({ length: 5 }, (_, index) => (
-              <SidebarMenuItem key={index} className="flex h-8 items-center gap-2 px-2">
-                <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" />
-                <Skeleton className="h-4 w-24 bg-sidebar-border group-data-[collapsible=icon]:hidden" />
-              </SidebarMenuItem>
-            ))}
-          </SidebarMenu>
+      <SidebarContent
+        aria-busy="true"
+        className="overflow-x-hidden overflow-y-hidden group-data-[collapsible=icon]:overflow-y-auto"
+      >
+        <div className="shrink-0">
+          <SidebarGroup className="px-2 py-2">
+            <SidebarMenu>
+              {Array.from({ length: 5 }, (_, index) => (
+                <SidebarMenuItem key={index} className="flex h-8 items-center gap-2 px-2">
+                  <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" />
+                  <Skeleton className="h-4 w-24 bg-sidebar-border group-data-[collapsible=icon]:hidden" />
+                </SidebarMenuItem>
+              ))}
+            </SidebarMenu>
+          </SidebarGroup>
+        </div>
+        <SidebarGroup className="min-h-0 flex-1 px-0 py-1 group-data-[collapsible=icon]:hidden">
+          <NavSessionsSkeleton groupBy="none" coding={scope.workspace.type === "coding"} />
         </SidebarGroup>
       </SidebarContent>
-      {userMenu ? <SidebarFooter className="border-t p-2">{userMenu}</SidebarFooter> : null}
+      {userMenu ? (
+        <SidebarFooter className="border-t p-2">
+          {props.showTourButton ? (
+            <div className="hidden h-8 items-center gap-2 px-2 md:flex">
+              <Skeleton className="size-4 shrink-0 bg-sidebar-border" />
+              <Skeleton className="h-4 w-24 bg-sidebar-border group-data-[collapsible=icon]:hidden" />
+            </div>
+          ) : null}
+          {userMenu}
+        </SidebarFooter>
+      ) : null}
     </>
   )
 }

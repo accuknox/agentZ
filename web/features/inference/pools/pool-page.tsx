@@ -21,26 +21,43 @@ export default function InferencePoolsPage({
 }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <Suspense
-        fallback={
-          <>
-            <PageHeader
-              action={
-                capabilities.create ? (
-                  <Button disabled>
-                    <Plus />
-                    New pool
-                  </Button>
-                ) : undefined
-              }
-            />
-            <InferencePoolTable canCreate={capabilities.create} scope={scope} />
-          </>
-        }
-      >
+      <Suspense fallback={<PoolsSkeleton canCreate={capabilities.create} scope={scope} />}>
         <Pools capabilities={capabilities} pageToken={pageToken} scope={scope} />
       </Suspense>
     </div>
+  )
+}
+
+/** InferencePoolsSkeleton holds the page while its Workspace resolves. */
+export function InferencePoolsSkeleton() {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <PoolsSkeleton canCreate scope={{ basePath: "", workspaceId: "" }} />
+    </div>
+  )
+}
+
+function PoolsSkeleton({
+  canCreate,
+  scope,
+}: {
+  canCreate: boolean
+  scope: InferencePoolActionScope
+}) {
+  return (
+    <>
+      <PageHeader
+        action={
+          canCreate ? (
+            <Button disabled>
+              <Plus />
+              New pool
+            </Button>
+          ) : undefined
+        }
+      />
+      <InferencePoolTable canCreate={canCreate} scope={scope} />
+    </>
   )
 }
 

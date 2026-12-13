@@ -3,7 +3,7 @@ import { Archivo } from "next/font/google"
 import { cookies } from "next/headers"
 import { connection } from "next/server"
 import { Suspense } from "react"
-import { AgentZSplash } from "@/components/scope-transition"
+import { AgentZTransition } from "@/components/scope-transition"
 import { getEnv } from "@/lib/env"
 import "./globals.css"
 import Providers from "@/components/providers"
@@ -68,7 +68,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
         >
           Skip to content
         </a>
-        <Suspense fallback={<AgentZSplash />}>
+        <Suspense fallback={<AgentZTransition />}>
           <RequestProviders>{children}</RequestProviders>
         </Suspense>
       </body>
@@ -93,7 +93,7 @@ async function RequestProviders({ children }: { children: React.ReactNode }) {
       hideSidebarScrollbar={preferences.hideLeftNavScrollbar}
       sidebarDefaultOpen={store.get("sidebar_state")?.value !== "false"}
     >
-      <Suspense fallback={<AgentZSplash />}>{children}</Suspense>
+      <Suspense fallback={<AgentZTransition />}>{children}</Suspense>
     </Providers>
   )
 }

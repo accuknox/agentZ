@@ -11,7 +11,7 @@ type Props = PageProps<"/orgs/[orgSlug]/users/status/[state]">
 
 export default function UserStatePage(props: Props) {
   return (
-    <Suspense>
+    <Suspense fallback={<UserDirectoryTable orgSlug="" tab="active" />}>
       <UserState {...props} />
     </Suspense>
   )

@@ -6,7 +6,7 @@ import { CodingActivity } from "@/features/coding/coding-activity"
 import { Suspense } from "react"
 import type { Metadata } from "next"
 import { redirect } from "next/navigation"
-import { AppShellSkeleton } from "@/components/scope-transition"
+import { AgentZTransition } from "@/components/scope-transition"
 import {
   AdministrationLayout,
   AdministrationPageHeader,
@@ -40,7 +40,7 @@ export default function WorkspaceLayout(
   props: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]">
 ) {
   return (
-    <Suspense fallback={<AppShellSkeleton />}>
+    <Suspense fallback={<AgentZTransition />}>
       <WorkspaceContent {...props} />
     </Suspense>
   )

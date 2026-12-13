@@ -3,7 +3,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query"
 import { CircleAlert, UserCheck } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Spinner } from "@/components/ui/spinner"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
@@ -46,9 +46,24 @@ export function McpToolsPanel({
 
   if (query.isPending) {
     return (
-      <div className="flex items-center gap-2 text-sm text-muted-foreground">
-        <Spinner />
-        Loading tools...
+      <div className="space-y-3" role="status" aria-label="Loading tools">
+        <p className="text-sm text-muted-foreground">
+          Choose which tools from <em>{connection.name}</em> this Sandbox may expose to Agents.
+        </p>
+        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,20rem),1fr))] overflow-hidden rounded border sm:mx-3">
+          {[0, 1, 2].map((index) => (
+            <div
+              key={index}
+              className="-mr-px -mb-px grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border px-4 py-3"
+            >
+              <Skeleton className="h-5 w-32 max-w-full" />
+              <div className="flex items-center gap-2">
+                <Skeleton className="size-7" />
+                <Skeleton className="h-[18.4px] w-8 rounded-full" />
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     )
   }

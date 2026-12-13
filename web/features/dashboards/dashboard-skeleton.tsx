@@ -7,38 +7,40 @@ export const dashboardWidgetWidthClasses = {
   third: "col-span-12 md:col-span-6 xl:col-span-4",
 } satisfies Record<DashboardWidgetWidth, string>
 
-export function DashboardSkeleton({ dashboard }: { dashboard: Dashboard }) {
+export function DashboardSkeleton({ dashboard }: { dashboard?: Dashboard }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col" role="status">
       <span className="sr-only">Loading dashboard</span>
       <div className="flex min-h-14 flex-wrap items-center gap-2 border-b bg-background px-4 py-2 sm:px-6">
         <Skeleton className="h-8 w-48" />
         <Skeleton className="h-8 w-56" />
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           <Skeleton className="h-8 w-48" />
           <Skeleton className="size-7" />
         </div>
       </div>
       <div className="grid grid-cols-12 gap-2 bg-muted/30 p-2">
-        {dashboard.widgets.map((widget) => (
+        {dashboard?.widgets.map((widget) => (
           <DashboardWidgetSkeleton key={widget.name} widget={widget} />
-        ))}
+        )) ?? <DashboardWidgetSkeleton />}
       </div>
     </div>
   )
 }
 
-function DashboardWidgetSkeleton({ widget }: { widget: DashboardWidget }) {
+function DashboardWidgetSkeleton({ widget }: { widget?: DashboardWidget }) {
   return (
     <section
-      className={`h-80 min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)] ${dashboardWidgetWidthClasses[widget.width]}`}
+      className={`h-80 min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)] ${dashboardWidgetWidthClasses[widget?.width ?? "full"]}`}
     >
       <header className="flex h-12 items-center gap-2.5 border-b bg-gradient-to-r from-card to-muted/20 px-3.5">
-        <Skeleton className="size-7 rounded-md" />
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{widget.title}</h2>
+        <Skeleton className="size-7 shrink-0 rounded-md" />
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold tracking-[-0.01em]">
+          {widget?.title ?? <Skeleton className="h-4 w-32" />}
+        </h2>
       </header>
-      <div className="h-[calc(20rem-3rem)]">
-        {widget.kind === "table" ? (
+      <div className="h-[calc(20rem-3rem)] min-w-0">
+        {widget?.kind === "table" ? (
           <DashboardTableSkeleton columnCount={widget.columns.length} />
         ) : (
           <div className="h-full p-3">

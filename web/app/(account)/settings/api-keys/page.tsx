@@ -1,3 +1,4 @@
+import { getAuthSession } from "@/lib/auth"
 import type { Metadata } from "next"
 import { cache, Suspense } from "react"
 import { AdministrationPageHeader } from "@/components/administration"
@@ -71,7 +72,11 @@ async function NewAPIKey({ searchParams }: Pick<PageProps<"/settings/api-keys">,
   return (
     <>
       <APIKeyWorkspaceMenu workspaces={workspaces} />
-      {selected ? <CreateDialog workspace={selected} /> : null}
+      {selected ? (
+        <Suspense fallback={null}>
+          <CreateDialog workspace={selected} />
+        </Suspense>
+      ) : null}
     </>
   )
 }
@@ -113,6 +118,7 @@ async function CreateDialog({ workspace }: { workspace: { id: string; name: stri
 }
 
 async function PersonalAPIKeys() {
+  if (!(await getAuthSession())) return null
   const keys = await listUserAPIKeysCachedQuery()
   return <APIKeysTable canDelete deleteAPIKeyAction={deleteUserAPIKeyFormAction} keys={keys} />
 }

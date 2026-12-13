@@ -42,7 +42,28 @@ type McpSearchParams = {
 /**
  * McpPage renders MCP observability for one selected agent and date range.
  */
-export default async function McpPage({
+export default function McpPage(props: {
+  params: Promise<{ orgSlug: string; workspaceSlug: string }>
+  searchParams: Promise<McpSearchParams>
+}) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <AdministrationPageHeader title="MCP Observability" />
+      <Suspense
+        fallback={
+          <div className="flex min-w-0 flex-1 flex-col">
+            <LensFiltersSkeleton secondary />
+            <McpGraphSkeleton />
+          </div>
+        }
+      >
+        <Content {...props} />
+      </Suspense>
+    </div>
+  )
+}
+
+async function Content({
   params,
   searchParams,
 }: {
@@ -80,21 +101,18 @@ export default async function McpPage({
   )
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <AdministrationPageHeader title="MCP Observability" />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Suspense fallback={<LensFiltersSkeleton secondary />}>
-          <Filters searchParams={resolved} selection={selection} />
-        </Suspense>
-        <Suspense key={contentKey} fallback={<McpGraphSkeleton />}>
-          <Graph
-            searchParams={resolved}
-            workspaceId={workspaceId}
-            workspaceType={workspace.workspace.type}
-            selection={selection}
-          />
-        </Suspense>
-      </div>
+    <div className="flex min-w-0 flex-1 flex-col">
+      <Suspense fallback={<LensFiltersSkeleton secondary />}>
+        <Filters searchParams={resolved} selection={selection} />
+      </Suspense>
+      <Suspense key={contentKey} fallback={<McpGraphSkeleton />}>
+        <Graph
+          searchParams={resolved}
+          workspaceId={workspaceId}
+          workspaceType={workspace.workspace.type}
+          selection={selection}
+        />
+      </Suspense>
     </div>
   )
 }

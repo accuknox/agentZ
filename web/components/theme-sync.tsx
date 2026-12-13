@@ -7,14 +7,11 @@ import type { ThemePreference } from "@/data/user-preferences"
 /** ThemeSync applies the signed-in user's saved theme inside the app shell. */
 export function ThemeSync({ theme }: { theme: ThemePreference }): null {
   const { setTheme } = useTheme()
-  const synced = React.useRef(false)
+  const lastSyncedTheme = React.useRef<ThemePreference | null>(null)
 
   React.useEffect(() => {
-    if (synced.current) {
-      return
-    }
-
-    synced.current = true
+    if (lastSyncedTheme.current === theme) return
+    lastSyncedTheme.current = theme
     setTheme(theme)
   }, [setTheme, theme])
 

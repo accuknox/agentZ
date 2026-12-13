@@ -110,8 +110,8 @@ export async function updateWorkspaceAction(
     }
   }
   revalidatePath(`/orgs/${orgSlug}/workspaces`)
-  revalidatePath(`/orgs/${orgSlug}/workspaces/manage`, "layout")
-  revalidatePath(`/orgs/${orgSlug}/workspaces`, "layout")
+  revalidatePath(`/orgs/${orgSlug}/workspaces/manage`)
+  revalidatePath(`/orgs/${orgSlug}/workspaces`)
   return { saved: true }
 }
 
@@ -158,7 +158,7 @@ export async function createWorkspaceAction(
     return { error: result.error.message }
   }
 
-  revalidatePath(`/orgs/${orgSlug}`, "layout")
+  revalidatePath(`/orgs/${orgSlug}`)
   return { href: `/orgs/${orgSlug}/workspaces/${result.data.slug}` as Route }
 }
 
@@ -199,7 +199,7 @@ export async function replaceWorkspaceInheritanceAction(
   }
   const tag = resourceTag[resourceType]
   if (tag) updateTag(tag)
-  revalidatePath(`/orgs/${orgSlug}/workspaces/manage/${workspaceSlug}/inherited`, "layout")
+  revalidatePath(`/orgs/${orgSlug}/workspaces/manage/${workspaceSlug}/inherited`)
   return { saved: true }
 }
 
@@ -212,5 +212,5 @@ export async function retryWorkspaceAction(orgSlug: string, workspaceId: string)
     throw new Error(result.error.message)
   }
 
-  revalidatePath(`/orgs/${orgSlug}`, "layout")
+  revalidatePath(`/orgs/${orgSlug}`)
 }

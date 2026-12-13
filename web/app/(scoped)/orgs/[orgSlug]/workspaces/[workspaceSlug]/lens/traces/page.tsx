@@ -61,7 +61,29 @@ type TracesSearchParams = {
   section?: SearchParamStringInput
 }
 
-export default async function TracesPage({
+export default function TracesPage(props: {
+  params: Promise<{ orgSlug: string; workspaceSlug: string }>
+  searchParams: Promise<TracesSearchParams>
+}) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <AdministrationPageHeader title="Traces" />
+      <Suspense
+        fallback={
+          <div className="flex min-w-0 flex-1 flex-col">
+            <LensFiltersSkeleton secondary />
+            <EventsChartSkeleton />
+            <TracesTableSkeleton copilotStudio={false} />
+          </div>
+        }
+      >
+        <Content {...props} />
+      </Suspense>
+    </div>
+  )
+}
+
+async function Content({
   params,
   searchParams,
 }: {
@@ -97,22 +119,19 @@ export default async function TracesPage({
   )
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <AdministrationPageHeader title="Traces" />
-      <div className="flex min-w-0 flex-1 flex-col">
-        <Suspense fallback={<LensFiltersSkeleton secondary />}>
-          <Filters searchParams={resolved} scope={scope} />
-        </Suspense>
-        <Suspense key={`chart:${contentKey}`} fallback={<EventsChartSkeleton />}>
-          <Chart searchParams={resolved} workspaceId={workspaceId} scope={scope} />
-        </Suspense>
-        <Suspense
-          key={`traces:${contentKey}`}
-          fallback={<TracesSkeleton subject={scope.then((selection) => selection.subject)} />}
-        >
-          <Traces searchParams={resolved} workspaceId={workspaceId} scope={scope} />
-        </Suspense>
-      </div>
+    <div className="flex min-w-0 flex-1 flex-col">
+      <Suspense fallback={<LensFiltersSkeleton secondary />}>
+        <Filters searchParams={resolved} scope={scope} />
+      </Suspense>
+      <Suspense key={`chart:${contentKey}`} fallback={<EventsChartSkeleton />}>
+        <Chart searchParams={resolved} workspaceId={workspaceId} scope={scope} />
+      </Suspense>
+      <Suspense
+        key={`traces:${contentKey}`}
+        fallback={<TracesSkeleton subject={scope.then((selection) => selection.subject)} />}
+      >
+        <Traces searchParams={resolved} workspaceId={workspaceId} scope={scope} />
+      </Suspense>
     </div>
   )
 }

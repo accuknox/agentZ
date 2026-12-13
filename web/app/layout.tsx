@@ -3,10 +3,9 @@ import { Archivo } from "next/font/google"
 import { cookies } from "next/headers"
 import { connection } from "next/server"
 import { Suspense } from "react"
-import { AgentZTransition } from "@/components/scope-transition"
 import { getEnv } from "@/lib/env"
 import "./globals.css"
-import Providers from "@/components/providers"
+import Providers, { RequestStateHydrator } from "@/components/providers"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 import { getAuthSession } from "@/lib/auth"
 
@@ -54,6 +53,9 @@ export async function generateMetadata(): Promise<Metadata> {
   }
 }
 
+const sidebarPrePaintScript =
+  'if(/(?:^|; )sidebar_state=false(?:;|$)/.test(document.cookie))document.documentElement.dataset.sidebar="collapsed"'
+
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html
@@ -62,21 +64,28 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
       suppressHydrationWarning
     >
       <body className="min-h-svh bg-background text-foreground">
+        <script dangerouslySetInnerHTML={{ __html: sidebarPrePaintScript }} />
         <a
           className="fixed top-2 left-2 z-50 -translate-y-16 rounded-md bg-background px-3 py-2 text-sm font-medium text-foreground shadow-sm transition-transform focus-visible:translate-y-0 focus-visible:ring-2 focus-visible:ring-ring"
           href="#main-content"
         >
           Skip to content
         </a>
-        <Suspense fallback={<AgentZTransition />}>
-          <RequestProviders>{children}</RequestProviders>
-        </Suspense>
+        <Providers
+          requestStateSync={
+            <Suspense fallback={null}>
+              <RequestStateSync />
+            </Suspense>
+          }
+        >
+          {children}
+        </Providers>
       </body>
     </html>
   )
 }
 
-async function RequestProviders({ children }: { children: React.ReactNode }) {
+async function RequestStateSync() {
   const [store, preferences, authSession] = await Promise.all([
     cookies(),
     getCurrentUserPreferences({ required: false }),
@@ -88,12 +97,10 @@ async function RequestProviders({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <Providers
+    <RequestStateHydrator
       session={session ?? null}
       hideSidebarScrollbar={preferences.hideLeftNavScrollbar}
       sidebarDefaultOpen={store.get("sidebar_state")?.value !== "false"}
-    >
-      <Suspense fallback={<AgentZTransition />}>{children}</Suspense>
-    </Providers>
+    />
   )
 }

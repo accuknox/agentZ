@@ -3,6 +3,7 @@
 import {
   Fragment,
   useId,
+  useLayoutEffect,
   useState,
   type ComponentType,
   type ComponentProps,
@@ -92,6 +93,13 @@ function MultiSelectDropdown({
   const listId = useId()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
+  useLayoutEffect(
+    () => () => {
+      setOpen(false)
+      setSearch("")
+    },
+    []
+  )
   const selectedValues = new Set(value)
   const customValue = search.trim()
   const groups = new Map<string | undefined, MultiSelectDropdownOption[]>()

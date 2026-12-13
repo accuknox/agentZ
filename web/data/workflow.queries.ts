@@ -1,6 +1,6 @@
 import "server-only"
 
-import { privateCall, gatewayQuery } from "./gateway"
+import { privateCall } from "./gateway"
 import { cacheLife, cacheTag } from "next/cache"
 import {
   getWorkflow,
@@ -10,16 +10,25 @@ import {
   type ListWorkflowSummariesData,
   type ListWorkspaceWorkflowsData,
 } from "@/lib/gateway/client"
-import { agentWorkflowsTag, workflowRunsTag, workflowsTag, workflowTag } from "@/data/cache"
+import {
+  workspaceWorkflowsTag,
+  workspaceWorkflowRunsTag,
+  agentWorkflowsTag,
+  workflowRunsTag,
+  workflowsTag,
+  workflowTag,
+} from "@/data/cache"
 
 export async function listWorkflowSummariesCachedQuery(
   agentName: ListWorkflowSummariesData["path"]["agentName"],
   workspaceId: string
 ) {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(agentWorkflowsTag(agentName), `${agentWorkflowsTag(agentName)}:${workspaceId}`)
 
   const { data, error } = await listWorkflowSummaries({
-    ...gatewayQuery(workspaceId, agentWorkflowsTag(agentName)),
+    ...privateCall(workspaceId),
     path: { agentName },
   })
   return error ? { error, summaries: undefined } : { summaries: data, error: undefined }
@@ -31,8 +40,13 @@ export async function listWorkspaceWorkflowsCachedQuery(
 ) {
   "use cache: private"
 
-  cacheLife("seconds")
-  cacheTag(workflowsTag, workflowRunsTag)
+  cacheLife("minutes")
+  cacheTag(
+    workflowsTag,
+    workflowRunsTag,
+    workspaceWorkflowsTag(workspaceId),
+    workspaceWorkflowRunsTag(workspaceId)
+  )
 
   const { data, error } = await listWorkspaceWorkflows({
     ...privateCall(workspaceId),
@@ -50,7 +64,10 @@ export async function getWorkflowCachedQuery(
 
   cacheLife("minutes")
   cacheTag(`${agentWorkflowsTag(agentName)}:${workspaceId}`)
-  cacheTag(workflowTag(agentName, workflowName))
+  cacheTag(
+    workflowTag(agentName, workflowName),
+    `${workflowTag(agentName, workflowName)}:${workspaceId}`
+  )
 
   const { data, error } = await getWorkflow({
     ...privateCall(workspaceId),

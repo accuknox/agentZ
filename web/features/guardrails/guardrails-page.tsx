@@ -17,7 +17,6 @@ import { getWorkspaceDirectory } from "@/data/workspaces"
 import {
   getGuardrailEventChart,
   listGuardrailEvents,
-  type GuardrailEventSources,
   type ResourceCapabilities,
 } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
@@ -135,7 +134,7 @@ export function GuardrailsPage(props: GuardrailsPageProps) {
   )
 }
 
-async function GuardrailEventsSection({
+function GuardrailEventsSection({
   basePath,
   filters: { cursor, ...filters },
   orgSlug,
@@ -153,28 +152,12 @@ async function GuardrailEventsSection({
   const query = { ...filters, from, to }
   const chart = getGuardrailEventChart({ client, headers, query })
   const page = listGuardrailEvents({ client, headers, query: { ...query, limit: 25, cursor } })
-  const [directory, sources] = await Promise.all([
-    getWorkspaceDirectory(orgSlug),
-    listGuardrailEventSourcesQuery(workspaceId ?? filters.workspace_id),
-  ])
-  const workspaces =
-    directory.directory?.workspaces.filter((item) => item.capabilities.guardrail_events.read) ?? []
+  const sources = listGuardrailEventSourcesQuery(workspaceId ?? filters.workspace_id)
   return (
     <div className="flex min-w-0 flex-col">
-      <GuardrailEventFilters
-        {...query}
-        sources={sources.data ?? { agents: [], apps: [] }}
-        workspaces={workspaces}
-        scopedWorkspaceId={workspaceId}
-      />
-      {sources.error ? (
-        <RequestError
-          compact
-          className="px-6 py-3"
-          title="Could not load event sources"
-          error={sources.error}
-        />
-      ) : null}
+      <Suspense fallback={<div className="min-h-12 border-b" aria-busy="true" />}>
+        <EventFilters query={query} orgSlug={orgSlug} workspaceId={workspaceId} sources={sources} />
+      </Suspense>
       <Suspense key={`chart:${JSON.stringify(query)}`} fallback={<EventsChartSkeleton />}>
         <GuardrailChart result={chart} />
       </Suspense>
@@ -184,7 +167,7 @@ async function GuardrailEventsSection({
       >
         <GuardrailEventList
           result={page}
-          apps={sources.data?.apps ?? []}
+          sources={sources}
           basePath={basePath}
           workspaceId={workspaceId}
         />
@@ -313,12 +296,12 @@ async function GuardrailChart({
 
 async function GuardrailEventList({
   result,
-  apps,
+  sources,
   basePath,
   workspaceId,
 }: {
   result: ReturnType<typeof listGuardrailEvents<false>>
-  apps: GuardrailEventSources["apps"]
+  sources: ReturnType<typeof listGuardrailEventSourcesQuery>
   basePath: `/orgs/${string}/guardrails`
   workspaceId?: string
 }) {
@@ -334,8 +317,42 @@ async function GuardrailEventList({
   return (
     <GuardrailEvents
       basePath={basePath}
-      page={{ apps, data: response.data }}
+      page={{ apps: (await sources).data?.apps ?? [], data: response.data }}
       workspaceId={workspaceId}
     />
+  )
+}
+
+async function EventFilters({
+  query,
+  orgSlug,
+  workspaceId,
+  sources: sourceResult,
+}: {
+  query: Omit<z.infer<typeof eventSearchSchema>, "cursor"> & { from: string; to: string }
+  orgSlug: string
+  workspaceId?: string
+  sources: ReturnType<typeof listGuardrailEventSourcesQuery>
+}) {
+  const [directory, sources] = await Promise.all([getWorkspaceDirectory(orgSlug), sourceResult])
+  const workspaces =
+    directory.directory?.workspaces.filter((item) => item.capabilities.guardrail_events.read) ?? []
+  return (
+    <>
+      <GuardrailEventFilters
+        {...query}
+        sources={sources.data ?? { agents: [], apps: [] }}
+        workspaces={workspaces}
+        scopedWorkspaceId={workspaceId}
+      />
+      {sources.error ? (
+        <RequestError
+          compact
+          className="px-6 py-3"
+          title="Could not load event sources"
+          error={sources.error}
+        />
+      ) : null}
+    </>
   )
 }

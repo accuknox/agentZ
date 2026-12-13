@@ -3,7 +3,12 @@ import "server-only"
 import { privateCall, gatewayPage } from "./gateway"
 import type { Page } from "@/data/types"
 import { cacheLife, cacheTag } from "next/cache"
-import { workflowRunsTag } from "@/data/cache"
+import {
+  agentWorkflowsTag,
+  workflowsTag,
+  workspaceWorkflowRunsTag,
+  workflowRunsTag,
+} from "@/data/cache"
 import {
   listWorkflowWebhookTriggers,
   type ListWorkflowWebhookTriggersData,
@@ -20,7 +25,12 @@ export async function listWorkflowWebhookTriggersCachedQuery(
   "use cache: private"
 
   cacheLife("minutes")
-  cacheTag(workflowRunsTag, `${workflowRunsTag}:${workspaceId}`)
+  cacheTag(
+    workflowRunsTag,
+    workspaceWorkflowRunsTag(workspaceId),
+    workflowsTag,
+    `${agentWorkflowsTag(agentName)}:${workspaceId}`
+  )
 
   return gatewayPage(
     "webhookTriggers",

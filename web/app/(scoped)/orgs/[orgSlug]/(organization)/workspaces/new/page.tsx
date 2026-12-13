@@ -2,7 +2,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { AdministrationPageHeaderSkeleton, AdministrationState } from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { getWorkspaceCreation } from "@/data/workspaces"
 import { WorkspaceForm } from "@/features/workspaces/workspace-form"
 
@@ -13,7 +13,7 @@ export default function NewWorkspacePage(props: PageProps<"/orgs/[orgSlug]/works
     <Suspense
       fallback={
         <div className="flex min-w-0 flex-col gap-6">
-          <AdministrationPageHeaderSkeleton title="Create Workspace" />
+          <AdministrationPageHeader title="Create Workspace" />
           <div
             role="status"
             aria-label="Loading workspace form"

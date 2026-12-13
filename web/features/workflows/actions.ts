@@ -3,7 +3,7 @@
 import "server-only"
 
 import { updateTag } from "next/cache"
-import { agentWorkflowsTag, workflowTag } from "@/data/cache"
+import { agentWorkflowsTag, workspaceWorkflowsTag, workflowTag } from "@/data/cache"
 import { setWorkflowLock, type SetWorkflowLockData } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
@@ -21,6 +21,7 @@ export async function setWorkflowLockAction(
   if (result.error) return { error: result.error }
 
   updateTag(`${agentWorkflowsTag(path.agentName)}:${workspaceId}`)
-  updateTag(workflowTag(path.agentName, path.workflowName))
+  updateTag(workspaceWorkflowsTag(workspaceId))
+  updateTag(`${workflowTag(path.agentName, path.workflowName)}:${workspaceId}`)
   return { lock: result.data }
 }

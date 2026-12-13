@@ -13,7 +13,7 @@ import {
   startWorkflowRun,
   type Error,
 } from "@/lib/gateway/client"
-import { workflowRunsTag } from "@/data/cache"
+import { workspaceWorkflowRunsTag } from "@/data/cache"
 import { workflowScheduleArbitraryJSONSchema } from "@/lib/validation/workflow-schedule"
 import { workflowRunPath } from "@/lib/workflow-routes"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
@@ -63,7 +63,7 @@ export async function deleteWorkflowRunAction(
     deleteWorkflowRunFormSchema,
     formData,
     "Invalid workflow run name",
-    [workflowRunsTag],
+    [workspaceWorkflowRunsTag(scope.workspaceId)],
     (call, { run_name: runName }) =>
       deleteWorkflowRun({ ...call, path: { agentName, workflowName, runName } })
   )
@@ -87,7 +87,7 @@ export async function triggerWorkflowRunAction(
     triggerWorkflowRunFormSchema.refine((data) => data.schedule_name === scheduleName),
     formData,
     "Invalid workflow schedule name",
-    [workflowRunsTag],
+    [workspaceWorkflowRunsTag(scope.workspaceId)],
     (call) => createWorkflowRun({ ...call, path: { agentName, workflowName, scheduleName } })
   )
   if (result.error) return { success: false, error: result.error }
@@ -112,7 +112,7 @@ export async function startWorkflowRunAction(
     startWorkflowRunFormSchema,
     formData,
     "Workflow inputs must be valid JSON and the timeout a number",
-    [workflowRunsTag],
+    [workspaceWorkflowRunsTag(scope.workspaceId)],
     (call, { inputs, timeout_seconds, idempotency_key }) =>
       startWorkflowRun({
         ...call,
@@ -143,6 +143,6 @@ export async function cancelWorkflowRunAction(
     headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
     path: { agentName, workflowName, runName },
   })
-  if (!error) updateTag(workflowRunsTag)
+  if (!error) updateTag(workspaceWorkflowRunsTag(scope.workspaceId))
   return error
 }

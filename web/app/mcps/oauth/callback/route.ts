@@ -1,6 +1,6 @@
 import { revalidateTag } from "next/cache"
 import { cookies } from "next/headers"
-import { agentSecretsTag, mcpsTag, secretsTag } from "@/data/cache"
+import { workspaceAgentSecretsTag, mcpsTag, secretsTag } from "@/data/cache"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 import { createMcpConnection, reauthenticateMcpConnection, putSecret } from "@/lib/gateway/client"
 import type { CreateSecretRequest } from "@/lib/gateway/client"
@@ -180,9 +180,12 @@ export async function GET(request: Request) {
       warning = createResult.data.warning?.message
 
       revalidateTag(secretsTag, { expire: 0 })
-      revalidateTag(agentSecretsTag(pending.operation.secret.agentName), {
-        expire: 0,
-      })
+      revalidateTag(
+        workspaceAgentSecretsTag(pending.operation.workspaceId, pending.operation.secret.agentName),
+        {
+          expire: 0,
+        }
+      )
     }
     clearPendingOAuthCookie(cookieStore)
     return resultResponse({

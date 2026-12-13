@@ -21,7 +21,13 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { getEffectiveAccessDetail } from "@/data/access"
-import { getMemberAdministration, type MemberAdministration } from "@/data/members"
+import {
+  getMemberIdentity,
+  getMemberInvitationOptions,
+  getMemberAgents,
+  getMemberApiKeys,
+  getMemberActivity,
+} from "@/data/members"
 import { getDestructiveImpact } from "@/data/operations"
 import { AccessDetailView } from "./access-detail-view"
 import { ActivityTable } from "@/features/event-trail/event-trail-event"
@@ -33,7 +39,10 @@ type UserDetailProps = {
   tab?: Tab
 }
 
-type TabProps = { data: MemberAdministration; orgSlug: string }
+type TabProps = {
+  data: NonNullable<Awaited<ReturnType<typeof getMemberIdentity>>>
+  orgSlug: string
+}
 
 export function UserDetail({ params, tab = "summary" }: UserDetailProps) {
   return (
@@ -45,7 +54,7 @@ export function UserDetail({ params, tab = "summary" }: UserDetailProps) {
 
 async function UserDetailContent({ params, tab }: Required<UserDetailProps>) {
   const { memberId, orgSlug } = await params
-  const data = await getMemberAdministration(orgSlug, memberId)
+  const data = await getMemberIdentity(orgSlug, memberId)
   if (data === undefined) return <AdministrationState kind="forbidden" />
   if (data === null) return missingRoute()
   const Content = tabs[tab]
@@ -88,24 +97,7 @@ function Membership({
   )
 }
 
-async function Summary({ data, orgSlug }: TabProps) {
-  const [disableImpact, removeImpact] = data.self
-    ? [null, null]
-    : await Promise.all([
-        data.member.disabledAt
-          ? null
-          : getDestructiveImpact(orgSlug, {
-              operation: "membership_disable",
-              targetId: data.member.id,
-              targetType: "organization_membership",
-            }),
-        getDestructiveImpact(orgSlug, {
-          operation: "membership_remove",
-          targetId: data.member.id,
-          targetType: "organization_membership",
-        }),
-      ])
-
+function Summary({ data, orgSlug }: TabProps) {
   return (
     <Membership
       label={`${data.member.name} membership summary`}
@@ -120,49 +112,9 @@ async function Summary({ data, orgSlug }: TabProps) {
         ),
       }}
     >
-      {disableImpact || removeImpact ? (
-        <section className="flex max-w-3xl flex-col gap-4 px-4 pt-3 pb-6 sm:flex-row sm:items-center sm:justify-between md:px-6">
-          <div>
-            <h2 className="font-medium">Membership actions</h2>
-            <p className="mt-1 text-sm text-muted-foreground">
-              Revoke access temporarily or remove this Membership permanently.
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {disableImpact ? (
-              <DestructiveConfirmationDialog
-                action={removeMembershipAction.bind(
-                  null,
-                  orgSlug,
-                  data.member.id,
-                  "membership_disable"
-                )}
-                confirmation={disableImpact.confirmation}
-                fingerprint={disableImpact.fingerprint}
-                kind="disable"
-                submitLabel="Disable Membership"
-                successMessage="User disabled"
-                title={`Disable ${disableImpact.targetLabel}?`}
-              />
-            ) : null}
-            {removeImpact ? (
-              <DestructiveConfirmationDialog
-                action={removeMembershipAction.bind(
-                  null,
-                  orgSlug,
-                  data.member.id,
-                  "membership_remove"
-                )}
-                confirmation={removeImpact.confirmation}
-                fingerprint={removeImpact.fingerprint}
-                submitLabel="Remove Membership"
-                successMessage="User removed"
-                title={`Remove ${removeImpact.targetLabel}?`}
-              />
-            ) : null}
-          </div>
-        </section>
-      ) : null}
+      <Suspense fallback={null}>
+        <MembershipActions data={data} orgSlug={orgSlug} />
+      </Suspense>
     </Membership>
   )
 }
@@ -180,22 +132,84 @@ function AssignmentList({ values }: { values: string[] }) {
   )
 }
 
+async function MembershipActions({ data, orgSlug }: TabProps) {
+  const [disableImpact, removeImpact] = data.self
+    ? [null, null]
+    : await Promise.all([
+        data.member.disabledAt
+          ? null
+          : getDestructiveImpact(orgSlug, {
+              operation: "membership_disable",
+              targetId: data.member.id,
+              targetType: "organization_membership",
+            }),
+        getDestructiveImpact(orgSlug, {
+          operation: "membership_remove",
+          targetId: data.member.id,
+          targetType: "organization_membership",
+        }),
+      ])
+
+  return disableImpact || removeImpact ? (
+    <section className="flex max-w-3xl flex-col gap-4 px-4 pt-3 pb-6 sm:flex-row sm:items-center sm:justify-between md:px-6">
+      <div>
+        <h2 className="font-medium">Membership actions</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Revoke access temporarily or remove this Membership permanently.
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {disableImpact ? (
+          <DestructiveConfirmationDialog
+            action={removeMembershipAction.bind(
+              null,
+              orgSlug,
+              data.member.id,
+              "membership_disable"
+            )}
+            confirmation={disableImpact.confirmation}
+            fingerprint={disableImpact.fingerprint}
+            kind="disable"
+            submitLabel="Disable Membership"
+            successMessage="User disabled"
+            title={`Disable ${disableImpact.targetLabel}?`}
+          />
+        ) : null}
+        {removeImpact ? (
+          <DestructiveConfirmationDialog
+            action={removeMembershipAction.bind(null, orgSlug, data.member.id, "membership_remove")}
+            confirmation={removeImpact.confirmation}
+            fingerprint={removeImpact.fingerprint}
+            submitLabel="Remove Membership"
+            successMessage="User removed"
+            title={`Remove ${removeImpact.targetLabel}?`}
+          />
+        ) : null}
+      </div>
+    </section>
+  ) : null
+}
+
 async function UserAccess({ data, orgSlug }: TabProps) {
-  const detail = await getEffectiveAccessDetail(orgSlug, data.member.id)
+  const [detail, options] = await Promise.all([
+    getEffectiveAccessDetail(orgSlug, data.member.id),
+    data.member.disabledAt ? null : getMemberInvitationOptions(orgSlug),
+  ])
+  if (!data.member.disabledAt && !options) return <AdministrationState kind="forbidden" />
   if (!detail)
     return <AdministrationState kind={detail === undefined ? "forbidden" : "not-found"} />
   return (
     <div className="flex min-w-0 flex-col gap-8 pb-6">
-      {data.member.disabledAt ? null : (
+      {!options ? null : (
         <AssignmentForm
           kind="member"
           memberId={data.member.id}
           name={data.member.name}
           orgSlug={orgSlug}
           roleIds={data.member.roleIds}
-          roles={data.roles}
+          roles={options.roles}
           teamIds={data.member.teamIds}
-          teams={data.teams}
+          teams={options.teams}
         />
       )}
       <AccessDetailView detail={detail} />
@@ -229,11 +243,13 @@ function AgentsTable({ children, label }: { children: ReactNode; label: string }
   )
 }
 
-function OwnedAgents({ data, orgSlug }: TabProps) {
-  if (!data.agents.length) return <AdministrationState kind="empty" title="No owned Agents" />
+async function OwnedAgents({ data, orgSlug }: TabProps) {
+  const agents = await getMemberAgents(orgSlug, data.member.id)
+  if (!agents) return <AdministrationState kind="forbidden" />
+  if (!agents.length) return <AdministrationState kind="empty" title="No owned Agents" />
   return (
     <AgentsTable label={`${data.member.name} owned Agents`}>
-      {data.agents.map((agent) => (
+      {agents.map((agent) => (
         <TableRow key={`${agent.workspaceSlug}:${agent.name}`}>
           <TableCell>
             <span className="block truncate font-medium">{agent.name}</span>
@@ -288,11 +304,13 @@ function KeysTable({ children, label }: { children: ReactNode; label: string }) 
   )
 }
 
-function APIKeys({ data }: TabProps) {
-  if (!data.apiKeys.length) return <AdministrationState kind="empty" title="No API keys" />
+async function APIKeys({ data, orgSlug }: TabProps) {
+  const apiKeys = await getMemberApiKeys(orgSlug, data.member.id)
+  if (!apiKeys) return <AdministrationState kind="forbidden" />
+  if (!apiKeys.length) return <AdministrationState kind="empty" title="No API keys" />
   return (
     <KeysTable label={`${data.member.name} API keys`}>
-      {data.apiKeys.map((key) => (
+      {apiKeys.map((key) => (
         <TableRow key={key.id}>
           <TableCell>
             <span className="block truncate font-medium">{key.name}</span>
@@ -321,9 +339,11 @@ const tabs = {
   access: UserAccess,
   agents: OwnedAgents,
   keys: APIKeys,
-  activity: ({ data }) => (
-    <ActivityTable events={data.activity} label={`${data.member.name} activity`} />
-  ),
+  activity: async ({ data, orgSlug }) => {
+    const activity = await getMemberActivity(orgSlug, data.member.id)
+    if (!activity) return <AdministrationState kind="forbidden" />
+    return <ActivityTable events={activity} label={`${data.member.name} activity`} />
+  },
 } satisfies Record<Tab, (props: TabProps) => ReactNode | Promise<ReactNode>>
 
 /** Loading rows for a table whose first column shows a second line while others are hidden. */

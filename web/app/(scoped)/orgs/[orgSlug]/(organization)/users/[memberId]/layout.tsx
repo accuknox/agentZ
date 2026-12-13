@@ -4,18 +4,17 @@ import { missingRoute } from "@/data/route-memory"
 import {
   AdministrationPageHeader,
   AdministrationPageHeaderSkeleton,
-  AdministrationState,
 } from "@/components/administration"
 import { RouteTabs } from "@/components/route-tabs"
 import { Badge } from "@/components/ui/badge"
 import { Skeleton } from "@/components/ui/skeleton"
-import { getMemberAdministration } from "@/data/members"
+import { getMemberIdentity } from "@/data/members"
 
 type Props = LayoutProps<"/orgs/[orgSlug]/users/[memberId]">
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { memberId, orgSlug } = await params
-  const data = await getMemberAdministration(orgSlug, memberId)
+  const data = await getMemberIdentity(orgSlug, memberId)
   return {
     title: {
       absolute: data ? `${data.member.name} - User | AgentZ` : "User | AgentZ",
@@ -35,56 +34,47 @@ export default function UserLayout(props: Props) {
           />
         }
       >
-        <User {...props} />
+        <User params={props.params} />
       </Suspense>
+      {props.children}
     </div>
   )
 }
 
-async function User({ children, params }: Props) {
+async function User({ params }: Pick<Props, "params">) {
   const { memberId, orgSlug } = await params
-  const data = await getMemberAdministration(orgSlug, memberId)
-  if (data === undefined) {
-    return (
-      <>
-        <AdministrationPageHeader title="User" />
-        <AdministrationState kind="forbidden" />
-      </>
-    )
-  }
+  const data = await getMemberIdentity(orgSlug, memberId)
+  if (data === undefined) return <AdministrationPageHeader title="User" />
   if (data === null) return missingRoute()
   const root = `/orgs/${orgSlug}/users/${memberId}`
 
   return (
-    <>
-      <AdministrationPageHeader
-        parents={[{ href: `/orgs/${orgSlug}/users/status/active` as Route, label: "Users" }]}
-        description={
-          <span className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="truncate" title={data.member.email}>
-              {data.member.email}
-            </span>
-            <Badge variant={data.member.disabledAt ? "destructivePlain" : "successPlain"}>
-              {data.member.disabledAt ? "Disabled" : "Active"}
-            </Badge>
-            {data.member.superadmin ? <Badge variant="plain">Superadmin</Badge> : null}
+    <AdministrationPageHeader
+      parents={[{ href: `/orgs/${orgSlug}/users/status/active` as Route, label: "Users" }]}
+      description={
+        <span className="flex min-w-0 flex-wrap items-center gap-2">
+          <span className="truncate" title={data.member.email}>
+            {data.member.email}
           </span>
-        }
-        tabs={
-          <RouteTabs
-            label="User details"
-            tabs={[
-              { href: root as Route, label: "Summary" },
-              { href: `${root}/access` as Route, label: "Roles and access" },
-              { href: `${root}/agents` as Route, label: `Owned Agents (${data.agents.length})` },
-              { href: `${root}/keys` as Route, label: `API keys (${data.apiKeys.length})` },
-              { href: `${root}/activity` as Route, label: "Activity" },
-            ]}
-          />
-        }
-        title={data.member.name}
-      />
-      {children}
-    </>
+          <Badge variant={data.member.disabledAt ? "destructivePlain" : "successPlain"}>
+            {data.member.disabledAt ? "Disabled" : "Active"}
+          </Badge>
+          {data.member.superadmin ? <Badge variant="plain">Superadmin</Badge> : null}
+        </span>
+      }
+      tabs={
+        <RouteTabs
+          label="User details"
+          tabs={[
+            { href: root as Route, label: "Summary" },
+            { href: `${root}/access` as Route, label: "Roles and access" },
+            { href: `${root}/agents` as Route, label: `Owned Agents (${data.member.ownedAgents})` },
+            { href: `${root}/keys` as Route, label: `API keys (${data.member.apiKeys})` },
+            { href: `${root}/activity` as Route, label: "Activity" },
+          ]}
+        />
+      }
+      title={data.member.name}
+    />
   )
 }

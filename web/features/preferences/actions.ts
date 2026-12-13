@@ -4,7 +4,8 @@ import "server-only"
 
 import * as z from "zod"
 import { zChatInputRequest } from "@/lib/gateway/client/zod.gen"
-import { revalidatePath } from "next/cache"
+import { userPreferencesTag } from "@/data/cache"
+import { refresh, updateTag } from "next/cache"
 import {
   saveCurrentUserPreferences,
   themePreferences,
@@ -52,11 +53,8 @@ export async function savePreferencesAction(
       showTourButton: parsed.data.showTourButton ?? state.preferences.showTourButton,
       updateSandbox: parsed.data.updateSandbox ?? state.preferences.updateSandbox,
     })
-    if (preferences.hideLeftNavScrollbar !== state.preferences.hideLeftNavScrollbar) {
-      revalidatePath("/", "layout")
-    }
-    revalidatePath("/orgs/[orgSlug]/workspaces/[workspaceSlug]", "layout")
-    revalidatePath("/settings/preferences")
+    updateTag(userPreferencesTag)
+    refresh()
     return { preferences, saved: true }
   } catch (error) {
     return {

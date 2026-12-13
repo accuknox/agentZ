@@ -2,7 +2,7 @@
 
 import "server-only"
 
-import { revalidatePath } from "next/cache"
+import { refresh, revalidatePath } from "next/cache"
 import { z } from "zod"
 import { resolveWorkspace } from "@/data/workspaces"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
@@ -27,7 +27,7 @@ export async function createExternalAgentAction(
 ) {
   try {
     const result = await createExternalAgent(orgSlug, workspaceSlug, input)
-    revalidatePath("/orgs", "layout")
+    refresh()
     return result
   } catch (error) {
     return { error: error instanceof Error ? error.message : "The agent could not be created." }
@@ -43,7 +43,7 @@ export async function changeExternalAgentAction(
 ) {
   try {
     await changeExternalAgent(orgSlug, workspaceSlug, clientId, operation, name)
-    revalidatePath("/orgs", "layout")
+    refresh()
     revalidatePath("/settings/applications")
     return { updated: true }
   } catch (error) {
@@ -58,7 +58,7 @@ export async function deleteCopilotStudioAction(
 ) {
   try {
     await deleteCopilotStudio(orgSlug, workspaceSlug, integrationId)
-    revalidatePath("/orgs", "layout")
+    refresh()
     revalidatePath("/settings/applications")
     return { deleted: true }
   } catch (error) {
@@ -121,6 +121,6 @@ export async function saveCopilotStudioAction(
     ? await updateCopilotStudioIntegration({ ...options, path: { integrationId: id } })
     : await createCopilotStudioIntegration(options)
   if (result.error) return { error: result.error.message }
-  revalidatePath("/orgs", "layout")
+  refresh()
   return { data: result.data }
 }

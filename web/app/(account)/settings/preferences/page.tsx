@@ -1,3 +1,4 @@
+import { getAuthSession } from "@/lib/auth"
 import type { Metadata } from "next"
 import { Suspense } from "react"
 import { AdministrationPageHeader } from "@/components/administration"
@@ -20,5 +21,6 @@ export default function PreferencesPage() {
 }
 
 async function Preferences() {
+  if (!(await getAuthSession())) return null
   return <PreferencesForm initialState={{ preferences: await getCurrentUserPreferences() }} />
 }

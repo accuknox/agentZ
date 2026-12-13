@@ -24,38 +24,52 @@ type GuardrailsLayoutProps = {
 export function GuardrailsLayoutSkeleton({ workspace }: { workspace: boolean }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <AdministrationPageHeaderSkeleton
-        scope
-        tabs={
-          <div className="min-w-0 overflow-hidden">
-            <div className="flex h-8 w-fit items-center rounded-lg bg-muted p-[3px]">
-              {(workspace
-                ? ["Policies", "Providers", "Events"]
-                : ["Policies", "Providers", "Events", "Settings"]
-              ).map((label) => (
-                <Skeleton
-                  key={label}
-                  className="flex h-[calc(100%-1px)] flex-1 items-center justify-center rounded-md border border-transparent bg-background/60 px-2.5 py-0.5 text-sm font-medium text-transparent"
-                  aria-hidden
-                >
-                  {label}
-                </Skeleton>
-              ))}
-            </div>
-          </div>
-        }
-        title="Guardrails"
-      />
+      <GuardrailsHeaderSkeleton workspace={workspace} />
       <GuardrailsSkeleton />
     </div>
   )
 }
 
+export function GuardrailsHeaderSkeleton({ workspace }: { workspace: boolean }) {
+  return (
+    <AdministrationPageHeaderSkeleton
+      scope
+      tabs={
+        <div className="min-w-0 overflow-hidden">
+          <div className="flex h-8 w-fit items-center rounded-lg bg-muted p-[3px]">
+            {(workspace
+              ? ["Policies", "Providers", "Events"]
+              : ["Policies", "Providers", "Events", "Settings"]
+            ).map((label) => (
+              <Skeleton
+                key={label}
+                className="flex h-[calc(100%-1px)] flex-1 items-center justify-center rounded-md border border-transparent bg-background/60 px-2.5 py-0.5 text-sm font-medium text-transparent"
+                aria-hidden
+              >
+                {label}
+              </Skeleton>
+            ))}
+          </div>
+        </div>
+      }
+      title="Guardrails"
+    />
+  )
+}
+
 export function GuardrailsLayout(props: GuardrailsLayoutProps) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <GuardrailsHeader {...props} />
+      {props.children}
+    </div>
+  )
+}
+
+export function GuardrailsHeader(props: Omit<GuardrailsLayoutProps, "children">) {
   const {
     basePath,
     canAdminister,
-    children,
     connectionCapabilities,
     eventCapabilities,
     pageScope,
@@ -81,13 +95,10 @@ export function GuardrailsLayout(props: GuardrailsLayoutProps) {
   }))
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <AdministrationPageHeader
-        scope={pageScope}
-        tabs={<RouteTabs label="Guardrails" tabs={tabs} />}
-        title="Guardrails"
-      />
-      {children}
-    </div>
+    <AdministrationPageHeader
+      scope={pageScope}
+      tabs={<RouteTabs label="Guardrails" tabs={tabs} />}
+      title="Guardrails"
+    />
   )
 }

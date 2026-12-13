@@ -7,7 +7,7 @@ import type { Route } from "next"
 import { revalidatePath, updateTag } from "next/cache"
 import { z } from "zod"
 import { teamFormSchema } from "@/lib/validation/organization"
-import { agentsTag } from "@/data/cache"
+import { organizationSessionTag, agentsTag } from "@/data/cache"
 import { getDestructiveImpact } from "@/data/operations"
 import { deleteTeam, saveTeam, saveTeamRoles } from "@/data/teams"
 import { type AssignmentFormState } from "@/features/members/actions"
@@ -63,12 +63,11 @@ export async function teamFormAction(
     return { error: "You no longer have permission to save this Team." }
   }
 
+  updateTag(`organization:${result.organizationId}:roles`)
   updateTag(`organization:${result.organizationId}:teams`)
   updateTag(`organization:${result.organizationId}:team:${result.teamId}`)
+  updateTag(organizationSessionTag)
   updateTag(agentsTag)
-  for (const memberId of result.affectedMemberIds) {
-    updateTag(`organization:${result.organizationId}:member:${memberId}:access`)
-  }
   revalidatePath(`/orgs/${orgSlug}/teams`)
   return { href: `/orgs/${orgSlug}/teams/${result.teamId}` as Route }
 }
@@ -98,12 +97,10 @@ export async function saveTeamRolesAction(
   updateTag(`organization:${result.organizationId}:roles`)
   updateTag(`organization:${result.organizationId}:teams`)
   updateTag(`organization:${result.organizationId}:team:${result.teamId}`)
+  updateTag(organizationSessionTag)
   updateTag(agentsTag)
   for (const roleId of result.roleIds) {
     updateTag(`organization:${result.organizationId}:role:${roleId}`)
-  }
-  for (const memberId of result.memberIds) {
-    updateTag(`organization:${result.organizationId}:member:${memberId}:access`)
   }
   revalidatePath(`/orgs/${orgSlug}/teams/${teamId}/roles`)
   revalidatePath(`/orgs/${orgSlug}/teams`)
@@ -153,11 +150,10 @@ export async function deleteTeamAction(
   }
 
   await invalidateRoute(`/orgs/${orgSlug}/teams/${encodeURIComponent(teamId)}`)
+  updateTag(`organization:${result.organizationId}:roles`)
   updateTag(`organization:${result.organizationId}:teams`)
+  updateTag(organizationSessionTag)
   updateTag(agentsTag)
-  for (const memberId of result.affectedMemberIds) {
-    updateTag(`organization:${result.organizationId}:member:${memberId}:access`)
-  }
   revalidatePath(`/orgs/${orgSlug}/teams`)
   return { href: `/orgs/${orgSlug}/teams` as Route }
 }

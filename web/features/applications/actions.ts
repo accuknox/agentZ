@@ -1,7 +1,7 @@
 "use server"
 
 import "server-only"
-import { revalidatePath } from "next/cache"
+import { refresh, revalidatePath } from "next/cache"
 import { cookies, headers } from "next/headers"
 import {
   encodeSelectionHistory,
@@ -28,7 +28,7 @@ export async function saveApplicationAction(
 ) {
   try {
     const result = await saveOAuthApplication(organizationId, input, clientId)
-    revalidatePath("/orgs", "layout")
+    refresh()
     return result
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -73,7 +73,7 @@ export async function changeApplicationAction(
           secure: (await headers()).get("x-forwarded-proto") === "https",
         })
     }
-    revalidatePath("/orgs", "layout")
+    refresh()
     return result
   } catch (error) {
     return {
@@ -88,7 +88,7 @@ export async function changeApplicationAction(
 export async function delegationSettingAction(organizationId: string, enabled: boolean) {
   try {
     await setOrganizationDelegation(organizationId, enabled)
-    revalidatePath("/orgs", "layout")
+    refresh()
     return { enabled }
   } catch (error) {
     return {
@@ -114,7 +114,7 @@ export async function revokeAPIKeyAction(id: string) {
   try {
     await revokeAPIKey(id)
     revalidatePath("/settings/applications")
-    revalidatePath("/orgs", "layout")
+    refresh()
     return { revoked: true }
   } catch (error) {
     return { error: error instanceof Error ? error.message : "The API key could not be revoked." }

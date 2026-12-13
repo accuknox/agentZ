@@ -1,4 +1,5 @@
 import "server-only"
+import { cache } from "react"
 import {
   selectAssignableRoles,
   roleJoin,
@@ -7,7 +8,7 @@ import {
   roleOption,
   exactPattern,
 } from "./role-queries"
-import { organizationActor as getTeamActor, privateOrganizationActor } from "./organizations"
+import { organizationActor as getTeamActor } from "./organizations"
 import { ilike, isNotNull, and, asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm"
 
 import { randomUUID } from "node:crypto"
@@ -96,11 +97,15 @@ function teamEventTrail(
 }
 
 export async function listTeams(orgSlug: string, pageToken?: string) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
-  const actor = await privateOrganizationActor(orgSlug)
+  const actor = await getTeamActor(orgSlug)
   if (!actor) return
-  cacheTag(`organization:${actor.organizationId}:teams`)
+  return readTeams(actor.organizationId, pageToken)
+}
+
+async function readTeams(organizationId: string, pageToken?: string, teamId?: string) {
+  "use cache: private"
+  cacheLife("minutes")
+  cacheTag(`organization:${organizationId}:teams`, `organization:${organizationId}:roles`)
   const cursor = decodePageToken(teamPageCursor, pageToken)
 
   const db = getDB()
@@ -109,19 +114,14 @@ export async function listTeams(orgSlug: string, pageToken?: string) {
     .select({ teamId: teamRoles.teamId, workspaceId: roleScopes.workspaceId })
     .from(teamRoles)
     .innerJoin(roleScopes, roleJoin(teamRoles))
-    .where(
-      and(eq(teamRoles.organizationId, actor.organizationId), isNotNull(roleScopes.workspaceId))
-    )
+    .where(and(eq(teamRoles.organizationId, organizationId), isNotNull(roleScopes.workspaceId)))
     .union(
       db
         .select({ teamId: teamRoles.teamId, workspaceId: permissionGrants.workspaceId })
         .from(teamRoles)
         .innerJoin(permissionGrants, grantJoin(teamRoles))
         .where(
-          and(
-            eq(teamRoles.organizationId, actor.organizationId),
-            isNotNull(permissionGrants.workspaceId)
-          )
+          and(eq(teamRoles.organizationId, organizationId), isNotNull(permissionGrants.workspaceId))
         )
     )
     .as("accessible_workspaces")
@@ -134,7 +134,7 @@ export async function listTeams(orgSlug: string, pageToken?: string) {
         schema.teamRoles,
         and(
           eq(schema.teamRoles.teamId, schema.teams.id),
-          eq(schema.teamRoles.organizationId, actor.organizationId)
+          eq(schema.teamRoles.organizationId, organizationId)
         )
       ),
       accessibleWorkspaceCount: db.$count(
@@ -147,7 +147,8 @@ export async function listTeams(orgSlug: string, pageToken?: string) {
     .from(schema.teams)
     .where(
       and(
-        eq(schema.teams.organizationId, actor.organizationId),
+        eq(schema.teams.organizationId, organizationId),
+        teamId === undefined ? undefined : eq(schema.teams.id, teamId),
         cursor
           ? or(
               gt(schema.teams.name, cursor.name),
@@ -157,14 +158,14 @@ export async function listTeams(orgSlug: string, pageToken?: string) {
       )
     )
     .orderBy(asc(schema.teams.name), asc(schema.teams.id))
-    .limit(51)
+    .limit(teamId === undefined ? 51 : 1)
 
   const hasNextPage = rows.length > 50
   const page = hasNextPage ? rows.slice(0, 50) : rows
   const last = page.at(-1)
 
   return {
-    organizationId: actor.organizationId,
+    organizationId,
     nextPageToken: hasNextPage && last ? encodePageToken({ id: last.id, name: last.name }) : "",
     teams: page.map(({ createdAt, updatedAt, ...team }) => ({
       ...team,
@@ -177,34 +178,38 @@ export async function getTeamEditorData(
   orgSlug: string,
   teamId?: string
 ): Promise<TeamEditorData | undefined> {
-  "use cache: private"
-  cacheLife({ stale: 30 })
-  const actor = await privateOrganizationActor(orgSlug)
+  const actor = await getTeamActor(orgSlug)
   if (!actor) return
+  return readTeamEditor(actor.organizationId, teamId)
+}
+
+async function readTeamEditor(organizationId: string, teamId?: string): Promise<TeamEditorData> {
+  "use cache: private"
+  cacheLife("minutes")
   cacheTag(
-    `organization:${actor.organizationId}:teams`,
-    ...(teamId ? [`organization:${actor.organizationId}:team:${teamId}`] : [])
+    `organization:${organizationId}:roles`,
+    `organization:${organizationId}:teams`,
+    ...(teamId ? [`organization:${organizationId}:team:${teamId}`] : [])
   )
 
-  const members = await getDB()
-    .select({
-      id: schema.members.id,
-      name: schema.users.name,
-      email: schema.users.email,
-      image: schema.users.image,
-    })
-    .from(schema.members)
-    .innerJoin(schema.users, eq(schema.users.id, schema.members.userId))
-    .where(
-      and(
-        eq(schema.members.organizationId, actor.organizationId),
-        isNull(schema.members.disabledAt)
+  const [members, roles] = await Promise.all([
+    getDB()
+      .select({
+        id: schema.members.id,
+        name: schema.users.name,
+        email: schema.users.email,
+        image: schema.users.image,
+      })
+      .from(schema.members)
+      .innerJoin(schema.users, eq(schema.users.id, schema.members.userId))
+      .where(
+        and(eq(schema.members.organizationId, organizationId), isNull(schema.members.disabledAt))
       )
-    )
-    .orderBy(asc(schema.users.name), asc(schema.users.email))
-  const roles = await roleOptions(getDB(), actor.organizationId)
+      .orderBy(asc(schema.users.name), asc(schema.users.email)),
+    roleOptions(getDB(), organizationId),
+  ])
   const data: TeamEditorData = {
-    organizationId: actor.organizationId,
+    organizationId,
     members,
     roles: roles.map(roleOption),
   }
@@ -218,7 +223,7 @@ export async function getTeamEditorData(
       createdAt: schema.teams.createdAt,
     })
     .from(schema.teams)
-    .where(and(eq(schema.teams.id, teamId), eq(schema.teams.organizationId, actor.organizationId)))
+    .where(and(eq(schema.teams.id, teamId), eq(schema.teams.organizationId, organizationId)))
     .limit(1)
   if (!team) return data
 
@@ -230,7 +235,7 @@ export async function getTeamEditorData(
       .where(
         and(
           eq(schema.teamMembers.teamId, team.id),
-          eq(schema.members.organizationId, actor.organizationId),
+          eq(schema.members.organizationId, organizationId),
           isNull(schema.members.disabledAt)
         )
       ),
@@ -240,7 +245,7 @@ export async function getTeamEditorData(
       .where(
         and(
           eq(schema.teamRoles.teamId, team.id),
-          eq(schema.teamRoles.organizationId, actor.organizationId)
+          eq(schema.teamRoles.organizationId, organizationId)
         )
       ),
   ])
@@ -770,13 +775,39 @@ export async function deleteTeam(
   )
 }
 
-export async function getTeamDetail(orgSlug: string, teamId: string) {
-  const editor = await getTeamEditorData(orgSlug, teamId)
-  if (!editor?.team) return
-  const summary = (await listTeams(orgSlug))?.teams.find(({ id }) => id === teamId)
-  if (!summary) return
-  const selectedMembers = new Set(editor.team.memberIds)
-  const selectedRoles = new Set(editor.team.roleIds)
+export const getTeamIdentity = cache(async (orgSlug: string, teamId: string) => {
+  const actor = await getTeamActor(orgSlug)
+  if (!actor) return
+  const { teams } = await readTeams(actor.organizationId, undefined, teamId)
+  return teams[0]
+})
+
+export const getTeamMembers = cache(async (orgSlug: string, teamId: string) => {
+  const actor = await getTeamActor(orgSlug)
+  if (!actor || !(await getTeamIdentity(orgSlug, teamId))) return
+  return getDB()
+    .select({
+      id: schema.members.id,
+      name: schema.users.name,
+      email: schema.users.email,
+      image: schema.users.image,
+    })
+    .from(schema.teamMembers)
+    .innerJoin(schema.members, eq(schema.members.userId, schema.teamMembers.userId))
+    .innerJoin(schema.users, eq(schema.users.id, schema.members.userId))
+    .where(
+      and(
+        eq(schema.teamMembers.teamId, teamId),
+        eq(schema.members.organizationId, actor.organizationId),
+        isNull(schema.members.disabledAt)
+      )
+    )
+    .orderBy(asc(schema.users.name), asc(schema.users.email))
+})
+
+export const getTeamActivity = cache(async (orgSlug: string, teamId: string) => {
+  const actor = await getTeamActor(orgSlug)
+  if (!actor || !(await getTeamIdentity(orgSlug, teamId))) return
   const activity = await getDB()
     .select({
       id: schema.eventTrailEvents.id,
@@ -790,22 +821,34 @@ export async function getTeamDetail(orgSlug: string, teamId: string) {
     .leftJoin(schema.users, eq(schema.users.id, schema.eventTrailEvents.actorId))
     .where(
       and(
-        eq(schema.eventTrailEvents.organizationId, editor.organizationId),
+        eq(schema.eventTrailEvents.organizationId, actor.organizationId),
         eq(schema.eventTrailEvents.targetType, "team"),
         eq(schema.eventTrailEvents.targetId, teamId)
       )
     )
     .orderBy(desc(schema.eventTrailEvents.createdAt), desc(schema.eventTrailEvents.id))
     .limit(50)
+  return activity.map(({ actorImage, actorName, createdAt, ...event }) => ({
+    ...event,
+    actorImage,
+    actorName: actorName ?? "System",
+    createdAt: dayjs(createdAt).toISOString(),
+  }))
+})
+
+export const getTeamDetail = cache(async (orgSlug: string, teamId: string) => {
+  const [summary, editor, activity] = await Promise.all([
+    getTeamIdentity(orgSlug, teamId),
+    getTeamEditorData(orgSlug, teamId),
+    getTeamActivity(orgSlug, teamId),
+  ])
+  if (!summary || !editor?.team || !activity) return
+  const selectedMembers = new Set(editor.team.memberIds)
+  const selectedRoles = new Set(editor.team.roleIds)
   return {
     ...summary,
     members: editor.members.filter(({ id }) => selectedMembers.has(id)),
     roles: editor.roles.filter(({ id }) => selectedRoles.has(id)),
-    activity: activity.map(({ actorImage, actorName, createdAt, ...event }) => ({
-      ...event,
-      actorImage,
-      actorName: actorName ?? "System",
-      createdAt: dayjs(createdAt).toISOString(),
-    })),
+    activity,
   } satisfies TeamDetail
-}
+})

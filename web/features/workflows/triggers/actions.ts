@@ -13,7 +13,7 @@ import {
   updateWorkflowSchedule,
   type WorkflowSchedule,
 } from "@/lib/gateway/client"
-import { agentWorkflowsTag, workflowsTag } from "@/data/cache"
+import { agentWorkflowsTag, workspaceWorkflowsTag } from "@/data/cache"
 import {
   buildWorkflowScheduleFormSchema,
   type CreateWorkflowScheduleFormValues,
@@ -60,7 +60,10 @@ async function saveSchedule(
     schema,
     input,
     message,
-    [workflowsTag, agentWorkflowsTag(agentName)],
+    [
+      workspaceWorkflowsTag(scope.workspaceId),
+      `${agentWorkflowsTag(agentName)}:${scope.workspaceId}`,
+    ],
     (call, values) => {
       const { name, workflow_name, inputs, arbitrary_json, suspend, ...fields } = values
       const schedulePath = { agentName, workflowName: workflow_name }
@@ -114,7 +117,10 @@ export async function suspendWorkflowScheduleAction(
       failed_runs_history_limit,
     },
   })
-  if (!result.error) updateTag(`${agentWorkflowsTag(agentName)}:${scope.workspaceId}`)
+  if (!result.error) {
+    updateTag(workspaceWorkflowsTag(scope.workspaceId))
+    updateTag(`${agentWorkflowsTag(agentName)}:${scope.workspaceId}`)
+  }
   return { error: result.error }
 }
 
@@ -129,7 +135,10 @@ export async function deleteWorkflowScheduleFormAction(
     scheduleIdentity,
     formData,
     "Invalid schedule",
-    [workflowsTag, agentWorkflowsTag(agentName)],
+    [
+      workspaceWorkflowsTag(scope.workspaceId),
+      `${agentWorkflowsTag(agentName)}:${scope.workspaceId}`,
+    ],
     (call, data) =>
       deleteWorkflowSchedule({
         ...call,

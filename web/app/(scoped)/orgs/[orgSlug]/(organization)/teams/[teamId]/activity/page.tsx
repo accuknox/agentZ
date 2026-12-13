@@ -1,6 +1,6 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { getTeamDetail } from "@/data/teams"
+import { getTeamIdentity, getTeamActivity } from "@/data/teams"
 import { ActivityTable } from "@/features/event-trail/event-trail-event"
 
 export const metadata = { title: "Activity" }
@@ -17,13 +17,16 @@ export default function TeamActivityPage(props: Props) {
 
 async function TeamActivity({ params }: Props) {
   const { orgSlug, teamId } = await params
-  const team = await getTeamDetail(orgSlug, teamId)
-  if (!team) return missingRoute()
+  const [team, activity] = await Promise.all([
+    getTeamIdentity(orgSlug, teamId),
+    getTeamActivity(orgSlug, teamId),
+  ])
+  if (!team || !activity) return missingRoute()
 
   return (
     <>
       <RememberRoute />
-      <ActivityTable events={team.activity} label={`${team.name} activity`} />
+      <ActivityTable events={activity} label={`${team.name} activity`} />
     </>
   )
 }

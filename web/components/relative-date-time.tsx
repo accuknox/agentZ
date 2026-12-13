@@ -10,6 +10,7 @@ const listeners = new Set<() => void>()
 let timer = 0
 
 const currentMinute = () => Math.floor(Date.now() / minute) * minute
+const serverMinute = () => null
 
 function notify() {
   for (const listener of listeners) listener()
@@ -47,12 +48,16 @@ export function RelativeDateTime({
   value: string | number | Date
   className?: string
 }) {
-  const now = React.useSyncExternalStore(subscribe, currentMinute, currentMinute)
+  const now = React.useSyncExternalStore<number | null>(subscribe, currentMinute, serverMinute)
 
   const date = dayjs(value)
   const exactLabel = date.tz(guessTimeZone()).format("LLLL z")
-  const age = now - date.valueOf()
-  const relativeLabel = Math.abs(age) < minute ? "just now" : date.from(now)
+  const relativeLabel =
+    now === null
+      ? date.utc().format("MMM D, YYYY")
+      : Math.abs(now - date.valueOf()) < minute
+        ? "just now"
+        : date.from(now)
   return (
     <Tooltip>
       <TooltipTrigger asChild>

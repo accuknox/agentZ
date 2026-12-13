@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Progress } from "@/components/interior/progress-bar"
 import { cn } from "@/lib/utils"
-import { useEffect, useRef, useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 
 const percentFormatter = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 1,
@@ -40,7 +40,13 @@ export function Context({
     clearTimeout(timerRef.current)
     if (hoverRef.current) timerRef.current = setTimeout(() => changeOpen(false), 100)
   }
-  useEffect(() => () => clearTimeout(timerRef.current), [])
+  useLayoutEffect(
+    () => () => {
+      clearTimeout(timerRef.current)
+      setOpen(false)
+    },
+    []
+  )
 
   const usedPercent = usedTokens / maxTokens
   const displayPct = percentFormatter.format(usedPercent)

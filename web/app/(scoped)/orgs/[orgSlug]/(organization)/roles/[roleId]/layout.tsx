@@ -7,7 +7,7 @@ import {
 } from "@/components/administration"
 import { RouteTabs } from "@/components/route-tabs"
 import { Skeleton } from "@/components/ui/skeleton"
-import { getRoleEditorData } from "@/data/roles"
+import { getRoleIdentity } from "@/data/roles"
 import { formatTimestamp } from "@/lib/format"
 import { RoleDelete } from "@/features/roles/role-delete"
 
@@ -15,7 +15,7 @@ type Props = LayoutProps<"/orgs/[orgSlug]/roles/[roleId]">
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { orgSlug, roleId } = await params
-  const data = await getRoleEditorData(orgSlug, decodeURIComponent(roleId))
+  const data = await getRoleIdentity(orgSlug, decodeURIComponent(roleId))
   if (!data?.role) return { title: "Role" }
   return {
     title: {
@@ -38,50 +38,48 @@ export default function RoleLayout(props: Props) {
           />
         }
       >
-        <Role {...props} />
+        <Role params={props.params} />
       </Suspense>
+      {props.children}
     </div>
   )
 }
 
-async function Role({ children, params }: Props) {
+async function Role({ params }: Pick<Props, "params">) {
   const { orgSlug, roleId: encodedRoleId } = await params
   const roleId = decodeURIComponent(encodedRoleId)
-  const data = await getRoleEditorData(orgSlug, roleId)
+  const data = await getRoleIdentity(orgSlug, roleId)
   if (!data?.role) return missingRoute()
   const roles = `/orgs/${orgSlug}/roles`
 
   return (
-    <>
-      <AdministrationPageHeader
-        actions={
-          data.role.immutable ? undefined : (
-            <RoleDelete name={data.role.name} orgSlug={orgSlug} roleId={roleId} />
-          )
-        }
-        parents={[{ href: roles as Route, label: "Roles" }]}
-        description={
-          data.role.immutable ? (
-            "System · Read-only"
-          ) : (
-            <>
-              Custom · Updated{" "}
-              <time dateTime={data.role.updatedAt}>{formatTimestamp(data.role.updatedAt)}</time>
-            </>
-          )
-        }
-        tabs={
-          <RouteTabs
-            label="Role details"
-            tabs={[
-              { href: `${roles}/${roleId}/permissions` as Route, label: "Permissions" },
-              { href: `${roles}/${roleId}/assignments` as Route, label: "Assignments" },
-            ]}
-          />
-        }
-        title={data.role.name}
-      />
-      {children}
-    </>
+    <AdministrationPageHeader
+      actions={
+        data.role.immutable ? undefined : (
+          <RoleDelete name={data.role.name} orgSlug={orgSlug} roleId={roleId} />
+        )
+      }
+      parents={[{ href: roles as Route, label: "Roles" }]}
+      description={
+        data.role.immutable ? (
+          "System · Read-only"
+        ) : (
+          <>
+            Custom · Updated{" "}
+            <time dateTime={data.role.updatedAt}>{formatTimestamp(data.role.updatedAt)}</time>
+          </>
+        )
+      }
+      tabs={
+        <RouteTabs
+          label="Role details"
+          tabs={[
+            { href: `${roles}/${roleId}/permissions` as Route, label: "Permissions" },
+            { href: `${roles}/${roleId}/assignments` as Route, label: "Assignments" },
+          ]}
+        />
+      }
+      title={data.role.name}
+    />
   )
 }

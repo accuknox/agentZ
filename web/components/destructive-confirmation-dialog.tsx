@@ -2,7 +2,7 @@
 
 import type { Route } from "next"
 import dynamic from "next/dynamic"
-import { useState } from "react"
+import { useLayoutEffect, useState } from "react"
 import { ShieldOffIcon, Trash2Icon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -47,6 +47,7 @@ export function DestructiveConfirmationDialog({
   ...form
 }: DestructiveConfirmationProps) {
   const [internalOpen, setInternalOpen] = useState(false)
+  useLayoutEffect(() => () => setInternalOpen(false), [])
   const Icon = kind === "disable" ? ShieldOffIcon : Trash2Icon
 
   const setOpen = (nextOpen: boolean) => {

@@ -1,6 +1,6 @@
 import "server-only"
 
-import { cacheLife, cacheTag, updateTag } from "next/cache"
+import { updateTag } from "next/cache"
 import type { z } from "zod"
 import { privateGatewayAuthToken } from "@/lib/gateway/auth"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
@@ -52,18 +52,6 @@ export async function gatewayAction<
   if (error) return { data: undefined, error }
   for (const tag of tags) updateTag(tag)
   return { data: data as Extract<Result, { error: undefined }>["data"], error: undefined }
-}
-
-export function gatewayQuery<Scope extends string | undefined>(
-  workspaceId: Scope,
-  tag: string,
-  lifetime: "minutes" | "hours" = "minutes",
-  scopedTag = `${tag}:${workspaceId ?? "organization"}`
-) {
-  if (lifetime === "hours") cacheLife("hours")
-  else cacheLife("minutes")
-  cacheTag(tag, scopedTag)
-  return privateCall(workspaceId)
 }
 
 export async function gatewayPage<

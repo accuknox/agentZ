@@ -7,7 +7,7 @@ import type { Route } from "next"
 import { revalidatePath, updateTag } from "next/cache"
 import { z } from "zod"
 import { roleNameSchema } from "./schema"
-import { agentsTag } from "@/data/cache"
+import { organizationSessionTag, agentsTag } from "@/data/cache"
 import {
   assignScopedRoleUsers,
   deleteScopedRole,
@@ -61,8 +61,10 @@ function refreshRoles(
   const root =
     `organization:${result.organizationId}` +
     (result.workspaceId ? `:workspace:${result.workspaceId}` : "")
+  updateTag(`organization:${result.organizationId}:teams`)
   updateTag(root + ":roles")
   if (roleId) updateTag(root + ":role:" + roleId)
+  updateTag(organizationSessionTag)
   updateTag(agentsTag)
   revalidatePath(roleRoot(location))
 }

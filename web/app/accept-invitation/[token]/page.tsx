@@ -1,3 +1,4 @@
+import { Skeleton } from "@/components/ui/skeleton"
 import type { Metadata } from "next"
 import Link from "next/link"
 import { redirect } from "next/navigation"
@@ -5,7 +6,7 @@ import { Suspense } from "react"
 import { ArrowRight, CircleAlert, MailOpen, MailX } from "lucide-react"
 import { StateIllustration } from "@/components/state-illustration"
 import { acceptInvitationAction } from "@/features/members/actions"
-import { FlowPage, InvitationSkeleton } from "@/features/auth/auth-page"
+import { FlowPage } from "@/features/auth/auth-page"
 import { Button } from "@/components/ui/button"
 import { getInvitationAcceptance } from "@/data/members"
 import { signInURL } from "@/lib/sign-in-redirect"
@@ -19,15 +20,24 @@ type Props = PageProps<"/accept-invitation/[token]">
 
 export default function AcceptInvitationPage(props: Props) {
   return (
-    <Suspense fallback={<InvitationSkeleton />}>
-      <AcceptInvitationContent {...props} />
-    </Suspense>
+    <FlowPage>
+      <Suspense
+        fallback={
+          <div role="status" aria-label="Loading invitation" className="mt-10">
+            <StateIllustration icon={MailOpen} badge="+" />
+            <Skeleton className="mt-8 h-9 w-64 max-w-full" />
+            <Skeleton className="mt-8 h-10 w-full" />
+          </div>
+        }
+      >
+        <AcceptInvitationContent {...props} />
+      </Suspense>
+    </FlowPage>
   )
 }
 
 async function AcceptInvitationContent({ params, searchParams }: Props) {
-  const { token } = await params
-  const { error } = await searchParams
+  const [{ token }, { error }] = await Promise.all([params, searchParams])
   const invitation = await getInvitationAcceptance(token)
   if (invitation.kind === "unauthorized") {
     redirect(signInURL({ returnTo: `/accept-invitation/${token}` }))
@@ -39,7 +49,7 @@ async function AcceptInvitationContent({ params, searchParams }: Props) {
   if (invitation.kind !== "ready") {
     const disabled = invitation.kind === "disabled"
     return (
-      <FlowPage>
+      <>
         <StateIllustration icon={MailX} badge="!" className="mt-10" />
         <p className="mt-8 text-sm font-semibold text-muted-foreground">Organisation invitation</p>
         <h1 className="mt-2 text-3xl font-semibold tracking-tight text-balance">
@@ -53,12 +63,12 @@ async function AcceptInvitationContent({ params, searchParams }: Props) {
         <Button asChild className="mt-8 h-10 w-full">
           <Link href="/">Go home</Link>
         </Button>
-      </FlowPage>
+      </>
     )
   }
 
   return (
-    <FlowPage>
+    <>
       <StateIllustration icon={MailOpen} badge="+" className="mt-10" />
       <p className="mt-8 text-sm font-semibold text-primary">You&apos;re invited</p>
       <h1 className="mt-2 text-3xl font-semibold tracking-tight text-balance">
@@ -83,6 +93,6 @@ async function AcceptInvitationContent({ params, searchParams }: Props) {
           <ArrowRight aria-hidden="true" data-icon="inline-end" />
         </Button>
       </form>
-    </FlowPage>
+    </>
   )
 }

@@ -1,6 +1,7 @@
 import "server-only"
+import { cacheLife, cacheTag } from "next/cache"
 
-import { gatewayQuery, gatewayPage } from "./gateway"
+import { privateCall, gatewayPage } from "./gateway"
 import type { Page } from "@/data/types"
 import {
   listMcpConnections,
@@ -17,10 +18,12 @@ export async function listMcpConnectionsCachedQuery(
   workspaceId?: string
 ): Promise<ListMcpConnectionsQueryResponse> {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(mcpsTag, `${mcpsTag}:${workspaceId ?? "organization"}`)
 
   return gatewayPage(
     "mcpConnections",
-    listMcpConnections({ ...gatewayQuery(workspaceId, mcpsTag), query }),
+    listMcpConnections({ ...privateCall(workspaceId), query }),
     (data) => data.mcp_connections
   )
 }

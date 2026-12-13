@@ -1,10 +1,11 @@
 import "server-only"
+import { cacheLife, cacheTag } from "next/cache"
 
-import { gatewayQuery, gatewayPage } from "./gateway"
+import { privateCall, gatewayPage } from "./gateway"
 import type { Page } from "@/data/types"
 import { listSecrets, type ListSecretsData, type SecretListItem } from "@/lib/gateway/client"
 
-import { agentSecretsTag, secretsTag } from "@/data/cache"
+import { workspaceAgentSecretsTag, secretsTag } from "@/data/cache"
 
 export type ListSecretsQueryResponse = Page<"items", SecretListItem>
 
@@ -14,16 +15,13 @@ export async function listSecretsCachedQuery(
   query?: ListSecretsData["query"]
 ): Promise<ListSecretsQueryResponse> {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(secretsTag, workspaceAgentSecretsTag(workspaceId, agentName))
 
   return gatewayPage(
     "items",
     listSecrets({
-      ...gatewayQuery(
-        workspaceId,
-        secretsTag,
-        "minutes",
-        `${agentSecretsTag(agentName)}:${workspaceId}`
-      ),
+      ...privateCall(workspaceId),
       path: { agentName },
       query,
     }),

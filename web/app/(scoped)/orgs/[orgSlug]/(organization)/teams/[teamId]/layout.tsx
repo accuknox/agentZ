@@ -7,13 +7,13 @@ import {
 } from "@/components/administration"
 import { RouteTabs } from "@/components/route-tabs"
 import { Skeleton } from "@/components/ui/skeleton"
-import { getTeamDetail } from "@/data/teams"
+import { getTeamIdentity } from "@/data/teams"
 
 type Props = LayoutProps<"/orgs/[orgSlug]/teams/[teamId]">
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { orgSlug, teamId } = await params
-  const team = await getTeamDetail(orgSlug, teamId)
+  const team = await getTeamIdentity(orgSlug, teamId)
   if (!team) return { title: "Team" }
   return {
     title: {
@@ -34,38 +34,36 @@ export default function TeamLayout(props: Props) {
           />
         }
       >
-        <Team {...props} />
+        <Team params={props.params} />
       </Suspense>
+      {props.children}
     </div>
   )
 }
 
-async function Team({ children, params }: Props) {
+async function Team({ params }: Pick<Props, "params">) {
   const { orgSlug, teamId } = await params
-  const team = await getTeamDetail(orgSlug, teamId)
+  const team = await getTeamIdentity(orgSlug, teamId)
   if (!team) return missingRoute()
   const teams = `/orgs/${orgSlug}/teams`
   const root = `${teams}/${teamId}`
 
   return (
-    <>
-      <AdministrationPageHeader
-        parents={[{ href: teams as Route, label: "Teams" }]}
-        tabs={
-          <RouteTabs
-            label="Team details"
-            tabs={[
-              { href: root as Route, label: "Summary" },
-              { href: `${root}/members` as Route, label: "Members" },
-              { href: `${root}/roles` as Route, label: "Roles and access" },
-              { href: `${root}/shared-agents` as Route, label: "Shared agents" },
-              { href: `${root}/activity` as Route, label: "Activity" },
-            ]}
-          />
-        }
-        title={team.name}
-      />
-      {children}
-    </>
+    <AdministrationPageHeader
+      parents={[{ href: teams as Route, label: "Teams" }]}
+      tabs={
+        <RouteTabs
+          label="Team details"
+          tabs={[
+            { href: root as Route, label: "Summary" },
+            { href: `${root}/members` as Route, label: "Members" },
+            { href: `${root}/roles` as Route, label: "Roles and access" },
+            { href: `${root}/shared-agents` as Route, label: "Shared agents" },
+            { href: `${root}/activity` as Route, label: "Activity" },
+          ]}
+        />
+      }
+      title={team.name}
+    />
   )
 }

@@ -22,38 +22,50 @@ const searchSchema = z.object({
   sort_order: searchParamStringSchema.pipe(z.enum(["asc", "desc"]).default("desc")),
 })
 
+type Content = { body: ReactNode; actions?: ReactNode }
+
 export default function WorkspaceAgentsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents">
 ) {
+  const content = loadAgents(props)
   return (
-    <Suspense
-      fallback={
-        <div role="status" aria-label="Loading agents" className="flex min-w-0 flex-col gap-6">
-          <AdministrationPageHeader
-            actions={<Skeleton className="h-8 w-28 rounded-lg" />}
-            title="Agents"
-          />
-          <AgentTableSkeleton />
-        </div>
-      }
-    >
-      <WorkspaceAgents {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-col gap-6">
+      <AdministrationPageHeader
+        actions={
+          <Suspense fallback={<Skeleton className="h-8 w-28 rounded-lg" />}>
+            <Actions content={content} />
+          </Suspense>
+        }
+        title="Agents"
+      />
+      <Suspense
+        fallback={
+          <div role="status" aria-label="Loading agents">
+            <AgentTableSkeleton />
+          </div>
+        }
+      >
+        <Body content={content} />
+      </Suspense>
+    </div>
   )
 }
 
-async function WorkspaceAgents({
+async function Actions({ content }: { content: Promise<Content> }) {
+  return (await content).actions
+}
+
+async function Body({ content }: { content: Promise<Content> }) {
+  return (await content).body
+}
+
+async function loadAgents({
   params,
   searchParams,
-}: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents">) {
+}: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents">): Promise<Content> {
   const { orgSlug, workspaceSlug } = await params
   const scope = await resolveWorkspace(orgSlug, workspaceSlug)
-  const page = (body: ReactNode, actions?: ReactNode) => (
-    <div className="flex min-w-0 flex-col gap-6">
-      <AdministrationPageHeader actions={actions} title="Agents" />
-      {body}
-    </div>
-  )
+  const page = (body: ReactNode, actions?: ReactNode): Content => ({ body, actions })
   if (scope.kind === "error")
     return page(<RequestError title="Could not load this workspace" error={scope.error} />)
   if (scope.kind !== "ready") return page(<AdministrationState kind="forbidden" />)

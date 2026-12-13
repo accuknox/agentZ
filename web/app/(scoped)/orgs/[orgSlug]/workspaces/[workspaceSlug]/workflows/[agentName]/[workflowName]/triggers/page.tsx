@@ -4,6 +4,7 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import * as z from "zod"
+import { Skeleton } from "@/components/ui/skeleton"
 import type { WorkflowActionScope } from "@/data/types"
 import { createWorkflowScheduleFormAction } from "@/features/workflows/triggers/actions"
 import { resolveWorkspace } from "@/data/workspaces"
@@ -79,15 +80,13 @@ async function Triggers({ params, searchParams }: Props) {
         selectedType={type}
         actions={
           type === "schedule" ? (
-            <NewScheduleButton
-              agentName={agentName}
-              createWorkflowScheduleAction={createWorkflowScheduleFormAction.bind(
-                null,
-                actionScope
-              )}
-              workspaceId={actionScope.workspaceId}
-              workflows={await scheduleWorkflows(agentName, workflowName, actionScope.workspaceId)}
-            />
+            <Suspense fallback={<Skeleton className="h-8 w-32 rounded-lg" />}>
+              <NewSchedule
+                actionScope={actionScope}
+                agentName={agentName}
+                workflowName={workflowName}
+              />
+            </Suspense>
           ) : null
         }
       />
@@ -103,5 +102,24 @@ async function Triggers({ params, searchParams }: Props) {
         />
       </Suspense>
     </div>
+  )
+}
+
+async function NewSchedule({
+  actionScope,
+  agentName,
+  workflowName,
+}: {
+  actionScope: WorkflowActionScope
+  agentName: string
+  workflowName: string
+}) {
+  return (
+    <NewScheduleButton
+      agentName={agentName}
+      createWorkflowScheduleAction={createWorkflowScheduleFormAction.bind(null, actionScope)}
+      workspaceId={actionScope.workspaceId}
+      workflows={await scheduleWorkflows(agentName, workflowName, actionScope.workspaceId)}
+    />
   )
 }

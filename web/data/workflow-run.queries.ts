@@ -1,6 +1,6 @@
 import "server-only"
 
-import { privateCall, gatewayPage, gatewayQuery } from "./gateway"
+import { privateCall, gatewayPage } from "./gateway"
 import { cacheLife, cacheTag } from "next/cache"
 import {
   getSteps,
@@ -14,7 +14,7 @@ import {
   type WorkflowRunSummary,
 } from "@/lib/gateway/client"
 
-import { workflowRunsTag, workflowTag } from "@/data/cache"
+import { workspaceWorkflowRunsTag, workflowRunsTag, workflowTag } from "@/data/cache"
 import type { Page } from "@/data/types"
 
 type ListWorkflowRunsQueryResult = Page<"workflowRuns", WorkflowRunSummary>
@@ -26,11 +26,13 @@ export async function listWorkflowRunsCachedQuery(
   query?: ListWorkflowRunsData["query"]
 ): Promise<ListWorkflowRunsQueryResult> {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(workflowRunsTag, workspaceWorkflowRunsTag(workspaceId))
 
   return gatewayPage(
     "workflowRuns",
     listWorkflowRuns({
-      ...gatewayQuery(workspaceId, workflowRunsTag),
+      ...privateCall(workspaceId),
       path: { agentName, workflowName },
       query,
     }),
@@ -47,7 +49,7 @@ export async function getWorkflowRunCachedQuery(
   "use cache: private"
 
   cacheLife("seconds")
-  cacheTag(workflowRunsTag)
+  cacheTag(workflowRunsTag, workspaceWorkflowRunsTag(workspaceId))
 
   const { data, error } = await getWorkflowRun({
     ...privateCall(workspaceId),
@@ -68,7 +70,7 @@ export async function getStepsCachedQuery(
   "use cache: private"
 
   cacheLife("seconds")
-  cacheTag(workflowRunsTag)
+  cacheTag(workflowRunsTag, workspaceWorkflowRunsTag(workspaceId))
 
   const { data, error } = await getSteps({
     ...privateCall(workspaceId),
@@ -87,7 +89,11 @@ export async function getWorkflowRunDefinitionCachedQuery(
   "use cache: private"
 
   cacheLife("minutes")
-  cacheTag(workflowTag(agentName, workflowName))
+  cacheTag(
+    workflowTag(agentName, workflowName),
+    workspaceWorkflowRunsTag(workspaceId),
+    `${workflowTag(agentName, workflowName)}:${workspaceId}`
+  )
 
   const { data, error } = await getWorkflowRunDefinition({
     ...privateCall(workspaceId),

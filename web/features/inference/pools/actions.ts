@@ -57,7 +57,10 @@ export async function saveInferencePoolAction(
 const poolTags = [inferencePoolsTag, inferenceProvidersTag, sandboxesTag]
 function refreshPoolRoutes(scope: InferencePoolActionScope) {
   revalidatePath(`${scope.basePath}/sandboxes/new`)
-  revalidatePath(`${scope.basePath}/sandboxes/update/[name]`, "page")
+  revalidatePath(
+    "/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/sandboxes/update/[name]",
+    "page"
+  )
 }
 export async function deleteInferencePoolAction(
   scope: InferencePoolActionScope,

@@ -1,3 +1,4 @@
+import { FlowPage } from "@/features/auth/auth-page"
 import { Suspense } from "react"
 import {
   JoinOrganizationContent,
@@ -10,8 +11,10 @@ type Props = PageProps<"/join/[orgSlug]">
 
 export default function JoinOrganizationPage(props: Props) {
   return (
-    <Suspense fallback={<JoinOrganizationSkeleton />}>
-      <JoinOrganizationContent {...props} />
-    </Suspense>
+    <FlowPage>
+      <Suspense fallback={<JoinOrganizationSkeleton />}>
+        <JoinOrganizationContent {...props} />
+      </Suspense>
+    </FlowPage>
   )
 }

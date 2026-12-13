@@ -55,14 +55,6 @@ async function ManageWorkspace({ params }: Props) {
     return <AdministrationState kind="forbidden" />
   }
   if (scope.kind !== "ready") return missingRoute()
-  const impact = await getDestructiveImpact(orgSlug, {
-    operation: "workspace_delete",
-    targetId: scope.workspace.id,
-    targetType: "workspace",
-  })
-  if (impact === undefined) return <AdministrationState kind="forbidden" />
-  if (impact === null) return missingRoute()
-
   return (
     <div className="flex min-w-0 flex-col gap-10">
       <RememberRoute />
@@ -74,17 +66,33 @@ async function ManageWorkspace({ params }: Props) {
           workspaceId={scope.workspace.id}
         />
       </section>
-      <section className="flex max-w-3xl items-center justify-between gap-3 px-4 pb-6 md:px-6">
-        <h2 className="text-lg font-medium">Delete workspace</h2>
-        <DestructiveConfirmationDialog
-          action={deleteWorkspaceAction.bind(null, orgSlug, scope.workspace.id)}
-          confirmation={impact.confirmation}
-          fingerprint={impact.fingerprint}
-          submitLabel="Delete Workspace"
-          successMessage="Workspace deleted"
-          title={`Delete ${impact.targetLabel}?`}
-        />
-      </section>
+      <Suspense fallback={null}>
+        <WorkspaceDelete orgSlug={orgSlug} workspaceId={scope.workspace.id} />
+      </Suspense>
     </div>
+  )
+}
+
+async function WorkspaceDelete({ orgSlug, workspaceId }: { orgSlug: string; workspaceId: string }) {
+  const impact = await getDestructiveImpact(orgSlug, {
+    operation: "workspace_delete",
+    targetId: workspaceId,
+    targetType: "workspace",
+  })
+  if (impact === undefined) return <AdministrationState kind="forbidden" />
+  if (impact === null) return missingRoute()
+
+  return (
+    <section className="flex max-w-3xl items-center justify-between gap-3 px-4 pb-6 md:px-6">
+      <h2 className="text-lg font-medium">Delete workspace</h2>
+      <DestructiveConfirmationDialog
+        action={deleteWorkspaceAction.bind(null, orgSlug, workspaceId)}
+        confirmation={impact.confirmation}
+        fingerprint={impact.fingerprint}
+        submitLabel="Delete Workspace"
+        successMessage="Workspace deleted"
+        title={`Delete ${impact.targetLabel}?`}
+      />
+    </section>
   )
 }

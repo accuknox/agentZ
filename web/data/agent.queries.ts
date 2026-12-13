@@ -1,6 +1,6 @@
 import "server-only"
 
-import { gatewayQuery, gatewayPage } from "./gateway"
+import { privateCall, gatewayPage } from "./gateway"
 import { allPages } from "@/lib/gateway/call"
 import { cacheLife, cacheTag } from "next/cache"
 import {
@@ -17,7 +17,6 @@ import {
 } from "@/lib/gateway/client"
 import type { ListAgentActionResponse } from "@/data/types"
 import { agentsTag } from "@/data/cache"
-import { privateCall } from "./gateway"
 
 export type AgentShareTarget = AgentAccessTarget
 
@@ -49,10 +48,12 @@ export async function listAgentsCachedQuery(
   workspaceId: string
 ): Promise<ListAgentActionResponse> {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(agentsTag, `${agentsTag}:${workspaceId}`)
 
   return gatewayPage(
     "agents",
-    listAgents({ ...gatewayQuery(workspaceId, agentsTag), query }),
+    listAgents({ ...privateCall(workspaceId), query }),
     (data) => data.agents
   )
 }
@@ -61,8 +62,10 @@ export async function listAllAgentsCachedQuery(
   workspaceId: string
 ): Promise<ListAgentActionResponse> {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(agentsTag, `${agentsTag}:${workspaceId}`)
 
-  const call = gatewayQuery(workspaceId, agentsTag)
+  const call = privateCall(workspaceId)
   const { data, error } = await allPages(
     (query) => listAgents({ ...call, query: { ...query, sort_by: "name" } }),
     (page) => page.agents

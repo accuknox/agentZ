@@ -1,6 +1,10 @@
 import "server-only"
 import { assignmentMember, roleJoin, grantJoin } from "./role-queries"
 
+import { ensureTenant } from "@/lib/gateway/client"
+import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { organizationSessionTag } from "./cache"
+import { cacheLife, cacheTag } from "next/cache"
 import type { Route } from "next"
 import { cache } from "react"
 import { and, asc, countDistinct, eq, isNotNull, isNull, or } from "drizzle-orm"
@@ -151,6 +155,8 @@ export const getOrganizationSession = cache(async () => {
  */
 export async function getPrivateOrganizationSession() {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(organizationSessionTag)
   const session = await getAuth().api.getSession({
     headers: await headers(),
     query: { disableRefresh: true },
@@ -251,6 +257,11 @@ export async function activateOrganization(organizationId: string) {
   return organization
 }
 
+export const ensureActiveTenant = cache(async (organizationId: string) => {
+  if (!(await activateOrganization(organizationId))) return
+  return ensureTenant({ client: getGatewayServerClient() })
+})
+
 export async function rootOrganizationPath(): Promise<Route> {
   const organizationSession = await getOrganizationSession()
   if (!organizationSession) {
@@ -331,17 +342,6 @@ export async function organizationActor(orgSlug: string, requireSuperadmin = tru
     organizationId: scope.organization.id,
     userId: scope.organizationSession.session.user.id,
     requestHeaders: scope.organizationSession.requestHeaders,
-  }
-}
-
-/** organizationActor for "use cache: private" scopes; see getPrivateOrganizationSession. */
-export async function privateOrganizationActor(orgSlug: string, requireSuperadmin = true) {
-  const scope = await resolveSlug(orgSlug, await getPrivateOrganizationSession())
-  if (scope.kind !== "ready" || (requireSuperadmin && !scope.organization.superadmin)) return
-  return {
-    organization: scope.organization,
-    organizationId: scope.organization.id,
-    userId: scope.organizationSession.session.user.id,
   }
 }
 

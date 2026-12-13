@@ -1,6 +1,5 @@
 import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
-import { connection } from "next/server"
 import { AdministrationState } from "@/components/administration"
 import { GuardrailsLayout, GuardrailsLayoutSkeleton } from "@/features/guardrails/guardrails-layout"
 import { resolveWorkspace } from "@/data/workspaces"
@@ -22,7 +21,6 @@ async function WorkspaceGuardrails(
 ) {
   const { params, children } = props
 
-  await connection()
   const { orgSlug, workspaceSlug } = await params
   const result = await resolveWorkspace(orgSlug, workspaceSlug)
   if (result.kind === "error")

@@ -258,7 +258,9 @@ function DateRangePicker({
 }: DateRangePickerProps) {
   const [open, setOpen] = React.useState(false)
   const [draft, setDraft] = React.useState<DateRange | undefined>(range)
-  const now = new Date()
+  const [openedAt, setOpenedAt] = React.useState(0)
+  React.useLayoutEffect(() => () => setOpen(false), [])
+  const now = new Date(openedAt)
   const earliest = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
 
   return (
@@ -266,7 +268,10 @@ function DateRangePicker({
       open={open}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen)
-        if (nextOpen) setDraft(range)
+        if (nextOpen) {
+          setDraft(range)
+          setOpenedAt(Date.now())
+        }
         onOpenChange?.(nextOpen)
       }}
     >

@@ -10,7 +10,7 @@ import { AdministrationPageHeader } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { headers } from "next/headers"
 import { authErrorParamSchema, socialProviderSchema } from "@/lib/auth-params"
-import { getAuth } from "@/lib/auth"
+import { getAuth, getAuthSession } from "@/lib/auth"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { PasswordSettings } from "@/features/account/password-settings"
 import { TwoFactorSettings } from "@/features/account/two-factor-settings"
@@ -43,9 +43,9 @@ const signInMethods: Record<string, { label: string; icon: ReactNode }> = {
 }
 
 const listAccounts = cache(async () => {
-  // Await headers() before getAuth(): Next prerenders this page, and getAuth
-  // reads env that exists only at runtime.
-  const requestHeaders = await headers()
+  const auth = await getAuthSession()
+  if (!auth) return []
+  const { requestHeaders } = auth
   return getAuth().api.listUserAccounts({ headers: requestHeaders })
 })
 
@@ -56,10 +56,16 @@ export default function AccountPage({ searchParams }: Props) {
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <RestoredRoute />
       <AdministrationPageHeader title="Account" />
-      <Suspense fallback={<AccountSkeleton />}>
+      <Suspense fallback={<MethodsSkeleton />}>
         <SignInMethods />
-        <GitHubConnection searchParams={searchParams} />
+      </Suspense>
+      <Suspense fallback={<GitHubSkeleton />}>
+        <GitHubSettings searchParams={searchParams} />
+      </Suspense>
+      <Suspense fallback={<PasswordSkeleton />}>
         <PasswordGate />
+      </Suspense>
+      <Suspense fallback={<SecuritySkeleton />}>
         <AccountSecurity searchParams={searchParams} />
       </Suspense>
     </div>
@@ -88,6 +94,11 @@ async function SignInMethods() {
       </div>
     </section>
   )
+}
+
+async function GitHubSettings({ searchParams }: Pick<Props, "searchParams">) {
+  if (!(await getAuthSession())) return null
+  return <GitHubConnection searchParams={searchParams} />
 }
 
 async function PasswordGate() {
@@ -127,46 +138,54 @@ async function AccountSecurity({ searchParams }: Pick<Props, "searchParams">) {
   )
 }
 
-function AccountSkeleton() {
+function MethodsSkeleton() {
   return (
-    <div
-      aria-busy="true"
-      aria-label="Loading account"
-      className="flex flex-col gap-6"
-      role="status"
-    >
-      <section className="flex flex-col gap-4 px-4 md:px-6">
-        <h2 className="text-lg font-semibold">Sign-in method</h2>
-        <Skeleton className="h-12 w-44" />
-      </section>
-      <GitHubSection>
-        <Skeleton className="h-8 w-34" />
-      </GitHubSection>
-      <section className="flex flex-col gap-4 px-4 md:px-6">
-        <h2 className="text-lg font-semibold">Password</h2>
-        <div className="flex w-full max-w-2xl flex-col gap-5">
-          {[false, true, false].map((described, index) => (
-            <div className="flex flex-col gap-2" key={index}>
-              <Skeleton className="h-4.75 w-40" />
-              <Skeleton className="h-8" />
-              {described ? <Skeleton className="h-10.5 w-full max-w-md sm:h-5.25" /> : null}
-            </div>
-          ))}
-          <Skeleton className="h-8 w-36" />
-        </div>
-      </section>
-      <section className="flex flex-col gap-4 px-4 md:px-6">
-        <h2 className="text-lg font-semibold">Two-Factor Authentication</h2>
-        <div className="w-full max-w-2xl">
-          <div className="flex min-h-20 items-center justify-between gap-4 py-3">
-            <div className="flex min-w-0 flex-col gap-1">
-              <Skeleton className="h-5 w-32" />
-              <Skeleton className="h-5 w-72 max-w-full" />
-            </div>
-            <Skeleton className="h-[18.4px] w-8 shrink-0 rounded-full" />
+    <section className="flex flex-col gap-4 px-4 md:px-6">
+      <h2 className="text-lg font-semibold">Sign-in method</h2>
+      <Skeleton className="h-12 w-44" />
+    </section>
+  )
+}
+
+function GitHubSkeleton() {
+  return (
+    <GitHubSection>
+      <Skeleton className="h-8 w-34" />
+    </GitHubSection>
+  )
+}
+
+function PasswordSkeleton() {
+  return (
+    <section className="flex flex-col gap-4 px-4 md:px-6">
+      <h2 className="text-lg font-semibold">Password</h2>
+      <div className="flex w-full max-w-2xl flex-col gap-5">
+        {[false, true, false].map((described, index) => (
+          <div className="flex flex-col gap-2" key={index}>
+            <Skeleton className="h-4.75 w-40" />
+            <Skeleton className="h-8" />
+            {described ? <Skeleton className="h-10.5 w-full max-w-md sm:h-5.25" /> : null}
           </div>
+        ))}
+        <Skeleton className="h-8 w-36" />
+      </div>
+    </section>
+  )
+}
+
+function SecuritySkeleton() {
+  return (
+    <section className="flex flex-col gap-4 px-4 md:px-6">
+      <h2 className="text-lg font-semibold">Two-Factor Authentication</h2>
+      <div className="w-full max-w-2xl">
+        <div className="flex min-h-20 items-center justify-between gap-4 py-3">
+          <div className="flex min-w-0 flex-col gap-1">
+            <Skeleton className="h-5 w-32" />
+            <Skeleton className="h-5 w-72 max-w-full" />
+          </div>
+          <Skeleton className="h-[18.4px] w-8 shrink-0 rounded-full" />
         </div>
-      </section>
-    </div>
+      </div>
+    </section>
   )
 }

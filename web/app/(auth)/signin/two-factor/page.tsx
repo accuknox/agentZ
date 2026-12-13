@@ -1,10 +1,9 @@
 import type { Metadata } from "next"
-import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { AuthFormSkeleton, AuthPage } from "@/features/auth/auth-page"
 import { Skeleton } from "@/components/ui/skeleton"
 import { AuthorizationState } from "@/features/auth/authorization-state"
-import { authPageParameters, getAuth } from "@/lib/auth"
+import { authPageParameters, getAuthSession } from "@/lib/auth"
 import { signInReturnTo } from "@/lib/sign-in-redirect"
 import { TwoFactorChallenge } from "@/features/auth/two-factor-challenge"
 
@@ -47,9 +46,10 @@ export default function TwoFactorPage({ searchParams }: PageProps<"/signin/two-f
 async function TwoFactorGate({
   searchParams,
 }: Pick<PageProps<"/signin/two-factor">, "searchParams">) {
-  const requestHeaders = await headers()
-  const auth = getAuth()
-  const params = await authPageParameters(await searchParams)
+  const [params, session] = await Promise.all([
+    searchParams.then(authPageParameters),
+    getAuthSession(),
+  ])
   const { oauthQuery } = params
   if (params.expired)
     return (
@@ -59,9 +59,6 @@ async function TwoFactorGate({
       />
     )
   const returnTo = signInReturnTo(params.returnTo) ?? "/"
-  const session = await auth.api.getSession({
-    headers: requestHeaders,
-  })
 
   if (session && !oauthQuery) {
     redirect(returnTo)

@@ -5,7 +5,8 @@ import "server-only"
 import { randomUUID } from "node:crypto"
 import { eq } from "drizzle-orm"
 import type { Route } from "next"
-import { revalidatePath } from "next/cache"
+import { organizationSessionTag } from "@/data/cache"
+import { refresh, updateTag } from "next/cache"
 import { z } from "zod"
 import { organizationNameInputSchema } from "@/lib/validation/organization"
 import { getOrganizationSession, resolveOrganizationDestination } from "@/data/organizations"
@@ -206,7 +207,8 @@ export async function updateOrganizationLogoAction(
     }
   }
 
-  revalidatePath("/orgs", "layout")
+  updateTag(organizationSessionTag)
+  refresh()
   return { logo }
 }
 
@@ -275,6 +277,7 @@ export async function updateOrganizationNameAction(
     })
   }
 
-  revalidatePath("/orgs", "layout")
+  updateTag(organizationSessionTag)
+  refresh()
   return { name: parsed.data.name, saved: true }
 }

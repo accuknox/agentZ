@@ -32,6 +32,7 @@ type SidebarContextProps = {
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
   toggleSidebar: () => void
+  syncSidebarState: (state: { open: boolean; hideScrollbar: boolean }) => void
 }
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
@@ -47,23 +48,30 @@ function useSidebar() {
 
 function SidebarProvider({
   defaultOpen = true,
-  hideScrollbar = false,
   className,
   style,
   children,
   ...props
 }: React.ComponentProps<"div"> & {
   defaultOpen?: boolean
-  hideScrollbar?: boolean
 }) {
   const isMobile = useIsMobile()
   const [openMobile, setOpenMobile] = React.useState(false)
 
   const [open, _setOpen] = React.useState(defaultOpen)
+  const [hideScrollbar, setHideScrollbar] = React.useState(false)
+  const hasUserToggled = React.useRef(false)
+  React.useLayoutEffect(() => {
+    const collapsed = /(?:^|; )sidebar_state=false(?:;|$)/.test(document.cookie)
+    if (collapsed && !hasUserToggled.current) _setOpen(false)
+    delete document.documentElement.dataset.sidebar
+  }, [])
   const setOpen = React.useCallback(
     (value: boolean | ((value: boolean) => boolean)) => {
       const openState = typeof value === "function" ? value(open) : value
+      hasUserToggled.current = true
       _setOpen(openState)
+      delete document.documentElement.dataset.sidebar
       document.cookie = `${SIDEBAR_COOKIE_NAME}=${openState}; path=/; max-age=${SIDEBAR_COOKIE_MAX_AGE}`
     },
     [open]
@@ -73,6 +81,11 @@ function SidebarProvider({
   const toggleSidebar = React.useCallback(() => {
     return isMobile ? setOpenMobile((open) => !open) : setOpen((open) => !open)
   }, [isMobile, setOpen, setOpenMobile])
+
+  const syncSidebarState = React.useCallback((state: { open: boolean; hideScrollbar: boolean }) => {
+    setHideScrollbar(state.hideScrollbar)
+    if (!hasUserToggled.current) _setOpen(state.open)
+  }, [])
 
   const handleKeyDown = React.useEffectEvent((event: KeyboardEvent) => {
     if (event.key !== SIDEBAR_KEYBOARD_SHORTCUT) {
@@ -107,8 +120,19 @@ function SidebarProvider({
       openMobile,
       setOpenMobile,
       toggleSidebar,
+      syncSidebarState,
     }),
-    [state, hideScrollbar, open, setOpen, isMobile, openMobile, setOpenMobile, toggleSidebar]
+    [
+      state,
+      hideScrollbar,
+      open,
+      setOpen,
+      isMobile,
+      openMobile,
+      setOpenMobile,
+      toggleSidebar,
+      syncSidebarState,
+    ]
   )
   const sidebarStyle: SidebarWrapperStyle = {
     "--sidebar-width": SIDEBAR_WIDTH,

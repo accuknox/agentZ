@@ -1,17 +1,17 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { randomInt } from "node:crypto"
 import type { Metadata } from "next"
-import { headers } from "next/headers"
+import { Suspense } from "react"
 import { redirect } from "next/navigation"
 import { Projects, ProjectPicker } from "@/features/coding/projects"
 import { CodingChat } from "@/features/coding/chat"
-import { ChatFrame, ChatShell } from "@/features/chat/chat-shell"
+import { ChatFrame, ChatShell, ChatSkeleton } from "@/features/chat/chat-shell"
 import { AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import Link from "next/link"
 import { listAllAgentsCachedQuery } from "@/data/agent.queries"
 import { resolveWorkspace } from "@/data/workspaces"
-import { getAuth } from "@/lib/auth"
+import { getAuthSession } from "@/lib/auth"
 import {
   getCodingProject,
   listCodingProjects,
@@ -24,19 +24,25 @@ export const metadata: Metadata = {
   title: { absolute: "New chat | AgentZ" },
 }
 
-export default async function NewChatPage({
-  params,
-  searchParams,
-}: {
+type Props = {
   params: Promise<{ orgSlug: string; workspaceSlug: string }>
   searchParams: Promise<{ agent?: string; draft?: string; project?: string }>
-}) {
-  const [{ orgSlug, workspaceSlug }, query, requestHeaders] = await Promise.all([
-    params,
+}
+
+export default function NewChatPage(props: Props) {
+  return (
+    <Suspense fallback={<ChatSkeleton draft />}>
+      <NewSessionContent {...props} />
+    </Suspense>
+  )
+}
+
+async function NewSessionContent({ params, searchParams }: Props) {
+  const [scope, query, authSession] = await Promise.all([
+    params.then(({ orgSlug, workspaceSlug }) => resolveWorkspace(orgSlug, workspaceSlug)),
     searchParams,
-    headers(),
+    getAuthSession(),
   ])
-  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return (
       <ChatFrame>
@@ -45,10 +51,9 @@ export default async function NewChatPage({
     )
   if (scope.kind !== "ready") return missingRoute()
 
-  const [agentsResult, preference, authSession] = await Promise.all([
+  const [agentsResult, preference] = await Promise.all([
     listAllAgentsCachedQuery(scope.workspace.id),
     getChatSessionPreference({ client: getGatewayServerClient(scope.workspace.id) }),
-    getAuth().api.getSession({ headers: requestHeaders }),
   ])
   if (agentsResult.error || preference.error) {
     return (
@@ -94,8 +99,8 @@ export default async function NewChatPage({
     )
   }
   const firstName =
-    authSession?.user.name?.trim().split(/\s+/, 1)[0] ||
-    authSession?.user.email.split("@")[0]?.trim() ||
+    authSession?.session.user.name?.trim().split(/\s+/, 1)[0] ||
+    authSession?.session.user.email.split("@")[0]?.trim() ||
     undefined
 
   if (scope.workspace.type === "coding") {

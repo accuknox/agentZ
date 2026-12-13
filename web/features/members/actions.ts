@@ -4,11 +4,11 @@ import "server-only"
 
 import { invalidateRoute } from "@/data/route-memory"
 import type { Route } from "next"
-import { revalidatePath, updateTag } from "next/cache"
+import { refresh, revalidatePath, updateTag } from "next/cache"
 import { redirect } from "next/navigation"
 import { z } from "zod"
 import { socialAdmissionFormSchema } from "@/lib/validation/organization"
-import { agentsTag } from "@/data/cache"
+import { organizationSessionTag, agentsTag, apiKeysTag } from "@/data/cache"
 import { getDestructiveImpact } from "@/data/operations"
 import {
   acceptInvitation,
@@ -58,6 +58,20 @@ export async function createInvitationAction(
   return { link: `${getEnv().BETTER_AUTH_URL}/accept-invitation/${result.token}` }
 }
 
+function invalidateMembership({
+  organizationId,
+  userId,
+}: {
+  organizationId: string
+  userId: string
+}) {
+  updateTag(`organization:${organizationId}:roles`)
+  updateTag(`organization:${organizationId}:teams`)
+  updateTag(`organization:${organizationId}:user:${userId}:roles`)
+  updateTag(organizationSessionTag)
+  updateTag(agentsTag)
+}
+
 export async function saveMemberAssignmentsAction(
   orgSlug: string,
   memberId: string,
@@ -91,18 +105,15 @@ export async function saveMemberAssignmentsAction(
     return { error: "The Membership assignments could not be saved." }
   }
 
-  updateTag(`organization:${result.organizationId}:roles`)
-  updateTag(`organization:${result.organizationId}:teams`)
-  updateTag(`organization:${result.organizationId}:member:${result.memberId}:access`)
-  updateTag(agentsTag)
+  invalidateMembership(result)
   for (const roleId of result.roleIds) {
     updateTag(`organization:${result.organizationId}:role:${roleId}`)
   }
   for (const teamId of result.teamIds) {
     updateTag(`organization:${result.organizationId}:team:${teamId}`)
   }
-  revalidatePath(`/orgs/${orgSlug}/users/${memberId}`, "layout")
-  revalidatePath(`/orgs/${orgSlug}/users/status/active`, "page")
+  revalidatePath(`/orgs/${orgSlug}/users/${memberId}`)
+  revalidatePath(`/orgs/${orgSlug}/users/status/active`)
   revalidatePath(`/orgs/${orgSlug}/teams`)
   return { saved: true }
 }
@@ -123,9 +134,10 @@ export async function restoreMembershipAction(orgSlug: string, memberId: string)
     )
   }
 
-  revalidatePath(`/orgs/${orgSlug}/users/status/active`, "page")
-  revalidatePath(`/orgs/${orgSlug}/users/status/disabled`, "page")
-  revalidatePath(`/orgs/${orgSlug}/users/${memberId}`, "layout")
+  invalidateMembership(result)
+  revalidatePath(`/orgs/${orgSlug}/users/status/active`)
+  revalidatePath(`/orgs/${orgSlug}/users/status/disabled`)
+  revalidatePath(`/orgs/${orgSlug}/users/${memberId}`)
 }
 
 export async function removeMembershipAction(
@@ -174,11 +186,13 @@ export async function removeMembershipAction(
     return { error: "The Membership no longer satisfies this action." }
   }
 
+  updateTag(apiKeysTag)
   if (operation === "membership_remove")
     await invalidateRoute(`/orgs/${orgSlug}/users/${encodeURIComponent(memberId)}`)
-  revalidatePath(`/orgs/${orgSlug}/users/status/active`, "page")
-  revalidatePath(`/orgs/${orgSlug}/users/status/disabled`, "page")
-  revalidatePath(`/orgs/${orgSlug}/users/${memberId}`, "layout")
+  invalidateMembership(result)
+  revalidatePath(`/orgs/${orgSlug}/users/status/active`)
+  revalidatePath(`/orgs/${orgSlug}/users/status/disabled`)
+  revalidatePath(`/orgs/${orgSlug}/users/${memberId}`)
   return { href: `/orgs/${orgSlug}/users/status/active` as Route }
 }
 
@@ -232,7 +246,7 @@ export async function socialAdmissionAction(
     }
   }
 
-  revalidatePath(`/orgs/${orgSlug}/social-admission`, "page")
+  revalidatePath(`/orgs/${orgSlug}/social-admission`)
   return { saved: true }
 }
 
@@ -242,6 +256,7 @@ export async function acceptInvitationAction(token: string): Promise<never> {
     redirect(`/accept-invitation/${token}?error=${result.error}` as Route)
   }
 
-  revalidatePath("/orgs", "layout")
+  updateTag(organizationSessionTag)
+  refresh()
   redirect(`/orgs/${result.slug}` as Route)
 }

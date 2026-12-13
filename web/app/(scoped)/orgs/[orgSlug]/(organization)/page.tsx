@@ -1,3 +1,5 @@
+import { Suspense } from "react"
+import { AdministrationLoadingState } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import type { Route } from "next"
@@ -7,11 +9,17 @@ import { getWorkspaceDirectory } from "@/data/workspaces"
 
 export const metadata = { title: "Overview" }
 
-export default async function OrganizationPage({
-  params,
-}: {
-  params: Promise<{ orgSlug: string }>
-}) {
+type Props = PageProps<"/orgs/[orgSlug]">
+
+export default function OrganizationPage(props: Props) {
+  return (
+    <Suspense fallback={<AdministrationLoadingState />}>
+      <Destination {...props} />
+    </Suspense>
+  )
+}
+
+async function Destination({ params }: Props) {
   const { orgSlug } = await params
   const result = await getWorkspaceDirectory(orgSlug)
   if (result.error) return <RequestError title="Could not load workspaces" error={result.error} />

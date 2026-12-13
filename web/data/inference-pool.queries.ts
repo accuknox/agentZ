@@ -1,6 +1,7 @@
 import "server-only"
+import { cacheLife, cacheTag } from "next/cache"
 
-import { gatewayQuery, gatewayPage } from "./gateway"
+import { privateCall, gatewayPage } from "./gateway"
 import { allPages } from "@/lib/gateway/call"
 import type { Page } from "@/data/types"
 import {
@@ -20,10 +21,12 @@ export async function listInferencePoolsPageCachedQuery(
   workspaceId: string
 ): Promise<InferencePoolsPageResult> {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(inferencePoolsTag, `${inferencePoolsTag}:${workspaceId}`)
 
   return gatewayPage(
     "pools",
-    listInferencePools({ ...gatewayQuery(workspaceId, inferencePoolsTag), query }),
+    listInferencePools({ ...privateCall(workspaceId), query }),
     (data) => data.pools
   )
 }
@@ -32,8 +35,10 @@ export async function listInferencePoolsCachedQuery(
   workspaceId: string
 ): Promise<InferencePoolsResult> {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(inferencePoolsTag, `${inferencePoolsTag}:${workspaceId}`)
 
-  const call = gatewayQuery(workspaceId, inferencePoolsTag)
+  const call = privateCall(workspaceId)
   const { data, error } = await allPages(
     (query) => listInferencePools({ ...call, query: query }),
     (page) => page.pools

@@ -12,7 +12,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { getTeamDetail } from "@/data/teams"
+import { getTeamIdentity, getTeamMembers } from "@/data/teams"
 
 export const metadata = { title: "Members" }
 
@@ -65,15 +65,18 @@ function MembersTable({ children, label }: { children: ReactNode; label: string 
 
 async function TeamMembers({ params }: Props) {
   const { orgSlug, teamId } = await params
-  const team = await getTeamDetail(orgSlug, teamId)
-  if (!team) return missingRoute()
+  const [team, members] = await Promise.all([
+    getTeamIdentity(orgSlug, teamId),
+    getTeamMembers(orgSlug, teamId),
+  ])
+  if (!team || !members) return missingRoute()
 
   return (
     <>
       <RememberRoute />
-      {team.members.length ? (
+      {members.length ? (
         <MembersTable label={`${team.name} members`}>
-          {team.members.map((member) => (
+          {members.map((member) => (
             <TableRow key={member.id}>
               <TableCell>
                 <UserIdentity email={member.email} image={member.image} name={member.name} />

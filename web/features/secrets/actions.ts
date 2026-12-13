@@ -6,7 +6,7 @@ import { gatewayAction, invalidForm } from "@/data/gateway"
 
 import * as z from "zod"
 import { deleteSecret, putSecret } from "@/lib/gateway/client"
-import { agentSecretsTag, secretsTag } from "@/data/cache"
+import { workspaceAgentSecretsTag, secretsTag } from "@/data/cache"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 import { defaultMcpAuthLocation, type ParsedMcpForm } from "@/lib/validation/mcp"
 import {
@@ -32,7 +32,7 @@ export async function putSecretFormAction(
     secretFormInputSchema,
     formData,
     "Secret configuration is invalid",
-    [secretsTag, agentSecretsTag(agentName)],
+    [secretsTag, workspaceAgentSecretsTag(scope.workspaceId, agentName)],
     async (call, values) => {
       const preferences = await getCurrentUserPreferences()
       return putSecret({
@@ -108,7 +108,7 @@ export async function deleteSecretFormAction(
     z.object({ key: secretKeySchema }),
     formData,
     "Secret configuration is invalid",
-    [secretsTag, agentSecretsTag(agentName)],
+    [secretsTag, workspaceAgentSecretsTag(scope.workspaceId, agentName)],
     (call, { key }) => deleteSecret({ ...call, path: { agentName }, body: { keys: [key] } })
   )
   return error ? { error } : { success: true }

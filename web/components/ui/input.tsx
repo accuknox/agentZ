@@ -13,6 +13,7 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
   ref
 ) {
   const [revealed, setRevealed] = React.useState(false)
+  React.useLayoutEffect(() => () => setRevealed(false), [])
 
   if (type !== "password") {
     return (

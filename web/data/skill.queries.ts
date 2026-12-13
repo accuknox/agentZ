@@ -1,6 +1,7 @@
 import "server-only"
+import { cacheLife, cacheTag } from "next/cache"
 
-import { gatewayQuery } from "./gateway"
+import { privateCall } from "./gateway"
 import { allPages } from "@/lib/gateway/call"
 import { listSkills, type Error, type Skill } from "@/lib/gateway/client"
 import { skillsTag } from "@/data/cache"
@@ -12,8 +13,10 @@ export async function listImmutableSkillsCachedQuery(
   workspaceId?: string
 ): Promise<ListImmutableSkillResponse> {
   "use cache: private"
+  cacheLife("minutes")
+  cacheTag(skillsTag, `${skillsTag}:${workspaceId ?? "organization"}`)
 
-  const call = gatewayQuery(workspaceId, skillsTag)
+  const call = privateCall(workspaceId)
   const { data, error } = await allPages(
     (query) => listSkills({ ...call, query: query }),
     (page) => page.skills

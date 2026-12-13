@@ -1,6 +1,7 @@
 import "server-only"
+import { cacheLife, cacheTag } from "next/cache"
 
-import { gatewayQuery, gatewayPage, serverCall } from "./gateway"
+import { privateCall, gatewayPage, serverCall } from "./gateway"
 import { listSandboxes, type ListSandboxesData } from "@/lib/gateway/client"
 import type { ListSandboxActionResponse } from "@/data/types"
 import { sandboxesTag } from "@/data/cache"
@@ -10,10 +11,12 @@ export async function listSandboxesCachedQuery(
   workspaceId?: string
 ): Promise<ListSandboxActionResponse> {
   "use cache: private"
+  cacheLife("hours")
+  cacheTag(sandboxesTag, `${sandboxesTag}:${workspaceId ?? "organization"}`)
 
   return gatewayPage(
     "sandboxes",
-    listSandboxes({ ...gatewayQuery(workspaceId, sandboxesTag, "hours"), query }),
+    listSandboxes({ ...privateCall(workspaceId), query }),
     (data) => data.sandboxes
   )
 }

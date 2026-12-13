@@ -1,6 +1,5 @@
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { connection } from "next/server"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { listExternalAgents } from "@/data/external-agents"
@@ -42,7 +41,6 @@ async function ExternalAgentsContent({
 }: {
   params: Promise<{ orgSlug: string; workspaceSlug: string }>
 }) {
-  await connection()
   const { orgSlug, workspaceSlug } = await params
   const result = await listExternalAgents(orgSlug, workspaceSlug)
   if (!result)

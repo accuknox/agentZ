@@ -6,14 +6,14 @@ import { CodingActivity } from "@/features/coding/coding-activity"
 import { Suspense } from "react"
 import type { Metadata } from "next"
 import { redirect } from "next/navigation"
-import { AgentZTransition } from "@/components/scope-transition"
 import {
   AdministrationLayout,
+  AdministrationLoadingState,
   AdministrationPageHeader,
   AdministrationState,
 } from "@/components/administration"
 import { AppShell } from "@/components/layout/app-shell"
-import { AppSidebar } from "@/features/sidebar/sidebar"
+import { AppSidebar, AppSidebarSkeleton } from "@/features/sidebar/sidebar"
 import { ThemeSync } from "@/components/theme-sync"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 import { getWorkspaceScope, resolveWorkspace } from "@/data/workspaces"
@@ -40,7 +40,13 @@ export default function WorkspaceLayout(
   props: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]">
 ) {
   return (
-    <Suspense fallback={<AgentZTransition />}>
+    <Suspense
+      fallback={
+        <AppShell sidebar={<AppSidebarSkeleton />}>
+          <AdministrationLoadingState />
+        </AppShell>
+      }
+    >
       <WorkspaceContent {...props} />
     </Suspense>
   )
@@ -51,7 +57,11 @@ async function WorkspaceContent({
   params,
 }: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]">) {
   const { orgSlug, workspaceSlug } = await params
-  const result = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const [result, preferences, history] = await Promise.all([
+    getWorkspaceScope(orgSlug, workspaceSlug),
+    getCurrentUserPreferences({ required: false }),
+    getSelectionHistory(),
+  ])
   if (result.scope.kind === "unauthorized") {
     redirect(signInURL({ returnTo: `/orgs/${orgSlug}/workspaces/${workspaceSlug}` }))
   }
@@ -62,7 +72,6 @@ async function WorkspaceContent({
     return missingRoute(`/orgs/${orgSlug}/workspaces/${workspaceSlug}`)
   }
 
-  const preferences = await getCurrentUserPreferences()
   if (result.kind === "error") {
     return (
       <AppShell
@@ -136,9 +145,7 @@ async function WorkspaceContent({
     result.scope.organization.id,
     result.workspace.id,
   ])
-  const selectionHistory = (await getSelectionHistory()).filter(
-    ([scope]) => scope === selectionScope
-  )
+  const selectionHistory = history.filter(([scope]) => scope === selectionScope)
   return (
     <PageSelectionProvider
       key={selectionScope}

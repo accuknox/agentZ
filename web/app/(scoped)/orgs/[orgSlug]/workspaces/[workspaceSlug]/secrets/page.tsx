@@ -1,14 +1,10 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
-import { Suspense, type ComponentProps } from "react"
+import { Suspense, type ComponentProps, type ReactNode } from "react"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import * as z from "zod"
-import {
-  AdministrationPageHeader,
-  AdministrationPageHeaderSkeleton,
-  AdministrationState,
-} from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { resolvePageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
 import {
@@ -36,62 +32,87 @@ const secretsSearchParamsSchema = z.object({
   sort_order: searchParamStringSchema.pipe(z.enum(["asc", "desc"]).default("asc")),
 })
 
+type Content = { body: ReactNode; actions?: ReactNode }
+
 export default function SecretsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/secrets">
 ) {
+  const content = loadSecrets(props)
   return (
-    <Suspense
-      fallback={
-        <div className="flex min-w-0 flex-1 flex-col">
-          <AdministrationPageHeaderSkeleton
-            actions={<Skeleton className="h-8 w-28" />}
-            title="Secrets"
-          />
-          <SecretsFiltersSkeleton />
-          <SecretTableSkeleton />
-        </div>
-      }
-    >
-      <WorkspaceSecrets {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col">
+      <AdministrationPageHeader
+        actions={
+          <Suspense fallback={<Skeleton className="h-8 w-28" />}>
+            <Actions content={content} />
+          </Suspense>
+        }
+        title="Secrets"
+      />
+      <Suspense
+        fallback={
+          <>
+            <SecretsFiltersSkeleton />
+            <SecretTableSkeleton />
+          </>
+        }
+      >
+        <Body content={content} />
+      </Suspense>
+    </div>
   )
 }
 
-async function WorkspaceSecrets({
+async function Actions({ content }: { content: Promise<Content> }) {
+  return (await content).actions
+}
+
+async function Body({ content }: { content: Promise<Content> }) {
+  return (await content).body
+}
+
+async function loadSecrets({
   params,
   searchParams,
-}: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/secrets">) {
+}: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/secrets">): Promise<Content> {
   const [{ orgSlug, workspaceSlug }, search] = await Promise.all([params, searchParams])
   const workspace = await resolveWorkspace(orgSlug, workspaceSlug)
   if (workspace.kind === "error")
-    return <RequestError title="Could not load this workspace" error={workspace.error} />
+    return {
+      body: (
+        <div className="mt-6">
+          <RequestError title="Could not load this workspace" error={workspace.error} />
+        </div>
+      ),
+    }
   if (workspace.kind !== "ready") {
     notFound()
   }
   const parsed = secretsSearchParamsSchema.parse(search)
   const state = await resolvePageSelection(workspace, "secrets", parsed)
   if (state.error) {
-    return (
-      <div className="flex min-w-0 flex-1 flex-col gap-6">
-        <AdministrationPageHeader title="Secrets" />
-        <AdministrationState
-          description={state.error.code === "forbidden" ? undefined : state.error.message}
-          kind={state.error.code === "forbidden" ? "forbidden" : "failed"}
-          title={state.error.code === "forbidden" ? undefined : "Unable to load Agents"}
-        />
-      </div>
-    )
+    return {
+      body: (
+        <div className="mt-6">
+          <AdministrationState
+            description={state.error.code === "forbidden" ? undefined : state.error.message}
+            kind={state.error.code === "forbidden" ? "forbidden" : "failed"}
+            title={state.error.code === "forbidden" ? undefined : "Unable to load Agents"}
+          />
+        </div>
+      ),
+    }
   }
   const readableAgents = state.agents
   const firstReadableAgent = readableAgents[0]
   if (!firstReadableAgent) {
-    return (
-      <div className="flex min-w-0 flex-1 flex-col gap-6">
-        <RememberPageSelection {...state} />
-        <AdministrationPageHeader title="Secrets" />
-        <AdministrationState kind="forbidden" />
-      </div>
-    )
+    return {
+      body: (
+        <div className="mt-6">
+          <RememberPageSelection {...state} />
+          <AdministrationState kind="forbidden" />
+        </div>
+      ),
+    }
   }
   const selectedAgent =
     readableAgents.find((agent) => agent.name === state.selected.agent_name) ?? firstReadableAgent
@@ -114,40 +135,37 @@ async function WorkspaceSecrets({
     workspaceId: workspace.workspace.id,
   }
 
-  return (
-    <div className="flex min-w-0 flex-1 flex-col">
-      <RememberRoute />
-      <AdministrationPageHeader
-        actions={
-          writableAgent ? (
-            <NewSecretButton
-              key={writableAgent.name}
-              agentName={writableAgent.name}
-              putSecretAction={putSecretFormAction.bind(null, actionScope)}
-              startOAuthAction={startOAuthSecretFormAction.bind(null, actionScope)}
-            />
-          ) : undefined
-        }
-        title="Secrets"
+  return {
+    actions: writableAgent ? (
+      <NewSecretButton
+        key={writableAgent.name}
+        agentName={writableAgent.name}
+        putSecretAction={putSecretFormAction.bind(null, actionScope)}
+        startOAuthAction={startOAuthSecretFormAction.bind(null, actionScope)}
       />
-      <RememberPageSelection {...state} />
-      <SecretsFilters agents={readableAgents} selectedAgentName={selectedAgent.name} />
-      <Suspense fallback={<SecretTable {...table} />}>
-        <Secrets
-          query={{
-            limit: 50,
-            page_token:
-              state.selected.agent_name === state.requested.agent_name
-                ? parsed.page_token
-                : undefined,
-            sort_by: parsed.sort_by,
-            sort_order: parsed.sort_order,
-          }}
-          table={table}
-        />
-      </Suspense>
-    </div>
-  )
+    ) : undefined,
+    body: (
+      <>
+        <RememberRoute />
+        <RememberPageSelection {...state} />
+        <SecretsFilters agents={readableAgents} selectedAgentName={selectedAgent.name} />
+        <Suspense fallback={<SecretTable {...table} />}>
+          <Secrets
+            query={{
+              limit: 50,
+              page_token:
+                state.selected.agent_name === state.requested.agent_name
+                  ? parsed.page_token
+                  : undefined,
+              sort_by: parsed.sort_by,
+              sort_order: parsed.sort_order,
+            }}
+            table={table}
+          />
+        </Suspense>
+      </>
+    ),
+  }
 }
 
 async function Secrets({

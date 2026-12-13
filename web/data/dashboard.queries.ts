@@ -10,7 +10,7 @@ import {
   type DashboardSummary,
   type Error,
 } from "@/lib/gateway/client"
-import { dashboardTag, dashboardsTag } from "@/data/cache"
+import { dashboardTag, workspaceDashboardsTag } from "@/data/cache"
 
 export async function listDashboardsCachedQuery(
   workspaceId: string
@@ -19,7 +19,7 @@ export async function listDashboardsCachedQuery(
 > {
   "use cache: private"
   cacheLife("minutes")
-  cacheTag(`${dashboardsTag}:${workspaceId}`)
+  cacheTag(workspaceDashboardsTag(workspaceId))
   const dashboards: DashboardSummary[] = []
   let pageToken: string | undefined
   // A Workspace can contain more than one Agent, so its dashboard list can span pages.
@@ -43,7 +43,7 @@ export async function getDashboardCachedQuery(
 ): Promise<{ dashboard: Dashboard; error: undefined } | { dashboard: undefined; error: Error }> {
   "use cache: private"
   cacheLife("minutes")
-  cacheTag(dashboardTag(agentName, dashboardName))
+  cacheTag(dashboardTag(agentName, dashboardName), workspaceDashboardsTag(workspaceId))
   const { data, error } = await getDashboard({
     ...privateCall(workspaceId),
     path: { agentName, dashboardName },

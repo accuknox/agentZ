@@ -31,28 +31,41 @@ export default function TeamSummaryPage(props: Props) {
 
 async function TeamSummary({ params }: Props) {
   const { orgSlug, teamId } = await params
-  const [data, impact] = await Promise.all([
-    getTeamEditorData(orgSlug, teamId),
-    getDestructiveImpact(orgSlug, {
-      operation: "team_delete",
-      targetId: teamId,
-      targetType: "team",
-    }),
-  ])
+  const impactPromise = getDestructiveImpact(orgSlug, {
+    operation: "team_delete",
+    targetId: teamId,
+    targetType: "team",
+  })
+  const data = await getTeamEditorData(orgSlug, teamId)
   if (!data?.team) return missingRoute()
   return (
     <div className="flex flex-col gap-6">
       <RememberRoute />
       <TeamForm data={data} embedded orgSlug={orgSlug} />
-      {impact ? (
-        <TeamDelete
-          confirmation={impact.confirmation}
-          fingerprint={impact.fingerprint}
-          orgSlug={orgSlug}
-          teamId={teamId}
-          teamName={impact.targetLabel}
-        />
-      ) : null}
+      <Suspense fallback={null}>
+        <DeleteTeam impactPromise={impactPromise} orgSlug={orgSlug} teamId={teamId} />
+      </Suspense>
     </div>
   )
+}
+
+async function DeleteTeam({
+  impactPromise,
+  orgSlug,
+  teamId,
+}: {
+  impactPromise: ReturnType<typeof getDestructiveImpact>
+  orgSlug: string
+  teamId: string
+}) {
+  const impact = await impactPromise
+  return impact ? (
+    <TeamDelete
+      confirmation={impact.confirmation}
+      fingerprint={impact.fingerprint}
+      orgSlug={orgSlug}
+      teamId={teamId}
+      teamName={impact.targetLabel}
+    />
+  ) : null
 }

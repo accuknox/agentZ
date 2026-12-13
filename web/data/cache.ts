@@ -1,5 +1,7 @@
 import "server-only"
 
+export const organizationSessionTag = "organization-session"
+export const userPreferencesTag = "user-preferences"
 export const agentsTag = "agents"
 export const apiKeysTag = "api-keys"
 export const sandboxesTag = "sandboxes"
@@ -12,8 +14,8 @@ export const workflowRunsTag = "workflow-runs"
 export const inferenceProvidersTag = "inference-providers"
 export const inferencePoolsTag = "inference-pools"
 
-export function agentSecretsTag(agentName: string) {
-  return `${secretsTag}:${agentName}`
+export function workspaceAgentSecretsTag(workspaceId: string, agentName: string) {
+  return `${secretsTag}:${agentName}:${workspaceId}`
 }
 
 export function agentWorkflowsTag(agentName: string) {
@@ -26,4 +28,16 @@ export function workflowTag(agentName: string, workflowName: string) {
 
 export function dashboardTag(agentName: string, dashboardName: string) {
   return `${dashboardsTag}:${agentName}:${dashboardName}`
+}
+
+export function workspaceWorkflowsTag(workspaceId: string) {
+  return `${workflowsTag}:${workspaceId}`
+}
+
+export function workspaceWorkflowRunsTag(workspaceId: string) {
+  return `${workflowRunsTag}:${workspaceId}`
+}
+
+export function workspaceDashboardsTag(workspaceId: string) {
+  return `${dashboardsTag}:${workspaceId}`
 }

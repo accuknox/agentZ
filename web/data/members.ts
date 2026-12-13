@@ -185,7 +185,8 @@ export const getMemberInvitationOptions = cache(async (orgSlug: string) => {
 
 export async function getMemberDirectory(
   orgSlug: string,
-  page?: { tab: MemberTab; pageToken?: string }
+  page?: { tab: MemberTab; pageToken?: string },
+  memberId?: string
 ): Promise<MemberDirectory | undefined> {
   const actor = await superadminActor(orgSlug)
   if (!actor) {
@@ -251,6 +252,7 @@ export async function getMemberDirectory(
       .where(
         and(
           eq(schema.members.organizationId, actor.organization.id),
+          memberId === undefined ? undefined : eq(schema.members.id, memberId),
           page?.tab === "active" ? isNull(schema.members.disabledAt) : undefined,
           page?.tab === "disabled" ? isNotNull(schema.members.disabledAt) : undefined,
 
@@ -272,45 +274,47 @@ export async function getMemberDirectory(
       )
       .orderBy(asc(schema.users.name), asc(schema.users.email), asc(schema.members.id))
       .limit(page?.tab === "invited" ? 0 : page ? 51 : 500),
-    db
-      .select({
-        id: schema.organizationInvitations.id,
-        expiresAt: schema.organizationInvitations.expiresAt,
-        createdAt: schema.organizationInvitations.createdAt,
-        inviterEmail: schema.users.email,
-        inviterImage: schema.users.image,
-        inviterName: schema.users.name,
-      })
-      .from(schema.organizationInvitations)
-      .innerJoin(schema.users, eq(schema.users.id, schema.organizationInvitations.inviterId))
-      .where(
-        and(
-          eq(schema.organizationInvitations.organizationId, actor.organization.id),
-          eq(schema.organizationInvitations.status, "pending"),
+    memberId !== undefined
+      ? []
+      : db
+          .select({
+            id: schema.organizationInvitations.id,
+            expiresAt: schema.organizationInvitations.expiresAt,
+            createdAt: schema.organizationInvitations.createdAt,
+            inviterEmail: schema.users.email,
+            inviterImage: schema.users.image,
+            inviterName: schema.users.name,
+          })
+          .from(schema.organizationInvitations)
+          .innerJoin(schema.users, eq(schema.users.id, schema.organizationInvitations.inviterId))
+          .where(
+            and(
+              eq(schema.organizationInvitations.organizationId, actor.organization.id),
+              eq(schema.organizationInvitations.status, "pending"),
 
-          invitationCursor
-            ? or(
-                lt(
-                  schema.organizationInvitations.createdAt,
-                  dayjs(invitationCursor.createdAt).toDate()
-                ),
-                and(
-                  eq(
-                    schema.organizationInvitations.createdAt,
-                    dayjs(invitationCursor.createdAt).toDate()
-                  ),
-                  lt(schema.organizationInvitations.id, invitationCursor.id)
-                )
-              )
-            : undefined
-        )
-      )
-      .orderBy(
-        desc(schema.organizationInvitations.createdAt),
-        desc(schema.organizationInvitations.id)
-      )
-      .limit(page?.tab && page.tab !== "invited" ? 0 : page ? 51 : 500),
-    getMemberInvitationOptions(orgSlug),
+              invitationCursor
+                ? or(
+                    lt(
+                      schema.organizationInvitations.createdAt,
+                      dayjs(invitationCursor.createdAt).toDate()
+                    ),
+                    and(
+                      eq(
+                        schema.organizationInvitations.createdAt,
+                        dayjs(invitationCursor.createdAt).toDate()
+                      ),
+                      lt(schema.organizationInvitations.id, invitationCursor.id)
+                    )
+                  )
+                : undefined
+            )
+          )
+          .orderBy(
+            desc(schema.organizationInvitations.createdAt),
+            desc(schema.organizationInvitations.id)
+          )
+          .limit(page?.tab && page.tab !== "invited" ? 0 : page ? 51 : 500),
+    memberId !== undefined ? { roles: [], teams: [] } : getMemberInvitationOptions(orgSlug),
   ])
 
   if (!options) return
@@ -448,107 +452,129 @@ export async function getMemberDirectory(
   }
 }
 
+export const getMemberIdentity = cache(async (orgSlug: string, memberId: string) => {
+  const directory = await getMemberDirectory(orgSlug, undefined, memberId)
+  if (!directory) return
+  const member = directory.active[0] ?? directory.disabled[0]
+  if (!member) return null
+  return {
+    member,
+    organization: directory.organization,
+    self: directory.actorUserId === member.userId,
+  }
+})
+
+export const getMemberAgents = cache(async (orgSlug: string, memberId: string) => {
+  const identity = await getMemberIdentity(orgSlug, memberId)
+  if (!identity) return identity
+  const { member, organization } = identity
+  const agents = await getDB()
+    .select({
+      name: schema.agentOwners.agentName,
+      updatedAt: schema.agentOwners.updatedAt,
+      workspace: schema.workspaces.name,
+      workspaceSlug: schema.workspaces.slug,
+    })
+    .from(schema.agentOwners)
+    .innerJoin(
+      schema.workspaces,
+      and(
+        eq(schema.workspaces.id, schema.agentOwners.workspaceId),
+        eq(schema.workspaces.organizationId, schema.agentOwners.organizationId)
+      )
+    )
+    .where(
+      and(
+        eq(schema.agentOwners.organizationId, organization.id),
+        eq(schema.agentOwners.ownerUserId, member.userId)
+      )
+    )
+    .orderBy(asc(schema.workspaces.name), asc(schema.agentOwners.agentName))
+    .limit(500)
+  return agents.map(({ updatedAt, ...agent }) => ({
+    ...agent,
+    updatedAt: dayjs(updatedAt).toISOString(),
+  }))
+})
+
+export const getMemberApiKeys = cache(async (orgSlug: string, memberId: string) => {
+  const identity = await getMemberIdentity(orgSlug, memberId)
+  if (!identity) return identity
+  const { member, organization } = identity
+  const apiKeys = await getDB()
+    .select({
+      createdAt: schema.apiKeyScopes.createdAt,
+      id: schema.apiKeyScopes.apiKeyId,
+      name: schema.apikeys.name,
+      revokedAt: schema.apiKeyScopes.revokedAt,
+      workspace: schema.workspaces.name,
+      workspaceSlug: schema.workspaces.slug,
+    })
+    .from(schema.apiKeyScopes)
+    .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
+    .innerJoin(
+      schema.workspaces,
+      and(
+        eq(schema.workspaces.id, schema.apiKeyScopes.workspaceId),
+        eq(schema.workspaces.organizationId, schema.apiKeyScopes.organizationId)
+      )
+    )
+    .where(
+      and(
+        eq(schema.apiKeyScopes.organizationId, organization.id),
+        eq(schema.apiKeyScopes.creatorUserId, member.userId)
+      )
+    )
+    .orderBy(desc(schema.apiKeyScopes.createdAt), desc(schema.apiKeyScopes.apiKeyId))
+    .limit(500)
+  return apiKeys.map(({ createdAt, revokedAt, ...key }) => ({
+    ...key,
+    name: key.name ?? "Unnamed API key",
+    createdAt: dayjs(createdAt).toISOString(),
+    revokedAt: revokedAt ? dayjs(revokedAt).toISOString() : null,
+  }))
+})
+
+export const getMemberActivity = cache(async (orgSlug: string, memberId: string) => {
+  const identity = await getMemberIdentity(orgSlug, memberId)
+  if (!identity) return identity
+  const { member, organization } = identity
+  const activity = await getDB()
+    .select({
+      action: schema.eventTrailEvents.action,
+      createdAt: schema.eventTrailEvents.createdAt,
+      id: schema.eventTrailEvents.id,
+      result: schema.eventTrailEvents.result,
+    })
+    .from(schema.eventTrailEvents)
+    .where(
+      and(
+        eq(schema.eventTrailEvents.organizationId, organization.id),
+        eq(schema.eventTrailEvents.actorId, member.userId)
+      )
+    )
+    .orderBy(desc(schema.eventTrailEvents.createdAt), desc(schema.eventTrailEvents.id))
+    .limit(100)
+  return activity.map(({ createdAt, ...event }) => ({
+    ...event,
+    actorName: member.name,
+    actorImage: member.image,
+    createdAt: dayjs(createdAt).toISOString(),
+  }))
+})
+
 export const getMemberAdministration = cache(
   async (orgSlug: string, memberId: string): Promise<MemberAdministration | null | undefined> => {
-    const directory = await getMemberDirectory(orgSlug)
-    if (!directory) return
-    const member = [...directory.active, ...directory.disabled].find(
-      (candidate) => candidate.id === memberId
-    )
-    if (!member) return null
-
-    const db = getDB()
-    const [agents, apiKeys, activity] = await Promise.all([
-      db
-        .select({
-          name: schema.agentOwners.agentName,
-          updatedAt: schema.agentOwners.updatedAt,
-          workspace: schema.workspaces.name,
-          workspaceSlug: schema.workspaces.slug,
-        })
-        .from(schema.agentOwners)
-        .innerJoin(
-          schema.workspaces,
-          and(
-            eq(schema.workspaces.id, schema.agentOwners.workspaceId),
-            eq(schema.workspaces.organizationId, schema.agentOwners.organizationId)
-          )
-        )
-        .where(
-          and(
-            eq(schema.agentOwners.organizationId, directory.organization.id),
-            eq(schema.agentOwners.ownerUserId, member.userId)
-          )
-        )
-        .orderBy(asc(schema.workspaces.name), asc(schema.agentOwners.agentName))
-        .limit(500),
-      db
-        .select({
-          createdAt: schema.apiKeyScopes.createdAt,
-          id: schema.apiKeyScopes.apiKeyId,
-          name: schema.apikeys.name,
-          revokedAt: schema.apiKeyScopes.revokedAt,
-          workspace: schema.workspaces.name,
-          workspaceSlug: schema.workspaces.slug,
-        })
-        .from(schema.apiKeyScopes)
-        .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
-        .innerJoin(
-          schema.workspaces,
-          and(
-            eq(schema.workspaces.id, schema.apiKeyScopes.workspaceId),
-            eq(schema.workspaces.organizationId, schema.apiKeyScopes.organizationId)
-          )
-        )
-        .where(
-          and(
-            eq(schema.apiKeyScopes.organizationId, directory.organization.id),
-            eq(schema.apiKeyScopes.creatorUserId, member.userId)
-          )
-        )
-        .orderBy(desc(schema.apiKeyScopes.createdAt), desc(schema.apiKeyScopes.apiKeyId))
-        .limit(500),
-      db
-        .select({
-          action: schema.eventTrailEvents.action,
-          createdAt: schema.eventTrailEvents.createdAt,
-          id: schema.eventTrailEvents.id,
-          result: schema.eventTrailEvents.result,
-        })
-        .from(schema.eventTrailEvents)
-        .where(
-          and(
-            eq(schema.eventTrailEvents.organizationId, directory.organization.id),
-            eq(schema.eventTrailEvents.actorId, member.userId)
-          )
-        )
-        .orderBy(desc(schema.eventTrailEvents.createdAt), desc(schema.eventTrailEvents.id))
-        .limit(100),
+    const identity = await getMemberIdentity(orgSlug, memberId)
+    if (!identity) return identity
+    const [agents, apiKeys, activity, options] = await Promise.all([
+      getMemberAgents(orgSlug, memberId),
+      getMemberApiKeys(orgSlug, memberId),
+      getMemberActivity(orgSlug, memberId),
+      getMemberInvitationOptions(orgSlug),
     ])
-
-    return {
-      activity: activity.map(({ createdAt, ...event }) => ({
-        ...event,
-        actorName: member.name,
-        actorImage: member.image,
-        createdAt: dayjs(createdAt).toISOString(),
-      })),
-      agents: agents.map(({ updatedAt, ...agent }) => ({
-        ...agent,
-        updatedAt: dayjs(updatedAt).toISOString(),
-      })),
-      apiKeys: apiKeys.map(({ createdAt, revokedAt, ...key }) => ({
-        ...key,
-        name: key.name ?? "Unnamed API key",
-        createdAt: dayjs(createdAt).toISOString(),
-        revokedAt: revokedAt ? dayjs(revokedAt).toISOString() : null,
-      })),
-      member,
-      organization: directory.organization,
-      roles: directory.roles,
-      self: directory.actorUserId === member.userId,
-      teams: directory.teams,
-    }
+    if (!agents || !apiKeys || !activity || !options) return
+    return { ...identity, ...options, agents, apiKeys, activity }
   }
 )
 
@@ -732,6 +758,7 @@ export async function saveMemberAssignments(
         targetType: "organization_membership",
       })
       return {
+        userId: member.userId,
         memberId: member.id,
         organizationId: actor.organization.id,
         roleIds: [...new Set([...currentRoleIds, ...roleIds])],
@@ -909,7 +936,7 @@ export async function restoreMembership(orgSlug: string, memberId: string) {
       targetId: member.id,
       targetType: "organization_membership",
     })
-    return {}
+    return { organizationId: actor.organization.id, userId: member.userId }
   })
 }
 
@@ -1196,7 +1223,7 @@ export async function removeMembership(
       targetId: member.id,
       targetType: "organization_membership",
     })
-    return { cleanupId }
+    return { cleanupId, organizationId: actor.organization.id, userId: member.userId }
   })
 }
 

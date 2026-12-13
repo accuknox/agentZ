@@ -1,6 +1,6 @@
 import "server-only"
 import { assignmentMember, assignmentRole, exactPattern } from "./role-queries"
-import { organizationActor, privateOrganizationActor } from "./organizations"
+import { organizationActor } from "./organizations"
 import { desc, exists, ilike, and, asc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm"
 
 import { createHash, randomUUID } from "node:crypto"
@@ -372,10 +372,13 @@ async function validateGrantScopes(organizationId: string, grants: RoleGrantInpu
 }
 
 export async function listOrganizationRoles(orgSlug: string, pageToken?: string) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
-  const scope = await resolveRoleManagement(orgSlug, undefined, privateOrganizationActor)
+  const scope = await resolveRoleManagement(orgSlug)
   if (!scope) return
+  return readOrganizationRoles(scope, pageToken)
+}
+async function readOrganizationRoles(scope: RoleManagement, pageToken?: string) {
+  "use cache: private"
+  cacheLife("minutes")
   cacheTag(
     `organization:${scope.actor.organization.id}:roles`,
     `organization:${scope.actor.organization.id}:user:${scope.actor.userId}:roles`
@@ -456,18 +459,13 @@ export async function deleteScopedRole(location: RoleLocation, roleId: string) {
   return scope ? removeRole(scope, roleId) : deniedRole(location, roleId, "delete")
 }
 export async function getOrganizationRoleUsers(orgSlug: string, roleId: string) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
-  const scope = await resolveRoleManagement(orgSlug, undefined, privateOrganizationActor)
-  return scope ? loadRoleUsers(scope, roleId) : undefined
+  const scope = await resolveRoleManagement(orgSlug)
+  if (!scope) return
+  return readRoleUsers(scope, roleId)
 }
 
-async function workspaceActor(
-  orgSlug: string,
-  workspaceSlug: string,
-  actorOf: typeof privateOrganizationActor = organizationActor
-) {
-  const actor = await actorOf(orgSlug, false)
+async function workspaceActor(orgSlug: string, workspaceSlug: string) {
+  const actor = await organizationActor(orgSlug, false)
   if (!actor) return
   const { workspaces } = schema
   const [workspace] = await getDB()
@@ -507,19 +505,19 @@ type RoleManagement = {
   workspace: (RoleWorkspace & { slug: string }) | null
 }
 
-async function resolveRoleManagement(
-  orgSlug: string,
-  workspaceSlug?: string,
-  actorOf: typeof privateOrganizationActor = organizationActor
-) {
+const resolveRoleManagement = cache(async (orgSlug: string, workspaceSlug?: string) => {
   if (workspaceSlug !== undefined) {
-    const actor = await workspaceActor(orgSlug, workspaceSlug, actorOf)
+    const actor = await workspaceActor(orgSlug, workspaceSlug)
     if (!actor) return
     const [authority] = await roleAuthority(getDB(), actor, actor.workspace)
     if (!authority) return
-    return { actor, superadmin: authority.systemRole === "superadmin", workspace: actor.workspace }
+    return {
+      actor: { organization: actor.organization, userId: actor.userId },
+      superadmin: authority.systemRole === "superadmin",
+      workspace: actor.workspace,
+    }
   }
-  const actor = await actorOf(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) {
     return
   }
@@ -527,8 +525,12 @@ async function resolveRoleManagement(
   if (!superadmin) {
     return
   }
-  return { actor, superadmin: true, workspace: null }
-}
+  return {
+    actor: { organization: actor.organization, userId: actor.userId },
+    superadmin: true,
+    workspace: null,
+  }
+})
 
 function roleScope(scope: RoleManagement) {
   return and(
@@ -661,6 +663,56 @@ async function listRoles(scope: RoleManagement, pageToken?: string) {
   }
 }
 
+export const getRoleIdentity = cache(async (orgSlug: string, roleId: string) => {
+  const scope = await resolveRoleManagement(orgSlug)
+  if (!scope) return
+  return readRoleIdentity(scope, roleId)
+})
+export const getWorkspaceRoleIdentity = cache(
+  async (orgSlug: string, workspaceSlug: string, roleId: string) => {
+    const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
+    if (!scope?.workspace) return
+    return {
+      ...(await readRoleIdentity(scope, roleId)),
+      workspace: scope.workspace,
+      superadmin: scope.superadmin,
+    }
+  }
+)
+const readRoleRow = cache(
+  async (organizationId: string, workspaceId: string | null, roleId: string) => {
+    const [role] = await getDB()
+      .select(roleSummary())
+      .from(schema.roleScopes)
+      .where(
+        and(
+          eq(schema.roleScopes.organizationId, organizationId),
+          workspaceId
+            ? eq(schema.roleScopes.workspaceId, workspaceId)
+            : isNull(schema.roleScopes.workspaceId),
+          eq(schema.roleScopes.roleId, roleId)
+        )
+      )
+      .limit(1)
+    return role
+  }
+)
+
+async function readRoleIdentity(scope: RoleManagement, roleId: string) {
+  const role = await readRoleRow(scope.actor.organization.id, scope.workspace?.id ?? null, roleId)
+  return {
+    organization: scope.actor.organization,
+    role: role
+      ? {
+          id: role.id,
+          name: role.name,
+          immutable: role.immutable,
+          updatedAt: dayjs(role.updatedAt).toISOString(),
+        }
+      : undefined,
+  }
+}
+
 async function loadRoleEditor(scope: RoleManagement, roleId?: string): Promise<RoleEditorData> {
   const workspaces = scope.workspace
     ? [scope.workspace]
@@ -683,11 +735,7 @@ async function loadRoleEditor(scope: RoleManagement, roleId?: string): Promise<R
     return base
   }
 
-  const [role] = await getDB()
-    .select(roleSummary())
-    .from(schema.roleScopes)
-    .where(and(roleScope(scope), eq(schema.roleScopes.roleId, roleId)))
-    .limit(1)
+  const role = await readRoleRow(scope.actor.organization.id, scope.workspace?.id ?? null, roleId)
   if (!role) {
     return base
   }
@@ -1200,7 +1248,16 @@ async function saveRole(
   })
 }
 
-async function loadRoleUsers(scope: RoleManagement, roleId: string) {
+async function readRoleUsers(scope: RoleManagement, roleId: string) {
+  "use cache: private"
+  cacheLife("minutes")
+  const root = `organization:${scope.actor.organization.id}`
+  cacheTag(`${root}:roles`, `${root}:role:${roleId}`)
+  if (scope.workspace)
+    cacheTag(
+      `${root}:workspace:${scope.workspace.id}:roles`,
+      `${root}:workspace:${scope.workspace.id}:role:${roleId}`
+    )
   const editor = await loadRoleEditor(scope, roleId)
   if (!editor.role) {
     return
@@ -1485,10 +1542,16 @@ export async function listWorkspaceRoles(
   workspaceSlug: string,
   pageToken?: string
 ) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
-  const scope = await resolveRoleManagement(orgSlug, workspaceSlug, privateOrganizationActor)
+  const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
   if (!scope?.workspace) return
+  return readWorkspaceRoles({ ...scope, workspace: scope.workspace }, pageToken)
+}
+async function readWorkspaceRoles(
+  scope: RoleManagement & { workspace: NonNullable<RoleManagement["workspace"]> },
+  pageToken?: string
+) {
+  "use cache: private"
+  cacheLife("minutes")
   cacheTag(
     `organization:${scope.actor.organization.id}:roles`,
     `organization:${scope.actor.organization.id}:workspace:${scope.workspace.id}:roles`,
@@ -1523,11 +1586,9 @@ export async function getWorkspaceRoleUsers(
   workspaceSlug: string,
   roleId: string
 ) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
-  const scope = await resolveRoleManagement(orgSlug, workspaceSlug, privateOrganizationActor)
+  const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
   if (!scope?.workspace) return
-  const editor = await loadRoleUsers(scope, roleId)
+  const editor = await readRoleUsers(scope, roleId)
   return editor
     ? { ...editor, superadmin: scope.superadmin, workspace: scope.workspace }
     : undefined

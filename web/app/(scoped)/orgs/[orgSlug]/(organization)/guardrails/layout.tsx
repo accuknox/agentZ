@@ -1,11 +1,6 @@
-import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
-import { connection } from "next/server"
-import { AdministrationState } from "@/components/administration"
-import { GuardrailsLayout, GuardrailsLayoutSkeleton } from "@/features/guardrails/guardrails-layout"
-import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
-import { ensureTenant } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { GuardrailsHeader, GuardrailsHeaderSkeleton } from "@/features/guardrails/guardrails-layout"
+import { ensureActiveTenant, resolveOrganizationSlug } from "@/data/organizations"
 
 export const metadata = { title: "Guardrails" }
 
@@ -13,33 +8,31 @@ export default function OrganizationGuardrailsLayout(
   props: LayoutProps<"/orgs/[orgSlug]/guardrails">
 ) {
   return (
-    <Suspense fallback={<GuardrailsLayoutSkeleton workspace={false} />}>
-      <OrganizationGuardrails {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <Suspense fallback={<GuardrailsHeaderSkeleton workspace={false} />}>
+        <OrganizationGuardrails {...props} />
+      </Suspense>
+      {props.children}
+    </div>
   )
 }
 
 async function OrganizationGuardrails(props: LayoutProps<"/orgs/[orgSlug]/guardrails">) {
-  const { params, children } = props
+  const { params } = props
 
-  await connection()
   const { orgSlug } = await params
   const result = await resolveOrganizationSlug(orgSlug)
-  if (result.kind !== "ready") return <AdministrationState kind="forbidden" />
-  await activateOrganization(result.organization.id)
-  const tenant = await ensureTenant({ client: getGatewayServerClient() })
-  if (tenant.error)
-    return <RequestError title="Could not load guardrail settings" error={tenant.error} />
+  if (result.kind !== "ready") return null
+  const tenant = await ensureActiveTenant(result.organization.id)
+  if (!tenant || tenant.error) return null
   return (
-    <GuardrailsLayout
+    <GuardrailsHeader
       basePath={`/orgs/${orgSlug}/guardrails`}
       canAdminister={result.organization.superadmin}
       connectionCapabilities={tenant.data.guardrail_connection_capabilities}
       eventCapabilities={tenant.data.guardrail_event_capabilities}
       pageScope={{ kind: "organization", organizationName: result.organization.name }}
       policyCapabilities={tenant.data.guardrail_policy_capabilities}
-    >
-      {children}
-    </GuardrailsLayout>
+    />
   )
 }

@@ -2,7 +2,7 @@ import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
-import { Suspense } from "react"
+import { Suspense, type ReactNode } from "react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import * as z from "zod"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -36,52 +36,64 @@ const workflowTriggersSearchParamsSchema = z.object({
   sort_order: searchParamStringSchema.pipe(zSortOrderQuery.unwrap().default("desc")),
 })
 
+type Content = { body: ReactNode; actions?: ReactNode }
+
 export default function TriggersPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/triggers">
 ) {
+  const content = loadTriggers(props)
   return (
     <div className="flex min-w-0 flex-1 flex-col">
+      <AdministrationPageHeader
+        actions={
+          <Suspense fallback={<Skeleton className="h-8 w-32 rounded-lg" />}>
+            <Actions content={content} />
+          </Suspense>
+        }
+        title="Triggers"
+      />
       <Suspense
         fallback={
-          <>
-            <AdministrationPageHeader
-              title="Triggers"
-              actions={<Skeleton className="h-8 w-32 rounded-lg" />}
-            />
-            <div className="mt-4 flex flex-col">
-              <TriggersFiltersSkeleton scoped={false} />
-              <TriggerListSkeleton type="schedule" scoped={false} />
-            </div>
-          </>
+          <div className="mt-4 flex flex-col">
+            <TriggersFiltersSkeleton scoped={false} />
+            <TriggerListSkeleton type="schedule" scoped={false} />
+          </div>
         }
       >
-        <WorkspaceTriggers {...props} />
+        <Body content={content} />
       </Suspense>
     </div>
   )
 }
 
-async function WorkspaceTriggers({
+async function Actions({ content }: { content: Promise<Content> }) {
+  return (await content).actions
+}
+
+async function Body({ content }: { content: Promise<Content> }) {
+  return (await content).body
+}
+
+async function loadTriggers({
   params,
   searchParams,
-}: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/triggers">) {
+}: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/triggers">): Promise<Content> {
   const [route, search] = await Promise.all([params, searchParams])
   const workspace = await resolveWorkspace(route.orgSlug, route.workspaceSlug)
   if (workspace.kind === "error")
-    return <RequestError title="Could not load this workspace" error={workspace.error} />
+    return { body: <RequestError title="Could not load this workspace" error={workspace.error} /> }
   if (workspace.kind !== "ready" || workspace.workspace.type === "coding") notFound()
   const parsed = workflowTriggersSearchParamsSchema.safeParse(search)
   if (!parsed.success)
-    return (
-      <>
-        <AdministrationPageHeader title="Triggers" />
+    return {
+      body: (
         <RequestError
           resetFilters
           title="Invalid trigger sorting"
           description="Choose a supported sort field and order."
         />
-      </>
-    )
+      ),
+    }
   const selection = await resolvePageSelection(workspace, "workflows/triggers", parsed.data)
   const { selected, requested, error } = selection
   const agentName = error ? undefined : selected.agent_name
@@ -118,18 +130,12 @@ async function WorkspaceTriggers({
     )
   }
 
-  return (
-    <>
-      <AdministrationPageHeader
-        actions={
-          agentName && type === "schedule" ? (
-            <Suspense fallback={<Skeleton className="h-8 w-32 rounded-lg" />}>
-              <NewSchedule actionScope={actionScope} agentName={agentName} />
-            </Suspense>
-          ) : undefined
-        }
-        title="Triggers"
-      />
+  return {
+    actions:
+      agentName && type === "schedule" ? (
+        <NewSchedule actionScope={actionScope} agentName={agentName} />
+      ) : undefined,
+    body: (
       <div className="mt-4 flex flex-col">
         {error ? null : <RememberRoute />}
         <RememberPageSelection {...selection} />
@@ -140,8 +146,8 @@ async function WorkspaceTriggers({
         />
         {body}
       </div>
-    </>
-  )
+    ),
+  }
 }
 
 async function NewSchedule({

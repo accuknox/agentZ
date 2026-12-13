@@ -5,10 +5,9 @@ import {
   type AdministrationPageScope,
 } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
-import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
+import { ensureActiveTenant, resolveOrganizationSlug } from "@/data/organizations"
 import { resolveWorkspace } from "@/data/workspaces"
-import { ensureTenant, type ResourceCapabilities } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { type ResourceCapabilities } from "@/lib/gateway/client"
 
 const tenantCapabilities = {
   inference_pools: "inference_pool_capabilities",
@@ -74,8 +73,8 @@ async function ScopedResource({
   }
   const scope = await resolveOrganizationSlug(orgSlug)
   if (scope.kind !== "ready") return <AdministrationState kind="forbidden" />
-  await activateOrganization(scope.organization.id)
-  const tenant = await ensureTenant({ client: getGatewayServerClient() })
+  const tenant = await ensureActiveTenant(scope.organization.id)
+  if (!tenant) return <AdministrationState kind="forbidden" />
   if (tenant.error)
     return <RequestError title="Could not load this organization" error={tenant.error} />
   const capabilities = tenant.data[tenantCapabilities[resource]]

@@ -6,7 +6,6 @@ import { StateIllustration } from "@/components/state-illustration"
 import { notFound } from "next/navigation"
 import { OrganizationAvatar } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
-import { FlowPage } from "@/features/auth/auth-page"
 import { getJoinOrganization } from "@/data/organizations"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -16,11 +15,10 @@ export async function JoinOrganizationContent({
   params,
   searchParams,
 }: PageProps<"/join/[orgSlug]">) {
-  const { orgSlug } = await params
+  const [{ orgSlug }, parsedSearchParams] = await Promise.all([params, searchParams])
   const org = await getJoinOrganization({ slug: orgSlug })
   if (!org) notFound()
   const { googleAvailable, githubAvailable } = org
-  const parsedSearchParams = await searchParams
   const error = searchParamStringSchema.parse(parsedSearchParams.error)
 
   let errorMessage: string | undefined
@@ -56,7 +54,7 @@ export async function JoinOrganizationContent({
   const available = googleAvailable || githubAvailable
 
   return (
-    <FlowPage>
+    <>
       <StateIllustration badge="+" className="mt-10">
         <OrganizationAvatar
           className="relative size-20 rotate-6 bg-background text-2xl shadow-sm ring-1 ring-border"
@@ -117,13 +115,13 @@ export async function JoinOrganizationContent({
           Return to sign in
         </Link>
       </Button>
-    </FlowPage>
+    </>
   )
 }
 
 export function JoinOrganizationSkeleton() {
   return (
-    <FlowPage>
+    <>
       <StateIllustration badge="+" className="mt-10">
         <Skeleton className="relative size-20 rotate-6 rounded-full" />
       </StateIllustration>
@@ -141,6 +139,6 @@ export function JoinOrganizationSkeleton() {
         </div>
         <Skeleton className="mt-3 h-8 w-40" />
       </div>
-    </FlowPage>
+    </>
   )
 }

@@ -21,7 +21,15 @@ import {
 } from "@/lib/gateway/client"
 import type { FormState, WorkspacePath } from "@/data/types"
 import { createAgentSimpleFormSchema, type AgentFormValues } from "@/lib/validation/agent"
-import { agentsTag, skillsTag, agentWorkflowsTag, workflowRunsTag } from "@/data/cache"
+import {
+  agentsTag,
+  skillsTag,
+  agentWorkflowsTag,
+  workspaceWorkflowRunsTag,
+  workspaceDashboardsTag,
+  workspaceWorkflowsTag,
+  workspaceAgentSecretsTag,
+} from "@/data/cache"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { zAgentShareCapability, zWriteAgentToolRequest } from "@/lib/gateway/client/zod.gen"
 
@@ -148,7 +156,10 @@ export async function deleteAgentFormAction(
 
   await invalidateResource(scope.workspaceId, { agent_name: agentName })
   updateTag(`${agentWorkflowsTag(agentName)}:${scope.workspaceId}`)
-  updateTag(`${workflowRunsTag}:${scope.workspaceId}`)
+  updateTag(workspaceWorkflowRunsTag(scope.workspaceId))
+  updateTag(workspaceWorkflowsTag(scope.workspaceId))
+  updateTag(workspaceDashboardsTag(scope.workspaceId))
+  updateTag(workspaceAgentSecretsTag(scope.workspaceId, agentName))
   updateTag(agentsTag)
   updateTag(skillsTag)
   return { success: true }

@@ -20,6 +20,7 @@ import type {
   EventTrailFilterField,
   EventTrailFilters as EventTrailFilterOptions,
 } from "@/lib/gateway/client"
+import { useLocalTime } from "@/features/preferences/use-local-time"
 import { dayjs } from "@/lib/format"
 import { targetLabels } from "./event-trail-event"
 
@@ -38,6 +39,7 @@ export function EventTrailFilters({
   options?: EventTrailFilterOptions
   hideWorkspace?: boolean
 }) {
+  const localTime = useLocalTime()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -154,8 +156,8 @@ export function EventTrailFilters({
   return (
     <div
       aria-busy={pending}
-      aria-label="Event Trail filters"
-      className="mt-4 flex min-h-12 flex-wrap items-center gap-1.5 border-b px-4 py-2 transition-opacity aria-busy:opacity-70 md:px-6"
+      aria-label="Event trail filters"
+      className="mt-4 flex min-h-12 flex-wrap items-center gap-1.5 border-b px-4 py-2 aria-busy:cursor-progress md:px-6"
     >
       {visibleFilters.map((filter) => {
         const field = fieldByName[filter.field]
@@ -168,7 +170,7 @@ export function EventTrailFilters({
               }
             : undefined
           const label = range
-            ? `${field.label}: ${dayjs(range.from).format("MMM D, YYYY")} to ${dayjs(range.to).format("MMM D, YYYY")}`
+            ? `${field.label}: ${localTime(range.from).format("MMM D, YYYY")} to ${localTime(range.to).format("MMM D, YYYY")}`
             : `${field.label}: Select range`
 
           return (

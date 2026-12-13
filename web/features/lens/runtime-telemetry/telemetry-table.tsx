@@ -45,7 +45,9 @@ export const outcomeColumns: TelemetryTableColumn<TelemetryOutcome>[] = [
     header: "Occurrences",
     layout: { minWidth: 112, width: 112, align: "end", hiddenBelow: "@3xl" },
     render: (row) => (
-      <span className="text-right font-mono text-xs">{row.occurrences.toLocaleString()}</span>
+      <span className="text-right font-mono text-xs">
+        {row.occurrences.toLocaleString("en-US")}
+      </span>
     ),
   },
   {
@@ -59,7 +61,7 @@ export const outcomeColumns: TelemetryTableColumn<TelemetryOutcome>[] = [
 export function OutcomeSummary({ row }: { row: TelemetryOutcome }) {
   return (
     <span className={cn("text-xs text-muted-foreground", whileHidden(lastSeenLayout))}>
-      {row.occurrences.toLocaleString()} × · {row.lastSeen}
+      {row.occurrences.toLocaleString("en-US")} × · {row.lastSeen}
     </span>
   )
 }
@@ -158,18 +160,16 @@ export function ActionBadge({ action }: { action: string }) {
   return <Badge variant={actionVariants[action] ?? "pending"}>{action}</Badge>
 }
 
-export function TruncateCell({ value, className }: { value: string; className?: string }) {
+export function TruncateCell({ value }: { value: string }) {
   if (!value) {
-    return <span className={cn("font-mono text-xs text-muted-foreground", className)}>_</span>
+    return <span className="font-mono text-xs text-muted-foreground">_</span>
   }
 
   return (
     <TooltipProvider>
       <Tooltip>
         <TooltipTrigger asChild>
-          <span className={cn("block max-w-full min-w-0 truncate font-mono text-xs", className)}>
-            {value}
-          </span>
+          <span className="block max-w-full min-w-0 truncate font-mono text-xs">{value}</span>
         </TooltipTrigger>
         <TooltipContent className="max-w-120 font-mono text-xs break-all">{value}</TooltipContent>
       </Tooltip>

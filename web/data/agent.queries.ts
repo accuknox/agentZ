@@ -29,7 +29,7 @@ export type AgentShareRow = AgentShare & {
   created_by_image?: string
 }
 
-export type WorkspaceAgentDetail = {
+type WorkspaceAgentDetail = {
   agent: Agent
   owner: AgentOwner
   ownerTarget?: AgentAccessTarget

@@ -11,7 +11,7 @@ export default function AccountLayout({ children }: { children: React.ReactNode 
   return (
     <AppShell
       sidebar={
-        <Suspense fallback={<AppSidebarSkeleton />}>
+        <Suspense fallback={<AppSidebarSkeleton compact />}>
           <AccountSidebar />
         </Suspense>
       }

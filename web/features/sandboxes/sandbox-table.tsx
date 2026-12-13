@@ -1,5 +1,6 @@
 "use client"
 
+import { Box } from "lucide-react"
 import * as React from "react"
 import { type SortingState, useTable } from "@tanstack/react-table"
 import {
@@ -42,7 +43,6 @@ export function SandboxTableSkeleton({ workspace }: { workspace: boolean }) {
   return (
     <SandboxTable
       basePath=""
-      canCreate={false}
       deleteSandboxAction={async (_name, state) => state}
       showOrganization={workspace}
       sort={{ by: "name", order: "asc" }}
@@ -62,7 +62,7 @@ export function SandboxTable({
   workspaceId,
 }: {
   basePath: string
-  canCreate: boolean
+  canCreate?: boolean
   deleteSandboxAction: (name: string, state: FormState, formData: FormData) => Promise<FormState>
   page?: { sandboxes: Sandbox[]; nextPageToken: string }
   query?: ListSandboxesData["query"]
@@ -122,7 +122,12 @@ export function SandboxTable({
     <AdminDataGrid
       ariaLabel="Sandboxes"
       emptyState={
-        <AdministrationState kind={canCreate ? "welcome" : "empty"} title="No sandboxes" />
+        <AdministrationState
+          icon={Box}
+          kind={canCreate ? "welcome" : "empty"}
+          title="No sandboxes"
+          description="Define the packages and network access available to agents."
+        />
       }
       layout={layout}
       loading={!page}

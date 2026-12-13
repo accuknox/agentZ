@@ -299,7 +299,7 @@ export function ModelsStep({
                     return (
                       <label
                         key={pool.id}
-                        className={`flex items-start gap-3 px-3 py-3 transition-colors ${available || active ? "cursor-pointer hover:bg-muted/50" : "cursor-not-allowed opacity-65"} ${active ? "bg-primary/5" : ""}`}
+                        className={`flex items-start gap-3 px-3 py-3 transition-colors ${available || active ? "cursor-pointer hover:bg-muted/50" : "cursor-not-allowed text-muted-foreground"} ${active ? "bg-primary/5" : ""}`}
                       >
                         <Layers3 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                         <div className="min-w-0 flex-1">

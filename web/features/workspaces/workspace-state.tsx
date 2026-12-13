@@ -64,7 +64,7 @@ function RetryButton() {
   const { pending } = useFormStatus()
 
   return (
-    <LoadingButton pending={pending} pendingLabel={"Retrying..."} type="submit">
+    <LoadingButton pending={pending} pendingLabel={"Retrying…"} type="submit">
       <RotateCcw data-icon="inline-start" />
       {"Retry provisioning"}
     </LoadingButton>

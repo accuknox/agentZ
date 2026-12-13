@@ -33,9 +33,14 @@ import { dayjs } from "@/lib/format"
 import type { DashboardWidget, DashboardWidgetQueryResult } from "@/lib/gateway/client"
 
 const resizeDebounce = 250
-const axis = { axisLine: false, tickLine: false } as const
+const axis = {
+  axisLine: false,
+  tick: { fill: "var(--muted-foreground)" },
+  tickLine: false,
+} as const
 const legend = {
   iconSize: 8,
+  formatter: (value: string) => <span className="text-foreground">{value}</span>,
   wrapperStyle: { paddingTop: 12 },
 } as const
 
@@ -169,7 +174,10 @@ export function DashboardChart({
             strokeWidth={2}
           >
             <Label
-              className="fill-foreground text-lg font-semibold tabular-nums"
+              className="stroke-card text-lg font-semibold tabular-nums [paint-order:stroke]"
+              fill="var(--foreground)"
+              strokeWidth={4}
+              strokeLinejoin="round"
               position="center"
               value={total.toLocaleString()}
             />
@@ -254,8 +262,9 @@ export function DashboardChart({
           >
             {horizontal ? null : (
               <LabelList
-                className="fill-muted-foreground text-[11px] font-medium"
+                className="text-[11px] font-medium"
                 dataKey="name"
+                fill="var(--foreground)"
                 position="right"
                 stroke="none"
               />
@@ -329,7 +338,10 @@ export function DashboardChart({
           isAnimationActive={false}
         />
         <Label
-          className="fill-foreground text-3xl font-semibold tabular-nums"
+          className="stroke-card text-2xl font-semibold tabular-nums [paint-order:stroke]"
+          fill="var(--foreground)"
+          strokeWidth={4}
+          strokeLinejoin="round"
           position="center"
           value={value.toLocaleString()}
         />
@@ -361,7 +373,9 @@ function HorizontalFunnelShape({
     <g>
       <path d={path} fill={item.fill} stroke="var(--background)" strokeWidth={2} />
       <text
-        className="fill-primary-foreground text-[10px] font-semibold"
+        className="fill-foreground stroke-card text-xs font-medium [paint-order:stroke]"
+        strokeWidth={4}
+        strokeLinejoin="round"
         dominantBaseline="middle"
         textAnchor="middle"
         x={(x1 + x2) / 2}
@@ -399,7 +413,9 @@ function DashboardSankeyNode({
         y={props.y}
       />
       <text
-        className="fill-foreground text-[10px] font-medium"
+        className="fill-foreground stroke-card text-xs font-medium [paint-order:stroke]"
+        strokeWidth={4}
+        strokeLinejoin="round"
         dominantBaseline="middle"
         textAnchor={anchor}
         x={x}
@@ -408,7 +424,9 @@ function DashboardSankeyNode({
         {node.name}
       </text>
       <text
-        className="fill-muted-foreground text-[9px] tabular-nums"
+        className="fill-foreground stroke-card text-[11px] tabular-nums [paint-order:stroke]"
+        strokeWidth={4}
+        strokeLinejoin="round"
         dominantBaseline="middle"
         textAnchor={anchor}
         x={x}

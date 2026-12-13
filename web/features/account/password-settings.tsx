@@ -87,7 +87,7 @@ export function PasswordSettings() {
 
   return (
     <section className="flex flex-col gap-4 px-4 md:px-6">
-      <h2 className="text-lg font-semibold tracking-normal">Password</h2>
+      <h2 className="text-lg font-medium">Password</h2>
       <div className="w-full max-w-2xl">
         <form
           className="flex flex-col gap-5"

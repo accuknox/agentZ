@@ -75,7 +75,7 @@ export function WorkspaceGeneralForm({
         />
       </FieldGroup>
       <div className="flex justify-end">
-        <LoadingButton pending={pending} pendingLabel={"Updating..."} type="submit">
+        <LoadingButton pending={pending} pendingLabel={"Updating…"} type="submit">
           <Save data-icon="inline-start" />
           {"Update Workspace"}
         </LoadingButton>

@@ -58,10 +58,10 @@ export function EntryDialog({
 
   const { kind } = action
   const pendingLabel = {
-    file: "Creating file...",
-    directory: "Creating folder...",
-    rename: "Renaming...",
-    delete: "Deleting...",
+    file: "Creating file…",
+    directory: "Creating folder…",
+    rename: "Renaming…",
+    delete: "Deleting…",
   }[kind]
   const label =
     "entry" in action
@@ -132,7 +132,7 @@ export function EntryDialog({
               disabled={pending}
               name="entry-name"
               onChange={(event) => setName(event.target.value)}
-              placeholder={action.kind === "directory" ? "folder-name..." : "filename.md..."}
+              placeholder={action.kind === "directory" ? "folder-name…" : "filename.md…"}
               spellCheck={false}
               value={name}
             />

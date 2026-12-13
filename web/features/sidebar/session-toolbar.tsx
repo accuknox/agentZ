@@ -159,7 +159,7 @@ export function SessionToolbar({
             }
           })}
           placeholder={participantFilters.length === 0 ? "No participants yet" : "All people"}
-          searchPlaceholder="Search people..."
+          searchPlaceholder="Search people…"
           value={preferences.participant_user_ids}
         />
       </Field>
@@ -277,7 +277,7 @@ export function SessionToolbar({
             {activeFilterCount > 0 ? (
               <span
                 aria-hidden="true"
-                className="pointer-events-none absolute -top-1 -right-1 z-10 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold text-primary-foreground"
+                className="pointer-events-none absolute -top-1 -right-1 z-10 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[11px] font-semibold text-primary-foreground"
               >
                 {activeFilterCount}
               </span>
@@ -286,7 +286,7 @@ export function SessionToolbar({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
-          className={isMobile ? "w-72" : "w-56"}
+          className="w-72 md:w-56"
           side={isMobile ? "bottom" : "right"}
           sideOffset={8}
         >
@@ -318,7 +318,7 @@ export function SessionToolbar({
                   <span className="flex min-w-0 flex-1 items-center gap-1.5">
                     Filters
                     {activeFilterCount > 0 ? (
-                      <span className="grid h-4 min-w-4 place-items-center rounded bg-foreground/10 px-1 text-[10px] font-medium text-muted-foreground tabular-nums">
+                      <span className="grid h-4 min-w-4 place-items-center rounded bg-foreground/10 px-1 text-[11px] font-medium text-foreground tabular-nums">
                         {activeFilterCount}
                       </span>
                     ) : null}

@@ -11,7 +11,6 @@ export type RouteTab<T extends string = string> = {
   href: Route<T>
   activePath?: Route<T>
   label: string
-  disabled?: boolean
 }
 
 export function RouteTabs<T extends string>({
@@ -66,27 +65,17 @@ export function RouteTabs<T extends string>({
     >
       <div className="group/tabs flex gap-2 data-horizontal:flex-col" data-orientation="horizontal">
         <div className={cn(tabsListVariants(), "min-w-max")} data-variant="default">
-          {tabs.map((tab) =>
-            tab.disabled ? (
-              <span
-                aria-disabled="true"
-                className={cn(routeTabClassName, "pointer-events-none opacity-50")}
-                key={tab.href}
-              >
-                {tab.label}
-              </span>
-            ) : (
-              <SelectionLink
-                aria-current={active === tab ? "page" : undefined}
-                className={routeTabClassName}
-                data-active={active === tab ? "" : undefined}
-                href={tab.href}
-                key={tab.href}
-              >
-                {tab.label}
-              </SelectionLink>
-            )
-          )}
+          {tabs.map((tab) => (
+            <SelectionLink
+              aria-current={active === tab ? "page" : undefined}
+              className={routeTabClassName}
+              data-active={active === tab ? "" : undefined}
+              href={tab.href}
+              key={tab.href}
+            >
+              {tab.label}
+            </SelectionLink>
+          ))}
         </div>
       </div>
     </nav>
@@ -94,6 +83,6 @@ export function RouteTabs<T extends string>({
 }
 
 const routeTabClassName = cn(
-  "relative isolate inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 py-0.5 text-sm font-medium whitespace-nowrap text-foreground/60 transition-[background-color,border-color,color,box-shadow] hover:bg-background/70 hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring",
+  "relative isolate inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 py-0.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-[background-color,border-color,color,box-shadow] outline-none hover:bg-background/70 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
   "data-active:bg-background data-active:text-foreground data-active:shadow-sm dark:data-active:border-input dark:data-active:bg-input/50 dark:data-active:text-foreground"
 )

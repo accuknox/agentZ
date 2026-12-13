@@ -174,7 +174,7 @@ export function SecretSheet({
                 </FieldLabel>
                 <Textarea
                   id="secret-value"
-                  placeholder="Enter secret value..."
+                  placeholder="Enter secret value…"
                   className="min-h-32 resize-y font-mono"
                   aria-invalid={Boolean(errors.value)}
                   aria-required="true"
@@ -196,7 +196,7 @@ export function SecretSheet({
             ) : null}
           </SheetBody>
           <SheetFooter>
-            <LoadingButton pending={isPending} pendingLabel="Creating..." type="submit">
+            <LoadingButton pending={isPending} pendingLabel="Creating…" type="submit">
               <KeyRound data-icon="inline-start" />
               Create secret
             </LoadingButton>

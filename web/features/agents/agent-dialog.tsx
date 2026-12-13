@@ -11,10 +11,8 @@ import { Spinner } from "@/components/ui/spinner"
 import { type AgentActionScope } from "@/features/agents/actions"
 import type { Agent, AgentOpencodeConfig, Sandbox, Skill } from "@/lib/gateway/client"
 
-type Mode = "create" | "update"
-
 export type AgentDialogProps = {
-  mode: Mode
+  mode: "create" | "update"
   actionScope: AgentActionScope
   sandboxes: Sandbox[]
   immutableSkills: Skill[]
@@ -29,7 +27,6 @@ export type AgentDialogProps = {
   initialInstruction?: AgentOpencodeConfig["instruction"]
   open?: boolean
   onOpenChangeAction?: (open: boolean) => void
-  trigger?: React.ReactNode
 }
 
 const AgentForm = dynamic(() => import("./agent-form"), {
@@ -39,18 +36,16 @@ const AgentForm = dynamic(() => import("./agent-form"), {
     </div>
   ),
 })
-export function AgentDialog(props: AgentDialogProps) {
+export function AgentDialog({ open, onOpenChangeAction, ...props }: AgentDialogProps) {
   const [visible, setVisible] = useState(false)
   const onOpenChange = (open: boolean) => {
     setVisible(open)
-    props.onOpenChangeAction?.(open)
+    onOpenChangeAction?.(open)
   }
 
   return (
-    <Dialog open={props.open ?? visible} onOpenChange={onOpenChange}>
-      {props.trigger ? (
-        <DialogTrigger asChild>{props.trigger}</DialogTrigger>
-      ) : props.mode === "create" ? (
+    <Dialog open={open ?? visible} onOpenChange={onOpenChange}>
+      {props.mode === "create" ? (
         <DialogTrigger asChild>
           <Button>
             <Plus />
@@ -62,9 +57,7 @@ export function AgentDialog(props: AgentDialogProps) {
         className="flex flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl [&>[data-slot=dialog-close]]:hidden"
         aria-describedby={undefined}
       >
-        {(props.open ?? visible) && (
-          <AgentForm {...props} onCloseAction={() => onOpenChange(false)} />
-        )}
+        {(open ?? visible) && <AgentForm {...props} onCloseAction={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
   )

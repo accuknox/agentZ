@@ -1,5 +1,6 @@
 "use client"
 
+import { UsersRound } from "lucide-react"
 import type { Route } from "next"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
@@ -83,7 +84,14 @@ export function TeamTable({
   return (
     <AdminDataGrid
       ariaLabel="Teams"
-      emptyState={<AdministrationState kind="welcome" title="No teams" />}
+      emptyState={
+        <AdministrationState
+          icon={UsersRound}
+          kind="welcome"
+          title="No teams"
+          description="Group members to assign roles and share agents."
+        />
+      }
       layout={layout}
       loading={!page}
       loadingRows={5}

@@ -35,7 +35,7 @@ type DestructiveImpactItem = {
   severity: "critical" | "warning" | "info"
 }
 
-export type DestructiveImpact = {
+type DestructiveImpact = {
   confirmation: string
   fingerprint: string
   items: DestructiveImpactItem[]

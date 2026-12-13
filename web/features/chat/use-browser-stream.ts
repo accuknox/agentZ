@@ -217,7 +217,7 @@ export function useBrowserStream({
           pageCanvas?.removeAttribute("data-page-pointer")
           setConnected(false)
           setControl(false)
-          setStreamError("Connection lost. Reconnecting...")
+          setStreamError("Connection lost. Reconnecting…")
           scheduleRetry()
         }
         ws.onerror = () => connection.close()

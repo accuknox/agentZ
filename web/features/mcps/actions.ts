@@ -19,7 +19,7 @@ import type { FormState } from "@/data/types"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { activateOrganization } from "@/data/organizations"
 
-export type McpActionScope = { basePath: string; organizationId: string; workspaceId?: string }
+type McpActionScope = { basePath: string; organizationId: string; workspaceId?: string }
 
 export type McpFormState =
   | {

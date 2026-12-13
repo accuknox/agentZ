@@ -1,5 +1,6 @@
 "use client"
 
+import { Mail } from "lucide-react"
 import type { Route } from "next"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
@@ -205,7 +206,14 @@ function InvitationTable({ data, orgSlug }: DirectoryProps) {
   return (
     <AdminDataGrid
       ariaLabel="Pending Invitations"
-      emptyState={<AdministrationState kind="welcome" title="No invitations" />}
+      emptyState={
+        <AdministrationState
+          icon={Mail}
+          kind="welcome"
+          title="No invitations"
+          description="Invite people by email to join your organization."
+        />
+      }
       layout={invitationLayout}
       loading={!data}
       pagination={data ? <TokenTablePagination nextPageToken={data.nextPageToken} /> : undefined}

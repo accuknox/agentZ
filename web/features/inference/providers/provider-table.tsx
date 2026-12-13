@@ -12,7 +12,7 @@ import {
   useQuery,
 } from "@tanstack/react-query"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
-import { CircleAlert, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
+import { Brain, CircleAlert, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { AlertDescription, AlertTitle, Alert } from "@/components/ui/alert"
 import {
@@ -215,8 +215,10 @@ export function InferenceProviderTable({
         ariaLabel="Inference providers"
         emptyState={
           <AdministrationState
+            icon={Brain}
             kind={canCreate ? "welcome" : "empty"}
             title="No inference providers"
+            description="Connect a provider to give agents access to its models."
           />
         }
         layout={layout}

@@ -11,10 +11,10 @@ import {
 } from "@/lib/gateway/client"
 import { inferencePoolsTag } from "@/data/cache"
 
-export type InferencePoolsResult =
+type InferencePoolsResult =
   { pools: InferencePool[]; error: undefined } | { pools: undefined; error: GatewayError }
 
-export type InferencePoolsPageResult = Page<"pools", InferencePool>
+type InferencePoolsPageResult = Page<"pools", InferencePool>
 
 export async function listInferencePoolsPageCachedQuery(
   query: { limit: number; page_token?: string },

@@ -86,7 +86,7 @@ export default function DeleteChatDialog({
             <LoadingButton
               pending={isPending}
               disabled={session.state.locked}
-              pendingLabel="Deleting..."
+              pendingLabel="Deleting…"
               type="submit"
               variant="destructive"
             >

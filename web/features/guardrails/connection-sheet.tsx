@@ -344,7 +344,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                     </PopoverTrigger>
                     <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
                       <Command>
-                        <CommandInput placeholder="Search AWS regions..." />
+                        <CommandInput placeholder="Search AWS regions…" />
                         <CommandList>
                           <CommandEmpty>No matching regions.</CommandEmpty>
                           <CommandGroup>
@@ -535,7 +535,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
           </SheetBody>
           {!readOnly ? (
             <SheetFooter>
-              <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
+              <LoadingButton pending={pending} pendingLabel="Saving…" type="submit">
                 <Save data-icon="inline-start" />
                 {connection ? "Save changes" : "Add provider"}
               </LoadingButton>

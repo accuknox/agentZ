@@ -310,7 +310,7 @@ export function CodingTerminal({
       </div>
       {pending && sessions.length === 0 ? (
         <div role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
-          <Spinner /> Opening terminal...
+          <Spinner /> Opening terminal…
         </div>
       ) : null}
       {error ? (
@@ -341,7 +341,7 @@ export function CodingTerminal({
       {streamError ? (
         <Alert variant="warning" className="px-3 py-1" role="status">
           <TriangleAlert aria-hidden="true" />
-          <AlertDescription>Reconnecting session updates...</AlertDescription>
+          <AlertDescription>Reconnecting session updates…</AlertDescription>
           <Button size="xs" variant="ghost" onClick={() => setStreamAttempt((value) => value + 1)}>
             Retry
           </Button>
@@ -414,7 +414,7 @@ function TerminalSession({
   const element = useRef<HTMLDivElement>(null)
   const terminalRef = useRef<Terminal>(null)
   const [attempt, setAttempt] = useState(0)
-  const [status, setStatus] = useState("Connecting...")
+  const [status, setStatus] = useState("Connecting…")
   const disconnected = useEffectEvent(() => {
     void onDisconnect()
   })
@@ -460,7 +460,7 @@ function TerminalSession({
       if (socket?.readyState === WebSocket.OPEN) socket.send(data)
     })
     async function connect(container: HTMLDivElement) {
-      setStatus("Connecting...")
+      setStatus("Connecting…")
       // Canvas measurement needs the resolved font and a loaded face.
       await document.fonts.load(`13px ${terminal.options.fontFamily}`)
       if (signal.aborted) return
@@ -533,7 +533,7 @@ function TerminalSession({
   }, [agentName, directory, workspaceId, ptyID, attempt])
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {status === "Connecting..." ? (
+      {status === "Connecting…" ? (
         <div
           role="status"
           className="flex shrink-0 items-center gap-2 px-3 py-1 text-xs text-muted-foreground"

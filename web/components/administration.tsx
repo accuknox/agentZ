@@ -4,10 +4,12 @@ import { Fragment, type ComponentProps, type ReactNode } from "react"
 import {
   FileQuestionMark,
   FolderSearch,
+  Inbox,
   LoaderCircle,
   Trash2,
   Info,
   ShieldQuestion,
+  type LucideIcon,
 } from "lucide-react"
 import { StateIllustration } from "@/components/state-illustration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -223,14 +225,29 @@ export function AccessSourceChip({ source }: { source: AccessSource }) {
 type AdministrationStateKind =
   "empty" | "welcome" | "provisioning" | "deleting" | "failed" | "forbidden" | "not-found"
 
+function WelcomeEmblem({ icon: Icon }: { icon: LucideIcon }) {
+  return (
+    <div aria-hidden="true" className="relative grid h-16 w-28 place-items-center">
+      <div className="absolute size-12 -translate-x-4.5 translate-y-0.5 -rotate-12 rounded-xl bg-muted/70 ring-1 ring-border/70" />
+      <div className="absolute size-12 translate-x-4.5 translate-y-0.5 rotate-12 rounded-xl bg-muted/70 ring-1 ring-border/70" />
+      <div className="relative grid size-14 place-items-center rounded-xl bg-background shadow-xs ring-1 ring-border dark:bg-card">
+        <Icon className="size-6 stroke-[1.5] text-foreground/80" />
+      </div>
+    </div>
+  )
+}
+
 export function AdministrationState({
   actions,
   description,
+  icon = Inbox,
   kind,
   title,
 }: {
   actions?: ReactNode
   description?: string
+  /** The resource's own glyph, shown by the welcome state. */
+  icon?: LucideIcon
   kind: AdministrationStateKind
   title?: string
 }) {
@@ -268,7 +285,8 @@ export function AdministrationState({
       break
     default:
       content = {
-        icon: <FolderSearch aria-hidden="true" />,
+        icon:
+          kind === "welcome" ? <WelcomeEmblem icon={icon} /> : <FolderSearch aria-hidden="true" />,
         title: "No results",
       }
   }
@@ -291,26 +309,20 @@ export function AdministrationState({
       }
       role={pending ? "status" : urgent ? "alert" : undefined}
     >
-      <EmptyHeader className={illustrated || welcoming ? "max-w-md gap-3" : undefined}>
-        <EmptyMedia className={illustrated ? "mb-1" : welcoming ? "mb-0" : undefined}>
-          {welcoming ? (
-            <span aria-hidden="true" className="text-4xl leading-none">
-              👋
-            </span>
-          ) : (
-            content.icon
-          )}
+      <EmptyHeader className={illustrated ? "max-w-md gap-3" : undefined}>
+        <EmptyMedia className={illustrated ? "mb-1" : welcoming ? "mb-3" : undefined}>
+          {content.icon}
         </EmptyMedia>
         {stateTitle ? (
-          <EmptyTitle
-            className={illustrated ? "text-base font-semibold" : welcoming ? "text-xl" : undefined}
-          >
+          <EmptyTitle className="text-base font-semibold">
             <h2>{stateTitle}</h2>
           </EmptyTitle>
         ) : null}
         {description ? <EmptyDescription>{description}</EmptyDescription> : null}
       </EmptyHeader>
-      {actions ? <EmptyContent>{actions}</EmptyContent> : null}
+      {actions ? (
+        <EmptyContent className={welcoming ? "mt-1" : undefined}>{actions}</EmptyContent>
+      ) : null}
     </Empty>
   )
 }
@@ -420,7 +432,7 @@ export function ImpactReviewFrame({
                               item.severity === "critical"
                                 ? "text-sm text-destructive"
                                 : item.severity === "warning"
-                                  ? "text-sm text-warning"
+                                  ? "text-sm text-warning-foreground"
                                   : "text-sm text-muted-foreground"
                             }
                           >

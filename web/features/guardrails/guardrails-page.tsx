@@ -45,30 +45,29 @@ const eventSearchSchema = z.object({
   to: z.iso.datetime({ offset: true }).optional(),
 })
 
-type GuardrailsPageProps = {
-  orgSlug: string
+type ResourceProps = {
   basePath: `/orgs/${string}/guardrails`
-  canAdminister: boolean
   connectionCapabilities: ResourceCapabilities
-  eventCapabilities: ResourceCapabilities
   policyCapabilities: ResourceCapabilities
   view: string[]
   searchParams: Record<string, string | string[] | undefined>
   workspaceId?: string
 }
 
-export function GuardrailsPage(props: GuardrailsPageProps) {
-  const {
-    basePath,
-    canAdminister,
-    connectionCapabilities,
-    eventCapabilities,
-    policyCapabilities,
-    view,
-    searchParams,
-    workspaceId,
-    orgSlug,
-  } = props
+type GuardrailsPageProps = ResourceProps & {
+  orgSlug: string
+  canAdminister: boolean
+  eventCapabilities: ResourceCapabilities
+}
+
+export function GuardrailsPage({
+  orgSlug,
+  canAdminister,
+  eventCapabilities,
+  ...props
+}: GuardrailsPageProps) {
+  const { basePath, connectionCapabilities, policyCapabilities, view, searchParams, workspaceId } =
+    props
 
   let defaultSection = "events"
   if (connectionCapabilities.read) defaultSection = "providers"
@@ -184,7 +183,7 @@ async function GuardrailResources({
   section,
   view,
   workspaceId,
-}: GuardrailsPageProps & { section: string }) {
+}: ResourceProps & { section: string }) {
   const scope = { workspaceId }
   const needsConnections =
     connectionCapabilities.read && (section === "providers" || section === "policies")

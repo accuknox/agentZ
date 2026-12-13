@@ -383,7 +383,7 @@ export function PackageSearch({
             }
           }}
           autoFocus
-          placeholder="Search packages..."
+          placeholder="Search packages…"
           autoComplete="off"
         />
         {query ? (
@@ -408,7 +408,7 @@ export function PackageSearch({
       {searchDependent && isFetching && packages.length === 0 ? (
         <div className="flex items-center justify-center gap-2 rounded border py-10 text-sm text-muted-foreground">
           <Spinner />
-          Searching...
+          Searching…
         </div>
       ) : null}
       {searchDependent && hasError ? (

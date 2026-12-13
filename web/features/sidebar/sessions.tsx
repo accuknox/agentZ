@@ -20,7 +20,7 @@ import {
 import { useMemo } from "react"
 import { toast } from "sonner"
 import type { ProjectActions } from "@/features/coding/projects"
-import { AgentIcon } from "@/components/agent-readiness"
+import { SessionAgentIcon } from "./session-indicators"
 import { Button } from "@/components/ui/button"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import {
@@ -79,7 +79,6 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
   const { toolbar, results } = useSessionList(props)
   const {
     projectActions,
-    workspaceId,
     workspaceType,
     workspacePath,
     hasVisibleChat,
@@ -124,6 +123,10 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
     list,
     newProjectChat,
   } = results
+  const agents = useMemo(
+    () => new Map(availableAgents.map((agent) => [agent.name, agent])),
+    [availableAgents]
+  )
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SessionToolbar {...toolbar} />
@@ -208,14 +211,14 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
                       <span className="flex h-5 items-center gap-1.5 text-xs text-sidebar-muted-foreground">
                         <SquarePen aria-hidden className="size-3.5 shrink-0 text-primary" />
                         {draft.agentName ? (
-                          <AgentIcon name={draft.agentName} workspaceId={workspaceId} />
+                          <SessionAgentIcon agent={agents.get(draft.agentName)} />
                         ) : null}
                         <span className="truncate font-medium">
                           {projects.data?.find((project) => project.id === draft.projectId)?.name ??
                             draft.agentName}
                         </span>
                       </span>
-                      <span className="mt-0.5 block truncate text-sm leading-6 font-medium text-sidebar-foreground/90">
+                      <span className="mt-0.5 block truncate text-sm leading-6 font-medium text-sidebar-foreground">
                         {draft.message.text.trim().split("\n", 1)[0] ||
                           `${draft.message.files.length} attachment${draft.message.files.length === 1 ? "" : "s"}`}
                       </span>
@@ -269,7 +272,7 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
               {pinnedSessions.map((session) => (
                 <SessionCard
                   key={`${session.agent_name}:${session.session_id}`}
-
+                  agent={agents.get(session.agent_name)}
                   session={session}
                   active={
                     activeAgentName === session.agent_name && activeSessionId === session.session_id
@@ -300,10 +303,7 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
               sessions.isFetchingNextPage)
           }
           inert={searchSettling || sessions.isPlaceholderData}
-          className={cn(
-            "shrink-0 px-(--sidebar-content-inset) pb-2 transition-opacity motion-reduce:transition-none",
-            (searchSettling || sessions.isPlaceholderData) && "opacity-60"
-          )}
+          className="shrink-0 px-(--sidebar-content-inset) pb-2"
           id="chat-session-results"
         >
           {searchTooShort ? (
@@ -340,6 +340,7 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
                       path ===
                       `${workspacePath}/agents/${encodeURIComponent(session.agent_name)}/sessions/${encodeURIComponent(session.session_id)}`
                     }
+                    agent={agents.get(session.agent_name)}
                     session={session}
                   />
                 ))
@@ -367,11 +368,7 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
 
                   activeAgentName={activeAgentName}
                   activeSessionId={activeSessionId}
-                  agentStatus={
-                    group.agent_name
-                      ? availableAgents.find((agent) => agent.name === group.agent_name)?.status
-                      : undefined
-                  }
+                  agents={agents}
                   group={group}
                   key={group.key}
                   onOpenChange={(open) => {
@@ -449,11 +446,9 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
                   : sessions.data?.pages[0]?.archived_count) ?? 0
               }
               shelf={shelf}
-
+              agents={agents}
               preferences={preferences}
               search={querySearch}
-              timeZone={timeZone}
-
               path={path}
             />
           ))}
@@ -461,7 +456,6 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
       </div>
       {workspaceType === "coding" && pickingProject ? (
         <ProjectPicker
-          open={pickingProject}
           onOpenChange={setPickingProject}
           onSelect={newProjectChat}
           projects={projects.data ?? []}

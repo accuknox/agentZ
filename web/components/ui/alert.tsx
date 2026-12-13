@@ -3,6 +3,8 @@ import { cva, type VariantProps } from "class-variance-authority"
 
 import { cn } from "@/lib/utils"
 
+const callout = "rounded-lg border px-3 py-2.5"
+
 const alertVariants = cva(
   [
     "grid w-full min-w-0 shrink-0 grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1 text-left text-sm leading-5 wrap-anywhere has-data-[slot=alert-action]:grid-cols-[auto_minmax(0,1fr)_auto]",
@@ -14,9 +16,9 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: "text-foreground",
-        destructive: "text-destructive",
-        warning: "text-warning-foreground",
-        info: "text-info",
+        destructive: `${callout} border-destructive/20 bg-destructive/5 text-destructive dark:bg-destructive/10`,
+        warning: `${callout} border-warning/25 bg-warning/5 text-warning-foreground dark:bg-warning/10`,
+        info: `${callout} border-info/20 bg-info/5 text-info dark:bg-info/10`,
       },
     },
     defaultVariants: {

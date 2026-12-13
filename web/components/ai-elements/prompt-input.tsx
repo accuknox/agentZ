@@ -595,7 +595,7 @@ export const PromptInputTextarea = ({
       aria-label="Message"
       autoComplete="off"
       className={cn(
-        "[field-sizing:content] max-h-48 min-h-7 px-1 py-0.5 text-base leading-6 whitespace-pre-wrap placeholder:font-normal lg:text-[15px]",
+        "[field-sizing:content] max-h-48 min-h-7 px-1 py-0.5 text-base leading-6 whitespace-pre-wrap lg:text-[15px]",
         className
       )}
       name="message"
@@ -619,7 +619,6 @@ type PromptInputButtonTooltip =
   | {
       content: ReactNode
       shortcut?: string
-      side?: ComponentProps<typeof TooltipContent>["side"]
     }
 
 type PromptInputButtonProps = ComponentProps<typeof InputGroupButton> & {
@@ -654,12 +653,11 @@ export const PromptInputButton = ({
 
   const tooltipContent = typeof tooltip === "string" ? tooltip : tooltip.content
   const shortcut = typeof tooltip === "string" ? undefined : tooltip.shortcut
-  const side = typeof tooltip === "string" ? "top" : (tooltip.side ?? "top")
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent side={side}>
+      <TooltipContent>
         {tooltipContent}
         {shortcut && <span className="ml-2 text-muted-foreground">{shortcut}</span>}
       </TooltipContent>

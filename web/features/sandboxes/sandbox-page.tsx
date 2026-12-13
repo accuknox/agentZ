@@ -43,6 +43,14 @@ async function SandboxesPage({
   searchParams: Promise<SandboxesSearchParams>
   workspaceId?: string
 }) {
+  const createAction = capabilities.create ? (
+    <Button asChild>
+      <Link href={`${basePath}/new` as Route}>
+        <Plus data-icon="inline-start" />
+        Add sandbox
+      </Link>
+    </Button>
+  ) : undefined
   const table = {
     basePath,
     canCreate: capabilities.create,
@@ -52,22 +60,9 @@ async function SandboxesPage({
   }
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <AdministrationPageHeader
-        actions={
-          capabilities.create ? (
-            <Button asChild>
-              <Link href={`${basePath}/new` as Route}>
-                <Plus data-icon="inline-start" />
-                Add sandbox
-              </Link>
-            </Button>
-          ) : undefined
-        }
-        scope={pageScope}
-        title="Sandboxes"
-      />
+      <AdministrationPageHeader actions={createAction} scope={pageScope} title="Sandboxes" />
       <Suspense fallback={<SandboxTable {...table} />}>
-        <Sandboxes searchParams={searchParams} table={table} workspaceId={workspaceId} />
+        <Sandboxes searchParams={searchParams} table={table} />
       </Suspense>
     </div>
   )
@@ -76,11 +71,9 @@ async function SandboxesPage({
 async function Sandboxes({
   searchParams,
   table,
-  workspaceId,
 }: {
   searchParams: Promise<SandboxesSearchParams>
   table: Omit<ComponentProps<typeof SandboxTable>, "page" | "sort">
-  workspaceId?: string
 }) {
   const parsed = sandboxesSearchParamsSchema.safeParse(await searchParams)
   if (!parsed.success)
@@ -95,11 +88,7 @@ async function Sandboxes({
   const sorted = { ...table, sort: { by: sort_by, order: sort_order } }
   return (
     <Suspense fallback={<SandboxTable {...sorted} />}>
-      <SandboxRows
-        query={{ limit: 50, page_token, sort_by, sort_order }}
-        table={sorted}
-        workspaceId={workspaceId}
-      />
+      <SandboxRows query={{ limit: 50, page_token, sort_by, sort_order }} table={sorted} />
     </Suspense>
   )
 }
@@ -107,13 +96,11 @@ async function Sandboxes({
 async function SandboxRows({
   query,
   table,
-  workspaceId,
 }: {
   query: ListSandboxesData["query"]
   table: Omit<ComponentProps<typeof SandboxTable>, "page">
-  workspaceId?: string
 }) {
-  const result = await listSandboxesCachedQuery(query, workspaceId)
+  const result = await listSandboxesCachedQuery(query, table.workspaceId)
   if (result.error) {
     return <RequestError title="Could not load sandboxes" error={result.error} />
   }

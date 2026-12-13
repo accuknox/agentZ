@@ -35,7 +35,7 @@ export function AuthorizationState({
             className="h-10 w-auto"
           />
         </EmptyMedia>
-        <EmptyTitle className="text-base font-semibold">
+        <EmptyTitle className="text-3xl font-semibold tracking-tight">
           <h1>{title}</h1>
         </EmptyTitle>
         <EmptyDescription>{description}</EmptyDescription>

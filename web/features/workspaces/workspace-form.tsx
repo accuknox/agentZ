@@ -138,7 +138,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      <AdministrationPageHeader title="Create Workspace" />
+      <AdministrationPageHeader title="Create workspace" />
       <form
         noValidate
         onSubmit={form.handleSubmit((values) => {
@@ -244,7 +244,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
                   onValueChangeAction={field.onChange}
                   options={adminOptions}
                   placeholder="No initial administrators"
-                  searchPlaceholder="Search active members..."
+                  searchPlaceholder="Search active members…"
                   value={field.value}
                   aria-describedby="workspace-admins-error"
                 />
@@ -291,7 +291,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
             <Link href={`/orgs/${orgSlug}/workspaces` as Route}>Cancel</Link>
           </Button>
           <Button disabled={pending} type="submit">
-            Create Workspace
+            Create workspace
           </Button>
         </div>
       </form>
@@ -343,7 +343,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
             </DialogClose>
             <LoadingButton
               pending={pending}
-              pendingLabel={"Creating..."}
+              pendingLabel={"Creating…"}
               data-dialog-submit
               form="workspace-form"
               type="submit"

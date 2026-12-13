@@ -113,10 +113,10 @@ export function ProviderSubscription({
       <div className="overflow-hidden rounded-xl border bg-card">
         {connected ? (
           <div role="status" className="flex items-center gap-3 bg-success/5 p-4">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-success/10 text-success">
+            <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-success/10 text-success-foreground">
               <Check aria-hidden className="size-4" />
             </div>
-            <p className="text-sm font-medium text-success">
+            <p className="text-sm font-medium text-success-foreground">
               Connected to {providerKindLabels[kind]}
             </p>
           </div>
@@ -140,7 +140,7 @@ export function ProviderSubscription({
                 <LoadingButton
                   className="ml-auto"
                   pending={subscriptionOAuth.status === "starting"}
-                  pendingLabel="Connecting..."
+                  pendingLabel="Connecting…"
                   type="button"
                   onClick={connectSubscription}
                   disabled={pending || subscriptionOAuth.status === "starting"}
@@ -228,7 +228,7 @@ export function ProviderSubscription({
                     type="button"
                     size="sm"
                     pending={pending}
-                    pendingLabel="Completing sign-in..."
+                    pendingLabel="Completing sign-in…"
                     disabled={pending || !claudeCallback.trim()}
                     onClick={completeClaudeSignIn}
                   >

@@ -13,14 +13,12 @@ export function PresenceAvatars({
   size = 24,
   overlap = 7,
   label = "Participants",
-  className,
 }: {
   people: readonly PresencePerson[]
   max?: number
   size?: number
   overlap?: number
   label?: string
-  className?: string
 }) {
   const visible = people.slice(0, Math.max(1, max))
   const hidden = people.slice(visible.length)
@@ -32,11 +30,7 @@ export function PresenceAvatars({
   }
 
   return (
-    <span
-      role="group"
-      aria-label={label}
-      className={cn("inline-flex shrink-0 items-center", className)}
-    >
+    <span role="group" aria-label={label} className="inline-flex shrink-0 items-center">
       <span
         aria-hidden="true"
         className="relative block shrink-0 overflow-hidden transition-[width] duration-200 ease-out"

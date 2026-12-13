@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
 import Autoplay from "embla-carousel-autoplay"
 import { IconMorph } from "@/components/interior/icon-morph"
 import { Button } from "@/components/ui/button"
@@ -10,22 +10,26 @@ import type { AuthSlide } from "./auth-slides"
 
 export function AuthCarousel({ slides }: { slides: AuthSlide[] }) {
   const [api, setApi] = useState<CarouselApi>()
-  const [current, setCurrent] = useState(0)
   const [paused, setPaused] = useState(false)
   const [hovered, setHovered] = useState(false)
   const playButton = useRef<HTMLButtonElement>(null)
   const [autoplay] = useState(() => Autoplay({ delay: 4000, playOnInit: false }))
 
-  useEffect(() => {
-    if (!api) return
-
-    const select = () => setCurrent(api.selectedScrollSnap())
-    const stop = () => setPaused(true)
-    api.on("select", select).on("reInit", select).on("pointerDown", stop)
-    return () => {
-      api.off("select", select).off("reInit", select).off("pointerDown", stop)
-    }
-  }, [api])
+  const current = useSyncExternalStore(
+    useCallback(
+      (notify) => {
+        if (!api) return () => {}
+        const stop = () => setPaused(true)
+        api.on("select", notify).on("reInit", notify).on("pointerDown", stop)
+        return () => {
+          api.off("select", notify).off("reInit", notify).off("pointerDown", stop)
+        }
+      },
+      [api]
+    ),
+    () => api?.selectedScrollSnap() ?? 0,
+    () => 0
+  )
 
   useEffect(() => {
     if (!api) return
@@ -76,15 +80,22 @@ export function AuthCarousel({ slides }: { slides: AuthSlide[] }) {
             aria-hidden={current !== index}
             aria-label={`${index + 1} of ${slides.length}: ${slide.title}`}
           >
-            <div role="img" aria-label={slide.alt} className="relative aspect-6/5">
-              <div aria-hidden="true" inert className="absolute inset-0 select-none">
-                <span className="absolute top-[7%] right-[18%] h-5 w-3 -rotate-30 rounded-full bg-chart-3/40" />
-                <span className="absolute top-[43%] right-[4%] size-3 rounded-full bg-chart-1/35" />
-                <span className="absolute bottom-[9%] left-[8%] h-2 w-5 rotate-35 rounded-full bg-chart-5/30" />
-                {slide.artwork}
-              </div>
-            </div>
-            <div className="mx-auto mt-8 flex max-w-sm flex-col gap-3 px-4 text-center">
+            <svg
+              role="img"
+              aria-label={slide.alt}
+              viewBox="0 0 528 440"
+              className="mx-auto block h-auto w-full max-w-[max(0px,calc((100svh-19rem)*1.2))] overflow-visible"
+            >
+              <foreignObject width="528" height="440" overflow="visible">
+                <div aria-hidden="true" inert className="relative size-full select-none">
+                  <span className="absolute top-[7%] right-[18%] h-5 w-3 -rotate-30 rounded-full bg-chart-3/40" />
+                  <span className="absolute top-[43%] right-[4%] size-3 rounded-full bg-chart-1/35" />
+                  <span className="absolute bottom-[9%] left-[8%] h-2 w-5 rotate-35 rounded-full bg-chart-5/30" />
+                  {slide.artwork}
+                </div>
+              </foreignObject>
+            </svg>
+            <div className="mx-auto mt-4 flex max-w-sm flex-col gap-3 px-4 text-center">
               <h2 className="text-xl font-medium tracking-tight">{slide.title}</h2>
               <p className="min-h-10 text-sm text-pretty text-muted-foreground">
                 {slide.description}
@@ -109,8 +120,8 @@ export function AuthCarousel({ slides }: { slides: AuthSlide[] }) {
             >
               <span
                 className={cn(
-                  "h-1.5 rounded-full bg-current transition-[width,opacity] motion-reduce:transition-none",
-                  current === index ? "w-6" : "w-1.5 opacity-40"
+                  "h-1.5 rounded-full bg-current transition-[width,color] motion-reduce:transition-none",
+                  current === index ? "w-6" : "w-1.5 text-muted-foreground"
                 )}
               />
             </Button>

@@ -5,10 +5,10 @@ import { cn } from "@/lib/utils"
 export type Role = keyof typeof roles
 
 export const roles = {
-  start: { icon: PlayIcon, label: "Start", tone: "bg-success/12 text-success" },
+  start: { icon: PlayIcon, label: "Start", tone: "bg-success/12 text-success-foreground" },
   branch: { icon: SplitIcon, label: "Branch", tone: "bg-warning/14 text-warning-foreground" },
-  join: { icon: MergeIcon, label: "Join", tone: "bg-chart-4/12 text-chart-4" },
-  end: { icon: FlagIcon, label: "End", tone: "bg-chart-5/12 text-chart-5" },
+  join: { icon: MergeIcon, label: "Join", tone: "bg-chart-4/12 text-foreground" },
+  end: { icon: FlagIcon, label: "End", tone: "bg-chart-5/12 text-foreground" },
   step: { icon: BotIcon, label: "Step", tone: "bg-primary/10 text-primary" },
 } satisfies Record<string, { icon: LucideIcon; label: string; tone: string }>
 
@@ -49,4 +49,4 @@ export const card = (selected: boolean) =>
     selected && "border-primary ring-3 ring-primary/20 hover:border-primary"
   )
 
-export const edgeStyle = { stroke: "var(--muted-foreground)", strokeOpacity: 0.5 }
+export const edgeStyle = { stroke: "var(--muted-foreground)" }

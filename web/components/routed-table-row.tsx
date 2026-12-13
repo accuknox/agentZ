@@ -8,15 +8,13 @@ import { cn } from "@/lib/utils"
 
 type RoutedTableRowProps<T extends string> = Omit<
   ComponentProps<typeof TableRow>,
-  "aria-label" | "onAuxClick" | "onClick" | "onKeyDown" | "role" | "tabIndex"
+  "onAuxClick" | "onClick"
 > & {
-  "aria-label": string
   href: Route<T>
 }
 
+/** Pointer shortcut for a row whose primary cell holds the real link to `href`. */
 export function RoutedTableRow<T extends string>({
-  "aria-label": ariaLabel,
-  children,
   className,
   href,
   ...props
@@ -43,29 +41,12 @@ export function RoutedTableRow<T extends string>({
   return (
     <TableRow
       {...props}
-      aria-label={ariaLabel}
-      className={cn(
-        "cursor-pointer touch-manipulation focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
-        className
-      )}
+      className={cn("cursor-pointer touch-manipulation", className)}
       onAuxClick={(event) => {
         if (event.button !== 1 || blocksRowNavigation(event.target, event.currentTarget)) return
         window.open(href, "_blank", "noopener,noreferrer")
       }}
       onClick={open}
-      onKeyDown={(event) => {
-        if (
-          blocksRowNavigation(event.target, event.currentTarget) ||
-          (event.key !== "Enter" && event.key !== " ")
-        )
-          return
-        event.preventDefault()
-        router.push(href)
-      }}
-      role="link"
-      tabIndex={0}
-    >
-      {children}
-    </TableRow>
+    />
   )
 }

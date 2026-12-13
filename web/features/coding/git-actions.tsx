@@ -332,7 +332,9 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
             <div className="flex items-center gap-2">
               <span className="text-muted-foreground">Branch</span>
               <span className="font-medium">{data?.branch || "(detached HEAD)"}</span>
-              {isDefault ? <span className="ml-auto text-warning">Default branch</span> : null}
+              {isDefault ? (
+                <span className="ml-auto text-warning-foreground">Default branch</span>
+              ) : null}
             </div>
             <div className="flex items-center gap-2">
               {editing && files.length ? (
@@ -409,7 +411,9 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
                       <span className="text-muted-foreground">Excluded</span>
                     ) : stats.has(file.path) ? (
                       <span className="shrink-0">
-                        <span className="text-success">+{stats.get(file.path)?.additions}</span>
+                        <span className="text-success-foreground">
+                          +{stats.get(file.path)?.additions}
+                        </span>
                         <span className="text-muted-foreground"> / </span>
                         <span className="text-destructive">-{stats.get(file.path)?.deletions}</span>
                       </span>
@@ -419,7 +423,7 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
               </div>
             </div>
             <div className="text-right font-mono">
-              <span className="text-success">
+              <span className="text-success-foreground">
                 +{selected.reduce((sum, file) => sum + (stats.get(file.path)?.additions ?? 0), 0)}
               </span>
               <span className="text-muted-foreground"> / </span>

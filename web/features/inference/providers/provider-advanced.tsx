@@ -73,7 +73,7 @@ export function ProviderAdvanced({
   return (
     <Accordion type="single" collapsible className="rounded-lg border">
       <AccordionItem value="advanced" className="border-none">
-        <AccordionTrigger className="px-4 py-3 hover:no-underline focus-visible:border-transparent focus-visible:bg-muted/60 focus-visible:ring-0 data-[state=open]:rounded-b-none">
+        <AccordionTrigger className="px-4 py-3 hover:no-underline focus-visible:border-transparent focus-visible:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-[state=open]:rounded-b-none">
           Advanced
         </AccordionTrigger>
         <AccordionContent className="px-4 pt-1 pb-4 [&>div]:h-auto">

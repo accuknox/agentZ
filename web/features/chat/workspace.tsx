@@ -27,7 +27,7 @@ const FilesWorkspace = dynamic(
         role="status"
         className="flex flex-1 items-center justify-center text-sm text-muted-foreground"
       >
-        Loading files...
+        Loading files…
       </div>
     ),
   }
@@ -306,7 +306,7 @@ export function Workspace({
                 >
                   <Icon />
                   {count !== undefined && count > 0 ? (
-                    <span className="absolute top-0 right-0 min-w-3.5 rounded-full bg-primary px-0.5 text-[9px] leading-3.5 text-primary-foreground tabular-nums">
+                    <span className="absolute top-0 right-0 min-w-3.5 rounded-full bg-primary px-0.5 text-[11px] leading-3.5 text-primary-foreground tabular-nums">
                       {count}
                     </span>
                   ) : null}

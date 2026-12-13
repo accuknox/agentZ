@@ -75,17 +75,19 @@ export function SidebarNavigationGroup<T extends string>({
   const pathname = usePathname()
   const { isMobile, state, setOpenMobile } = useSidebar()
   const [expanded, setExpanded] = useState(defaultOpen)
-  const collapsed = state === "collapsed" && !isMobile
-  const trigger = (
-    <SidebarMenuButton aria-label={label} isActive={items.some((item) => item.active)}>
+  const mode = state === "collapsed" && !isMobile ? "collapsed" : "expanded"
+  const trigger = (className: string) => (
+    <SidebarMenuButton
+      aria-label={label}
+      isActive={items.some((item) => item.active)}
+      className={className}
+    >
       <Icon aria-hidden="true" />
       <span>{label}</span>
-      {!collapsed && (
-        <ChevronRightIcon
-          aria-hidden="true"
-          className="ml-auto transition-transform duration-200 group-data-[state=open]/navigation:rotate-90 motion-reduce:transition-none"
-        />
-      )}
+      <ChevronRightIcon
+        aria-hidden="true"
+        className="ml-auto transition-transform duration-200 group-data-[state=open]/navigation:rotate-90 motion-reduce:transition-none sidebar-collapsed:hidden"
+      />
     </SidebarMenuButton>
   )
 
@@ -114,19 +116,19 @@ export function SidebarNavigationGroup<T extends string>({
       <SidebarMenuItem>
         {/* Driver replaces its target's ARIA attributes. Preserve the trigger's. */}
         <div data-tour={tour} data-tour-description={tourDescription}>
-          {collapsed ? (
-            <NavigationFlyout key={pathname} label={label} trigger={trigger}>
-              {renderLinks}
-            </NavigationFlyout>
-          ) : (
-            <CollapsibleTrigger asChild>{trigger}</CollapsibleTrigger>
-          )}
+          {/* Streamed routes hydrate after the provider, so CSS picks the presentation. */}
+          <CollapsibleTrigger asChild>{trigger("sidebar-collapsed:hidden")}</CollapsibleTrigger>
+          <NavigationFlyout
+            key={`${pathname}:${mode}`}
+            label={label}
+            trigger={trigger("hidden sidebar-collapsed:flex")}
+          >
+            {renderLinks}
+          </NavigationFlyout>
         </div>
-        {!collapsed && (
-          <CollapsibleContent>
-            <SidebarMenuSub>{renderLinks()}</SidebarMenuSub>
-          </CollapsibleContent>
-        )}
+        <CollapsibleContent className="sidebar-collapsed:hidden">
+          <SidebarMenuSub>{renderLinks()}</SidebarMenuSub>
+        </CollapsibleContent>
       </SidebarMenuItem>
     </Collapsible>
   )

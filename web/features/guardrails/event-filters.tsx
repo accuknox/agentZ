@@ -18,6 +18,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react"
+import { useDateRangeLabel } from "@/features/preferences/use-local-time"
 import { DateRangePicker } from "@/components/ui/calendar"
 import { Input } from "@/components/ui/input"
 import { Button } from "@/components/ui/button"
@@ -124,6 +125,8 @@ export function GuardrailEventFilters({
     window.history.replaceState(null, "", url)
   }, [from, to])
 
+  const dateRangeLabel = useDateRangeLabel(current.from, current.to)
+
   function update(values: Partial<EventQuery>) {
     const params = new URLSearchParams(searchParams)
     for (const [key, value] of Object.entries(values)) {
@@ -151,7 +154,7 @@ export function GuardrailEventFilters({
     <div
       aria-busy={pending}
       aria-label="Guardrail event filters"
-      className="flex min-h-12 flex-wrap items-center gap-1.5 border-b px-4 py-2 transition-opacity aria-busy:opacity-70 md:px-6"
+      className="flex min-h-12 flex-wrap items-center gap-1.5 border-b px-4 py-2 aria-busy:cursor-progress md:px-6"
     >
       {!scopedWorkspaceId ? (
         <Select
@@ -237,6 +240,7 @@ export function GuardrailEventFilters({
         </SelectContent>
       </Select>
       <DateRangePicker
+        label={dateRangeLabel}
         size="sm"
         disabled={pending}
         presets={[1, 2, 7, 30].map((days) => ({

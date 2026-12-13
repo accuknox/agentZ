@@ -86,7 +86,7 @@ export type CreateWorkspaceFormState = {
   }
 }
 
-export type UpdateWorkspaceFormState = {
+type UpdateWorkspaceFormState = {
   error?: string
   saved?: boolean
 }

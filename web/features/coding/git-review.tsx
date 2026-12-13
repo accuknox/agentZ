@@ -76,7 +76,7 @@ export function GitReview({
           <Search className="pointer-events-none absolute top-2 left-2 size-4 text-muted-foreground" />
           <Input
             aria-label="Filter changed files"
-            placeholder="Filter files..."
+            placeholder="Filter files…"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             className="pl-8"
@@ -181,7 +181,7 @@ export function GitReview({
                           aria-label={`${pending.operation === "stage" ? "Staging" : "Unstaging"} ${file.path}`}
                         />
                       ) : file.conflict ? (
-                        <GitMerge className="size-3.5 shrink-0 text-warning" />
+                        <GitMerge className="size-3.5 shrink-0 text-warning-foreground" />
                       ) : (
                         <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
                       )}
@@ -190,9 +190,9 @@ export function GitReview({
                         className={cn(
                           "ml-auto font-mono text-xs",
                           file.conflict
-                            ? "text-warning"
+                            ? "text-warning-foreground"
                             : file.index === "?" || file.index === "A"
-                              ? "text-success"
+                              ? "text-success-foreground"
                               : "text-muted-foreground"
                         )}
                       >
@@ -363,7 +363,7 @@ export function GitReview({
                       </span>
                     ) : item.type === "diff" ? (
                       <span className="text-xs text-muted-foreground tabular-nums">
-                        <span className="text-success">
+                        <span className="text-success-foreground">
                           +{item.fileDiff.hunks.reduce((sum, hunk) => sum + hunk.additionLines, 0)}
                         </span>{" "}
                         <span className="text-destructive">

@@ -57,7 +57,7 @@ export function StashDialogs({
           </DialogHeader>
           <Input
             aria-label="Filter stashes"
-            placeholder="Filter saved changes..."
+            placeholder="Filter saved changes…"
             value={stashFilter}
             onChange={(event) => setStashFilter(event.target.value)}
           />

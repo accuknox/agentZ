@@ -25,7 +25,7 @@ const deleteAPIKeyFormSchema = z.object({
   keyID: z.string({ error: "API key ID is required" }).min(1, "API key ID is required"),
 })
 
-export type APIKeyActionScope = {
+type APIKeyActionScope = {
   workspaceId: string
 }
 

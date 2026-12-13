@@ -126,7 +126,7 @@ export function JoinOrganizationSkeleton() {
         <Skeleton className="relative size-20 rotate-6 rounded-full" />
       </StateIllustration>
       <div
-        aria-label="Loading organisation invitation"
+        aria-label="Loading organization invitation"
         className="flex w-full flex-col items-center"
         role="status"
       >

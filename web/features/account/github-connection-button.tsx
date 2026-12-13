@@ -14,7 +14,7 @@ export function GitHubConnectionButton({
 }) {
   const { pending } = useFormStatus()
   const label = connected ? "Disconnect" : "Connect GitHub"
-  const pendingLabel = connected ? "Disconnecting..." : "Connecting..."
+  const pendingLabel = connected ? "Disconnecting…" : "Connecting…"
 
   return (
     <LoadingButton pending={pending} disabled={disabled || pending} variant="outline" type="submit">

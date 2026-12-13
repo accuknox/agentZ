@@ -294,7 +294,7 @@ export function TwoFactorSettings({
 
   return (
     <section className="flex flex-col gap-4 px-4 md:px-6">
-      <h2 className="text-lg font-semibold tracking-normal">Two-Factor Authentication</h2>
+      <h2 className="text-lg font-medium">Two-factor authentication</h2>
       <div className="w-full max-w-2xl">
         <div className="flex min-h-20 items-center justify-between gap-4 py-3 text-sm">
           <div className="min-w-0">

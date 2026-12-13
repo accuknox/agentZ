@@ -203,7 +203,7 @@ export function QuestionDock({
           }
         }}
       >
-        <CollapsibleTrigger className="flex w-full shrink-0 items-center gap-2 px-3.5 py-2.5 text-left text-xs text-muted-foreground outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset">
+        <CollapsibleTrigger className="flex w-full shrink-0 items-center gap-2 px-3.5 py-2.5 text-left text-xs text-muted-foreground outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
           <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5 shrink-0" />
           <span className="mr-auto min-w-0 truncate font-medium">{question.header}</span>
           {!open ? <span className="min-w-0 flex-1 truncate">{question.question}</span> : null}
@@ -224,7 +224,7 @@ export function QuestionDock({
                 <button
                   aria-current={index === tab ? "step" : undefined}
                   className={cn(
-                    "flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-50",
+                    "flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-xs outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:opacity-50",
                     index === tab
                       ? "bg-muted font-medium text-foreground"
                       : "text-muted-foreground hover:bg-muted/50"
@@ -266,9 +266,9 @@ export function QuestionDock({
                   <div
                     key={`${tab}:${option.value}`}
                     className={cn(
-                      "rounded-lg transition-colors has-focus-visible:ring-1 has-focus-visible:ring-primary/30 has-focus-visible:ring-inset",
+                      "rounded-lg transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring has-focus-visible:ring-inset",
                       checked ? "bg-primary/5" : "hover:bg-muted/50",
-                      pending && "opacity-50"
+                      pending && "text-muted-foreground"
                     )}
                   >
                     <label
@@ -320,7 +320,7 @@ export function QuestionDock({
                         className="field-sizing-content max-h-32 min-h-9 resize-none scroll-mb-3 rounded-none border-0 pt-0 pb-2.5 focus-visible:ring-0 dark:bg-transparent"
                         disabled={pending}
                         rows={1}
-                        placeholder="Your answer..."
+                        placeholder="Your answer…"
                         value={entry.custom[tab] ?? ""}
                         onFocus={(event) =>
                           event.currentTarget.scrollIntoView({ block: "nearest" })
@@ -518,9 +518,7 @@ export function RevertDock({
         {files.length > 0 ? (
           <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
             {files.length} {files.length === 1 ? "file" : "files"}
-            {additions > 0 ? (
-              <span className="text-emerald-600 dark:text-emerald-400"> +{additions}</span>
-            ) : null}
+            {additions > 0 ? <span className="text-success-foreground"> +{additions}</span> : null}
             {deletions > 0 ? <span className="text-destructive"> −{deletions}</span> : null}
           </span>
         ) : null}

@@ -85,14 +85,18 @@ async function Workflows({ params, searchParams }: Props) {
               return (
                 <RoutedTableRow
                   key={`${agentName}/${workflow.workflow_name}`}
-                  aria-label={`Open workflow ${title}`}
                   href={workflowPath(workspacePath, agentName, workflow.workflow_name)}
                 >
                   <TableCell>
                     <span className="flex min-w-0 items-center gap-1.5">
                       <Tooltip>
                         <TooltipTrigger asChild>
-                          <span className="truncate font-medium">{title}</span>
+                          <Link
+                            href={workflowPath(workspacePath, agentName, workflow.workflow_name)}
+                            className="truncate rounded-sm font-medium outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
+                          >
+                            {title}
+                          </Link>
                         </TooltipTrigger>
                         {workflow.summary ? (
                           <TooltipContent side="bottom" align="start" className="max-w-md">
@@ -124,7 +128,7 @@ async function Workflows({ params, searchParams }: Props) {
                             workflow.workflow_name,
                             lastRun.name
                           )}
-                          className="inline-flex rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                          className="inline-flex rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
                         >
                           <Status {...statuses.run[lastRun.status]} />
                         </Link>

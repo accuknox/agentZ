@@ -131,7 +131,7 @@ export function ProviderModels({
           ]}
           placeholder="Select models"
           searchPlaceholder={
-            isSubscription ? "Search available models..." : "Search or enter a model ID..."
+            isSubscription ? "Search available models…" : "Search or enter a model ID…"
           }
           emptyMessage={
             isSubscription
@@ -165,7 +165,7 @@ export function ProviderModels({
       {modelCatalog.isFetching && !subscriptionModels && (
         <p aria-live="polite" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner />
-          Loading model catalog...
+          Loading model catalog…
         </p>
       )}
       {modelCatalog.isError && !subscriptionModels && (

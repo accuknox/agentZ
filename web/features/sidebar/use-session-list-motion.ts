@@ -24,6 +24,7 @@ export function useSessionListMotion(
   }, [])
 
   useLayoutEffect(() => {
+    if (!visible) return
     const media = window.matchMedia("(prefers-reduced-motion: reduce)")
     const onChange = () => {
       if (!media.matches) return
@@ -42,11 +43,11 @@ export function useSessionListMotion(
       cancel()
       positions.current = null
     }
-  }, [cancel])
+  }, [cancel, visible])
 
   useLayoutEffect(() => {
     const parent = ref.current
-    if (!parent || !visible) {
+    if (!parent || !visible || window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       cancel()
       positions.current = null
       return
@@ -74,10 +75,7 @@ export function useSessionListMotion(
     let changed = 0
     for (const node of previous?.keys() ?? []) if (!next.has(node)) changed++
     for (const node of next.keys()) if (!previous?.has(node)) changed++
-    const animate =
-      previous !== null &&
-      changed <= 40 &&
-      !window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    const animate = previous !== null && changed <= 40
     const bounds = parent.getBoundingClientRect()
     const scroller = parent.closest<HTMLElement>(".overflow-y-auto")
     const scrollTop = scroller?.scrollTop ?? 0

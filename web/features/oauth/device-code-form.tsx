@@ -19,7 +19,7 @@ export function DeviceCodeForm() {
     >
       <Image src="/agentz-logo.svg" alt="AgentZ" width={46} height={40} className="h-10 w-auto" />
       <div className="flex flex-col gap-2">
-        <h1 className="text-2xl font-semibold tracking-tight">Device activation</h1>
+        <h1 className="text-3xl font-semibold tracking-tight">Device activation</h1>
         <p className="text-sm text-muted-foreground">Enter the code displayed on your device.</p>
       </div>
       <Field>

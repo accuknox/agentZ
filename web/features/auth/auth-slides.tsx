@@ -36,7 +36,7 @@ export const authSlides: AuthSlide[] = [
       <>
         <Card className="absolute top-[12%] left-[9%] w-[65%] -rotate-6 shadow-lg">
           <CardHeader>
-            <div className="mb-3 flex h-24 items-center justify-center rounded-lg bg-chart-3/20 text-warning">
+            <div className="mb-3 flex h-24 items-center justify-center rounded-lg bg-chart-3/20 text-warning-foreground">
               <Bot className="size-12 stroke-1" />
               <Sparkles className="absolute top-8 right-12 size-5" />
             </div>
@@ -45,7 +45,7 @@ export const authSlides: AuthSlide[] = [
           <CardContent className="flex flex-col gap-3">
             {["Model connected", "Tools selected", "Sandbox ready"].map((label) => (
               <div key={label} className="flex items-center gap-2 text-xs">
-                <CircleCheck className="size-4 text-success" />
+                <CircleCheck className="size-4 text-success-foreground" />
                 {label}
               </div>
             ))}
@@ -101,7 +101,7 @@ export const authSlides: AuthSlide[] = [
         <Card size="sm" className="absolute right-[2%] bottom-[8%] w-[49%] rotate-6 shadow-lg">
           <CardHeader>
             <CardTitle className="flex items-center gap-2">
-              <KeyRound className="size-4 text-warning" /> Custom endpoints
+              <KeyRound className="size-4 text-warning-foreground" /> Custom endpoints
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -119,7 +119,7 @@ export const authSlides: AuthSlide[] = [
       <>
         <Card className="absolute top-[13%] left-[10%] w-[65%] -rotate-5 shadow-lg">
           <CardHeader>
-            <div className="mb-3 flex h-20 items-center justify-center rounded-lg bg-chart-1/15 text-success">
+            <div className="mb-3 flex h-20 items-center justify-center rounded-lg bg-chart-1/15 text-success-foreground">
               <Users className="size-10 stroke-1" />
             </div>
             <CardTitle>Workspaces by team</CardTitle>
@@ -130,7 +130,7 @@ export const authSlides: AuthSlide[] = [
                 icon: Megaphone,
                 team: "Marketing",
                 task: "Reports workspace",
-                color: "bg-chart-3/20 text-warning",
+                color: "bg-chart-3/20 text-warning-foreground",
               },
               {
                 icon: Terminal,
@@ -142,7 +142,7 @@ export const authSlides: AuthSlide[] = [
                 icon: Database,
                 team: "Data",
                 task: "Analytics workspace",
-                color: "bg-chart-1/15 text-success",
+                color: "bg-chart-1/15 text-success-foreground",
               },
             ].map(({ icon: Icon, team, task, color }) => (
               <div key={team} className="flex items-center gap-3">
@@ -200,12 +200,12 @@ export const authSlides: AuthSlide[] = [
           </div>
           <span className="w-6 border-t-2 border-dashed border-muted-foreground/50" />
           <div className="flex flex-col items-center gap-1 text-xs">
-            <LockKeyhole className="size-6 text-warning" /> Vault
+            <LockKeyhole className="size-6 text-warning-foreground" /> Vault
           </div>
         </div>
         <ArrowDown className="size-5 text-muted-foreground" />
         <div className="flex w-4/5 rotate-3 items-center gap-3 rounded-xl bg-card p-4 shadow-lg ring-1 ring-foreground/10">
-          <CircleCheck className="size-6 shrink-0 text-success" />
+          <CircleCheck className="size-6 shrink-0 text-success-foreground" />
           <div className="flex flex-col gap-1">
             <p className="font-mono text-xs">api.github.com</p>
             <p className="text-xs text-muted-foreground">Receives the real credential</p>
@@ -238,7 +238,7 @@ export const authSlides: AuthSlide[] = [
               label: "Configured host",
               detail: "docs.example.com",
               icon: CircleCheck,
-              color: "text-success",
+              color: "text-success-foreground",
               line: "border-success/40",
             },
             {
@@ -294,14 +294,14 @@ export const authSlides: AuthSlide[] = [
               start: 0,
               width: 100,
               duration: "4.0s",
-              color: "bg-primary/20 text-primary",
+              color: "bg-primary/20 text-foreground",
             },
             {
               label: "Model",
               start: 0,
               width: 37.5,
               duration: "1.5s",
-              color: "bg-chart-1/25 text-success",
+              color: "bg-chart-1/25 text-foreground",
             },
             {
               label: "Tool",
@@ -315,7 +315,7 @@ export const authSlides: AuthSlide[] = [
               start: 62.5,
               width: 37.5,
               duration: "1.5s",
-              color: "bg-chart-1/25 text-success",
+              color: "bg-chart-1/25 text-foreground",
             },
           ].map(({ label, start, width, duration, color }, index) => (
             <div key={index} className="col-span-2 grid grid-cols-subgrid items-center">

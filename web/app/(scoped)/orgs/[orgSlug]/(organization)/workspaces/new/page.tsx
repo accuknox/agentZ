@@ -13,7 +13,7 @@ export default function NewWorkspacePage(props: PageProps<"/orgs/[orgSlug]/works
     <Suspense
       fallback={
         <div className="flex min-w-0 flex-col gap-6">
-          <AdministrationPageHeader title="Create Workspace" />
+          <AdministrationPageHeader title="Create workspace" />
           <div
             role="status"
             aria-label="Loading workspace form"

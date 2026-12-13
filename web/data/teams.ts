@@ -43,7 +43,7 @@ export type TeamSummary = {
   roleCount: number
   updatedAt: string
 }
-export type TeamEditorData = {
+type TeamEditorData = {
   organizationId: string
   team?: {
     id: string
@@ -55,19 +55,6 @@ export type TeamEditorData = {
   members: TeamMember[]
   roles: TeamRole[]
 }
-type TeamDetail = TeamSummary & {
-  members: TeamMember[]
-  roles: TeamRole[]
-  activity: {
-    id: string
-    action: string
-    actorName: string
-    actorImage: string | null
-    result: typeof schema.eventTrailEvents.$inferSelect.result
-    createdAt: string
-  }[]
-}
-
 type TeamActor = {
   organizationId: string
   userId: string
@@ -834,21 +821,4 @@ export const getTeamActivity = cache(async (orgSlug: string, teamId: string) => 
     actorName: actorName ?? "System",
     createdAt: dayjs(createdAt).toISOString(),
   }))
-})
-
-export const getTeamDetail = cache(async (orgSlug: string, teamId: string) => {
-  const [summary, editor, activity] = await Promise.all([
-    getTeamIdentity(orgSlug, teamId),
-    getTeamEditorData(orgSlug, teamId),
-    getTeamActivity(orgSlug, teamId),
-  ])
-  if (!summary || !editor?.team || !activity) return
-  const selectedMembers = new Set(editor.team.memberIds)
-  const selectedRoles = new Set(editor.team.roleIds)
-  return {
-    ...summary,
-    members: editor.members.filter(({ id }) => selectedMembers.has(id)),
-    roles: editor.roles.filter(({ id }) => selectedRoles.has(id)),
-    activity,
-  } satisfies TeamDetail
 })

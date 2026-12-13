@@ -58,9 +58,7 @@ type TranscriptAgent = {
 type RowProps = {
   // Namespaces remembered expansion state. Each embedded transcript needs its own.
   scope: string
-  active?: boolean
   selected?: string
-  agent?: TranscriptAgent
 }
 
 export function Transcript({
@@ -91,7 +89,13 @@ export function TranscriptRow({
   agent,
   avatar,
   actions,
-}: RowProps & { row: TimelineRow; avatar?: ReactNode; actions?: ReactNode }) {
+}: RowProps & {
+  row: TimelineRow
+  active?: boolean
+  agent?: TranscriptAgent
+  avatar?: ReactNode
+  actions?: ReactNode
+}) {
   switch (row.type) {
     case "user": {
       const marked = isSelected(row.key, selected) || row.messageID === selected
@@ -108,7 +112,7 @@ export function TranscriptRow({
                   role="status"
                   className={cn("text-xs text-muted-foreground", avatar && "pe-11")}
                 >
-                  Waiting for the current step...
+                  Waiting for the current step…
                 </div>
               ) : null}
               <div
@@ -133,7 +137,11 @@ export function TranscriptRow({
               ))}
             </Attachments>
           ) : null}
-          {row.text.length > 0 ? <MessageResponse>{row.text}</MessageResponse> : null}
+          {row.text.length > 0 ? (
+            <MessageResponse className="text-base font-normal text-message-foreground">
+              {row.text}
+            </MessageResponse>
+          ) : null}
           {row.context?.length ? (
             <Collapsible className="group/context mt-2">
               <CollapsibleTrigger className="inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground">
@@ -215,6 +223,7 @@ export function TranscriptRow({
                   workspaceId={agent?.workspaceId}
                   onAgentFileOpen={agent?.openFile}
                   {...mark}
+                  className={cn("text-base font-normal text-foreground", mark.className)}
                 >
                   {entry.content}
                 </MessageResponse>
@@ -416,7 +425,7 @@ function SubAgent({
           setExpanded(!expanded)
           queryClient.setQueryData(key, !expanded)
         }}
-        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
       >
         <BotIcon aria-hidden="true" className="size-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate">{call.label}</span>
@@ -437,7 +446,7 @@ function SubAgent({
       {expanded ? (
         <div className="ms-2 mt-2 border-s ps-4">
           {history.status === "pending" ? (
-            <p className="text-xs text-muted-foreground">Loading transcript...</p>
+            <p className="text-xs text-muted-foreground">Loading transcript…</p>
           ) : null}
           {history.status === "error" ? (
             <p className="text-xs text-destructive">{history.error.message}</p>

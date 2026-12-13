@@ -140,7 +140,7 @@ export function Browser(props: BrowserProps) {
                 <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground">
                   <Spinner className="size-3 shrink-0" />
                   <span>
-                    {streamError ?? (connected ? "Waiting for the page..." : "Connecting...")}
+                    {streamError ?? (connected ? "Waiting for the page…" : "Connecting…")}
                   </span>
                   {streamError ? (
                     <Button
@@ -166,7 +166,7 @@ export function Browser(props: BrowserProps) {
                   : tab.width,
               }}
               className={cn(
-                "h-auto max-w-full touch-none bg-white outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "h-auto max-w-full touch-none bg-white outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                 !floating && "self-start rounded-sm ring-1 ring-border",
                 !hasFrame && "invisible",
                 control && (picking ? "cursor-crosshair" : "data-[page-pointer]:cursor-pointer")

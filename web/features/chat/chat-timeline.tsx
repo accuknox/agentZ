@@ -105,12 +105,12 @@ export function ChatTimeline({
                 hasEarlierMessages ? (
                   <div className={cn(transcriptColumn, "pt-4 pb-2")}>
                     <button
-                      className="w-full py-1.5 text-xs text-muted-foreground/70 hover:text-foreground disabled:cursor-default"
+                      className="w-full py-1.5 text-xs text-muted-foreground hover:text-foreground disabled:cursor-default"
                       disabled={isLoadingEarlier}
                       onClick={() => void loadEarlier()}
                       type="button"
                     >
-                      {isLoadingEarlier ? "Loading earlier turns..." : "Load earlier turns"}
+                      {isLoadingEarlier ? "Loading earlier turns…" : "Load earlier turns"}
                     </button>
                   </div>
                 ) : (

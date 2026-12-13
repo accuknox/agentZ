@@ -50,7 +50,7 @@ export function TraceInspectorSheet({
       className="gap-0 overflow-hidden border-l bg-background p-0 text-sm shadow-2xl md:w-[89vw] lg:w-[84vw] [&_svg]:size-4 [&_svg]:shrink-0"
     >
       <SheetHeader>
-        <SheetTitle className="text-md truncate">{title}</SheetTitle>
+        <SheetTitle className="truncate text-base">{title}</SheetTitle>
         {description ? <SheetDescription id={descriptionId}>{description}</SheetDescription> : null}
       </SheetHeader>
       <div className="grid min-h-0 flex-1 grid-rows-[auto_1fr] bg-background">

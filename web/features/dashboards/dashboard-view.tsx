@@ -7,30 +7,9 @@ import type { Route } from "next"
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
-import {
-  keepPreviousData,
-  queryOptions,
-  useIsFetching,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query"
+import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query"
 import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
-import {
-  ChartArea,
-  ChartBar,
-  ChartNoAxesCombined,
-  ChartPie,
-  ChartSpline,
-  Funnel as FunnelIcon,
-  Gauge,
-  LayoutDashboard,
-  RefreshCw,
-  ScatterChart,
-  Table2,
-  Workflow,
-  type LucideIcon,
-  CircleAlert,
-} from "lucide-react"
+import { LayoutDashboard, RefreshCw, CircleAlert } from "lucide-react"
 import {
   listDashboardTableRows,
   queryDashboard,
@@ -39,7 +18,6 @@ import {
   type DashboardSummary,
   type DashboardTableRow,
   type DashboardWidget,
-  type DashboardWidgetKind,
   type DashboardWidgetQueryResult,
   type QueryDashboardResponse,
 } from "@/lib/gateway/client"
@@ -51,6 +29,7 @@ import {
 } from "@/components/admin-data-grid"
 import { TablePagination } from "@/components/table-pagination"
 import { Button } from "@/components/ui/button"
+import { useDateRangeLabel } from "@/features/preferences/use-local-time"
 import { DateRangePicker } from "@/components/ui/calendar"
 import {
   Select,
@@ -79,21 +58,6 @@ const DashboardChart = dynamic(
   }
 )
 
-const widgetIcons = {
-  area: ChartArea,
-  bar: ChartBar,
-  funnel: FunnelIcon,
-  gauge: Gauge,
-  horizontal_funnel: FunnelIcon,
-  horizontal_grouped_bar: ChartBar,
-  line: ChartSpline,
-  pie: ChartPie,
-  sankey: Workflow,
-  scatter: ScatterChart,
-  step: ChartNoAxesCombined,
-  table: Table2,
-} satisfies Record<DashboardWidgetKind, LucideIcon>
-
 export function DashboardView({
   dashboard,
   dashboards,
@@ -120,7 +84,6 @@ export function DashboardView({
   const searchParams = useSearchParams()
   const [navigationPending, startNavigation] = React.useTransition()
   const progress = useProgress()
-  const queryClient = useQueryClient()
   const dashboardQueryKey = [
     "dashboard",
     workspaceId,
@@ -131,7 +94,6 @@ export function DashboardView({
     maxPoints,
     "widgets",
   ] as const
-  const fetchingCount = useIsFetching({ queryKey: dashboardQueryKey })
 
   React.useEffect(() => {
     if (navigationPending) {
@@ -161,6 +123,8 @@ export function DashboardView({
       refetchOnWindowFocus: true,
     })
   )
+
+  const dateRangeLabel = useDateRangeLabel(from, to)
 
   function updateLocation(next: {
     agentName?: string
@@ -229,6 +193,7 @@ export function DashboardView({
         </Select>
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <DateRangePicker
+            label={dateRangeLabel}
             disabled={navigationPending}
             onSelect={(nextRange) => {
               const nextFrom = dayjs(nextRange.from).toISOString()
@@ -239,14 +204,12 @@ export function DashboardView({
           />
           <Button
             aria-label="Refresh dashboard"
-            disabled={navigationPending || fetchingCount > 0}
-            onClick={() =>
-              void queryClient.refetchQueries({ queryKey: dashboardQueryKey, type: "active" })
-            }
+            disabled={navigationPending || widgetsQuery.isFetching}
+            onClick={() => void widgetsQuery.refetch()}
             size="icon-sm"
             variant="ghost"
           >
-            <RefreshCw className={cn(fetchingCount > 0 && "animate-spin")} />
+            <RefreshCw className={cn(widgetsQuery.isFetching && "animate-spin")} />
           </Button>
         </div>
       </div>
@@ -297,26 +260,20 @@ function Widget({
   workspaceId: string
   workspacePath: string
 }) {
-  const Icon = widgetIcons[widget.kind]
-
   return (
     <section
       aria-busy={pending}
       className={cn(
-        "h-80 min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)] transition-shadow duration-200 hover:shadow-[0_8px_24px_color-mix(in_oklab,var(--foreground)_8%,transparent)]",
+        "flex min-w-0 flex-col overflow-hidden rounded-lg border bg-card",
+        widget.kind === "gauge" ? "h-56" : "h-80",
         widget.kind !== "scatter" && "[content-visibility:auto]",
         dashboardWidgetWidthClasses[widget.width]
       )}
     >
-      <header className="flex h-12 items-center gap-2.5 border-b bg-gradient-to-r from-card to-muted/20 px-3.5">
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-md bg-primary/8 text-primary ring-1 ring-primary/10">
-          <Icon className="size-3.5" strokeWidth={2.25} />
-        </span>
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold tracking-[-0.01em]">
-          {widget.title}
-        </h2>
+      <header className="flex h-11 shrink-0 items-center border-b px-4">
+        <h2 className="truncate text-sm font-medium">{widget.title}</h2>
       </header>
-      <div className={cn("h-[calc(20rem-3rem)] min-w-0", widget.kind !== "table" && "p-3")}>
+      <div className={cn("min-h-0 min-w-0 flex-1 overflow-auto", widget.kind !== "table" && "p-3")}>
         {widget.kind === "table" ? (
           <DashboardTable
             key={widget.data_revision}
@@ -446,7 +403,7 @@ function DashboardTable({
               return row.original.cells.at(index)?.text || <EmptyValue />
             case "number": {
               const value = row.original.cells.at(index)?.number
-              return value === undefined ? <EmptyValue /> : value.toLocaleString()
+              return value === undefined ? <EmptyValue /> : value.toLocaleString("en-US")
             }
             case "boolean": {
               const value = row.original.cells.at(index)?.boolean

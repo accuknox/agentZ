@@ -18,6 +18,7 @@ import {
   type Table as TanStackTable,
 } from "@tanstack/react-table"
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react"
+import Link from "next/link"
 import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { RoutedTableRow } from "@/components/routed-table-row"
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -43,7 +44,7 @@ export type AdminColumnLayout = {
   width?: number
   minWidth: number
   contentMaxWidth?: number
-  align?: "start" | "center" | "end"
+  align?: "start" | "end"
   /** Hides the column while the grid is narrower than this container size, which must hold the
    * minWidth of every column still shown at it. */
   hiddenBelow?: ContainerSize
@@ -106,7 +107,6 @@ export function whileHidden(column: AdminColumnLayout & { fold: true }) {
 
 const alignClasses = {
   start: "text-left",
-  center: "text-center",
   end: "text-right",
 } as const
 
@@ -172,26 +172,49 @@ export function AdminDataGrid<T extends RowData>({
     if (!columnLayout) throw new Error(`AdminDataGrid column "${columnId}" has no layout`)
     return columnLayout
   }
-  const cell = (row: Row<AdminTableFeatures, T>) =>
-    row.getVisibleCells().map((item) => {
+  const cell = (row: Row<AdminTableFeatures, T>, link?: { href: Route; label: string }) => {
+    const cells = row.getVisibleCells()
+    const primary = cells.find((item) => !declaredLayout(item.column.id).hiddenBelow)
+    return cells.map((item) => {
       const columnLayout = declaredLayout(item.column.id)
       const content = flexRender(item.column.columnDef.cell, item.getContext())
+      const cellProps = columnCellProps(columnLayout)
+      const primaryLink = item === primary ? link : undefined
 
       return (
-        <TableCell key={item.id} {...columnCellProps(columnLayout)}>
+        <TableCell
+          key={item.id}
+          className={cn(cellProps.className, primaryLink && "relative")}
+          style={cellProps.style}
+        >
+          {primaryLink ? (
+            // Sits beneath the content so cell controls stay usable; the row handles content clicks.
+            <Link
+              aria-label={primaryLink.label}
+              className="absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              href={primaryLink.href}
+            />
+          ) : null}
           {columnLayout.width === undefined ? (
             // A minmax(0, 1fr) track has no min-content width, so the column can shrink to minWidth.
-            <div className="grid grid-cols-1" style={{ maxWidth: columnLayout.contentMaxWidth }}>
+            <div
+              className={cn("grid grid-cols-1", primaryLink && "relative")}
+              style={{ maxWidth: columnLayout.contentMaxWidth }}
+            >
               <div className="overflow-x-clip text-ellipsis">{content}</div>
             </div>
           ) : (
-            <div className="min-w-0" style={{ maxWidth: columnLayout.contentMaxWidth }}>
+            <div
+              className={cn("min-w-0", primaryLink && "relative")}
+              style={{ maxWidth: columnLayout.contentMaxWidth }}
+            >
               {content}
             </div>
           )}
         </TableCell>
       )
     })
+  }
 
   const skeletonRows = () => {
     const columns = table
@@ -205,10 +228,7 @@ export function AdminDataGrid<T extends RowData>({
       <TableRow key={index} aria-hidden className="h-12">
         {columns.map((column) => {
           const style = { maxWidth: column.contentMaxWidth }
-          const align = cn(
-            column.align === "end" && "ml-auto",
-            column.align === "center" && "mx-auto"
-          )
+          const align = column.align === "end" && "ml-auto"
           return (
             <TableCell key={column.id} {...columnCellProps(column)}>
               {column.id === "select" ? (
@@ -309,12 +329,11 @@ export function AdminDataGrid<T extends RowData>({
                       const ariaLabel = rowAriaLabel?.(row.original) ?? `Open row ${row.id}`
                       const renderedRow = href ? (
                         <RoutedTableRow
-                          aria-label={ariaLabel}
                           className="group"
                           data-state={row.getIsSelected() && "selected"}
                           href={href}
                         >
-                          {cell(row)}
+                          {cell(row, { href, label: ariaLabel })}
                         </RoutedTableRow>
                       ) : (
                         <TableRow
@@ -322,7 +341,7 @@ export function AdminDataGrid<T extends RowData>({
                           className={cn(
                             "group",
                             canActivate &&
-                              "cursor-pointer focus-visible:ring-2 focus-visible:ring-inset"
+                              "cursor-pointer focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                           )}
                           data-state={row.getIsSelected() && "selected"}
                           onClick={canActivate ? () => onRowActivate(row.original) : undefined}

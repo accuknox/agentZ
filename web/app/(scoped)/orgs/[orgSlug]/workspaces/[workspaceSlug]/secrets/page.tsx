@@ -125,9 +125,17 @@ async function loadSecrets({
     workspaceId: workspace.workspace.id,
   }
 
+  const createAction = writableAgent ? (
+    <NewSecretButton
+      key={writableAgent.name}
+      agentName={writableAgent.name}
+      putSecretAction={putSecretFormAction.bind(null, actionScope)}
+      startOAuthAction={startOAuthSecretFormAction.bind(null, actionScope)}
+    />
+  ) : undefined
   const table = {
     agentName: selectedAgent.name,
-    canCreate: writableAgent !== undefined,
+    canCreate: Boolean(writableAgent),
     canDelete: selectedAgent.capabilities.delete_secrets,
     deleteSecretAction: deleteSecretFormAction.bind(null, actionScope),
     sortBy: parsed.sort_by,
@@ -136,14 +144,7 @@ async function loadSecrets({
   }
 
   return {
-    actions: writableAgent ? (
-      <NewSecretButton
-        key={writableAgent.name}
-        agentName={writableAgent.name}
-        putSecretAction={putSecretFormAction.bind(null, actionScope)}
-        startOAuthAction={startOAuthSecretFormAction.bind(null, actionScope)}
-      />
-    ) : undefined,
+    actions: createAction,
     body: (
       <>
         <RememberRoute />

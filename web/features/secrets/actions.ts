@@ -16,7 +16,7 @@ import {
 } from "@/lib/validation/secrets"
 import type { FormState, PutSecretFormState } from "@/data/types"
 
-export type SecretActionScope = {
+type SecretActionScope = {
   basePath: string
   workspaceId: string
 }

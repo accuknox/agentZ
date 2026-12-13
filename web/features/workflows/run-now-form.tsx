@@ -130,7 +130,7 @@ export function RunNowForm({
         ) : null}
       </SheetBody>
       <SheetFooter>
-        <LoadingButton pending={pending} pendingLabel="Starting..." type="submit">
+        <LoadingButton pending={pending} pendingLabel="Starting…" type="submit">
           <Play data-icon="inline-start" />
           Start run
         </LoadingButton>

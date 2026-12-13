@@ -3,6 +3,7 @@ import dynamic from "next/dynamic"
 import { McpSheetSkeleton } from "./mcp-sheet-skeleton"
 
 import * as React from "react"
+import { Cable } from "lucide-react"
 import { type SortingState, useTable } from "@tanstack/react-table"
 import {
   watchMcpConnections,
@@ -25,7 +26,6 @@ const McpViewSheet = dynamic(() => import("./mcp-view-sheet").then((m) => m.McpV
 export function McpTableSkeleton({ workspace }: { workspace: boolean }) {
   return (
     <McpTable
-      canCreate={false}
       deleteMcpAction={async (_name, state) => state}
       sort={{ by: "created_at", order: "desc" }}
       workspaceId={workspace ? "" : undefined}
@@ -41,7 +41,7 @@ export function McpTable({
   sort,
   workspaceId,
 }: {
-  canCreate: boolean
+  canCreate?: boolean
   deleteMcpAction: (name: string, state: FormState, formData: FormData) => Promise<FormState>
   page?: { mcpConnections: McpConnectionSummary[]; nextPageToken: string }
   sort?: { by: ResourceSortByQuery; order: SortOrderQuery }
@@ -105,7 +105,12 @@ export function McpTable({
       <AdminDataGrid
         ariaLabel="MCP connections"
         emptyState={
-          <AdministrationState kind={canCreate ? "welcome" : "empty"} title="No MCP connections" />
+          <AdministrationState
+            icon={Cable}
+            kind={canCreate ? "welcome" : "empty"}
+            title="No MCP connections"
+            description="Connect an MCP server to give agents access to its tools."
+          />
         }
         layout={mcpColumnLayout}
         loading={!page}

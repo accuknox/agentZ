@@ -35,7 +35,9 @@ export function KindIcon({ kind }: { kind: StepKind }) {
 }
 
 /** useSettled shows a new value only once it held for showDelay, then keeps it for minVisible. */
-export function useSettled<T>(value: T, showDelay = 300, minVisible = 500) {
+export function useSettled<T>(value: T) {
+  const showDelay = 300
+  const minVisible = 500
   const [shown, setShown] = React.useState(value)
   const [since, setSince] = React.useState(0)
   React.useEffect(() => {
@@ -48,19 +50,22 @@ export function useSettled<T>(value: T, showDelay = 300, minVisible = 500) {
       Math.max(showDelay, minVisible - (Date.now() - since))
     )
     return () => window.clearTimeout(timer)
-  }, [value, shown, since, showDelay, minVisible])
+  }, [value, shown, since])
   return shown
 }
 
-type SpineProps = {
+type BatchProps = {
   timeoutSeconds: number
   entering: ReadonlySet<string>
   changed: ReadonlySet<string>
   supersededBy: ReadonlyMap<string, string>
-  selectedStage?: string
   selectedStep?: string
-  onSelectStage: (stage: string) => void
   onSelectStep: (step: string) => void
+}
+
+type SpineProps = BatchProps & {
+  selectedStage?: string
+  onSelectStage: (stage: string) => void
 }
 
 /** StageSpine lists the run's stages in definition order with their batches and steps. */
@@ -100,16 +105,18 @@ function Stage({
   stage,
   open,
   onToggle,
+  selectedStage,
+  onSelectStage,
   ...props
 }: SpineProps & { stage: StageView; open: boolean; onToggle: (open: boolean) => void }) {
   const planning = useSettled(stage.planning)
   const status = stageStatus(stage)
   const message = stage.status?.message
   const failed = stage.status?.phase === "Failed"
-  const selected = props.selectedStage === stage.node.name && !props.selectedStep
+  const selected = selectedStage === stage.node.name && !props.selectedStep
   const { steps } = stage
   const expandable = Boolean(message) || steps > 0 || planning
-  const inspect = () => props.onSelectStage(stage.node.name)
+  const inspect = () => onSelectStage(stage.node.name)
 
   return (
     <li
@@ -124,7 +131,7 @@ function Stage({
       >
         <button
           type="button"
-          className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md py-2 pr-2 pl-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/60"
+          className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md py-2 pr-2 pl-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
           aria-current={(selected && !expandable) || undefined}
           aria-expanded={expandable ? open : undefined}
           onClick={expandable ? () => onToggle(!open) : inspect}
@@ -189,7 +196,7 @@ function Stage({
             ))}
             {planning ? (
               <p className="py-1 text-sm">
-                <Shimmer>Planning next batch...</Shimmer>
+                <Shimmer>Planning next batch…</Shimmer>
               </p>
             ) : null}
           </div>
@@ -235,7 +242,7 @@ function Ruler({ timeoutSeconds }: { timeoutSeconds: number }) {
       className={cn(rowGrid, "h-5 [content-visibility:visible] max-md:hidden")}
       title={`Time since the batch's first step started, on a scale that ends at ${timeoutSeconds ? `the run's ${compact(end)} timeout` : `${compact(end)}, as the run has no timeout`}`}
     >
-      <span className="relative col-start-5 h-full text-[10px] leading-5 text-muted-foreground/80 tabular-nums">
+      <span className="relative col-start-5 h-full text-[11px] leading-5 text-muted-foreground tabular-nums">
         <span className="absolute left-0">0</span>
         {ticks.map(({ label, at }) => (
           <span key={label} className="absolute -translate-x-1/2" style={{ left: `${at}%` }}>
@@ -260,7 +267,7 @@ function Batch({
   entering,
   changed,
   onSelectStep,
-}: SpineProps & { batch: BatchView }) {
+}: BatchProps & { batch: BatchView }) {
   const outstanding = batch.queued + batch.running > 0
   const now = useNow(outstanding)
   // Time before the first step starts is the batch waiting to be scheduled, not
@@ -295,7 +302,7 @@ function Batch({
     <section className={cn(entering.has(batch.batch.id) && entrance)}>
       <div className="flex min-h-7 items-center gap-2 pb-1 text-xs">
         <span className="shrink-0 font-medium text-muted-foreground">Batch {batch.number}</span>
-        <span className="min-w-0 truncate text-foreground/80" title={batch.batch.rationale}>
+        <span className="min-w-0 truncate text-foreground" title={batch.batch.rationale}>
           {batch.batch.rationale}
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums">
@@ -420,7 +427,7 @@ function StepLine({
         "cursor-pointer hover:bg-muted/40",
         nested && "pl-7",
         selected && "bg-muted/70 hover:bg-muted/70",
-        supersededBy && "text-muted-foreground opacity-60",
+        supersededBy && "text-muted-foreground",
         entering && entrance
       )}
       data-step={step.id}

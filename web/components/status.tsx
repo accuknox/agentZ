@@ -68,7 +68,7 @@ const kinds = {
   },
   skipped: { className: "text-muted-foreground", shape: <path d="M4.5 8h7" /> },
   unacked: {
-    className: "[&>svg]:text-warning",
+    className: "[&>svg]:text-warning-foreground",
     shape: <circle cx="8" cy="8" r="6" strokeDasharray="0 3.77" strokeWidth={2} />,
   },
 } satisfies Record<

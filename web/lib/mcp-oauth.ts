@@ -35,7 +35,7 @@ import {
 import { openOAuthState, sealOAuthState } from "@/lib/oauth-state"
 
 export type PendingOAuthOperation = z.infer<typeof pendingOAuthOperationSchema>
-export type PendingOAuthInitiator = {
+type PendingOAuthInitiator = {
   organizationId: string
   sessionId: string
   userId: string
@@ -201,7 +201,7 @@ export type PendingOAuthState = {
 
 export type StoredOAuthDiscoveryState = z.infer<typeof oauthDiscoveryStateSchema>
 type DiscoverOAuthAuthValue = NonNullable<McpConnectionAuth["oauth"]>
-export type OAuthDiscoveryValue = {
+type OAuthDiscoveryValue = {
   oauth: DiscoverOAuthAuthValue
   defaultScopes?: string[]
   supportedScopes?: string[]
@@ -235,12 +235,12 @@ type OAuthResult<T> =
       error: OAuthFlowError
     }
 
-export type BeginOAuthFlowValue = {
+type BeginOAuthFlowValue = {
   authorizationURL: URL
   pending: PendingOAuthState
 }
 
-export type CompleteOAuthFlowValue = {
+type CompleteOAuthFlowValue = {
   flowId: string
   auth: McpConnectionAuth
   credentials: ReturnType<typeof oauthCredentialsFromTokens>

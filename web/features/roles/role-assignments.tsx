@@ -128,7 +128,7 @@ export function RoleAssignments({
       <div className="flex justify-end px-4 pb-6 md:px-6">
         <LoadingButton
           pending={pending}
-          pendingLabel={"Saving..."}
+          pendingLabel={"Saving…"}
           disabled={immutable || pending || !changed}
           type="submit"
         >

@@ -78,7 +78,7 @@ export function QuickTurnNav({
       <button
         aria-label={`Jump to message: ${selected?.text || "Attachment"}`}
         className={cn(
-          "absolute top-1/2 left-3 -translate-y-1/2 cursor-pointer bg-transparent focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:outline-none",
+          "absolute top-1/2 left-3 -translate-y-1/2 cursor-pointer bg-transparent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background focus-visible:outline-none",
           hitWidth > 0 ? "pointer-events-auto" : "pointer-events-none"
         )}
         onBlur={() => setActive(undefined)}

@@ -129,8 +129,17 @@ function SidebarProvider({ className, style, children, ...props }: React.Compone
 }
 
 /** Sidebar collapses to icons on desktop and becomes a sheet on mobile. */
-function Sidebar({ className, children, dir, ...props }: React.ComponentProps<"div">) {
-  const { isMobile, state, hideScrollbar } = useSidebar()
+function Sidebar({
+  className,
+  children,
+  dir,
+  "data-sidebar-scope": sidebarScope,
+  ...props
+}: React.ComponentProps<"div"> & { "data-sidebar-scope"?: "compact" }) {
+  const { hideScrollbar } = useSidebar()
+  // Streamed boundaries hydrate after the provider. Read the media query here so
+  // hydration uses its server snapshot instead of the provider's client value.
+  const isMobile = useIsMobile()
 
   if (isMobile) {
     return (
@@ -143,8 +152,8 @@ function Sidebar({ className, children, dir, ...props }: React.ComponentProps<"d
   return (
     <div
       className="group peer hidden text-sidebar-muted-foreground md:block"
-      data-state={state}
       data-slot="sidebar"
+      data-sidebar-scope={sidebarScope}
     >
       <div
         data-slot="sidebar-gap"
@@ -172,9 +181,9 @@ function Sidebar({ className, children, dir, ...props }: React.ComponentProps<"d
 }
 
 function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<typeof Button>) {
-  const { isMobile, open, openMobile, toggleSidebar } = useSidebar()
-  const isOpen = isMobile ? openMobile : open
-  const label = isOpen ? "Collapse Sidebar" : "Expand Sidebar"
+  const { toggleSidebar } = useSidebar()
+  const expanded = "max-md:hidden sidebar-collapsed:hidden"
+  const collapsed = "md:hidden sidebar-collapsed:block"
 
   return (
     <Button
@@ -193,15 +202,10 @@ function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<t
       }}
       {...props}
     >
-      <PanelLeftCloseIcon
-        data-icon="inline-start"
-        className={cn("sidebar-collapsed:hidden", !openMobile && "max-md:hidden")}
-      />
-      <PanelLeftOpenIcon
-        data-icon="inline-start"
-        className={cn("md:hidden sidebar-collapsed:block", openMobile && "max-md:hidden")}
-      />
-      <span className="sr-only">{label}</span>
+      <PanelLeftCloseIcon data-icon="inline-start" className={expanded} />
+      <PanelLeftOpenIcon data-icon="inline-start" className={collapsed} />
+      <span className={cn("sr-only", expanded)}>Collapse Sidebar</span>
+      <span className={cn("sr-only", collapsed)}>Expand Sidebar</span>
     </Button>
   )
 }
@@ -286,15 +290,9 @@ function SidebarGroup({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function SidebarGroupLabel({
-  className,
-  asChild = false,
-  ...props
-}: React.ComponentProps<"div"> & { asChild?: boolean }) {
-  const Comp = asChild ? Slot.Root : "div"
-
+function SidebarGroupLabel({ className, ...props }: React.ComponentProps<"div">) {
   return (
-    <Comp
+    <div
       data-slot="sidebar-group-label"
       data-sidebar="group-label"
       className={cn(
@@ -332,19 +330,12 @@ const sidebarMenuButtonVariants = cva(
   "peer/menu-button group/menu-button flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[width,height,padding,background-color,color] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:font-medium data-active:text-sidebar-accent-foreground sidebar-collapsed:size-8! sidebar-collapsed:p-2! [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
   {
     variants: {
-      variant: {
-        default: null,
-        outline:
-          "bg-background shadow-[0_0_0_1px_var(--sidebar-border)] hover:shadow-[0_0_0_1px_var(--sidebar-accent)]",
-      },
       size: {
         default: "h-8 text-sm",
-        sm: "h-7 text-xs",
         lg: "h-12 text-sm sidebar-collapsed:p-0!",
       },
     },
     defaultVariants: {
-      variant: "default",
       size: "default",
     },
   }
@@ -353,7 +344,6 @@ const sidebarMenuButtonVariants = cva(
 function SidebarMenuButton({
   asChild = false,
   isActive = false,
-  variant = "default",
   size = "default",
   tooltip,
   className,
@@ -373,7 +363,7 @@ function SidebarMenuButton({
       data-sidebar="menu-button"
       data-size={size}
       data-active={isActive}
-      className={cn(sidebarMenuButtonVariants({ variant, size }), className)}
+      className={cn(sidebarMenuButtonVariants({ size }), className)}
       onClick={(event) => {
         onClick?.(event)
         if (asChild && isMobile) {
@@ -438,14 +428,12 @@ SidebarMenuSubItem.displayName = "SidebarMenuSubItem"
 
 function SidebarMenuSubButton({
   asChild = false,
-  size = "md",
   isActive = false,
   className,
   onClick,
   ...props
 }: React.ComponentProps<"a"> & {
   asChild?: boolean
-  size?: "sm" | "md"
   isActive?: boolean
 }) {
   const Comp = asChild ? Slot.Root : "a"
@@ -455,10 +443,9 @@ function SidebarMenuSubButton({
     <Comp
       data-slot="sidebar-menu-sub-button"
       data-sidebar="menu-sub-button"
-      data-size={size}
       data-active={isActive}
       className={cn(
-        "group/menu-sub-button flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[padding,background-color,color] group-has-data-[sidebar=menu-action]/menu-sub-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-[size=md]:text-sm data-[size=sm]:text-xs data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground sidebar-collapsed:hidden [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
+        "group/menu-sub-button flex h-7 min-w-0 -translate-x-px items-center gap-2 overflow-hidden rounded-md px-2 text-sm text-sidebar-muted-foreground ring-sidebar-ring outline-hidden transition-[padding,background-color,color] group-has-data-[sidebar=menu-action]/menu-sub-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground focus-visible:ring-2 active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground sidebar-collapsed:hidden [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
         className
       )}
       onClick={(event) => {

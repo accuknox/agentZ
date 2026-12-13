@@ -265,7 +265,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
         </div>
       ) : resources.length ? (
         <div className="flex justify-end px-4 pb-6 md:px-6">
-          <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
+          <LoadingButton pending={pending} pendingLabel="Saving…" type="submit">
             <ListTree data-icon="inline-start" />
             Save inheritance
           </LoadingButton>

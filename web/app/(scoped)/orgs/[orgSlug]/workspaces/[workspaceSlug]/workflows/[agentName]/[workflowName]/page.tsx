@@ -197,7 +197,7 @@ function InputRules({ input }: { input: WorkflowInputSchema }) {
       {rules.length ? <span className="flex flex-wrap items-center gap-1.5">{rules}</span> : null}
       {input.pattern === undefined ? null : (
         <details className="group">
-          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background">
             <ChevronRight
               aria-hidden
               className="size-3 transition-transform group-open:rotate-90"

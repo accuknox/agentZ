@@ -113,6 +113,15 @@ async function loadAgents({
     workspaceType: scope.workspace.type,
   }
 
+  const createAction = author ? (
+    <AgentDialog
+      mode="create"
+      actionScope={actionScope}
+      immutableSkills={skills?.skills ?? []}
+      sandboxes={sandboxes?.sandboxes ?? []}
+      initialNextSandboxPageToken={sandboxes?.nextPageToken ?? ""}
+    />
+  ) : undefined
   return page(
     <>
       <RememberRoute />
@@ -129,14 +138,6 @@ async function loadAgents({
         deleteAgentAction={deleteAgentFormAction.bind(null, actionScope)}
       />
     </>,
-    author ? (
-      <AgentDialog
-        mode="create"
-        actionScope={actionScope}
-        immutableSkills={skills?.skills ?? []}
-        sandboxes={sandboxes?.sandboxes ?? []}
-        initialNextSandboxPageToken={sandboxes?.nextPageToken ?? ""}
-      />
-    ) : undefined
+    createAction
   )
 }

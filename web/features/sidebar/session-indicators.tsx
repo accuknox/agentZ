@@ -1,30 +1,23 @@
 import { useQuery } from "@tanstack/react-query"
-import { AlarmClock, LoaderCircle } from "lucide-react"
+import { AlarmClock, Bot, LoaderCircle, Moon } from "lucide-react"
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react"
-import { authClient } from "@/lib/auth-client"
+import { AgentAvatar } from "@/components/interior/agent-presence"
 import { codingGitOptions, codingThreadOptions } from "@/lib/coding/review"
-import {
-  AgentIcon,
-  AgentStatusGlyph,
-  agentStatusLabels,
-  useAgentReadinessState,
-} from "@/components/agent-readiness"
+import { agentReadiness, AgentStatusGlyph, agentStatusLabels } from "@/components/agent-readiness"
 import { sessionDiffQueryOptions } from "@/features/chat/use-opencode-chat"
 import { Skeleton } from "@/components/ui/skeleton"
 import { dayjs, formatShortAge } from "@/lib/format"
 import { cn } from "@/lib/utils"
-import { type ChatSession, type AgentStatus } from "@/lib/gateway/client"
+import { type ChatSession, type Agent } from "@/lib/gateway/client"
 
-export function AgentBadge({
-  status,
-  name,
-  workspaceId,
-}: {
-  status: AgentStatus | undefined
-  name: string
-  workspaceId: string
-}) {
-  const readiness = useAgentReadinessState(name, workspaceId, { initial: status })
+export function SessionAgentIcon({ agent }: { agent?: Agent }) {
+  if (!agent) return <Bot aria-hidden="true" className="size-4 shrink-0" />
+  if (agent.status === "SLEEPING") return <Moon aria-label="Sleeping" className="size-4 shrink-0" />
+  return <AgentAvatar appearance={agent.appearance} />
+}
+
+export function AgentBadge({ agent }: { agent?: Agent }) {
+  const readiness = agentReadiness(agent)
   const label = agentStatusLabels[readiness.kind]
   if (readiness.kind !== "idle" && readiness.kind !== "unknown")
     return <AgentStatusGlyph readiness={readiness} />
@@ -35,7 +28,7 @@ export function AgentBadge({
       className={cn("shrink-0", readiness.kind !== "idle" && "opacity-60")}
       role="img"
     >
-      <AgentIcon name={name} workspaceId={workspaceId} />
+      <SessionAgentIcon agent={agent} />
     </span>
   )
 }
@@ -43,16 +36,17 @@ export function AgentBadge({
 export function SessionCheckout({
   session,
   workspaceId,
+  userId,
 }: {
   session: ChatSession
   workspaceId: string
+  userId: string
 }) {
-  const { data: actor } = authClient.useSession()
   const { data: thread, isPending: threadPending } = useQuery(
     codingThreadOptions(workspaceId, session.agent_name, session.session_id)
   )
   const gitStatus = useQuery({
-    ...codingGitOptions(workspaceId, thread?.worktree.id, actor?.user.id),
+    ...codingGitOptions(workspaceId, thread?.worktree.id, userId),
     enabled: false,
   })
   const {
@@ -93,8 +87,8 @@ export function SessionCheckout({
           className="shrink-0 font-mono"
           role="img"
         >
-          <span className="text-emerald-600 dark:text-emerald-400">+{diff.additions}</span>{" "}
-          <span className="text-red-600 dark:text-red-400">−{diff.deletions}</span>
+          <span className="text-success-foreground">+{diff.additions}</span>{" "}
+          <span className="text-destructive">−{diff.deletions}</span>
         </span>
       ) : null}
     </div>
@@ -110,56 +104,97 @@ export function SessionStatus({
   workspaceId: string
   userId: string
 }) {
-  const wokeAt = session.woke_at
-  const storageKey = JSON.stringify([
-    "chat-wake",
-    userId,
-    workspaceId,
-    session.agent_name,
-    session.session_id,
-  ])
+  if (session.snoozed_until) {
+    const until = dayjs(session.snoozed_until)
+    return (
+      <span
+        className="inline-flex items-center gap-1"
+        title={`Wakes ${until.format("MMM D, h:mm A")}`}
+      >
+        <AlarmClock className="size-3" aria-hidden="true" />
+        {until.format("MMM D, HH:mm")}
+      </span>
+    )
+  }
+  if (session.status !== "idle") {
+    return (
+      <span
+        className="flex items-center gap-1 font-medium text-sidebar-foreground motion-safe:animate-in motion-safe:duration-150 motion-safe:fade-in-0"
+        role="status"
+      >
+        <LoaderCircle aria-hidden="true" className="size-3 motion-safe:animate-spin" />
+        Working
+      </span>
+    )
+  }
+  if (!session.archived && session.woke_at) {
+    return (
+      <WakeNotification
+        key={session.woke_at}
+        wokeAt={session.woke_at}
+        storageKey={JSON.stringify([
+          "chat-wake",
+          userId,
+          workspaceId,
+          session.agent_name,
+          session.session_id,
+        ])}
+        updatedAt={session.updated_at}
+      />
+    )
+  }
+  return <SessionAge updatedAt={session.updated_at} />
+}
+
+const subscribeAge = () => () => {}
+
+function SessionAge({ updatedAt }: { updatedAt: string }) {
+  return useSyncExternalStore(
+    subscribeAge,
+    () => formatShortAge(Date.parse(updatedAt)),
+    () => null
+  )
+}
+
+function WakeNotification({
+  wokeAt,
+  storageKey,
+  updatedAt,
+}: {
+  wokeAt: string
+  storageKey: string
+  updatedAt: string
+}) {
   const [dismissed, setDismissed] = useState(false)
   const savedWake = useSyncExternalStore(
     useCallback(
       (listener) => {
-        if (!wokeAt) return () => {}
         const onStorage = (event: StorageEvent) => {
           if (event.key === storageKey || event.key === null) listener()
         }
         window.addEventListener("storage", onStorage)
         return () => window.removeEventListener("storage", onStorage)
       },
-      [storageKey, wokeAt]
+      [storageKey]
     ),
     () => {
-      if (!wokeAt) return null
       try {
         return window.localStorage.getItem(storageKey)
       } catch {
         return null
       }
     },
-    () => wokeAt ?? null
+    () => wokeAt
   )
-  const woke = wokeAt && !dismissed && savedWake !== wokeAt
-
-  return session.snoozed_until ? (
-    <span
-      className="inline-flex items-center gap-1"
-      title={`Wakes ${dayjs(session.snoozed_until).format("MMM D, h:mm A")}`}
-    >
-      <AlarmClock className="size-3" aria-hidden="true" />
-      {dayjs(session.snoozed_until).format("MMM D, HH:mm")}
-    </span>
-  ) : session.status === "idle" && !session.archived && woke ? (
+  if (dismissed || savedWake === wokeAt) return <SessionAge updatedAt={updatedAt} />
+  return (
     <button
       type="button"
       aria-label="Dismiss Woke notification"
-      className="pointer-events-auto relative inline-flex items-center gap-1 rounded-sm font-medium text-warning-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+      className="pointer-events-auto relative inline-flex items-center gap-1 rounded-sm font-medium text-warning-foreground outline-none hover:underline focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
       title={`Woke from snooze ${dayjs(wokeAt).format("MMM D, h:mm A")}`}
       onClick={(event) => {
         event.stopPropagation()
-        if (!wokeAt) return
         try {
           // A new wake timestamp must remain visible after an earlier dismissal.
           window.localStorage.setItem(storageKey, wokeAt)
@@ -172,15 +207,5 @@ export function SessionStatus({
       <AlarmClock aria-hidden="true" className="size-3" />
       <span role="status">Woke</span>
     </button>
-  ) : session.status === "idle" ? (
-    formatShortAge(new Date(session.updated_at).getTime())
-  ) : (
-    <span
-      className="flex items-center gap-1 font-medium text-info motion-safe:animate-in motion-safe:duration-150 motion-safe:fade-in-0"
-      role="status"
-    >
-      <LoaderCircle aria-hidden="true" className="size-3 motion-safe:animate-spin" />
-      Working
-    </span>
   )
 }

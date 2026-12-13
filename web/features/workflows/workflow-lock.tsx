@@ -37,7 +37,7 @@ export function WorkflowLock({
           <TooltipTrigger asChild>
             <button
               type="button"
-              className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+              className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
               aria-label={`${state} by ${actorName}`}
             >
               <Avatar size="sm" aria-hidden="true">
@@ -50,7 +50,7 @@ export function WorkflowLock({
             <span>
               {state} by {actorName}
             </span>
-            {actor.email ? <span className="opacity-75">{actor.email}</span> : null}
+            {actor.email ? <span>{actor.email}</span> : null}
           </TooltipContent>
         </Tooltip>
       ) : null}
@@ -102,9 +102,7 @@ export function WorkflowLock({
             </svg>
           </Button>
         </TooltipTrigger>
-        <TooltipContent>
-          {pending ? "Saving workflow lock..." : `${action} workflow`}
-        </TooltipContent>
+        <TooltipContent>{pending ? "Saving workflow lock…" : `${action} workflow`}</TooltipContent>
       </Tooltip>
       <span className="sr-only" aria-live="polite">
         {state}

@@ -324,7 +324,7 @@ export function GitToolbar({
                 disabled={busy || data.files.length === 0 || conflicts.length > 0}
                 onSelect={() => setStashAction("stash_create")}
               >
-                <Archive /> Stash changes...
+                <Archive /> Stash changes…
               </DropdownMenuItem>
             </DropdownMenuGroup>
           </DropdownMenuContent>

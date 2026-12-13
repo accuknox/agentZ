@@ -40,7 +40,7 @@ import {
   type CodingProject,
   type ChatSessionGroup,
   type ChatSessionPreference,
-  type AgentStatus,
+  type Agent,
 } from "@/lib/gateway/client"
 import { chatSessionKeys, chatSessionsOptions, SessionContext } from "./session-queries"
 import { useSessionListMotion } from "./use-session-list-motion"
@@ -48,18 +48,18 @@ import { AgentBadge } from "./session-indicators"
 import { SessionCard } from "./session-card"
 
 export function SessionShelf({
+  agents,
   count,
   shelf,
   preferences,
   search,
-  timeZone,
   path,
 }: {
+  agents: ReadonlyMap<string, Agent>
   shelf: "snoozed" | "archived"
   count: number
   preferences: ChatSessionPreference
   search: string
-  timeZone: string
   path: string
 }) {
   const { userId, workspaceId, workspacePath } = use(SessionContext)!
@@ -69,7 +69,7 @@ export function SessionShelf({
       workspaceId,
       { ...preferences, group_by: "none" },
       search,
-      timeZone,
+      "",
       undefined,
       undefined,
       userId,
@@ -126,6 +126,7 @@ export function SessionShelf({
                   `${workspacePath}/agents/${encodeURIComponent(session.agent_name)}/sessions/${encodeURIComponent(session.session_id)}`
                 }
                 compact
+                agent={agents.get(session.agent_name)}
                 session={session}
               />
             ))}
@@ -157,7 +158,7 @@ export function SessionGroup({
   projectActions,
   activeAgentName,
   activeSessionId,
-  agentStatus,
+  agents,
   group,
   onOpenChange,
   open,
@@ -170,7 +171,7 @@ export function SessionGroup({
   projectActions?: ProjectActions
   activeAgentName: string | undefined
   activeSessionId: string | undefined
-  agentStatus: AgentStatus | undefined
+  agents: ReadonlyMap<string, Agent>
   group: ChatSessionGroup
   onOpenChange: (open: boolean) => void
   open: boolean
@@ -260,7 +261,7 @@ export function SessionGroup({
                   </>
                 ) : null}
                 {group.group_by === "agent" && agentName ? (
-                  <AgentBadge status={agentStatus} name={agentName} workspaceId={workspaceId} />
+                  <AgentBadge agent={agents.get(agentName)} />
                 ) : null}
                 {group.group_by === "date" ? (
                   <CalendarDays aria-hidden="true" className="size-4 shrink-0" />
@@ -377,6 +378,7 @@ export function SessionGroup({
                 path ===
                 `${workspacePath}/agents/${encodeURIComponent(session.agent_name)}/sessions/${encodeURIComponent(session.session_id)}`
               }
+              agent={group.group_by === "agent" ? undefined : agents.get(session.agent_name)}
               session={session}
               showAgent={group.group_by !== "agent"}
             />

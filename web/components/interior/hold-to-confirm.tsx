@@ -14,23 +14,17 @@ import { cn } from "@/lib/utils"
 
 type HoldPhase = "idle" | "holding" | "releasing" | "committed"
 
+const duration = 1800
+const releaseRate = 2.5
+const moveTolerance = 10
+
 type UseHoldToConfirmOptions = {
   onConfirm: () => void
   onProgress: (fraction: number) => void
-  duration?: number
-  releaseRate?: number
-  moveTolerance?: number
   disabled?: boolean
 }
 
-function useHoldToConfirm({
-  onConfirm,
-  onProgress,
-  duration = 1800,
-  releaseRate = 2.5,
-  moveTolerance = 10,
-  disabled = false,
-}: UseHoldToConfirmOptions) {
+function useHoldToConfirm({ onConfirm, onProgress, disabled = false }: UseHoldToConfirmOptions) {
   const [phase, setPhase] = useState<HoldPhase>("idle")
 
   const phaseRef = useRef<HoldPhase>("idle")
@@ -112,7 +106,7 @@ function useHoldToConfirm({
 
       raf.current = requestAnimationFrame(loop)
     },
-    [disabled, duration, releaseRate, move, reset]
+    [disabled, move, reset]
   )
 
   const release = useCallback(() => {
@@ -187,7 +181,6 @@ function useHoldToConfirm({
 
 export function HoldToConfirm({
   onConfirm,
-  duration = 1800,
   pending,
   pendingLabel = "Deleting...",
   disabled,
@@ -197,13 +190,11 @@ export function HoldToConfirm({
   type = "button",
   "aria-describedby": describedBy,
   ...props
-}: Omit<ComponentProps<typeof LoadingButton>, "onClick" | "ref" | "type"> & {
-  duration?: number
-} & ({ type: "submit"; onConfirm?: never } | { type?: "button"; onConfirm: () => void })) {
+}: Omit<ComponentProps<typeof LoadingButton>, "onClick" | "ref" | "type"> &
+  ({ type: "submit"; onConfirm?: never } | { type?: "button"; onConfirm: () => void })) {
   const button = useRef<HTMLButtonElement>(null)
   const fill = useRef<HTMLSpanElement>(null)
   const { bind, phase, reset } = useHoldToConfirm({
-    duration,
     onProgress: (fraction) => {
       fill.current?.style.setProperty("clip-path", `inset(0 ${(1 - fraction) * 100}% 0 0)`)
     },

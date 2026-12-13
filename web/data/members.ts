@@ -100,7 +100,7 @@ export type ScopedAssignmentOption = {
   workspace: string | null
 }
 
-export type MessageActorProfile = { id: string; image: string | null; name: string }
+type MessageActorProfile = { id: string; image: string | null; name: string }
 
 export async function getMessageActorProfiles(userIds: string[]): Promise<MessageActorProfile[]> {
   if (userIds.length === 0) {
@@ -120,31 +120,6 @@ export async function getMessageActorProfiles(userIds: string[]): Promise<Messag
       )
     )
     .limit(userIds.length)
-}
-
-export type MemberAdministration = {
-  organization: { id: string; name: string; slug: string }
-  member: ActiveMember
-  roles: ScopedAssignmentOption[]
-  teams: AssignmentOption[]
-  self: boolean
-  agents: { name: string; workspace: string; workspaceSlug: string; updatedAt: string }[]
-  apiKeys: {
-    id: string
-    name: string
-    workspace: string
-    workspaceSlug: string
-    createdAt: string
-    revokedAt: string | null
-  }[]
-  activity: {
-    id: string
-    action: string
-    actorName: string
-    actorImage: string | null
-    createdAt: string
-    result: typeof schema.eventTrailEvents.$inferSelect.result
-  }[]
 }
 
 export type SocialAdmission = {
@@ -562,21 +537,6 @@ export const getMemberActivity = cache(async (orgSlug: string, memberId: string)
     createdAt: dayjs(createdAt).toISOString(),
   }))
 })
-
-export const getMemberAdministration = cache(
-  async (orgSlug: string, memberId: string): Promise<MemberAdministration | null | undefined> => {
-    const identity = await getMemberIdentity(orgSlug, memberId)
-    if (!identity) return identity
-    const [agents, apiKeys, activity, options] = await Promise.all([
-      getMemberAgents(orgSlug, memberId),
-      getMemberApiKeys(orgSlug, memberId),
-      getMemberActivity(orgSlug, memberId),
-      getMemberInvitationOptions(orgSlug),
-    ])
-    if (!agents || !apiKeys || !activity || !options) return
-    return { ...identity, ...options, agents, apiKeys, activity }
-  }
-)
 
 export async function saveMemberAssignments(
   orgSlug: string,

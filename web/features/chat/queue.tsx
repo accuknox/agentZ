@@ -145,7 +145,7 @@ function QueueRow({
         {!coding && item && !owned ? (
           <p className="mb-1 text-xs text-muted-foreground">{item.author.name}</p>
         ) : null}
-        <p className="text-sm leading-6 break-words whitespace-pre-wrap">{text}</p>
+        <p className="text-base leading-6 break-words whitespace-pre-wrap">{text}</p>
         {files.length ? (
           <div className="flex flex-wrap gap-2 pt-1 text-xs text-muted-foreground">
             {files.map((file, index) => (

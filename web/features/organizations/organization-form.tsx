@@ -242,13 +242,13 @@ export function OrganizationForm({ organization }: { organization: OrganizationS
   const photoBusy = photoPending || photoPhase !== "idle"
   const busy = pending || photoBusy
   let announcement = state.saved ? "Organization profile saved." : ""
-  if (pending) announcement = "Saving..."
+  if (pending) announcement = "Saving…"
   const photoStatus = {
     idle: "Use this image",
-    preparing: "Preparing...",
+    preparing: "Preparing…",
     removing: "Use this image",
-    saving: "Saving...",
-    uploading: "Uploading...",
+    saving: "Saving…",
+    uploading: "Uploading…",
   }[photoPhase]
 
   return (
@@ -315,7 +315,7 @@ export function OrganizationForm({ organization }: { organization: OrganizationS
                   <DropdownMenuGroup>
                     <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
                       <ImagePlus />
-                      {logo ? "Replace photo..." : "Upload photo..."}
+                      {logo ? "Replace photo…" : "Upload photo…"}
                     </DropdownMenuItem>
                     {logo ? (
                       <DropdownMenuItem onSelect={removeLogo} variant="destructive">
@@ -394,7 +394,7 @@ export function OrganizationForm({ organization }: { organization: OrganizationS
         <div className="flex justify-end pt-5">
           <LoadingButton
             pending={pending}
-            pendingLabel="Saving..."
+            pendingLabel="Saving…"
             aria-busy={busy}
             disabled={busy}
             type="submit"

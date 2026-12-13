@@ -322,7 +322,7 @@ export function ToolUpload({
                   )}
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">
-                      {reading ? "Reading script..." : file || "Choose or drop a script"}
+                      {reading ? "Reading script…" : file || "Choose or drop a script"}
                     </span>
                     <span className="mt-1 block text-xs text-muted-foreground">
                       .sh, .py, .js · up to 64 KiB
@@ -343,7 +343,7 @@ export function ToolUpload({
                 </label>
                 <FieldDescription>
                   {file
-                    ? `${language === "node" ? "Node.js" : language === "python" ? "Python 3" : "Bash"} · ${new TextEncoder().encode(script).length.toLocaleString()} bytes`
+                    ? `${language === "node" ? "Node.js" : language === "python" ? "Python 3" : "Bash"} · ${new TextEncoder().encode(script).length.toLocaleString("en-US")} bytes`
                     : "The file extension selects the interpreter."}
                 </FieldDescription>
                 <FieldError>
@@ -554,13 +554,13 @@ export function ToolUpload({
         <SheetFooter>
           <LoadingButton
             pending={pending || reading}
-            pendingLabel={pending ? "Saving..." : undefined}
+            pendingLabel={pending ? "Saving…" : undefined}
             disabled={!!fileError}
             form="tool-upload"
             type="submit"
           >
             {existing ? <Pencil aria-hidden="true" /> : <Wrench aria-hidden="true" />}
-            {pending ? "Saving..." : existing ? "Save changes" : "Create tool"}
+            {pending ? "Saving…" : existing ? "Save changes" : "Create tool"}
           </LoadingButton>
         </SheetFooter>
         {/* Nesting keeps discard clicks from dismissing the editor. */}

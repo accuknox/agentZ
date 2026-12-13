@@ -31,15 +31,14 @@ export function DashboardSkeleton({ dashboard }: { dashboard?: Dashboard }) {
 function DashboardWidgetSkeleton({ widget }: { widget?: DashboardWidget }) {
   return (
     <section
-      className={`h-80 min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)] ${dashboardWidgetWidthClasses[widget?.width ?? "full"]}`}
+      className={`${widget?.kind === "gauge" ? "h-56" : "h-80"} flex min-w-0 flex-col overflow-hidden rounded-lg border bg-card ${dashboardWidgetWidthClasses[widget?.width ?? "full"]}`}
     >
-      <header className="flex h-12 items-center gap-2.5 border-b bg-gradient-to-r from-card to-muted/20 px-3.5">
-        <Skeleton className="size-7 shrink-0 rounded-md" />
-        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold tracking-[-0.01em]">
+      <header className="flex h-11 shrink-0 items-center border-b px-4">
+        <h2 className="truncate text-sm font-medium">
           {widget?.title ?? <Skeleton className="h-4 w-32" />}
         </h2>
       </header>
-      <div className="h-[calc(20rem-3rem)] min-w-0">
+      <div className="min-h-0 min-w-0 flex-1">
         {widget?.kind === "table" ? (
           <DashboardTableSkeleton columnCount={widget.columns.length} />
         ) : (

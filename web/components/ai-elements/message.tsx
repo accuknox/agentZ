@@ -73,7 +73,6 @@ type MessageResponseProps = ComponentProps<typeof Streamdown> & {
   agentName?: string
   workspaceId?: string
   onAgentFileOpen?: (path: string, name: string) => void
-  plainCodeBlocks?: boolean
 }
 
 // Mermaid is large and few messages contain diagrams, so load it on first render.
@@ -116,31 +115,11 @@ type MarkdownCodeProps = ComponentProps<"code"> &
     "data-block"?: string
   }
 
-type MarkdownCodeElementProps = MarkdownCodeProps & {
-  plainCodeBlocks?: boolean
-}
-
-const MarkdownCode = ({
-  children,
-  className,
-  plainCodeBlocks = false,
-  ...props
-}: MarkdownCodeProps & { plainCodeBlocks?: boolean }) => {
+const MarkdownCode = ({ children, className, ...props }: MarkdownCodeProps) => {
   const blockCode = typeof children === "string" ? children : Children.toArray(children).join("")
   const trimmedBlockCode = blockCode.replace(/\n+$/u, "")
 
   if (props["data-block"]) {
-    if (plainCodeBlocks) {
-      return (
-        <code
-          className={cn("block font-mono text-sm wrap-break-word whitespace-pre-wrap", className)}
-          {...props}
-        >
-          {trimmedBlockCode}
-        </code>
-      )
-    }
-
     const language = className?.match(codeLanguagePattern)?.[1] ?? "text"
 
     return (
@@ -165,34 +144,12 @@ const MarkdownCode = ({
   )
 }
 
-const MarkdownPre: FC<ComponentProps<"pre"> & ExtraProps & { plainCodeBlocks?: boolean }> = ({
-  children,
-  className,
-  plainCodeBlocks = false,
-  ...props
-}) => {
-  if (!isValidElement<MarkdownCodeElementProps>(children)) {
+const MarkdownPre: FC<ComponentProps<"pre"> & ExtraProps> = ({ children }) => {
+  if (!isValidElement<MarkdownCodeProps>(children)) {
     return <>{children}</>
   }
 
-  if (plainCodeBlocks) {
-    return (
-      <pre
-        className={cn("my-2 overflow-auto wrap-break-word whitespace-pre-wrap", className)}
-        {...props}
-      >
-        {cloneElement(children, {
-          plainCodeBlocks,
-          "data-block": "true",
-        })}
-      </pre>
-    )
-  }
-
-  return cloneElement(children, {
-    plainCodeBlocks,
-    "data-block": "true",
-  })
+  return cloneElement(children, { "data-block": "true" })
 }
 
 const MarkdownUl: FC<ComponentProps<"ul"> & ExtraProps> = ({ children, className, ...props }) => (
@@ -497,14 +454,7 @@ const MarkdownLink = ({
 }
 
 export const MessageResponse = memo(
-  ({
-    agentName,
-    className,
-    onAgentFileOpen,
-    plainCodeBlocks = false,
-    workspaceId,
-    ...props
-  }: MessageResponseProps) => {
+  ({ agentName, className, onAgentFileOpen, workspaceId, ...props }: MessageResponseProps) => {
     // Stable renderer identities let Streamdown reuse completed Markdown blocks.
     const components = useMemo<ComponentProps<typeof Streamdown>["components"]>(
       () => ({
@@ -516,14 +466,14 @@ export const MessageResponse = memo(
             onAgentFileOpen={onAgentFileOpen}
           />
         ),
-        code: (codeProps) => <MarkdownCode {...codeProps} plainCodeBlocks={plainCodeBlocks} />,
+        code: MarkdownCode,
         li: MarkdownLi,
         ol: MarkdownOl,
         p: MarkdownParagraph,
-        pre: (preProps) => <MarkdownPre {...preProps} plainCodeBlocks={plainCodeBlocks} />,
+        pre: MarkdownPre,
         ul: MarkdownUl,
       }),
-      [agentName, onAgentFileOpen, plainCodeBlocks, workspaceId]
+      [agentName, onAgentFileOpen, workspaceId]
     )
     return (
       <Streamdown

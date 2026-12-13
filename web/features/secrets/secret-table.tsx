@@ -1,5 +1,6 @@
 "use client"
 
+import { Lock } from "lucide-react"
 import * as React from "react"
 import { type SortingState, useTable } from "@tanstack/react-table"
 import {
@@ -23,7 +24,6 @@ export function SecretTableSkeleton() {
   return (
     <SecretTable
       agentName=""
-      canCreate={false}
       canDelete={false}
       deleteSecretAction={async (_key, state) => state}
       sortBy="key"
@@ -45,7 +45,7 @@ export function SecretTable({
   workspaceId,
 }: {
   agentName: string
-  canCreate: boolean
+  canCreate?: boolean
   canDelete: boolean
   deleteSecretAction: DeleteSecretFormAction
   page?: { items: SecretListItem[]; nextPageToken: string }
@@ -100,7 +100,14 @@ export function SecretTable({
   return (
     <AdminDataGrid
       ariaLabel="Secrets"
-      emptyState={<AdministrationState kind={canCreate ? "welcome" : "empty"} title="No secrets" />}
+      emptyState={
+        <AdministrationState
+          icon={Lock}
+          kind={canCreate ? "welcome" : "empty"}
+          title="No secrets"
+          description="Store credentials for services your agents use."
+        />
+      }
       layout={secretColumnLayout}
       loading={!page}
       pagination={page ? <TokenTablePagination nextPageToken={page.nextPageToken} /> : undefined}

@@ -3,7 +3,7 @@
 import { useRef, type ReactNode } from "react"
 import { cn } from "@/lib/utils"
 
-type Option<T extends string> = { value: T; label: ReactNode; disabled?: boolean }
+type Option<T extends string> = { value: T; label: ReactNode }
 
 export function SegmentedControl<T extends string>({
   options,
@@ -33,8 +33,7 @@ export function SegmentedControl<T extends string>({
           type="button"
           role="radio"
           aria-checked={value === option.value}
-          disabled={option.disabled}
-          aria-disabled={disabled || option.disabled || undefined}
+          aria-disabled={disabled || undefined}
           tabIndex={value === option.value ? 0 : -1}
           ref={(node) => {
             if (node) buttons.current.set(option.value, node)
@@ -47,22 +46,22 @@ export function SegmentedControl<T extends string>({
             if (disabled) return
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
             event.preventDefault()
-            const enabled = options.filter((item) => !item.disabled)
-            const current = enabled.findIndex((item) => item.value === option.value)
-            let next = enabled.at(0)
-            if (event.key === "End") next = enabled.at(-1)
-            if (event.key === "ArrowRight") next = enabled.at((current + 1) % enabled.length)
+            const current = options.findIndex((item) => item.value === option.value)
+            let next = options.at(0)
+            if (event.key === "End") next = options.at(-1)
+            if (event.key === "ArrowRight") next = options.at((current + 1) % options.length)
             if (event.key === "ArrowLeft")
-              next = enabled.at((current - 1 + enabled.length) % enabled.length)
+              next = options.at((current - 1 + options.length) % options.length)
             if (next) {
               onValueChange(next.value)
               buttons.current.get(next.value)?.focus()
             }
           }}
           className={cn(
-            "inline-flex h-[calc(100%-1px)] min-w-max flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 py-0.5 text-sm font-medium whitespace-nowrap text-foreground/60 transition-[background-color,color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0",
-            value === option.value &&
-              "bg-background text-foreground shadow-sm dark:border-input dark:bg-input/30"
+            "inline-flex h-[calc(100%-1px)] min-w-max flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2.5 py-0.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-[background-color,color,box-shadow] outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background aria-disabled:pointer-events-none aria-disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0",
+            value === option.value
+              ? "bg-background text-foreground shadow-sm dark:border-input dark:bg-input/50"
+              : "hover:bg-background/70 hover:text-foreground"
           )}
         >
           {option.label}

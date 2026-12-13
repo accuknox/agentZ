@@ -150,7 +150,7 @@ function RawPreview({
         className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
         role="status"
       >
-        <Spinner /> Loading preview...
+        <Spinner /> Loading preview…
       </div>
     )
   }

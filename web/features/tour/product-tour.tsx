@@ -191,8 +191,6 @@ export function ProductTour({
     }
   }
 
-  if (isMobile) return null
-
   return (
     <SidebarMenuButton
       aria-busy={starting}
@@ -202,7 +200,7 @@ export function ProductTour({
       tooltip="Take a tour"
     >
       {starting ? <Spinner /> : <Rocket aria-hidden="true" />}
-      <span>{starting ? "Starting tour..." : "Take a tour"}</span>
+      <span>{starting ? "Starting tour…" : "Take a tour"}</span>
     </SidebarMenuButton>
   )
 }

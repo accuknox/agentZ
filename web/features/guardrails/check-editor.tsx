@@ -194,7 +194,7 @@ export function CheckEditor(props: CheckEditorProps) {
                 )}
                 {check.phase === "input" ? "Model request" : "Model response"}
               </span>
-              <span aria-hidden className="text-muted-foreground/50">
+              <span aria-hidden className="text-muted-foreground">
                 ·
               </span>
               <span className="max-w-48 truncate">
@@ -219,7 +219,7 @@ export function CheckEditor(props: CheckEditorProps) {
           </span>
           <ChevronDown
             aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground/70 transition-transform duration-150 group-open/check:rotate-180 motion-reduce:transition-none"
+            className="size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 group-open/check:rotate-180 motion-reduce:transition-none"
           />
           {!disabled ? (
             <Button
@@ -331,7 +331,7 @@ export function CheckEditor(props: CheckEditorProps) {
                       options={regexPresets}
                       value={check.regex.builtins ?? []}
                       placeholder="Select presets"
-                      searchPlaceholder="Search presets..."
+                      searchPlaceholder="Search presets…"
                       onValueChangeAction={(builtins) => {
                         const selected = regexPresets.filter((preset) =>
                           builtins.includes(preset.value)

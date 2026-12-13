@@ -3,7 +3,6 @@
 import Link from "next/link"
 import {
   AppWindow,
-  Building2,
   ChevronsUpDown,
   KeyRound,
   LogOut,
@@ -14,25 +13,14 @@ import {
 import { useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { chatCache } from "@/features/chat/cache"
-import { resolveOrganizationDestinationAction } from "@/features/organizations/actions"
-import { useScopeTransition } from "@/components/scope-transition"
 import { authClient } from "@/lib/auth-client"
-import type { OrganizationSummary } from "@/data/organizations"
-import {
-  Avatar,
-  AvatarFallback,
-  AvatarImage,
-  initialsFromLabel,
-  OrganizationAvatar,
-} from "@/components/ui/avatar"
+import { Avatar, AvatarFallback, AvatarImage, initialsFromLabel } from "@/components/ui/avatar"
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
@@ -73,13 +61,9 @@ export function SettingsNavigation() {
 }
 
 export function NavUser({
-  activeOrganizationId,
-  organizations,
   showPersonalLinks,
   user,
 }: {
-  activeOrganizationId?: string | null
-  organizations: OrganizationSummary[]
   showPersonalLinks: boolean
   user: {
     email?: string | null
@@ -89,15 +73,8 @@ export function NavUser({
 }) {
   const queryClient = useQueryClient()
   const { isMobile, setOpenMobile } = useSidebar()
-  const { isPending: isSwitching, navigate } = useScopeTransition()
   const [isSigningOut, setIsSigningOut] = useState(false)
   const initials = initialsFromLabel(user.name)
-  const duplicateNames = new Set(
-    organizations
-      .map(({ name }) => name)
-      .filter((name, index, names) => names.indexOf(name) !== index)
-  )
-
   async function handleSignOut() {
     if (isSigningOut) return
 
@@ -152,56 +129,6 @@ export function NavUser({
                 </div>
               </div>
             </DropdownMenuLabel>
-            {organizations.length > 0 ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuLabel className="flex items-center gap-1.5">
-                  {isSwitching ? <Spinner className="size-3" /> : <Building2 className="size-3" />}
-                  Organizations
-                </DropdownMenuLabel>
-                <DropdownMenuRadioGroup
-                  value={activeOrganizationId ?? ""}
-                  onValueChange={(organizationId) => {
-                    if (organizationId === activeOrganizationId) {
-                      return
-                    }
-
-                    if (isMobile) {
-                      setOpenMobile(false)
-                    }
-                    navigate(resolveOrganizationDestinationAction(organizationId))
-                  }}
-                >
-                  {organizations.map((organization) => (
-                    <DropdownMenuRadioItem
-                      aria-label={`${organization.name} (${organization.slug})`}
-                      data-organization-id={organization.id}
-                      disabled={isSwitching}
-                      className="cursor-pointer"
-                      key={organization.id}
-                      textValue={`${organization.name} ${organization.slug}`}
-                      value={organization.id}
-                    >
-                      <OrganizationAvatar
-                        className="size-5"
-                        logo={organization.logo}
-                        name={organization.name}
-                      />
-                      <span className="grid min-w-0 flex-1 text-left leading-tight">
-                        <span className="truncate font-medium" title={organization.name}>
-                          {organization.name}
-                        </span>
-                        {duplicateNames.has(organization.name) ? (
-                          <span className="truncate text-xs text-muted-foreground">
-                            {organization.slug}
-                          </span>
-                        ) : null}
-                      </span>
-                    </DropdownMenuRadioItem>
-                  ))}
-                </DropdownMenuRadioGroup>
-              </>
-            ) : null}
             {showPersonalLinks ? (
               <>
                 <DropdownMenuSeparator />
@@ -234,7 +161,7 @@ export function NavUser({
               }}
             >
               {isSigningOut ? <Spinner /> : <LogOut />}
-              {isSigningOut ? "Logging out..." : "Log out"}
+              {isSigningOut ? "Logging out…" : "Log out"}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

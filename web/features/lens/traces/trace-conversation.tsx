@@ -184,7 +184,7 @@ export function TraceConversation({
                         {span.model ? <span>{span.model}</span> : null}
                         {item.duration ? <span>{item.duration}</span> : null}
                         {item.tokens !== undefined ? (
-                          <span>{item.tokens.toLocaleString()} tokens</span>
+                          <span>{item.tokens.toLocaleString("en-US")} tokens</span>
                         ) : null}
                       </span>
                     ) : null}

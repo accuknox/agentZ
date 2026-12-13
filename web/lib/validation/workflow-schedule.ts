@@ -24,7 +24,7 @@ export const runTimeoutSchema = z
   .min(0, "Timeout cannot be negative")
   .max(maxRunTimeoutSeconds, `Timeout must be at most ${maxRunTimeoutSeconds} seconds`)
 
-export const workflowScheduleNameSchema = z
+const workflowScheduleNameSchema = z
   .string()
   .trim()
   .min(1, "Schedule name is required")

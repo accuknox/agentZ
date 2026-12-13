@@ -129,7 +129,7 @@ export function ProviderIdentity({
                       defaultFilter(value, search, keywords) > 0 ? 1 : 0
                     }
                   >
-                    <CommandInput placeholder="Search providers..." />
+                    <CommandInput placeholder="Search providers…" />
                     <CommandList>
                       <CommandEmpty>No provider found.</CommandEmpty>
                       <CommandGroup>

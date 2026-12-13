@@ -1,5 +1,6 @@
 "use client"
 
+import { Bot } from "lucide-react"
 import type { Route } from "next"
 import { useQuery } from "@tanstack/react-query"
 import { type SortingState, useTable } from "@tanstack/react-table"
@@ -92,7 +93,14 @@ export function AgentTable({
       <AdminDataGrid
         ariaLabel="Agents"
         emptyState={
-          <AdministrationState kind={canCreate ? "welcome" : "empty"} title="No agents" />
+          <AdministrationState
+            icon={Bot}
+            kind={canCreate ? "welcome" : "empty"}
+            title="No agents"
+            description={
+              canCreate ? "Create an agent with a sandbox, skills, and tools." : undefined
+            }
+          />
         }
         layout={agentLayout}
         pagination={<TokenTablePagination nextPageToken={nextPageToken} />}

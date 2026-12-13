@@ -172,7 +172,7 @@ function MultiSelectDropdown({
       <PopoverContent
         align="start"
         className={cn(
-          "w-[max(var(--radix-popover-trigger-width),24rem)] max-w-[calc(100vw-2rem)] bg-popover p-0 shadow-sm ring-border",
+          "w-[max(var(--radix-popover-trigger-width),24rem)] max-w-[calc(100vw-2rem)] p-0",
           contentClassName
         )}
         onCloseAutoFocus={(event) => {

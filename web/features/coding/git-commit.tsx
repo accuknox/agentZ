@@ -104,7 +104,7 @@ export function CommitComposer({
           className="max-h-[min(85svh,var(--radix-popover-content-available-height))] w-[min(35rem,calc(100vw-1.5rem))] gap-0 overflow-hidden p-0"
         >
           <div className="flex shrink-0 items-center justify-between border-b px-4 py-3">
-            <h2 id={`commit-title-${thread.worktree.id}`} className="font-medium">
+            <h2 id={`commit-title-${thread.worktree.id}`} className="text-sm font-medium">
               Commit changes
             </h2>
             <Button
@@ -200,7 +200,7 @@ export function CommitComposer({
                     <Textarea
                       {...field}
                       id={`commit-description-${thread.worktree.id}`}
-                      placeholder="Add an optional extended description..."
+                      placeholder="Add an optional extended description…"
                       onChange={(event) => {
                         const input = event.currentTarget
                         const value = input.value

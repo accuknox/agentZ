@@ -36,7 +36,8 @@ import type {
   WorkflowRunNodePhase,
 } from "@/lib/gateway/client"
 import { useIsMobile } from "@/hooks/use-media-query"
-import { dayjs, elapsedSeconds, formatCompactNumber, formatDurationSeconds } from "@/lib/format"
+import { useLocalTime } from "@/features/preferences/use-local-time"
+import { elapsedSeconds, formatCompactNumber, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { triggerIcons } from "./runs-table"
 import { GraphSkeleton } from "../graph-skeleton"
@@ -283,7 +284,7 @@ function RunHeader({
               size="sm"
               variant="outline"
               pending={canceling}
-              pendingLabel="Canceling..."
+              pendingLabel="Canceling…"
               onConfirm={() =>
                 startCancel(async () => {
                   const error = await cancelRunAction()
@@ -307,13 +308,7 @@ function RunHeader({
         <div>
           <dt>Started</dt>
           <dd>
-            {run.started_at ? (
-              <time dateTime={run.started_at} title={dayjs(run.started_at).format("LLL")}>
-                {dayjs(run.started_at).format("lll")}
-              </time>
-            ) : (
-              "Not started"
-            )}
+            {run.started_at ? <RunTime value={run.started_at} format="lll" /> : "Not started"}
           </dd>
         </div>
         <div>
@@ -356,7 +351,7 @@ function RunHeader({
         {tokens.total ? (
           <div>
             <dt>Tokens</dt>
-            <dd className="tabular-nums" title={tokens.total.toLocaleString()}>
+            <dd className="tabular-nums" title={tokens.total.toLocaleString("en-US")}>
               <ValueFlash value={tokens.total}>{formatCompactNumber(tokens.total)}</ValueFlash>
               {tokens.orchestrator === undefined ? (
                 <span
@@ -517,7 +512,7 @@ function LiveIndicator({ reconnecting }: { reconnecting: boolean }) {
             : "bg-success motion-safe:animate-[pulse_2.4s_ease-in-out_infinite]"
         )}
       />
-      {reconnecting ? "Reconnecting..." : "Live"}
+      {reconnecting ? "Reconnecting…" : "Live"}
     </span>
   )
 }
@@ -671,14 +666,16 @@ function InspectorTabs({
 
 const panel = "flex flex-col gap-4 border-t px-4 py-4 text-sm"
 
-const time = (value?: string) =>
-  value ? (
-    <time dateTime={value} title={dayjs(value).format("LLL")}>
-      {dayjs(value).format("LTS")}
+function RunTime({ value, format = "LTS" }: { value?: string; format?: "LTS" | "lll" }) {
+  const localTime = useLocalTime()
+  if (!value) return "—"
+  const date = localTime(value)
+  return (
+    <time dateTime={value} title={date.format("LLL")}>
+      {date.format(format)}
     </time>
-  ) : (
-    "—"
   )
+}
 
 const span = (from?: string, to?: number) =>
   from && to ? formatDurationSeconds(elapsedSeconds(to - Date.parse(from))) : "—"
@@ -768,9 +765,13 @@ function StepOverview({
           )}
         </dd>
         <dt>Started</dt>
-        <dd className="tabular-nums">{time(step.started_at)}</dd>
+        <dd className="tabular-nums">
+          <RunTime value={step.started_at} />
+        </dd>
         <dt>Completed</dt>
-        <dd className="tabular-nums">{time(step.completed_at)}</dd>
+        <dd className="tabular-nums">
+          <RunTime value={step.completed_at} />
+        </dd>
         {step.exit_code !== undefined ? (
           <>
             <dt>Exit code</dt>
@@ -780,7 +781,7 @@ function StepOverview({
         {step.tokens !== undefined ? (
           <>
             <dt>Tokens</dt>
-            <dd className="tabular-nums">{step.tokens.toLocaleString()}</dd>
+            <dd className="tabular-nums">{step.tokens.toLocaleString("en-US")}</dd>
           </>
         ) : null}
         {step.model ? (
@@ -832,9 +833,13 @@ function StageTabs({ stage: { node, status } }: { stage: StageView }) {
         ) : null}
         <dl className={definitions}>
           <dt>Started</dt>
-          <dd className="tabular-nums">{time(status?.started_at)}</dd>
+          <dd className="tabular-nums">
+            <RunTime value={status?.started_at} />
+          </dd>
           <dt>Completed</dt>
-          <dd className="tabular-nums">{time(status?.completed_at)}</dd>
+          <dd className="tabular-nums">
+            <RunTime value={status?.completed_at} />
+          </dd>
           <dt>Goal</dt>
           <dd className="text-pretty">{node.goal}</dd>
           <dt>Done when</dt>

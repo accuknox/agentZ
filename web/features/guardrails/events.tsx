@@ -30,7 +30,7 @@ import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { Badge } from "@/components/ui/badge"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
-import { formatTimestamp } from "@/lib/format"
+import { useLocalTime } from "@/features/preferences/use-local-time"
 
 import dynamic from "next/dynamic"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -100,6 +100,7 @@ type GuardrailEventsProps = {
 /** Without a page, the grid holds its loading layout. */
 export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEventsProps) {
   "use no memo"
+  const localTime = useLocalTime()
   const events = page?.data.events ?? []
   const searchParams = useSearchParams()
   const eventId = searchParams.get("event") ?? ""
@@ -148,7 +149,7 @@ export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEvents
               selectEvent(row.original.id)
             }}
           >
-            {formatTimestamp(getValue())}
+            {localTime(getValue()).format("lll")}
           </button>
         ),
       }),
@@ -264,7 +265,7 @@ export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEvents
         }}
         onRowActivate={(event) => selectEvent(event.id)}
         rowAriaLabel={(event) =>
-          `Inspect ${event.evaluation.context?.checkName || "guardrail evaluation"} from ${formatTimestamp(event.occurred_at)}`
+          `Inspect ${event.evaluation.context?.checkName || "guardrail evaluation"} from ${localTime(event.occurred_at).format("lll")}`
         }
         pagination={
           page ? (

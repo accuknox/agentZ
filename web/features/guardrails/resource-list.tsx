@@ -172,8 +172,10 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
         ariaLabel="Guardrail policies"
         emptyState={
           <AdministrationState
+            icon={BrickWallShield}
             kind={canCreate ? "welcome" : "empty"}
             title="No guardrail policies"
+            description="Choose which checks to run on agent requests and responses."
           />
         }
         layout={{
@@ -290,8 +292,10 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
         ariaLabel="Guardrail providers"
         emptyState={
           <AdministrationState
+            icon={BrickWallShield}
             kind={canCreate ? "welcome" : "empty"}
             title="No guardrail providers"
+            description="Connect a provider to use its checks in guardrail policies."
           />
         }
         layout={{

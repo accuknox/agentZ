@@ -11,14 +11,14 @@ function Avatar({
   size = "default",
   ...props
 }: React.ComponentProps<typeof AvatarPrimitive.Root> & {
-  size?: "default" | "sm" | "lg"
+  size?: "default" | "sm"
 }) {
   return (
     <AvatarPrimitive.Root
       data-slot="avatar"
       data-size={size}
       className={cn(
-        "group/avatar relative flex size-8 shrink-0 rounded-full select-none after:absolute after:inset-0 after:rounded-full after:border after:border-border after:mix-blend-darken data-[size=lg]:size-10 data-[size=sm]:size-6 dark:after:mix-blend-lighten",
+        "group/avatar relative flex size-8 shrink-0 rounded-full select-none after:absolute after:inset-0 after:rounded-full after:border after:border-border after:mix-blend-darken data-[size=sm]:size-6 dark:after:mix-blend-lighten",
         className
       )}
       {...props}
@@ -106,21 +106,19 @@ function UserAvatar({
   id,
   image,
   name,
-  size = "sm",
 }: {
   className?: string
   email?: string | null
   id?: string
   image?: string | null
   name?: string | null
-  size?: "default" | "sm"
 }) {
   const label = name || email || id || "Unknown user"
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Avatar className={className} size={size}>
+        <Avatar className={className} size="sm">
           <AvatarImage alt={label} src={image ?? undefined} />
           <AvatarFallback>{initialsFromLabel(label)}</AvatarFallback>
         </Avatar>
@@ -140,15 +138,13 @@ function OrganizationAvatar({
   className,
   logo,
   name,
-  size = "default",
 }: {
   className?: string
   logo: string | null
   name: string
-  size?: "default" | "sm" | "lg"
 }) {
   return (
-    <Avatar className={className} size={size}>
+    <Avatar className={className}>
       <AvatarImage alt={`${name} profile picture`} src={logo ?? undefined} />
       <AvatarFallback>{initialsFromLabel(name)}</AvatarFallback>
     </Avatar>

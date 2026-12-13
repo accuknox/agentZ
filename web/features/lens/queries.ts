@@ -282,7 +282,7 @@ export async function readMcpGraph(
   return { data: result.data, error: undefined }
 }
 
-export type TelemetryQuery = {
+type TelemetryQuery = {
   agentName: string
   from: string
   to: string

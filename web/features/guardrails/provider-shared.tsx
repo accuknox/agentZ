@@ -16,13 +16,8 @@ export const guardrailProviderLabels: Record<GuardrailConnection["provider"], st
 }
 
 // GuardrailProviderIcon keeps branding consistent across forms, rows, and checks.
-export function GuardrailProviderIcon({
-  provider,
-  className = "size-4 shrink-0",
-}: {
-  provider: GuardrailConnection["provider"]
-  className?: string
-}) {
+export function GuardrailProviderIcon({ provider }: { provider: GuardrailConnection["provider"] }) {
+  const className = "size-4 shrink-0"
   switch (provider) {
     case "AccuKnox":
       return (

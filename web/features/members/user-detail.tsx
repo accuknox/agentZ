@@ -153,7 +153,7 @@ async function MembershipActions({ data, orgSlug }: TabProps) {
   return disableImpact || removeImpact ? (
     <section className="flex max-w-3xl flex-col gap-4 px-4 pt-3 pb-6 sm:flex-row sm:items-center sm:justify-between md:px-6">
       <div>
-        <h2 className="font-medium">Membership actions</h2>
+        <h2 className="text-lg font-medium">Membership actions</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Revoke access temporarily or remove this Membership permanently.
         </p>

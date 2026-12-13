@@ -50,7 +50,7 @@ const CodingTerminal = dynamic(() => import("./terminal").then((module) => modul
   ssr: false,
   loading: () => (
     <div role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
-      <Spinner /> Opening terminal...
+      <Spinner /> Opening terminal…
     </div>
   ),
 })

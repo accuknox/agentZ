@@ -29,7 +29,7 @@ type ScopeTransition = {
 
 const ScopeTransitionContext = createContext<ScopeTransition | null>(null)
 
-export function AgentZTransition() {
+function AgentZTransition() {
   return (
     <div
       aria-label="Loading AgentZ"

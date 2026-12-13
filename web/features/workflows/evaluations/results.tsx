@@ -521,7 +521,7 @@ export function Results({
                   {row.measured_efficiency?.toFixed(3) ?? "—"}
                 </TableCell>
                 <TableCell className={cn(resultColumns.Tokens, "tabular-nums")}>
-                  {row.tokens?.toLocaleString() ?? "—"}
+                  {row.tokens?.toLocaleString("en-US") ?? "—"}
                 </TableCell>
                 <TableCell className={cn(resultColumns.Calls, "tabular-nums")}>
                   {row.tool_calls ?? "—"}
@@ -556,7 +556,7 @@ export function Results({
             description={
               <span className="flex flex-wrap gap-3">
                 {execution?.tokens !== undefined ? (
-                  <span>{execution.tokens.toLocaleString()} tokens</span>
+                  <span>{execution.tokens.toLocaleString("en-US")} tokens</span>
                 ) : null}
                 {execution?.tool_calls !== undefined ? (
                   <span>{execution.tool_calls} tool calls</span>

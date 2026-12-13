@@ -1,5 +1,6 @@
 "use client"
 
+import { Building2 } from "lucide-react"
 import type { Route } from "next"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
@@ -101,7 +102,12 @@ export function WorkspaceTable({
     <AdminDataGrid
       ariaLabel="Workspaces"
       emptyState={
-        <AdministrationState kind={page?.canCreate ? "welcome" : "empty"} title="No workspaces" />
+        <AdministrationState
+          icon={Building2}
+          kind={page?.canCreate ? "welcome" : "empty"}
+          title="No workspaces"
+          description="Organize agents and resources by team or project."
+        />
       }
       layout={layout}
       loading={!page}

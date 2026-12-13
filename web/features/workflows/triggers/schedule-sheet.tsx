@@ -417,7 +417,7 @@ export function ScheduleSheet({
                         className="w-(--radix-popover-trigger-width) p-0"
                       >
                         <Command>
-                          <CommandInput placeholder="Search time zones..." />
+                          <CommandInput placeholder="Search time zones…" />
                           <CommandList>
                             <CommandEmpty>No time zone found.</CommandEmpty>
                             <CommandGroup>
@@ -505,7 +505,7 @@ export function ScheduleSheet({
           <SheetFooter>
             <LoadingButton
               pending={isPending}
-              pendingLabel={isUpdate ? "Saving..." : "Creating..."}
+              pendingLabel={isUpdate ? "Saving…" : "Creating…"}
               type="submit"
               disabled={contract === undefined}
             >

@@ -6,6 +6,7 @@ import { useSelectResource } from "@/components/page-selection"
 import { MessageSquareIcon, CircleAlert } from "lucide-react"
 import { useRouter } from "@bprogress/next/app"
 import { usePathname, useSearchParams } from "next/navigation"
+import { useDateRangeLabel } from "@/features/preferences/use-local-time"
 import { DateRangePicker } from "@/components/ui/calendar"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -74,6 +75,8 @@ export function LensFilters({
   if (selectedAgentName) selectedSubject = `agent:${selectedAgentName}`
   if (selectedApp?.agent_kind) selectedSubject = `external-agent:${selectedApp.client_id}`
   const disabled = pending || selectionPending
+
+  const dateRangeLabel = useDateRangeLabel(from, to)
 
   function updateDate(values: Record<string, string | undefined>) {
     const params = new URLSearchParams(searchParams)
@@ -182,6 +185,7 @@ export function LensFilters({
           />
         ) : null}
         <DateRangePicker
+          label={dateRangeLabel}
           className={dateField}
           onSelect={(range) =>
             updateDate({ from: range.from.toISOString(), to: range.to.toISOString() })
@@ -287,7 +291,7 @@ function LensSessionPicker({
           </SelectGroup>
           {loading ? (
             <div role="status" className="px-2 py-1 text-xs text-muted-foreground">
-              Loading sessions...
+              Loading sessions…
             </div>
           ) : null}
         </SelectContent>

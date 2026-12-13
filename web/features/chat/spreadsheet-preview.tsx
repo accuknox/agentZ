@@ -71,7 +71,7 @@ export function SpreadsheetPreview({ file }: { file: Blob }): React.JSX.Element 
         className="flex h-full items-center justify-center gap-2 text-sm text-muted-foreground"
         role="status"
       >
-        <Spinner /> Rendering spreadsheet...
+        <Spinner /> Rendering spreadsheet…
       </div>
     )
   }

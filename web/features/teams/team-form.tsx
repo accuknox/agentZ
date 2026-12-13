@@ -20,7 +20,7 @@ import { Input } from "@/components/ui/input"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
 import { toast } from "sonner"
 
-export type TeamFormData = {
+type TeamFormData = {
   team?: { id: string; name: string; updatedAt: string; memberIds: string[]; roleIds: string[] }
   members: { id: string; name: string | null; email: string; image: string | null }[]
   roles: { id: string; name: string; scope: string; workspace: string | null }[]
@@ -145,7 +145,7 @@ export function TeamForm({
                   onValueChangeAction={field.onChange}
                   options={memberOptions}
                   placeholder="Select active members"
-                  searchPlaceholder="Search active members..."
+                  searchPlaceholder="Search active members…"
                   value={field.value}
                   disabled={pending}
                 />
@@ -168,7 +168,7 @@ export function TeamForm({
                   onValueChangeAction={field.onChange}
                   options={roleOptions}
                   placeholder="Select Roles"
-                  searchPlaceholder="Search Roles..."
+                  searchPlaceholder="Search roles…"
                   value={field.value}
                   disabled={pending}
                 />
@@ -184,7 +184,7 @@ export function TeamForm({
           </Button>
           <LoadingButton pending={pending} type="submit">
             <Save data-icon="inline-start" />
-            {pending ? "Saving..." : data.team ? "Update team" : "Create team"}
+            {pending ? "Saving…" : data.team ? "Update team" : "Create team"}
           </LoadingButton>
         </div>
       </form>

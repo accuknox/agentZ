@@ -294,7 +294,7 @@ export function SocialAdmissionForm({ data, orgSlug }: { data: SocialAdmission; 
                         value: role.id,
                       }))}
                       placeholder="Select default roles"
-                      searchPlaceholder="Search roles..."
+                      searchPlaceholder="Search roles…"
                       value={field.value}
                     />
                   )}
@@ -320,7 +320,7 @@ export function SocialAdmissionForm({ data, orgSlug }: { data: SocialAdmission; 
                         value: team.id,
                       }))}
                       placeholder="Select default teams"
-                      searchPlaceholder="Search teams..."
+                      searchPlaceholder="Search teams…"
                       value={field.value}
                     />
                   )}
@@ -662,7 +662,7 @@ export function SocialAdmissionForm({ data, orgSlug }: { data: SocialAdmission; 
       ) : null}
 
       <div className="flex justify-end border-t pt-6">
-        <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
+        <LoadingButton pending={pending} pendingLabel="Saving…" type="submit">
           <Save data-icon="inline-start" />
           Save admission policy
         </LoadingButton>

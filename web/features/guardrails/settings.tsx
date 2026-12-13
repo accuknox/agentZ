@@ -57,7 +57,7 @@ export function GuardrailOrganizationSettings(props: GuardrailOrganizationSettin
           disabled={pending}
           emptyMessage="No organization policies found."
           placeholder="Select baseline policies"
-          searchPlaceholder="Search policies..."
+          searchPlaceholder="Search policies…"
           options={organizationPolicies.map((policy) => ({
             icon: BrickWallShield,
             label: policy.displayName,
@@ -123,7 +123,7 @@ export function GuardrailOrganizationSettings(props: GuardrailOrganizationSettin
         </Alert>
       ) : null}
       <div className="-mx-4 flex w-[100cqw] justify-end border-t px-4 pt-6 md:-mx-6 md:px-6">
-        <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
+        <LoadingButton pending={pending} pendingLabel="Saving…" type="submit">
           <Save data-icon="inline-start" />
           Save settings
         </LoadingButton>

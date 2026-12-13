@@ -1,5 +1,6 @@
 "use client"
 
+import { ShieldCheck } from "lucide-react"
 import type { Route } from "next"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
@@ -122,7 +123,14 @@ export function RoleTable({
   return (
     <AdminDataGrid
       ariaLabel={workspace ? "Workspace roles" : "Organization roles"}
-      emptyState={<AdministrationState kind="welcome" title="No roles" />}
+      emptyState={
+        <AdministrationState
+          icon={ShieldCheck}
+          kind="welcome"
+          title="No roles"
+          description="Define scoped permissions for members and teams."
+        />
+      }
       layout={layout}
       loading={!page}
       loadingRows={5}

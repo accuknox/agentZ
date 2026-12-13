@@ -277,7 +277,7 @@ function SandboxSelect({
             className="flex items-center gap-2 px-2 py-1.5 text-xs text-muted-foreground"
           >
             {loading ? <Spinner aria-hidden="true" /> : null}
-            {loading ? "Loading sandboxes..." : "Scroll for more sandboxes"}
+            {loading ? "Loading sandboxes…" : "Scroll for more sandboxes"}
           </div>
         ) : null}
         {error ? (
@@ -306,7 +306,7 @@ export default function AgentForm({
   initialSkills = [],
   initialInstruction = "",
   onCloseAction,
-}: Omit<AgentDialogProps, "open" | "onOpenChangeAction" | "trigger"> & {
+}: Omit<AgentDialogProps, "open" | "onOpenChangeAction"> & {
   onCloseAction: () => void
 }) {
   const router = useRouter()
@@ -493,11 +493,9 @@ export default function AgentForm({
                     onBlurAction={field.onBlur}
                     onValueChangeAction={field.onChange}
                     aria-invalid={fieldState.invalid}
-                    aria-required="true"
                   />
                   {!hasSandboxes ? (
                     <FieldDescription>
-                      Create a sandbox{" "}
                       <button
                         type="button"
                         className="text-foreground underline"
@@ -506,7 +504,7 @@ export default function AgentForm({
                           router.push(`${actionScope.workspacePath}/sandboxes/new`)
                         }}
                       >
-                        here
+                        Create a sandbox
                       </button>{" "}
                       before continuing.
                     </FieldDescription>
@@ -581,7 +579,7 @@ export default function AgentForm({
                     data-over-limit={length > maxLength}
                     aria-label="Instruction character count"
                   >
-                    {length.toLocaleString()} / {maxLength.toLocaleString()}
+                    {length.toLocaleString("en-US")} / {maxLength.toLocaleString("en-US")}
                   </div>
                   {fieldState.invalid && <FieldError errors={[fieldState.error]} />}
                 </Field>

@@ -98,13 +98,15 @@ export function AppSidebar(props: AppSidebarProps) {
     ...sidebarProps
   } = props
 
-  const userMenu = user ? (
-    <NavUser
-      activeOrganizationId={activeOrganizationId}
-      showPersonalLinks={scope.kind !== "settings"}
+  const switcher = (
+    <WorkspaceSwitcher
+      scope={scope}
       organizations={organizations}
-      user={user}
+      activeOrganizationId={activeOrganizationId}
     />
+  )
+  const userMenu = user ? (
+    <NavUser showPersonalLinks={scope.kind !== "settings"} user={user} />
   ) : null
 
   if (scope.kind === "workspace" && scope.workspace.state === "ready") {
@@ -113,13 +115,19 @@ export function AppSidebar(props: AppSidebarProps) {
         <Suspense
           fallback={
             <WorkspaceSidebarSkeleton
+              switcher={switcher}
               scope={scope}
               showTourButton={showTourButton}
               userMenu={userMenu}
             />
           }
         >
-          <WorkspaceSidebar scope={scope} showTourButton={showTourButton} userMenu={userMenu} />
+          <WorkspaceSidebar
+            switcher={switcher}
+            scope={scope}
+            showTourButton={showTourButton}
+            userMenu={userMenu}
+          />
         </Suspense>
         <SidebarRail />
       </Sidebar>
@@ -127,7 +135,7 @@ export function AppSidebar(props: AppSidebarProps) {
   }
 
   return (
-    <Sidebar data-app-sidebar {...sidebarProps}>
+    <Sidebar data-app-sidebar data-sidebar-scope="compact" {...sidebarProps}>
       <SidebarHeader className="min-h-(--workspace-topbar-height) flex-row items-center p-2">
         {scope.kind === "settings" && scope.hasAppDestination ? (
           <SidebarMenu>
@@ -146,12 +154,19 @@ export function AppSidebar(props: AppSidebarProps) {
             </SidebarMenuItem>
           </SidebarMenu>
         ) : (
-          <WorkspaceSwitcher scope={scope} />
+          switcher
         )}
         <SidebarLinks showEnterpriseUpgrade={getEnv().ENABLE_ENTERPRISE_UPGRADE} />
       </SidebarHeader>
       <SidebarContent className="gap-0">
-        {scope.kind === "settings" ? <SettingsNavigation /> : null}
+        {scope.kind === "settings" ? (
+          <>
+            {scope.hasAppDestination && organizations.length > 1 ? (
+              <SidebarGroup>{switcher}</SidebarGroup>
+            ) : null}
+            <SettingsNavigation />
+          </>
+        ) : null}
         {scope.kind === "organization" ? (
           <OrganizationNavigation
             canEnterOrganization={scope.canEnterOrganization}
@@ -184,9 +199,9 @@ export function AppSidebar(props: AppSidebarProps) {
 }
 
 /** Holds the app sidebar's frame while its scope resolves. */
-export function AppSidebarSkeleton() {
+export function AppSidebarSkeleton({ compact = false }: { compact?: boolean }) {
   return (
-    <Sidebar aria-busy="true" data-app-sidebar>
+    <Sidebar aria-busy="true" data-app-sidebar data-sidebar-scope={compact ? "compact" : undefined}>
       <SidebarHeader className="min-h-(--workspace-topbar-height) flex-row items-center p-2">
         <div className="flex h-12 flex-1 items-center gap-2 px-2">
           <Skeleton className="size-8 shrink-0 rounded-md bg-sidebar-border" />
@@ -223,7 +238,7 @@ function WorkspaceSidebarSkeleton(props: WorkspaceSidebarProps) {
   return (
     <>
       <SidebarHeader className="min-h-(--workspace-topbar-height) flex-row items-center p-2">
-        <WorkspaceSwitcher scope={scope} />
+        {props.switcher}
         <SidebarLinks showEnterpriseUpgrade={getEnv().ENABLE_ENTERPRISE_UPGRADE} />
       </SidebarHeader>
       <SidebarContent
@@ -262,6 +277,7 @@ function WorkspaceSidebarSkeleton(props: WorkspaceSidebarProps) {
 }
 
 type WorkspaceSidebarProps = {
+  switcher: React.ReactNode
   scope: Extract<SidebarScope, { kind: "workspace" }>
   showTourButton: boolean
   userMenu: React.ReactNode
@@ -303,6 +319,7 @@ async function WorkspaceSidebar(props: WorkspaceSidebarProps) {
 
   return (
     <WorkspaceNavigation
+      switcher={props.switcher}
       headerActions={<SidebarLinks showEnterpriseUpgrade={getEnv().ENABLE_ENTERPRISE_UPGRADE} />}
       scope={scope}
       showAgents={showAgents}

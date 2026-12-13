@@ -9,6 +9,7 @@ import {
   AlarmClock,
   AlarmClockOff,
   CalendarClock,
+  MoreHorizontal,
   Pencil,
   Trash2,
   Pin,
@@ -19,7 +20,7 @@ import {
 import { memo, use, type MouseEvent } from "react"
 import { toast } from "sonner"
 import { useHasVisibleChat } from "@/features/chat/display"
-import { AgentIcon, watchAgentsQueryOptions } from "@/components/agent-readiness"
+import { watchAgentsQueryOptions } from "@/components/agent-readiness"
 import { Button } from "@/components/ui/button"
 import {
   ContextMenu,
@@ -31,6 +32,16 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { PresenceAvatars } from "@/components/interior/presence-avatars"
 import { sessionDeletion } from "@/features/chat/session-deletion"
 import {
@@ -41,19 +52,21 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Input } from "@/components/ui/input"
 import { useSidebar } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
-import { type ChatSession } from "@/lib/gateway/client"
+import { type Agent, type ChatSession } from "@/lib/gateway/client"
 import { SessionContext } from "./session-queries"
-import { SessionCheckout, SessionStatus } from "./session-indicators"
+import { SessionAgentIcon, SessionCheckout, SessionStatus } from "./session-indicators"
 import { useSessionActions } from "./use-session-actions"
 
 const DeleteChatDialog = dynamic(() => import("./delete-chat-dialog"), { loading: () => null })
 function SessionCardView({
   active,
+  agent,
   compact = false,
   session,
   showAgent = true,
 }: {
   active: boolean
+  agent?: Agent
   compact?: boolean
   session: ChatSession
   showAgent?: boolean
@@ -104,7 +117,7 @@ function SessionCardView({
           prefetch={false}
           onClick={openSession}
           aria-label="Subscribed to a workflow schedule"
-          className="pointer-events-auto relative inline-flex shrink-0 rounded-sm text-sidebar-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+          className="pointer-events-auto relative inline-flex shrink-0 rounded-sm text-sidebar-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
         >
           <CalendarClock className="size-3.5" aria-hidden="true" />
         </Link>
@@ -121,7 +134,7 @@ function SessionCardView({
       maxLength={200}
       disabled={edit.isPending}
       dir="auto"
-      className="pointer-events-auto relative h-5 min-w-0 flex-1 rounded-sm px-1 py-0 text-sm font-medium shadow-none focus-visible:ring-0"
+      className="pointer-events-auto relative h-5 min-w-0 flex-1 rounded-sm px-1 py-0 text-sm font-medium shadow-none"
       onFocus={(event) => event.currentTarget.select()}
       onChange={(event) => setTitle(event.target.value)}
       onClick={(event) => event.stopPropagation()}
@@ -180,14 +193,7 @@ function SessionCardView({
       ) : null}
     </>
   )
-  const status = (
-    <SessionStatus
-      key={session.woke_at}
-      session={session}
-      workspaceId={workspaceId}
-      userId={userId}
-    />
-  )
+  const status = <SessionStatus session={session} workspaceId={workspaceId} userId={userId} />
   const avatars =
     session.participants.length > 0 ? (
       <PresenceAvatars
@@ -203,26 +209,138 @@ function SessionCardView({
       />
     ) : null
 
+  function handleMenuOpen(open: boolean) {
+    if (!open) return
+    const now = new Date()
+    const evening = new Date(now)
+    evening.setHours(18, 0, 0, 0)
+    const tomorrow = new Date(now)
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    tomorrow.setHours(9, 0, 0, 0)
+    setSnoozeTimes(
+      [
+        { label: "In 1 hour", at: new Date(now.getTime() + 3600000) },
+        { label: "In 3 hours", at: new Date(now.getTime() + 10800000) },
+        { label: "This evening", at: evening },
+        { label: "Tomorrow", at: tomorrow },
+      ].filter((choice) => choice.at > now)
+    )
+  }
+  function handleMenuClose(event: Event) {
+    if (!renameRequestedRef.current) return
+    event.preventDefault()
+    renameRequestedRef.current = false
+    setRenaming(true)
+  }
+  function renderItems(dropdown: boolean) {
+    const MenuGroup = dropdown ? DropdownMenuGroup : ContextMenuGroup
+    const MenuItem = dropdown ? DropdownMenuItem : ContextMenuItem
+    const MenuSub = dropdown ? DropdownMenuSub : ContextMenuSub
+    const MenuSubTrigger = dropdown ? DropdownMenuSubTrigger : ContextMenuSubTrigger
+    const MenuSubContent = dropdown ? DropdownMenuSubContent : ContextMenuSubContent
+    return (
+      <MenuGroup>
+        <MenuItem
+          onSelect={() => {
+            void navigator.clipboard.writeText(session.session_id).then(
+              () => toast.success("Session ID copied"),
+              () => toast.error("Could not copy session ID")
+            )
+          }}
+        >
+          <Copy />
+          Copy session ID
+        </MenuItem>
+        <MenuItem
+          disabled={edit.isPending}
+          onSelect={() => edit.mutate({ pinned: !session.state.pinned })}
+        >
+          {session.state.pinned ? <PinOff /> : <Pin />}
+          {pinAction}
+        </MenuItem>
+        {!coding ? (
+          <MenuItem
+            disabled={edit.isPending || (session.state.locked && !session.state.is_participant)}
+            onSelect={() => edit.mutate({ locked: !session.state.locked })}
+          >
+            {session.state.locked ? <LockKeyholeOpen /> : <LockKeyhole />}
+            {session.state.locked ? "Unlock" : "Lock"}
+            {session.state.locked && !session.state.is_participant ? (
+              <span className="ml-auto text-xs text-muted-foreground">Participants only</span>
+            ) : null}
+          </MenuItem>
+        ) : null}
+        <MenuItem
+          disabled={edit.isPending}
+          onSelect={() => {
+            renameCancelledRef.current = false
+            renameRequestedRef.current = true
+            setTitle(session.title)
+          }}
+        >
+          <Pencil />
+          Rename
+        </MenuItem>
+        <MenuItem
+          disabled={edit.isPending || (!session.archived && shelvingDisabled)}
+          onSelect={() => edit.mutate({ shelf: session.archived ? "active" : "archived" })}
+        >
+          {session.archived ? <ArchiveRestore /> : <Archive />}
+          {session.archived ? "Unarchive" : "Archive"}
+          {!session.archived && shelvingDisabled ? (
+            <span className="ml-auto text-xs text-muted-foreground">{shelvingHint}</span>
+          ) : null}
+        </MenuItem>
+        {snoozed ? (
+          <MenuItem disabled={edit.isPending} onSelect={() => edit.mutate({ shelf: "active" })}>
+            <AlarmClockOff />
+            Wake now
+          </MenuItem>
+        ) : !session.archived ? (
+          <MenuSub>
+            <MenuSubTrigger disabled={edit.isPending || shelvingDisabled}>
+              <AlarmClock />
+              Snooze
+              {shelvingDisabled ? (
+                <span className="ml-auto text-xs text-muted-foreground">{shelvingHint}</span>
+              ) : null}
+            </MenuSubTrigger>
+            <MenuSubContent>
+              <MenuGroup>
+                {snoozeTimes.map((choice) => (
+                  <MenuItem
+                    key={choice.label}
+                    onSelect={() =>
+                      edit.mutate({ shelf: "snoozed", snoozed_until: choice.at.toISOString() })
+                    }
+                  >
+                    {choice.label} (
+                    {choice.at.toLocaleTimeString(undefined, {
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}
+                    )
+                  </MenuItem>
+                ))}
+              </MenuGroup>
+            </MenuSubContent>
+          </MenuSub>
+        ) : null}
+        <MenuItem
+          variant="destructive"
+          disabled={session.state.locked}
+          title={session.state.locked ? "Unlock this chat before deleting it" : undefined}
+          onSelect={() => setConfirmingDelete(true)}
+        >
+          <Trash2 />
+          Delete chat
+        </MenuItem>
+      </MenuGroup>
+    )
+  }
+
   return (
-    <ContextMenu
-      onOpenChange={(open) => {
-        if (!open) return
-        const now = new Date()
-        const evening = new Date(now)
-        evening.setHours(18, 0, 0, 0)
-        const tomorrow = new Date(now)
-        tomorrow.setDate(tomorrow.getDate() + 1)
-        tomorrow.setHours(9, 0, 0, 0)
-        setSnoozeTimes(
-          [
-            { label: "In 1 hour", at: new Date(now.getTime() + 3600000) },
-            { label: "In 3 hours", at: new Date(now.getTime() + 10800000) },
-            { label: "This evening", at: evening },
-            { label: "Tomorrow", at: tomorrow },
-          ].filter((choice) => choice.at > now)
-        )
-      }}
-    >
+    <ContextMenu onOpenChange={handleMenuOpen}>
       <ContextMenuTrigger asChild>
         <li
           className={cn(
@@ -279,7 +397,7 @@ function SessionCardView({
           />
           {compact ? (
             <div className="pointer-events-none relative flex h-10 min-w-0 items-center gap-2 px-(--sidebar-row-content-inset)">
-              <AgentIcon name={session.agent_name} workspaceId={workspaceId} />
+              <SessionAgentIcon agent={agent} />
               <span
                 className={cn(
                   "flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-sm font-medium",
@@ -295,7 +413,7 @@ function SessionCardView({
               </span>
               <Button
                 aria-label={session.archived ? "Unarchive" : "Wake now"}
-                className="pointer-events-auto hidden group-focus-within/session:inline-flex group-hover/session:inline-flex [@media(hover:none)]:inline-flex"
+                className="pointer-events-auto relative z-10 hidden group-focus-within/session:inline-flex group-hover/session:inline-flex [@media(hover:none)]:inline-flex"
                 disabled={edit.isPending}
                 size="icon-sm"
                 variant="ghost"
@@ -312,9 +430,7 @@ function SessionCardView({
               )}
             >
               <div className="flex h-5 min-w-0 items-center gap-1.5 text-xs text-sidebar-muted-foreground">
-                {showAgent ? (
-                  <AgentIcon name={session.agent_name} workspaceId={workspaceId} />
-                ) : null}
+                {showAgent ? <SessionAgentIcon agent={agent} /> : null}
                 <span className="min-w-0 flex-1 truncate font-semibold">
                   {showAgent ? session.agent_name : null}
                 </span>
@@ -324,12 +440,27 @@ function SessionCardView({
                 <span className="flex min-w-18 shrink-0 items-center justify-end tabular-nums">
                   {status}
                 </span>
+                <DropdownMenu onOpenChange={handleMenuOpen}>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      aria-label={`Actions for ${shownTitle}`}
+                      size="icon-sm"
+                      variant="ghost"
+                      className="pointer-events-auto relative z-10 -mr-1 size-6 text-sidebar-foreground group-focus-within/session:opacity-100 group-hover/session:opacity-100 data-[state=open]:opacity-100 [@media(hover:hover)]:opacity-0"
+                    >
+                      <MoreHorizontal />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" onCloseAutoFocus={handleMenuClose}>
+                    {renderItems(true)}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               </div>
               <div className={cn("mt-1 flex min-w-0 items-center gap-2", coding ? "h-5" : "h-6")}>
                 <h3
                   className={cn(
-                    "flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-sm leading-5 font-semibold text-sidebar-foreground/80",
-                    active && "text-sidebar-foreground",
+                    "flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-sm leading-5 font-semibold text-sidebar-foreground",
                     session.archived && !active && "font-normal text-sidebar-muted-foreground"
                   )}
                 >
@@ -339,119 +470,15 @@ function SessionCardView({
                 </h3>
                 {avatars}
               </div>
-              {coding ? <SessionCheckout session={session} workspaceId={workspaceId} /> : null}
+              {coding ? (
+                <SessionCheckout session={session} workspaceId={workspaceId} userId={userId} />
+              ) : null}
             </div>
           )}
         </li>
       </ContextMenuTrigger>
-      <ContextMenuContent
-        onCloseAutoFocus={(event) => {
-          if (!renameRequestedRef.current) return
-          event.preventDefault()
-          renameRequestedRef.current = false
-          setRenaming(true)
-        }}
-      >
-        <ContextMenuGroup>
-          <ContextMenuItem
-            onSelect={() => {
-              void navigator.clipboard.writeText(session.session_id).then(
-                () => toast.success("Session ID copied"),
-                () => toast.error("Could not copy session ID")
-              )
-            }}
-          >
-            <Copy />
-            Copy session ID
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={edit.isPending}
-            onSelect={() => edit.mutate({ pinned: !session.state.pinned })}
-          >
-            {session.state.pinned ? <PinOff /> : <Pin />}
-            {pinAction}
-          </ContextMenuItem>
-          {!coding ? (
-            <ContextMenuItem
-              disabled={edit.isPending || (session.state.locked && !session.state.is_participant)}
-              onSelect={() => edit.mutate({ locked: !session.state.locked })}
-            >
-              {session.state.locked ? <LockKeyholeOpen /> : <LockKeyhole />}
-              {session.state.locked ? "Unlock" : "Lock"}
-              {session.state.locked && !session.state.is_participant ? (
-                <span className="ml-auto text-xs text-muted-foreground">Participants only</span>
-              ) : null}
-            </ContextMenuItem>
-          ) : null}
-          <ContextMenuItem
-            disabled={edit.isPending}
-            onSelect={() => {
-              renameCancelledRef.current = false
-              renameRequestedRef.current = true
-              setTitle(session.title)
-            }}
-          >
-            <Pencil />
-            Rename
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={edit.isPending || (!session.archived && shelvingDisabled)}
-            onSelect={() => edit.mutate({ shelf: session.archived ? "active" : "archived" })}
-          >
-            {session.archived ? <ArchiveRestore /> : <Archive />}
-            {session.archived ? "Unarchive" : "Archive"}
-            {!session.archived && shelvingDisabled ? (
-              <span className="ml-auto text-xs text-muted-foreground">{shelvingHint}</span>
-            ) : null}
-          </ContextMenuItem>
-          {snoozed ? (
-            <ContextMenuItem
-              disabled={edit.isPending}
-              onSelect={() => edit.mutate({ shelf: "active" })}
-            >
-              <AlarmClockOff />
-              Wake now
-            </ContextMenuItem>
-          ) : !session.archived ? (
-            <ContextMenuSub>
-              <ContextMenuSubTrigger disabled={edit.isPending || shelvingDisabled}>
-                <AlarmClock />
-                Snooze
-                {shelvingDisabled ? (
-                  <span className="ml-auto text-xs text-muted-foreground">{shelvingHint}</span>
-                ) : null}
-              </ContextMenuSubTrigger>
-              <ContextMenuSubContent>
-                <ContextMenuGroup>
-                  {snoozeTimes.map((choice) => (
-                    <ContextMenuItem
-                      key={choice.label}
-                      onSelect={() =>
-                        edit.mutate({ shelf: "snoozed", snoozed_until: choice.at.toISOString() })
-                      }
-                    >
-                      {choice.label} (
-                      {choice.at.toLocaleTimeString(undefined, {
-                        hour: "numeric",
-                        minute: "2-digit",
-                      })}
-                      )
-                    </ContextMenuItem>
-                  ))}
-                </ContextMenuGroup>
-              </ContextMenuSubContent>
-            </ContextMenuSub>
-          ) : null}
-          <ContextMenuItem
-            variant="destructive"
-            disabled={session.state.locked}
-            title={session.state.locked ? "Unlock this chat before deleting it" : undefined}
-            onSelect={() => setConfirmingDelete(true)}
-          >
-            <Trash2 />
-            Delete chat
-          </ContextMenuItem>
-        </ContextMenuGroup>
+      <ContextMenuContent onCloseAutoFocus={handleMenuClose}>
+        {renderItems(false)}
       </ContextMenuContent>
       {confirmingDelete && (
         <DeleteChatDialog

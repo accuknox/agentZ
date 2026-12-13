@@ -914,7 +914,7 @@ export async function authPageParameters(search: Awaited<PageProps<"/signin">["s
   }
 }
 
-export type Auth = BetterAuthInstance<ReturnType<typeof buildAuthOptions>>
+type Auth = BetterAuthInstance<ReturnType<typeof buildAuthOptions>>
 let authInstance: Auth | undefined
 
 const authConfig = {

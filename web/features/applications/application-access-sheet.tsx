@@ -114,7 +114,7 @@ export function ApplicationAccessDetails({
             {accountScopes.length ? (
               <details className="group" open>
                 <summary className="flex cursor-pointer list-none items-center gap-3 py-2 font-medium focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                  <Check aria-hidden="true" className="size-4 shrink-0 text-success" />
+                  <Check aria-hidden="true" className="size-4 shrink-0 text-success-foreground" />
                   Your account information
                   <ChevronDown
                     aria-hidden="true"

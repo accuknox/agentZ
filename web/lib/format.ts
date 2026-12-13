@@ -49,7 +49,7 @@ const ianaTimeZones: Record<string, string> = {
 }
 
 /** ianaTimeZone maps a CLDR time-zone name to the IANA name the gateway expects. */
-export function ianaTimeZone(timeZone: string) {
+function ianaTimeZone(timeZone: string) {
   return ianaTimeZones[timeZone] ?? timeZone
 }
 

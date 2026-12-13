@@ -11,9 +11,9 @@ import { listOrganizationRoles, listWorkspaceRoles } from "@/data/roles"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { RoleTable } from "./role-table"
 
-type Props = PageProps<"/orgs/[orgSlug]/roles"> & { workspace?: boolean }
+type Props = PageProps<"/orgs/[orgSlug]/roles">
 
-export function RolesPage(props: Props) {
+export function RolesPage({ workspace, ...props }: Props & { workspace?: boolean }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
@@ -29,7 +29,7 @@ export function RolesPage(props: Props) {
           </Suspense>
         }
       />
-      <Suspense fallback={<RoleTable workspace={props.workspace} />}>
+      <Suspense fallback={<RoleTable workspace={workspace} />}>
         <Roles {...props} />
       </Suspense>
     </div>

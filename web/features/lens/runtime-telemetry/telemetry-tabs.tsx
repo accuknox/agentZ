@@ -1,10 +1,9 @@
 "use client"
 
 import type { Route } from "next"
-import { useSearchParams, useSelectedLayoutSegment } from "next/navigation"
+import { useSearchParams } from "next/navigation"
 import { RouteTabs, type RouteTab } from "@/components/route-tabs"
 import { tabsListVariants } from "@/components/ui/tabs"
-import { TelemetrySummaryTable } from "./summary-table"
 import { cn } from "@/lib/utils"
 
 export function TelemetryTabs({ basePath }: { basePath: string }) {
@@ -40,7 +39,7 @@ export function TelemetryTabsSkeleton() {
       <div className={cn(tabsListVariants(), "min-w-max")} aria-hidden="true">
         {["Process", "File", "Network"].map((label) => (
           <span
-            className="inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center rounded-md border border-transparent px-2.5 py-0.5 text-sm font-medium whitespace-nowrap text-foreground/60"
+            className="inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center rounded-md border border-transparent px-2.5 py-0.5 text-sm font-medium whitespace-nowrap text-foreground"
             key={label}
           >
             {label}
@@ -48,14 +47,5 @@ export function TelemetryTabsSkeleton() {
         ))}
       </div>
     </div>
-  )
-}
-
-export function TelemetryTableSkeleton() {
-  const segment = useSelectedLayoutSegment()
-  return (
-    <TelemetrySummaryTable
-      tab={segment === "file" || segment === "network" ? segment : "process"}
-    />
   )
 }

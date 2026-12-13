@@ -373,7 +373,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
               <LoadingButton
                 disabled={!checks.length}
                 pending={pending}
-                pendingLabel="Saving..."
+                pendingLabel="Saving…"
                 type="submit"
               >
                 <Save data-icon="inline-start" />

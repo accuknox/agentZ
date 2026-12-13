@@ -19,9 +19,7 @@ export default function OrganizationProvisioningPage({
 }) {
   return (
     <FlowPage>
-      <Suspense
-        fallback={<Shimmer className="mt-10">Checking Organisation provisioning...</Shimmer>}
-      >
+      <Suspense fallback={<Shimmer className="mt-10">Checking organization provisioning…</Shimmer>}>
         <OrganizationProvisioning params={params} />
       </Suspense>
     </FlowPage>

@@ -11,7 +11,7 @@ import {
 } from "@/lib/gateway/client"
 import { inferenceProvidersTag } from "@/data/cache"
 
-export type InferenceProvidersResult =
+type InferenceProvidersResult =
   | {
       providers: InferenceProvider[]
       error: undefined
@@ -21,7 +21,7 @@ export type InferenceProvidersResult =
       error: GatewayError
     }
 
-export type InferenceProvidersPageResult = Page<"providers", InferenceProvider>
+type InferenceProvidersPageResult = Page<"providers", InferenceProvider>
 
 export async function listInferenceProvidersPageCachedQuery(
   query: { limit: number; page_token?: string },

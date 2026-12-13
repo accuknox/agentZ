@@ -285,7 +285,7 @@ function CreateAPIKeyDialogContent({
                           })) satisfies MultiSelectDropdownOption[]
                         }
                         placeholder="Select Agents"
-                        searchPlaceholder="Search Agents..."
+                        searchPlaceholder="Search agents…"
                         value={field.value}
                         aria-describedby="api-key-target-agents-error"
                         aria-required="true"
@@ -374,7 +374,7 @@ function WorkflowTargetInput({
           id="api-key-target-workflows"
           type="button"
           className={cn(
-            "flex h-8 w-full items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent py-2 pr-2 pl-2.5 text-sm whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 data-placeholder:text-muted-foreground dark:bg-input/30 dark:hover:bg-input/50",
+            "flex h-8 w-full items-center justify-between gap-1.5 rounded-lg border border-input bg-transparent py-2 pr-2 pl-2.5 text-sm whitespace-nowrap transition-colors outline-none select-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background data-placeholder:text-muted-foreground dark:bg-input/30 dark:hover:bg-input/50",
             targets.length === 0 && "text-muted-foreground",
             invalid &&
               "border-destructive ring-destructive/20 focus-visible:ring-destructive/20 dark:border-destructive/50"
@@ -391,7 +391,7 @@ function WorkflowTargetInput({
       >
         <Command>
           <CommandInput
-            placeholder="Search workflows..."
+            placeholder="Search workflows…"
             aria-invalid={invalid}
             aria-required="true"
           />

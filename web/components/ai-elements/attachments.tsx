@@ -3,7 +3,7 @@
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { FileTextIcon, ImageIcon, Music2Icon, PaperclipIcon, VideoIcon, XIcon } from "lucide-react"
-import type { ComponentProps, HTMLAttributes, ReactNode } from "react"
+import type { ComponentProps, HTMLAttributes } from "react"
 import { createContext, useContext, useMemo } from "react"
 
 // ============================================================================
@@ -14,7 +14,6 @@ type FileAttachmentBase = {
   filename: string
   id: string
   mediaType: string
-  size?: number
   type: "file"
 }
 
@@ -339,20 +338,8 @@ export const Attachment = ({
 // AttachmentPreview - Media preview
 // ============================================================================
 
-type AttachmentPreviewProps = HTMLAttributes<HTMLElement> & {
-  fallbackIcon?: ReactNode
-}
-
-export const AttachmentPreview = ({
-  fallbackIcon,
-  className,
-  ...props
-}: AttachmentPreviewProps) => {
+export const AttachmentPreview = ({ className, ...props }: HTMLAttributes<HTMLElement>) => {
   const { data, mediaCategory, variant } = useAttachmentContext()
-
-  const renderIcon = (Icon: typeof ImageIcon) => (
-    <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
-  )
 
   const renderContent = () => {
     if (mediaCategory === "image" && data.url) {
@@ -369,7 +356,7 @@ export const AttachmentPreview = ({
     }
 
     const Icon = mediaCategoryIcons[mediaCategory]
-    return fallbackIcon ?? renderIcon(Icon)
+    return <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
   }
 
   const presentation = getFilePresentation(data)

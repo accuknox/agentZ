@@ -13,6 +13,7 @@ import {
   Activity,
   Brain,
   Bot,
+  BotMessageSquare,
   Cable,
   ChevronRight,
   Cloud,
@@ -460,19 +461,15 @@ export function ExternalAgents({
     })
   }
 
+  const createAction = workspace.capabilities.external_agents.create ? (
+    <Button onClick={() => setEditor({ kind: "new" })}>
+      <Plus aria-hidden="true" data-icon="inline-start" />
+      Add external agent
+    </Button>
+  ) : undefined
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <AdministrationPageHeader
-        title="External agents"
-        actions={
-          workspace.capabilities.external_agents.create ? (
-            <Button onClick={() => setEditor({ kind: "new" })}>
-              <Plus aria-hidden="true" data-icon="inline-start" />
-              Add external agent
-            </Button>
-          ) : undefined
-        }
-      />
+      <AdministrationPageHeader title="External agents" actions={createAction} />
       {!delegationEnabled ? (
         <div className="px-4 md:px-6">
           <Alert variant="warning">
@@ -515,8 +512,10 @@ export function ExternalAgents({
         }
         emptyState={
           <AdministrationState
+            icon={BotMessageSquare}
             kind={workspace.capabilities.external_agents.create ? "welcome" : "empty"}
             title="No external agents"
+            description="Connect agents that run outside AgentZ to your workspace."
           />
         }
       />

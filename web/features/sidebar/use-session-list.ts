@@ -38,6 +38,13 @@ import {
 } from "./session-queries"
 import { useSessionListMotion } from "./use-session-list-motion"
 
+function subscribeExpansion(listener: () => void) {
+  window.addEventListener("storage", listener)
+  return () => window.removeEventListener("storage", listener)
+}
+
+const subscribeTimeZone = () => () => {}
+
 type PreferenceMutation = {
   next: ChatSessionPreference
   key: readonly [...ReturnType<typeof chatSessionKeys.preference>, string]
@@ -92,15 +99,11 @@ export function useSessionList({
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchText, setSearchText] = useState("")
   const [search, setSearch] = useState("")
-  const [timeZone] = useState(guessTimeZone)
   const [dateBoundary, setDateBoundary] = useState(0)
   const [groupExpansion, setGroupExpansion] = useState<Map<string, boolean>>(() => new Map())
   const expansionKey = `coding-projects:${draftScope}`
   const savedExpansion = useSyncExternalStore(
-    (listener) => {
-      window.addEventListener("storage", listener)
-      return () => window.removeEventListener("storage", listener)
-    },
+    subscribeExpansion,
     () => {
       try {
         return window.localStorage.getItem(expansionKey) ?? "{}"
@@ -169,6 +172,13 @@ export function useSessionList({
     initialData: initialPreferences,
   })
   const preferences = preference.data
+  const dateGrouping = preferences.group_by === "date"
+  const getTimeZone = useSyncExternalStore(
+    subscribeTimeZone,
+    () => (dateGrouping ? guessTimeZone : null),
+    () => null
+  )
+  const timeZone = useMemo(() => getTimeZone?.() ?? "", [getTimeZone])
   const preferenceSaves = useRef(new Map<string, PreferenceMutation["save"]>())
   const projects = useQuery(
     queryOptions({
@@ -231,7 +241,7 @@ export function useSessionList({
       workspaceId,
       { ...preferences, group_by: "none" },
       querySearch,
-      timeZone,
+      "",
       undefined,
       undefined,
       userId,
@@ -362,7 +372,7 @@ export function useSessionList({
   const searchSettling = searchLength >= 3 && searchLength <= 200 && trimmedSearch !== querySearch
   let emptyMessage = "No active chats"
   if (querySearch !== "" || activeFilterCount > 0) emptyMessage = "No matching chats"
-  if (searchSettling || sessions.isPlaceholderData) emptyMessage = "Searching chats..."
+  if (searchSettling || sessions.isPlaceholderData) emptyMessage = "Searching chats…"
   const list = useSessionListMotion(
     rows.map((session) => `${session.agent_name}:${session.session_id}`).join("\0"),
     preferences.group_by === "none" && !sessions.isPending && !searchInvalid
@@ -417,7 +427,6 @@ export function useSessionList({
     },
     results: {
       projectActions,
-      workspaceId,
       workspaceType,
       workspacePath,
       hasVisibleChat,

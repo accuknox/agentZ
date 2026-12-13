@@ -70,7 +70,7 @@ export function DirectoryTree({
         className="flex items-center gap-2 px-3 py-2 text-sm text-muted-foreground"
         role="status"
       >
-        <Spinner className="size-3" /> Loading...
+        <Spinner className="size-3" /> Loading…
       </div>
     )
   }
@@ -152,7 +152,10 @@ export function DirectoryTree({
           <ContextMenuTrigger asChild>
             <FileTreeFolder
               aria-busy={moveOperation?.path === entry.path}
-              className={cn("select-none", moveOperation?.path === entry.path && "opacity-50")}
+              className={cn(
+                "select-none",
+                moveOperation?.path === entry.path && "text-muted-foreground italic"
+              )}
               data-drop-target={dropPath === entry.path}
               data-move-target={moveOperation?.directory === entry.path}
               draggable={moveOperation === null}
@@ -202,7 +205,10 @@ export function DirectoryTree({
         <ContextMenuTrigger asChild>
           <FileTreeFile
             aria-busy={moveOperation?.path === entry.path}
-            className={cn("select-none", moveOperation?.path === entry.path && "opacity-50")}
+            className={cn(
+              "select-none",
+              moveOperation?.path === entry.path && "text-muted-foreground italic"
+            )}
             draggable={moveOperation === null}
             name={entry.name}
             onDragStart={(event) => {

@@ -39,7 +39,7 @@ export default function OrganizationLayout({ params, children }: Props) {
   return (
     <AppShell
       sidebar={
-        <Suspense fallback={<AppSidebarSkeleton />}>
+        <Suspense fallback={<AppSidebarSkeleton compact />}>
           <OrganizationSidebar params={params} />
         </Suspense>
       }
@@ -148,7 +148,7 @@ async function OrganizationGate({ children, params }: Props) {
               description={
                 disabled
                   ? "Your organization membership is disabled."
-                  : "You joined this organisation, but your Roles and Teams do not grant any permissions yet."
+                  : "You joined this organization, but your Roles and Teams do not grant any permissions yet."
               }
             />
           </div>

@@ -132,7 +132,7 @@ export function WorkGroup({
       queryClient.setQueryData(entry.queryKey, !expanded)
     }
   }
-  const work = { active, scope, selected, onAgentFileOpen }
+  const work = { active, scope, onAgentFileOpen }
   let content: ReactNode = null
   if (expanded) {
     if (single?.type === "tool") content = <WorkDetails part={single} {...work} />
@@ -186,14 +186,14 @@ export function WorkGroup({
             setExpandedHeight(extra)
           }}
           recycleItems={false}
-          renderItem={({ item }) => <WorkEntry part={item} {...work} />}
+          renderItem={({ item }) => <WorkEntry part={item} selected={selected} {...work} />}
         />
       )
     else
       content = (
         <div>
           {parts.map((part) => (
-            <WorkEntry key={part.key} part={part} {...work} />
+            <WorkEntry key={part.key} part={part} selected={selected} {...work} />
           ))}
         </div>
       )
@@ -214,7 +214,7 @@ export function WorkGroup({
         type="button"
         aria-expanded={expanded}
         onClick={toggle}
-        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
       >
         <WorkIcon part={latest} className="size-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate">
@@ -243,8 +243,8 @@ function Verdict({ tool }: { tool: ToolCall }) {
   return null
 }
 
-function WorkEntry({ part, ...work }: WorkProps & { part: WorkPart }) {
-  const { active, scope, selected } = work
+function WorkEntry({ part, selected, ...work }: WorkProps & { part: WorkPart }) {
+  const { active, scope } = work
   const queryClient = useQueryClient()
   const key = ["chatActivityEntry", scope, part.key]
   const marked = part.key === selected
@@ -274,7 +274,7 @@ function WorkEntry({ part, ...work }: WorkProps & { part: WorkPart }) {
           setExpanded(!expanded)
           queryClient.setQueryData(key, !expanded)
         }}
-        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-0.5 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70"
+        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-0.5 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
       >
         {failed ? (
           <CircleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-destructive" />
@@ -299,7 +299,12 @@ function WorkEntry({ part, ...work }: WorkProps & { part: WorkPart }) {
   )
 }
 
-function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkProps & { part: WorkPart }) {
+function WorkDetails({
+  part,
+  active,
+  scope,
+  onAgentFileOpen,
+}: Omit<WorkProps, "selected"> & { part: WorkPart }) {
   const queryClient = useQueryClient()
   const scrollKey = useMemo(
     () => ["chatActivityEntry", scope, part.key, "scroll"],

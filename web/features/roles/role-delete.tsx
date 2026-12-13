@@ -111,7 +111,7 @@ export function RoleDeleteDialog({
             </DialogClose>
             <HoldToConfirm
               pending={pending}
-              pendingLabel="Deleting..."
+              pendingLabel="Deleting…"
               data-dialog-submit
               type="submit"
               variant="destructive"

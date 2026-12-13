@@ -2,10 +2,9 @@ import Image from "next/image"
 import Link from "next/link"
 import { Suspense, type ReactNode } from "react"
 import { GitHubIcon } from "@/components/brand-icons"
-import { MailOpen, Star } from "lucide-react"
+import { Star } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { StateIllustration } from "@/components/state-illustration"
 
 import { AuthCarousel } from "./auth-carousel"
 import { authSlides } from "./auth-slides"
@@ -39,17 +38,17 @@ export function AuthPage({ children, fallback }: { children: ReactNode; fallback
         </div>
       </div>
       <aside
-        className="relative hidden min-h-0 min-w-0 items-center justify-center overflow-hidden bg-primary/5 lg:flex"
+        className="relative hidden min-h-0 min-w-0 flex-col items-center overflow-y-auto bg-primary/5 lg:flex"
         aria-label="Explore AgentZ"
       >
-        <div className="w-full max-w-xl scale-[min(1,var(--carousel-scale))] px-6 py-6 [--carousel-scale:1.75] xl:scale-[min(1.25,var(--carousel-scale))] xl:px-8 min-[87.5rem]:scale-[min(1.5625,var(--carousel-scale))] min-[112.5rem]:scale-[min(1.75,var(--carousel-scale))] [@media(1000px<height<=1120px)]:[--carousel-scale:1.6] [@media(420px<height<=560px)]:[--carousel-scale:0.65] [@media(560px<height<=620px)]:[--carousel-scale:0.9] [@media(620px<height<=700px)]:[--carousel-scale:1] [@media(700px<height<=760px)]:[--carousel-scale:1.1] [@media(760px<height<=860px)]:[--carousel-scale:1.2] [@media(860px<height<=1000px)]:[--carousel-scale:1.35] [@media(height<=420px)]:[--carousel-scale:0.5]">
+        <div className="my-auto w-full max-w-3xl shrink-0 px-8 py-4">
           <AuthCarousel slides={authSlides} />
         </div>
         <Button
           asChild
           variant="outline"
           size="sm"
-          className="absolute right-6 bottom-6 rounded-full"
+          className="mr-6 mb-6 shrink-0 self-end rounded-full"
         >
           <a href="https://github.com/accuknox/agentZ/" target="_blank" rel="noopener noreferrer">
             <GitHubIcon aria-hidden="true" data-icon="inline-start" />
@@ -57,7 +56,7 @@ export function AuthPage({ children, fallback }: { children: ReactNode; fallback
             <Star
               aria-hidden="true"
               data-icon="inline-end"
-              className="fill-warning/15 text-warning"
+              className="fill-warning/15 text-warning-foreground"
             />
             <span className="sr-only"> (opens in a new tab)</span>
           </a>
@@ -105,23 +104,5 @@ export function FlowPage({ children }: { children: ReactNode }) {
         {children}
       </section>
     </main>
-  )
-}
-
-export function InvitationSkeleton() {
-  return (
-    <FlowPage>
-      <StateIllustration icon={MailOpen} badge="+" className="mt-10" />
-      <div
-        aria-label="Loading invitation"
-        className="flex w-full flex-col items-center"
-        role="status"
-      >
-        <Skeleton className="mt-8 h-5 w-28" />
-        <Skeleton className="mt-2 h-9 w-64 max-w-full" />
-        <Skeleton className="mt-4 h-6 w-72 max-w-full" />
-        <Skeleton className="mt-8 h-10 w-full" />
-      </div>
-    </FlowPage>
   )
 }

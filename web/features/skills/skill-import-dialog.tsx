@@ -323,7 +323,7 @@ export function SkillImportDialog({
             aria-label="Skill file"
             className={cn(
               "flex min-h-36 w-full flex-col items-center justify-center gap-3 rounded-lg border-2 border-dashed p-6 text-center transition-colors outline-none",
-              "border-muted-foreground/50 text-muted-foreground hover:bg-muted/30 hover:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50",
+              "border-muted-foreground/50 text-muted-foreground hover:bg-muted/30 hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
               dragging && "border-primary bg-primary/10 text-primary",
               Boolean(error) && !dragging && "border-destructive bg-destructive/5 text-destructive"
             )}
@@ -510,7 +510,7 @@ function ImportErrorSummary({
   return (
     <Alert
       ref={ref}
-      className="outline-none focus-visible:ring-3"
+      className="outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
       tabIndex={-1}
       variant="destructive"
     >
@@ -554,7 +554,7 @@ function ImportPreviewRow({
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           {conflict ? (
-            <TriangleAlert className="size-4 shrink-0 text-warning" />
+            <TriangleAlert className="size-4 shrink-0 text-warning-foreground" />
           ) : (
             <Check className="size-4 shrink-0 text-primary" />
           )}
@@ -562,7 +562,7 @@ function ImportPreviewRow({
             {skill.name}
           </span>
         </div>
-        <span className={cn("text-sm", conflict ? "text-warning" : "text-primary")}>
+        <span className={cn("text-sm", conflict ? "text-warning-foreground" : "text-primary")}>
           {conflict ? "Conflict" : "Create"}
         </span>
       </div>

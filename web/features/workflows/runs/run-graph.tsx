@@ -219,7 +219,9 @@ function layout(
       source: `stage:${source}`,
       target: `stage:${target}`,
       label: branch_label || undefined,
-      ...(phases.get(target) === "Skipped" ? { style: { ...edgeStyle, strokeOpacity: 0.2 } } : {}),
+      ...(phases.get(target) === "Skipped"
+        ? { style: { ...edgeStyle, strokeDasharray: "2 4" } }
+        : {}),
     })
   }
   return { nodes, edges }
@@ -333,13 +335,19 @@ function StepCard({
       className={cn(
         "flex h-[44px] w-[176px] flex-col justify-center gap-1 px-3",
         card(selected),
-        superseded && "opacity-50",
         entering &&
           "duration-180 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1"
       )}
     >
       <Handle type="target" position={Position.Left} className="opacity-0!" isConnectable={false} />
-      <span className="truncate text-[13px] leading-none font-medium">{name}</span>
+      <span
+        className={cn(
+          "truncate text-[13px] leading-none font-medium",
+          superseded && "text-muted-foreground line-through"
+        )}
+      >
+        {name}
+      </span>
       <Status {...statuses.step[status]} message={reason} className="text-[11px]" />
       <Handle
         type="source"

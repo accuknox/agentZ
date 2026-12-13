@@ -11,7 +11,7 @@ import {
 
 import { mcpsTag } from "@/data/cache"
 
-export type ListMcpConnectionsQueryResponse = Page<"mcpConnections", McpConnectionSummary>
+type ListMcpConnectionsQueryResponse = Page<"mcpConnections", McpConnectionSummary>
 
 export async function listMcpConnectionsCachedQuery(
   query?: ListMcpConnectionsData["query"],

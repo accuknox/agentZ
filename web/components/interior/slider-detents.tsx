@@ -64,7 +64,7 @@ export function SliderDetents({
         aria-invalid={props["aria-invalid"]}
         aria-required={props["aria-required"]}
         aria-valuetext={props["aria-valuetext"]}
-        className="relative block h-5 w-4.5 shrink-0 cursor-grab rounded-md border border-input bg-linear-to-b from-background to-muted shadow-xs ring-ring/50 transition-[scale,box-shadow] outline-none after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-3 active:scale-108 active:cursor-grabbing active:ring-3 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
+        className="relative block h-5 w-4.5 shrink-0 cursor-grab rounded-md border border-input bg-linear-to-b from-background to-muted shadow-xs ring-ring/50 transition-[scale,box-shadow] outline-none after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background active:scale-108 active:cursor-grabbing active:ring-3 aria-invalid:border-destructive aria-invalid:ring-destructive/20"
       >
         <span />
       </SliderPrimitive.Thumb>

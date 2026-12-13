@@ -7,7 +7,7 @@ import { listSecrets, type ListSecretsData, type SecretListItem } from "@/lib/ga
 
 import { workspaceAgentSecretsTag, secretsTag } from "@/data/cache"
 
-export type ListSecretsQueryResponse = Page<"items", SecretListItem>
+type ListSecretsQueryResponse = Page<"items", SecretListItem>
 
 export async function listSecretsCachedQuery(
   agentName: string,

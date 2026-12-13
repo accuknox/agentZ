@@ -528,9 +528,10 @@ function Skills({
       ) : null}
       {!query.isPending && !query.error && skills.length === 0 ? (
         <AdministrationState
-          description="Import a Markdown file or ZIP bundle, then assign its skills to Agents."
+          icon={ScrollText}
           kind={canImport ? "welcome" : "empty"}
           title="No skills"
+          description="Import a Markdown file or ZIP bundle to give agents reusable instructions."
         />
       ) : (
         <SkillTable
@@ -663,7 +664,7 @@ function SkillsActions({
           <DropdownMenuGroup>
             <DropdownMenuItem aria-busy={exporting} disabled={exporting} onSelect={onExport}>
               {exporting ? <Spinner /> : <Download />}
-              {exporting ? "Exporting..." : "Export"}
+              {exporting ? "Exporting…" : "Export"}
             </DropdownMenuItem>
             <DropdownMenuItem variant="destructive" disabled={!canDelete} onSelect={onDelete}>
               <Trash2 />

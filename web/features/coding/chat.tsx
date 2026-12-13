@@ -120,7 +120,7 @@ export function CodingChat({
         role="status"
         className="m-auto flex items-center gap-2 p-6 text-sm text-muted-foreground"
       >
-        <Spinner /> Preparing chat...
+        <Spinner /> Preparing chat…
       </div>
     )
   const agentName = agentNames.includes(draft.agentName) ? draft.agentName : selected
@@ -175,7 +175,7 @@ export function CodingChat({
       )}
       createSession={async ({ text, model, onProgress }) => {
         void rememberAgent(agentName)
-        onProgress(draft.checkout === "new" ? "Preparing worktree..." : "Opening checkout...")
+        onProgress(draft.checkout === "new" ? "Preparing worktree…" : "Opening checkout…")
         const result = await prepareCodingCheckout({
           baseUrl: await getGatewayBaseURL(),
           headers: { "X-AgentZ-Workspace-ID": workspaceId },
@@ -191,7 +191,7 @@ export function CodingChat({
         })
         if (result.error) throw new Error(result.error.message)
         const worktree = result.data
-        onProgress("Starting chat...")
+        onProgress("Starting chat…")
         const client = await createAgentOpencodeClient(agentName, workspaceId)
         const session = await (
           draft.sessionID

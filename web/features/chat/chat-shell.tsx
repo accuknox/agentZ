@@ -140,7 +140,7 @@ export function ChatSkeleton({ draft }: { draft: boolean }) {
         <>
           <Skeleton className="size-8 shrink-0 rounded-full" />
           <Skeleton className="h-4 w-20 max-w-1/3 min-w-0" />
-          <span aria-hidden="true" className="text-sm text-muted-foreground/70">
+          <span aria-hidden="true" className="text-sm text-muted-foreground">
             /
           </span>
           <Skeleton className={cn("h-4 min-w-0", draft ? "w-16" : "w-32")} />
@@ -236,33 +236,29 @@ export function ChatShell({
   }, [activeDraftId, agentName, coding, draftKey, draftPath, pathname])
   const deletion = useSessionDeletion(workspaceId, agentName, activeSessionId)
   // The Agent's own copy is current, but only the gateway answers while it sleeps.
-  const sessionTitle = useQuery({
+  const sessionInfo = useQuery({
     ...sessionInfoQueryOptions(agentName, workspaceId, activeSessionId ?? ""),
     enabled: Boolean(activeSessionId) && agent?.status === "IDLE" && !deletion,
-    select: (session) => (session === null ? null : session?.title),
-  })
-  const { data: workflowRun } = useQuery({
-    ...sessionInfoQueryOptions(agentName, workspaceId, activeSessionId ?? ""),
-    enabled: Boolean(activeSessionId) && agent?.status === "IDLE" && !deletion,
-    // The controller tags every workflow run session with its workflow and run.
     select: (session) => {
-      const metadata = session?.metadata
-      if (!metadata) return
-      const workflow = metadata["agentz.dev/workflow"]
-      const run = metadata["agentz.dev/workflow-run"]
-      return typeof workflow === "string" && workflow && typeof run === "string" && run
-        ? { workflow, run }
-        : undefined
+      if (!session) return null
+      const workflow = session.metadata?.["agentz.dev/workflow"]
+      const run = session.metadata?.["agentz.dev/workflow-run"]
+      const workflowRun =
+        typeof workflow === "string" && workflow && typeof run === "string" && run
+          ? { workflow, run }
+          : undefined
+      return { title: session.title, workflowRun }
     },
   })
+  const workflowRun = sessionInfo.data?.workflowRun
   const savedTitle = useQuery({
     ...threadStateOptions(workspaceId, agentName, activeSessionId ?? "", actor?.user.id ?? ""),
-    enabled: Boolean(activeSessionId && actor) && sessionTitle.data !== null && !deletion,
+    enabled: Boolean(activeSessionId && actor) && sessionInfo.data !== null && !deletion,
     select: (state) => state && state.title,
   })
 
   const gone =
-    (sessionTitle.data === null && !sessionTitle.isFetching) ||
+    (sessionInfo.data === null && !sessionInfo.isFetching) ||
     (savedTitle.data === null && !savedTitle.isFetching)
   useEffect(() => {
     if (!activeSessionId || !gone || deletion === "deleting") return
@@ -275,7 +271,9 @@ export function ChatShell({
   }, [activeSessionId, agentName, deletion, router, gone, workspaceId, workspacePath])
 
   const chatTitle = activeSessionId
-    ? (sessionTitle.data ?? savedTitle.data ?? (activeSessionId === sessionId ? title : "Chat"))
+    ? (sessionInfo.data?.title ??
+      savedTitle.data ??
+      (activeSessionId === sessionId ? title : "Chat"))
     : "New chat"
   useEffect(() => {
     document.title = activeSessionId ? `${agentName} - ${chatTitle} | AgentZ` : "New chat | AgentZ"
@@ -329,7 +327,7 @@ export function ChatShell({
                 (headerContext ?? agentName)
               )}
             </div>
-            <span aria-hidden="true" className="text-sm text-muted-foreground/70">
+            <span aria-hidden="true" className="text-sm text-muted-foreground">
               /
             </span>
             <h1 className="min-w-0 truncate text-sm font-semibold">{chatTitle}</h1>

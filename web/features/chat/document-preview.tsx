@@ -48,7 +48,7 @@ export function DocumentPreview({ file }: { file: Blob }): React.JSX.Element {
           className="absolute inset-0 flex items-center justify-center gap-2 bg-muted/80 text-sm text-muted-foreground"
           role="status"
         >
-          <Spinner /> Rendering document...
+          <Spinner /> Rendering document…
         </div>
       ) : null}
       {status === "error" ? (

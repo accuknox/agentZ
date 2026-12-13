@@ -714,7 +714,7 @@ function MemberPicker({
       </PopoverTrigger>
       <PopoverContent align="start" className="w-[min(24rem,calc(100vw-2rem))] p-0">
         <Command>
-          <CommandInput placeholder="Search..." />
+          <CommandInput placeholder="Search…" />
           <CommandList>
             <CommandEmpty>No matches.</CommandEmpty>
             <CommandGroup>

@@ -27,6 +27,7 @@ import {
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
@@ -40,10 +41,10 @@ import { resourceLabels } from "@/lib/resource-labels"
 import { NavLens } from "./lens"
 import { SidebarNavigationLink } from "./navigation-link"
 import type { SidebarScope } from "./sidebar"
-import { WorkspaceSwitcher } from "./workspace-switcher"
 
 type WorkspaceNavigationProps = {
   children: ReactNode
+  switcher: ReactNode
   headerActions: ReactNode
   scope: Extract<SidebarScope, { kind: "workspace" }>
   showAgents: boolean
@@ -86,13 +87,6 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
       tour: "sandboxes",
     },
     {
-      href: `${root}/guardrails/${guardrailsView}`,
-      label: "Guardrails",
-      icon: BrickWallShield,
-      visible: canReadGuardrails,
-      tour: "guardrails",
-    },
-    {
       href: `${root}/skills`,
       label: resourceLabels.skill.collection,
       icon: ScrollText,
@@ -107,7 +101,23 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
       tour: "mcps",
     },
   ] as const
-  const administration = [
+  const security = [
+    {
+      href: `${root}/guardrails/${guardrailsView}`,
+      label: "Guardrails",
+      icon: BrickWallShield,
+      visible: canReadGuardrails,
+      tour: "guardrails",
+    },
+    {
+      href: `${root}/secrets`,
+      visible: showSecrets,
+      label: "Secrets",
+      icon: Lock,
+      tour: "secrets",
+    },
+  ] as const
+  const intelligence = [
     {
       href: `${root}/external-agents`,
       label: "External agents",
@@ -115,6 +125,8 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
       visible: workspace.capabilities.external_agents.read,
       tour: "external-agents",
     },
+  ] as const
+  const administration = [
     {
       href: `${root}/roles`,
       label: "Roles",
@@ -124,7 +136,7 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
     },
     {
       href: `${root}/event-trail`,
-      label: "Event Trail",
+      label: "Event trail",
       icon: Activity,
       visible: canAdminister,
       tour: "event-trail",
@@ -132,22 +144,21 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
   ] as const
   const destinations = [
     ...resources,
-    { href: `${root}/guardrails`, visible: canReadGuardrails },
     {
       href: `${root}/inference/providers`,
       visible: workspace.capabilities.inference_providers.read,
     },
     { href: `${root}/inference/pools`, visible: workspace.capabilities.inference_pools.read },
-    { href: `${root}/secrets`, visible: showSecrets },
+    ...intelligence,
+    ...security,
     ...administration,
+    { href: `${root}/guardrails`, visible: canReadGuardrails },
   ] as const
   // Match before filtering so denied deep links still have a way back out of settings.
   const settings = destinations.some(
     (item) => pathname === item.href || pathname.startsWith(`${item.href}/`)
   )
-  const destination = workspace.capabilities.sandboxes.read
-    ? (`${root}/sandboxes` as const)
-    : destinations.find((item) => item.visible)?.href
+  const destination = destinations.find((item) => item.visible)?.href
   const back =
     workspace.type === "coding"
       ? (`${root}/projects` as const)
@@ -177,7 +188,7 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
             </SidebarMenuItem>
           </SidebarMenu>
         ) : (
-          <WorkspaceSwitcher scope={scope} />
+          props.switcher
         )}
         {headerActions}
       </SidebarHeader>
@@ -200,46 +211,47 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
                 <p className="truncate font-medium" title={workspace.name}>
                   {workspace.name}
                 </p>
-                <p className="truncate text-xs text-muted-foreground">Workspace settings</p>
+                <p className="truncate text-xs text-muted-foreground" title={organization.name}>
+                  Workspace settings · {organization.name}
+                </p>
               </div>
             </div>
-            <SidebarGroup className="px-2 py-2">
-              <SidebarMenu>
-                {resources
-                  .filter((item) => item.visible)
-                  .map(({ href, label, icon: Icon, tour }) => (
-                    <SidebarMenuItem key={href} data-tour={tour}>
-                      <SidebarNavigationLink href={href} label={label}>
-                        <Icon aria-hidden="true" />
-                      </SidebarNavigationLink>
-                    </SidebarMenuItem>
-                  ))}
-                {workspace.capabilities.inference_providers.read ||
-                workspace.capabilities.inference_pools.read ? (
-                  <NavInference
-                    rootPath={root}
-                    showProviders={workspace.capabilities.inference_providers.read}
-                    showPools={workspace.capabilities.inference_pools.read}
-                  />
-                ) : null}
-                {showSecrets ? (
-                  <SidebarMenuItem data-tour="secrets">
-                    <SidebarNavigationLink href={`${root}/secrets`} label="Secrets">
-                      <Lock aria-hidden="true" />
-                    </SidebarNavigationLink>
-                  </SidebarMenuItem>
-                ) : null}
-                {administration
-                  .filter((item) => item.visible)
-                  .map(({ href, label, icon: Icon, tour }) => (
-                    <SidebarMenuItem key={href} data-tour={tour}>
-                      <SidebarNavigationLink href={href} label={label}>
-                        <Icon aria-hidden="true" />
-                      </SidebarNavigationLink>
-                    </SidebarMenuItem>
-                  ))}
-              </SidebarMenu>
-            </SidebarGroup>
+            {[
+              { label: "Resources", items: resources },
+              {
+                label: "AI services",
+                items: intelligence,
+                inference:
+                  workspace.capabilities.inference_providers.read ||
+                  workspace.capabilities.inference_pools.read,
+              },
+              { label: "Security", items: security },
+              { label: "Administration", items: administration },
+            ].map(({ label, items, inference }) => {
+              const visible = items.filter((item) => item.visible)
+              if (!inference && !visible.length) return null
+              return (
+                <SidebarGroup key={label} className="py-1">
+                  <SidebarGroupLabel>{label}</SidebarGroupLabel>
+                  <SidebarMenu>
+                    {inference ? (
+                      <NavInference
+                        rootPath={root}
+                        showProviders={workspace.capabilities.inference_providers.read}
+                        showPools={workspace.capabilities.inference_pools.read}
+                      />
+                    ) : null}
+                    {visible.map(({ href, label, icon: Icon, tour }) => (
+                      <SidebarMenuItem key={href} data-tour={tour}>
+                        <SidebarNavigationLink href={href} label={label}>
+                          <Icon aria-hidden="true" />
+                        </SidebarNavigationLink>
+                      </SidebarMenuItem>
+                    ))}
+                  </SidebarMenu>
+                </SidebarGroup>
+              )
+            })}
           </nav>
         ) : (
           <>

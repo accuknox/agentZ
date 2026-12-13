@@ -17,7 +17,7 @@ const tenantCapabilities = {
   skills: "skill_capabilities",
 } as const
 
-export type ResourceScope = {
+type ResourceScope = {
   /** The Organization or Workspace route that owns the resource. */
   basePath: string
   capabilities: ResourceCapabilities

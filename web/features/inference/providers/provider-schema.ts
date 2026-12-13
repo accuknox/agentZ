@@ -483,7 +483,7 @@ function compatible(entry: Entry, fallback: string) {
     auth_prefix: entry.auth_prefix,
   }
 }
-export const providerKinds = {
+const providerKinds = {
   OpenAI: (e) => ({ kind: "OpenAI", openai: { base_url: e.base_url } }),
   Anthropic: (e) => ({ kind: "Anthropic", anthropic: { base_url: e.base_url } }),
   Gemini: (e) => ({ kind: "Gemini", gemini: { base_url: e.base_url } }),

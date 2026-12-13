@@ -178,7 +178,7 @@ function GuardrailsForm(props: GuardrailsFormProps) {
         <LoadingButton
           disabled={missingPolicy || missingRequiredPolicy}
           pending={pending}
-          pendingLabel="Saving..."
+          pendingLabel="Saving…"
           type="submit"
         >
           <Save data-icon="inline-start" />

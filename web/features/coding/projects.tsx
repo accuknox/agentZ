@@ -83,13 +83,11 @@ const projectNameSchema = z.object({
 export function ProjectPicker({
   projects,
   workspacePath,
-  open = true,
   onOpenChange,
   onSelect,
 }: {
   projects: CodingProject[]
   workspacePath: `/orgs/${string}/workspaces/${string}`
-  open?: boolean
   onOpenChange?: (open: boolean) => void
   onSelect?: (project: CodingProject) => void
 }) {
@@ -97,7 +95,7 @@ export function ProjectPicker({
   const search = useSearchParams()
   return (
     <Dialog
-      open={open}
+      open
       onOpenChange={(next) => {
         if (onOpenChange) {
           onOpenChange(next)
@@ -108,11 +106,11 @@ export function ProjectPicker({
     >
       <DialogContent className="gap-0 p-0 sm:max-w-md">
         <DialogHeader className="sr-only">
-          <DialogTitle>New chat in...</DialogTitle>
+          <DialogTitle>New chat in…</DialogTitle>
           <DialogDescription>Choose a project for your new chat.</DialogDescription>
         </DialogHeader>
         <Command>
-          <CommandInput placeholder="New chat in..." />
+          <CommandInput placeholder="New chat in…" />
           <CommandList className="p-2">
             <CommandEmpty>No projects found.</CommandEmpty>
             {projects.map((project) => (
@@ -261,7 +259,7 @@ export function Projects({
     ) : (
       <LoadingButton
         pending={pending}
-        pendingLabel="Saving..."
+        pendingLabel="Saving…"
         type="submit"
         disabled={Boolean(confirmReason)}
       >
@@ -332,20 +330,18 @@ export function Projects({
     </DialogClose>
   )
 
+  const createAction = (
+    <Button disabled={!agentNames.length} onClick={() => setAdding(true)}>
+      <Plus data-icon="inline-start" /> New project
+    </Button>
+  )
   return (
     <>
       {children ? (
         children({ add: () => setAdding(true), manage: onProjectAction })
       ) : (
         <div className="flex min-w-0 flex-1 flex-col gap-6 p-0">
-          <AdministrationPageHeader
-            title="Projects"
-            actions={
-              <Button disabled={!agentNames.length} onClick={() => setAdding(true)}>
-                <Plus data-icon="inline-start" /> New project
-              </Button>
-            }
-          />
+          <AdministrationPageHeader title="Projects" actions={createAction} />
           <ProjectTable
             projects={projects}
             rowHref={(item) => `?project=${item.id}`}
@@ -353,11 +349,12 @@ export function Projects({
             onProjectAction={onProjectAction}
             emptyState={
               <AdministrationState
-                kind="welcome"
+                icon={FolderGit2}
+                kind={agentNames.length ? "welcome" : "empty"}
                 title="No projects yet"
                 description={
                   agentNames.length
-                    ? undefined
+                    ? "Connect a GitHub repository to work on it with an agent."
                     : "Create an agent or ask someone to share one with you before adding a project."
                 }
               />
@@ -443,7 +440,7 @@ export function Projects({
                   <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
                     <Command label="Search repositories" shouldFilter={false}>
                       <CommandInput
-                        placeholder="Search GitHub repositories..."
+                        placeholder="Search GitHub repositories…"
                         value={repositorySearch}
                         onValueChange={setRepositorySearch}
                         maxLength={256}
@@ -467,7 +464,7 @@ export function Projects({
                             className="flex items-center justify-center gap-2 p-4 text-sm text-muted-foreground"
                           >
                             <Spinner />
-                            Searching repositories...
+                            Searching repositories…
                           </div>
                         ) : repositories.error && !repositories.data ? (
                           <div className="p-2">
@@ -753,7 +750,7 @@ export function CheckoutPicker({
           }}
         >
           <CommandInput
-            placeholder="Find a branch or worktree..."
+            placeholder="Find a branch or worktree…"
             value={search}
             onValueChange={setSearch}
           />
@@ -789,7 +786,7 @@ export function CheckoutPicker({
                     >
                       <FolderGit2 className="size-3.5 text-muted-foreground" />
                       <span className="flex-1">Main checkout</span>
-                      <span className="text-[10px] text-muted-foreground/60">
+                      <span className="text-[11px] text-muted-foreground">
                         {project.default_branch}
                       </span>
                     </CommandItem>
@@ -809,7 +806,7 @@ export function CheckoutPicker({
                     >
                       <GitBranch className="size-3.5 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{item.branch.name}</span>
-                      <span className="text-[10px] text-muted-foreground/60">
+                      <span className="text-[11px] text-muted-foreground">
                         {item.branch.current
                           ? "current"
                           : item.branch.remote
@@ -855,7 +852,7 @@ export function CheckoutPicker({
                         {item.tree.branch || item.tree.directory.split("/").at(-1)}
                       </span>
                       {item.tree.locked ? <Lock className="size-3 text-muted-foreground" /> : null}
-                      <span className="text-[10px] text-muted-foreground/60">
+                      <span className="text-[11px] text-muted-foreground">
                         {!item.tree.available
                           ? "unavailable"
                           : !item.tree.branch
@@ -871,7 +868,7 @@ export function CheckoutPicker({
               ListEmptyComponent={
                 <div className="py-6 text-center text-xs text-muted-foreground">
                   {refs.isPending || snapshot?.refreshing
-                    ? "Loading branches..."
+                    ? "Loading branches…"
                     : "No branches or worktrees found"}
                 </div>
               }

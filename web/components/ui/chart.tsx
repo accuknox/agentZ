@@ -18,15 +18,10 @@ export const chartTooltipStyle = {
 function ChartContainer({
   className,
   children,
-  initialDimension = INITIAL_DIMENSION,
   resizeDebounce = 0,
   ...props
 }: React.ComponentProps<"div"> & {
   children: React.ComponentProps<typeof RechartsPrimitive.ResponsiveContainer>["children"]
-  initialDimension?: {
-    width: number
-    height: number
-  }
   resizeDebounce?: React.ComponentProps<typeof RechartsPrimitive.ResponsiveContainer>["debounce"]
 }) {
   return (
@@ -40,7 +35,7 @@ function ChartContainer({
     >
       <RechartsPrimitive.ResponsiveContainer
         debounce={resizeDebounce}
-        initialDimension={initialDimension}
+        initialDimension={INITIAL_DIMENSION}
       >
         {children}
       </RechartsPrimitive.ResponsiveContainer>

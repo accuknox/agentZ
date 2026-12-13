@@ -284,7 +284,7 @@ export function EditorPane({
               <Save />
             </LoadingButton>
           </TooltipTrigger>
-          <TooltipContent>{save.isPending ? "Saving..." : "Save file"}</TooltipContent>
+          <TooltipContent>{save.isPending ? "Saving…" : "Save file"}</TooltipContent>
         </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>

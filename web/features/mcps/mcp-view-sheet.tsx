@@ -253,13 +253,13 @@ export function McpViewSheet({
               </Alert>
             ) : null}
             {success ? (
-              <p role="status" className="text-sm text-success">
+              <p role="status" className="text-sm text-success-foreground">
                 Credentials replaced.
               </p>
             ) : null}
             <Button className="self-end" type="submit" disabled={pending || Boolean(popup.flowId)}>
               <FingerprintPattern data-icon="inline-start" />
-              {pending ? "Connecting..." : "Re-authenticate"}
+              {pending ? "Connecting…" : "Re-authenticate"}
             </Button>
           </form>
         ) : null}

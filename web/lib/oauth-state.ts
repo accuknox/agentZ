@@ -3,7 +3,7 @@ import "server-only"
 import { createHash, randomBytes } from "node:crypto"
 import { getEnv } from "@/lib/env"
 
-export type OAuthStatePurpose = "inference-provider" | "mcp"
+type OAuthStatePurpose = "inference-provider" | "mcp"
 
 /** sealOAuthState encrypts browser-carried OAuth state for one flow family. */
 export async function sealOAuthState(value: object, purpose: OAuthStatePurpose) {

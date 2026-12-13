@@ -189,7 +189,7 @@ export function InferencePoolTable({
                       key={`${member.provider}\u0000${member.model}`}
                       className="flex min-w-0 items-center gap-2"
                     >
-                      <span className="w-4 shrink-0 text-right text-background/70 tabular-nums">
+                      <span className="w-4 shrink-0 text-right text-background tabular-nums">
                         {index + 1}
                       </span>
                       {itemProvider ? (
@@ -200,13 +200,13 @@ export function InferencePoolTable({
                           inverted
                         />
                       ) : (
-                        <Layers3 className="size-4 shrink-0 text-background/70" />
+                        <Layers3 className="size-4 shrink-0 text-background" />
                       )}
                       <span className="min-w-0">
                         <span className="font-medium">
                           {itemProvider?.display_name ?? member.provider}
                         </span>
-                        <span className="text-background/80"> / {member.model}</span>
+                        <span className="text-background"> / {member.model}</span>
                       </span>
                     </div>
                   )
@@ -258,8 +258,10 @@ export function InferencePoolTable({
           ariaLabel="Inference pools"
           emptyState={
             <AdministrationState
+              icon={Layers3}
               kind={canCreate ? "welcome" : "empty"}
               title="No inference pools"
+              description="Group models so requests can fall back to another model."
             />
           }
           layout={layout}
@@ -678,7 +680,7 @@ function PoolViewSheet({
                   href={
                     `${scope.basePath}/sandboxes/update/${encodeURIComponent(sandbox)}` as Route
                   }
-                  className="flex min-w-0 items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex min-w-0 items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
                 >
                   <span className="break-anywhere min-w-0">{sandbox}</span>
                   <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />

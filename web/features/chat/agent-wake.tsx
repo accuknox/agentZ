@@ -8,27 +8,25 @@ import { WakeButton, type AgentReadiness } from "@/components/agent-readiness"
 import { cn } from "@/lib/utils"
 
 function useElapsed(since: number | undefined, active: boolean) {
-  const [now, setNow] = useState(Date.now)
-  const [start] = useState(Date.now)
-  const origin = since ?? start
-  const seconds = Math.max(0, Math.floor((now - origin) / 1000))
-  const slow = seconds >= 90
+  const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     if (!active) return
-    let timer: ReturnType<typeof setInterval> | undefined
+    const start = since ?? Date.now()
+    let timer: ReturnType<typeof setTimeout> | undefined
     const sync = () => {
-      clearInterval(timer)
+      clearTimeout(timer)
       if (document.hidden) return
-      setNow(Date.now())
-      timer = setInterval(() => setNow(Date.now()), slow ? 5000 : 1000)
+      const elapsed = Math.max(0, Math.floor((Date.now() - start) / 1000))
+      setSeconds(elapsed)
+      timer = setTimeout(sync, elapsed >= 90 ? 5000 : 1000)
     }
     sync()
     document.addEventListener("visibilitychange", sync)
     return () => {
-      clearInterval(timer)
+      clearTimeout(timer)
       document.removeEventListener("visibilitychange", sync)
     }
-  }, [active, slow])
+  }, [active, since])
   return active ? seconds : 0
 }
 
@@ -62,14 +60,14 @@ function useDwell(value: string) {
 
 function statusLine(name: string, readiness: AgentReadiness, slow: boolean, typingWakes: boolean) {
   // A ready Agent's row only lingers while its conversation loads.
-  if (readiness.kind === "idle" || readiness.kind === "unknown") return "Opening your chat..."
+  if (readiness.kind === "idle" || readiness.kind === "unknown") return "Opening your chat…"
   if (readiness.kind === "asleep")
     return typingWakes ? `${name} is asleep. Start typing to wake it up.` : `${name} is asleep.`
   if (readiness.kind === "failed") return `${name} couldn't wake up.`
-  if (slow) return `${name} is taking a little longer than usual...`
-  if (readiness.kind === "starting") return `${name} is getting ready...`
-  if (readiness.stage === "STARTING") return `${name} is almost ready...`
-  return `${name} is waking up...`
+  if (slow) return `${name} is taking a little longer than usual…`
+  if (readiness.kind === "starting") return `${name} is getting ready…`
+  if (readiness.stage === "STARTING") return `${name} is almost ready…`
+  return `${name} is waking up…`
 }
 
 export function AgentStatusRow({
@@ -126,7 +124,7 @@ export function AgentStatusRow({
         </span>
       </span>
       {seconds >= 8 ? (
-        <span className="shrink-0 text-xs text-muted-foreground/70 tabular-nums" aria-hidden="true">
+        <span className="shrink-0 text-xs text-muted-foreground tabular-nums" aria-hidden="true">
           {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
         </span>
       ) : null}

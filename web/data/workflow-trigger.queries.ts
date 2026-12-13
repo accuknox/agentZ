@@ -15,7 +15,7 @@ import {
   type WorkflowWebhookTrigger,
 } from "@/lib/gateway/client"
 
-export type ListWorkflowWebhookTriggersQueryResult = Page<"webhookTriggers", WorkflowWebhookTrigger>
+type ListWorkflowWebhookTriggersQueryResult = Page<"webhookTriggers", WorkflowWebhookTrigger>
 
 export async function listWorkflowWebhookTriggersCachedQuery(
   agentName: ListWorkflowWebhookTriggersData["path"]["agentName"],

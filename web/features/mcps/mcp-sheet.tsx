@@ -274,11 +274,11 @@ export function McpSheet({
     <LoadingButton pending={submitPending} type="submit" disabled={!isValid || submitPending}>
       <Save data-icon="inline-start" />
       {oauthPopupFlowId
-        ? "Waiting for OAuth..."
+        ? "Waiting for OAuth…"
         : isDiscoveryPendingForCurrentURL
-          ? "Discovering OAuth..."
+          ? "Discovering OAuth…"
           : isSubmitting || isRefreshing
-            ? "Adding connection..."
+            ? "Adding connection…"
             : submitLabel}
     </LoadingButton>
   )

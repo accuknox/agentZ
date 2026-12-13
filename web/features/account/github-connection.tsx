@@ -66,7 +66,7 @@ export function GitHubSection({ children }: { children: ReactNode }) {
   return (
     <section className="flex flex-col gap-4 px-4 md:px-6">
       <div>
-        <h2 className="text-lg font-semibold">GitHub</h2>
+        <h2 className="text-lg font-medium">GitHub</h2>
         <p className="mt-1 text-sm text-muted-foreground">
           Connect GitHub to browse repositories, push commits, and open pull requests.
         </p>

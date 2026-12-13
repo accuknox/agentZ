@@ -94,6 +94,12 @@ async function McpPage({
   workspaceId?: string
 }) {
   const scope = { basePath, organizationId, workspaceId }
+  const createAction = canCreate ? (
+    <NewMcpButton
+      oauthCallbackURL={mcpOAuthCallbackURL()}
+      submitMcpAction={submitScopedMcpFormAction.bind(null, scope)}
+    />
+  ) : undefined
   const table = {
     canCreate,
     deleteMcpAction: deleteScopedMcpFormAction.bind(null, scope),
@@ -102,14 +108,7 @@ async function McpPage({
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
-        actions={
-          canCreate ? (
-            <NewMcpButton
-              oauthCallbackURL={mcpOAuthCallbackURL()}
-              submitMcpAction={submitScopedMcpFormAction.bind(null, scope)}
-            />
-          ) : undefined
-        }
+        actions={createAction}
         scope={pageScope}
         title={resourceLabels.mcp.collection}
       />

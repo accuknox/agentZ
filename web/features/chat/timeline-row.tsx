@@ -8,7 +8,7 @@ import { useFileWorkspace } from "./file-workspace-store"
 import { type TimelineRow } from "@/features/transcript/timeline"
 import { TranscriptRow } from "@/features/transcript/transcript"
 import { PaperclipIcon, Undo2Icon } from "lucide-react"
-import { useState } from "react"
+import { useId } from "react"
 import { type PendingTimelineRow, type MessageActorProfile } from "./use-timeline-rows"
 
 const workingPhrases = [
@@ -65,10 +65,10 @@ const workingPhrases = [
 ] as const
 
 export function WorkingShimmer({ text }: { text?: string }) {
-  // Streaming updates must not reshuffle the fallback while it is visible.
-  const [fallback] = useState(
-    () => workingPhrases[Math.floor(Math.random() * workingPhrases.length)] ?? workingPhrases[0]
-  )
+  const id = useId()
+  let index = 0
+  for (const char of id) index = (index * 31 + char.charCodeAt(0)) % workingPhrases.length
+  const fallback = workingPhrases[index] ?? workingPhrases[0]
 
   return <Shimmer className="min-w-0 truncate text-sm">{text ?? fallback}</Shimmer>
 }

@@ -51,7 +51,6 @@ export function RelativeDateTime({
   const now = React.useSyncExternalStore<number | null>(subscribe, currentMinute, serverMinute)
 
   const date = dayjs(value)
-  const exactLabel = date.tz(guessTimeZone()).format("LLLL z")
   const relativeLabel =
     now === null
       ? date.utc().format("MMM D, YYYY")
@@ -64,13 +63,19 @@ export function RelativeDateTime({
         <time
           className={cn("text-muted-foreground tabular-nums", className)}
           dateTime={date.toISOString()}
-          suppressHydrationWarning
           tabIndex={0}
         >
           {relativeLabel}
         </time>
       </TooltipTrigger>
-      <TooltipContent>{exactLabel}</TooltipContent>
+      <TooltipContent>
+        <ExactDateTime value={value} />
+      </TooltipContent>
     </Tooltip>
   )
+}
+
+// Time-zone formatting costs about ten relative labels, so it waits for the tooltip to open.
+function ExactDateTime({ value }: { value: string | number | Date }) {
+  return dayjs(value).tz(guessTimeZone()).format("LLLL z")
 }

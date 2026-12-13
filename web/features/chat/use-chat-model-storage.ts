@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useSyncExternalStore } from "react"
+import { useCallback, useMemo, useSyncExternalStore } from "react"
 import * as z from "zod"
 
 const storedModelRefSchema = z.object({
@@ -20,10 +20,6 @@ type ChatModelStoragePayload = {
   variant: Record<string, string | undefined>
 }
 
-type ChatModelStorageSnapshot = ChatModelStoragePayload & {
-  ready: boolean
-}
-
 type UseChatModelStorageResult = {
   clearInvalid: (isValid: (model: StoredModelRef) => boolean) => void
   getVariant: (model: StoredModelRef) => string | undefined
@@ -35,18 +31,6 @@ type UseChatModelStorageResult = {
 
 const MAX_RECENT_MODELS = 10
 const storageListeners = new Map<string, Set<() => void>>()
-const storageSnapshotCache = new Map<
-  string,
-  {
-    raw: string | null
-    snapshot: ChatModelStorageSnapshot
-  }
->()
-const emptyStorageSnapshot = {
-  ready: false,
-  recent: [],
-  variant: {},
-} satisfies ChatModelStorageSnapshot
 
 function parseStoragePayload(value: string | null): ChatModelStoragePayload {
   if (!value) {
@@ -70,70 +54,38 @@ function modelKey(model: StoredModelRef) {
   return `${model.providerID}/${model.modelID}`
 }
 
-function readSnapshot(storageKey: string): ChatModelStorageSnapshot {
-  if (typeof window === "undefined") {
-    return emptyStorageSnapshot
-  }
-
-  const raw = window.localStorage.getItem(storageKey)
-  const cached = storageSnapshotCache.get(storageKey)
-  if (cached && cached.raw === raw) {
-    return cached.snapshot
-  }
-
-  const payload = parseStoragePayload(raw)
-  const snapshot = {
-    ready: true,
-    recent: payload.recent,
-    variant: payload.variant,
-  }
-  storageSnapshotCache.set(storageKey, {
-    raw,
-    snapshot,
-  })
-  return snapshot
-}
-
 function writeSnapshot(storageKey: string, payload: ChatModelStoragePayload) {
-  const raw = JSON.stringify(payload)
-  const snapshot = {
-    ready: true,
-    recent: payload.recent,
-    variant: payload.variant,
-  } satisfies ChatModelStorageSnapshot
-  window.localStorage.setItem(storageKey, raw)
-  storageSnapshotCache.set(storageKey, {
-    raw,
-    snapshot,
-  })
+  window.localStorage.setItem(storageKey, JSON.stringify(payload))
   storageListeners.get(storageKey)?.forEach((listener) => listener())
 }
 
 export function useChatModelStorage(agentName: string): UseChatModelStorageResult {
   const storageKey = `agentz:chat-model-state:${agentName}`
-  const snapshot = useSyncExternalStore(
-    (onStoreChange) => {
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
       const listeners = storageListeners.get(storageKey) ?? new Set<() => void>()
       listeners.add(onStoreChange)
       storageListeners.set(storageKey, listeners)
 
       function handleStorage(event: StorageEvent) {
-        if (event.key !== storageKey) return
-        onStoreChange()
+        if (event.key === storageKey || event.key === null) onStoreChange()
       }
 
       window.addEventListener("storage", handleStorage)
       return () => {
         listeners.delete(onStoreChange)
-        if (listeners.size === 0) {
-          storageListeners.delete(storageKey)
-        }
+        if (listeners.size === 0) storageListeners.delete(storageKey)
         window.removeEventListener("storage", handleStorage)
       }
     },
-    () => readSnapshot(storageKey),
-    () => emptyStorageSnapshot
+    [storageKey]
   )
+  const raw = useSyncExternalStore(
+    subscribe,
+    () => window.localStorage.getItem(storageKey),
+    () => undefined
+  )
+  const snapshot = useMemo(() => parseStoragePayload(raw ?? null), [raw])
 
   const getVariant = useCallback(
     (model: StoredModelRef) => {
@@ -209,7 +161,7 @@ export function useChatModelStorage(agentName: string): UseChatModelStorageResul
     clearInvalid,
     getVariant,
     pushRecent,
-    ready: snapshot.ready,
+    ready: raw !== undefined,
     recent: snapshot.recent,
     setVariant,
   }

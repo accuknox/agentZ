@@ -385,7 +385,7 @@ export function ChatControls({
           </div>
           <PromptInputTextarea
             defaultValue={draftMessage?.text}
-            className="col-span-full col-start-1 row-start-1 self-stretch px-0 py-0 text-[15px] leading-6 placeholder:text-muted-foreground/80"
+            className="col-span-full col-start-1 row-start-1 self-stretch px-0 py-0 text-base leading-6 placeholder:text-muted-foreground lg:text-base"
             disabled={inputDisabled}
             placeholder={
               showWakeButton ? `You can message ${agentName} once it's awake` : undefined

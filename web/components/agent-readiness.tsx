@@ -114,10 +114,10 @@ function useWatchedAgent(agentName: string, workspaceId: string, enabled: boolea
 export function useAgentReadinessState(
   agentName: string,
   workspaceId: string,
-  { initial, watch = false }: { initial?: AgentStatus; watch?: boolean } = {}
+  { watch = false }: { watch?: boolean } = {}
 ) {
   const agent = useWatchedAgent(agentName, workspaceId, watch)
-  return agentReadiness(agent ?? (initial && { status: initial }))
+  return agentReadiness(agent)
 }
 
 export function useAgentReadiness(

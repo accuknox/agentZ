@@ -64,7 +64,7 @@ function DisabledReason({ reason, children }: DisabledReasonProps) {
       <TooltipTrigger asChild>
         <span
           aria-describedby={descriptionId}
-          className="inline-flex cursor-not-allowed rounded-md *:pointer-events-none *:grow focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="inline-flex cursor-not-allowed rounded-md outline-none *:pointer-events-none *:grow focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
           tabIndex={0}
         >
           {children}
@@ -78,19 +78,29 @@ function DisabledReason({ reason, children }: DisabledReasonProps) {
   )
 }
 
+// One observer serves every TruncatedText; tables can render hundreds.
+const truncationListeners = new Map<Element, (truncated: boolean) => void>()
+let truncationObserver: ResizeObserver | undefined
+
+function observeTruncation(element: HTMLElement, onChange: (truncated: boolean) => void) {
+  truncationObserver ??= new ResizeObserver((entries) => {
+    for (const { target } of entries)
+      truncationListeners.get(target)?.(target.scrollWidth > target.clientWidth + 1)
+  })
+  truncationListeners.set(element, onChange)
+  truncationObserver.observe(element)
+  return () => {
+    truncationObserver?.unobserve(element)
+    truncationListeners.delete(element)
+  }
+}
+
 function TruncatedText({ className, value }: { className?: string; value: string }) {
   const ref = React.useRef<HTMLSpanElement>(null)
   const [truncated, setTruncated] = React.useState(false)
 
-  React.useLayoutEffect(() => {
-    const element = ref.current
-    if (!element) return
-    const measure = () => setTruncated(element.scrollWidth > element.clientWidth + 1)
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    measure()
-    return () => observer.disconnect()
-  }, [value])
+  // Re-observing on a new value delivers a fresh measurement before paint.
+  React.useLayoutEffect(() => observeTruncation(ref.current!, setTruncated), [value])
 
   return (
     <Tooltip>

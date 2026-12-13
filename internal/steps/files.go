@@ -64,9 +64,14 @@ type File struct {
 
 var errRef = errors.New("name either an upload, or a step_id or a step of this batch with an output or log")
 
-var transcript = gatewayapi.StepOutput{
-	Name: agentzv1alpha1.StepTranscriptOutput,
-	Type: gatewayapi.StepOutputTypeFile,
+var transcript = gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
+
+func (step Step) files() []gatewayapi.StepOutput {
+	files := slices.Clone(step.Outputs)
+	if step.Kind == agentzv1alpha1.StepKindSubagent {
+		files = append(files, transcript)
+	}
+	return append(files, gatewayapi.StepOutput{Name: resultParam, Type: gatewayapi.StepOutputTypeFile})
 }
 
 // Locate resolves a reference to a file of the run that submitted batches.
@@ -177,15 +182,17 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 			ValueFrom: &wfv1.ValueFrom{Path: path, Default: wfv1.AnyStringPtr("")},
 		}
 	}
-	outputs := step.Outputs
-	tmpl.Outputs.Parameters = []wfv1.Parameter{parameter(resultParam, agentzv1alpha1.StepResultFile)}
+	tmpl.Outputs.Parameters = []wfv1.Parameter{parameter(resultParam, agentzv1alpha1.StepPreviewFile)}
 	if step.Kind == agentzv1alpha1.StepKindSubagent {
-		outputs = slices.Concat(outputs, []gatewayapi.StepOutput{transcript})
 		tmpl.Outputs.Parameters = append(tmpl.Outputs.Parameters, parameter(tokensParam, agentzv1alpha1.StepTokensFile))
 	}
-	for i, output := range outputs {
+	for i, output := range step.files() {
 		file := File{Key: outputKey(prefix, output.Name), Type: output.Type}
-		out := artifact(fmt.Sprintf("output-%d", i), path.Join(agentzv1alpha1.StepOutputsDir, output.Name), file)
+		alias := fmt.Sprintf("output-%d", i)
+		if output.Name == resultParam {
+			alias = resultParam
+		}
+		out := artifact(alias, path.Join(agentzv1alpha1.StepOutputsDir, output.Name), file)
 		tmpl.Outputs.Artifacts = append(tmpl.Outputs.Artifacts, out)
 	}
 	tmpl.ArchiveLocation = &wfv1.ArtifactLocation{

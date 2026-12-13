@@ -36,34 +36,6 @@ export async function runRequest(ctx: Plugin.Context, context: ToolContext) {
   return { path, headers: { "X-AgentZ-Session-ID": context.sessionID }, signal: context.signal }
 }
 
-/** Tool arguments naming a run of this Agent to read. */
-export const runTarget = {
-  workflow_name: zWorkflowName
-    .optional()
-    .describe("Workflow of the run to read. Omit with run_name for the run you execute."),
-  run_name: zWorkflowRunName.optional().describe("Run to read, with workflow_name."),
-}
-
-/** Request options for reading a WorkflowRun of this Agent: the one named, else the one the calling session executes. */
-export async function readRequest(
-  ctx: Plugin.Context,
-  context: ToolContext,
-  { workflow_name, run_name }: { workflow_name?: string; run_name?: string }
-) {
-  if (workflow_name !== undefined && run_name !== undefined) {
-    const path = { agentName: agentName(), workflowName: workflow_name, runName: run_name }
-    return { path, signal: context.signal }
-  }
-  if (workflow_name !== undefined || run_name !== undefined) {
-    throw new Error("Give workflow_name and run_name together.")
-  }
-  const path = await sessionRun(ctx, context)
-  if (!path) {
-    throw new Error("Give workflow_name and run_name of the run to read.")
-  }
-  return { path, signal: context.signal }
-}
-
 /** Every workflow schedule of the Agent. */
 export async function listSchedules(signal: AbortSignal) {
   const schedules: WorkflowSchedule[] = []

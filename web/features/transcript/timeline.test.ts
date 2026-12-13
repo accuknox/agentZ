@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type {
+  ChatBackground,
   SessionMessageAssistant,
   SessionMessageAssistantTool,
   SessionMessageIdle,
@@ -461,6 +462,148 @@ test("a failed delivery shows the run it was reporting", () => {
   ]
   assert.deepEqual(failed([workflowResult, workflowReply]), expected)
   assert.deepEqual(failed([]), expected)
+})
+
+const stepResult: SessionMessageSynthetic = {
+  ...workflowResult,
+  id: "msg_20",
+  text: "<step-results>",
+  metadata: {
+    "agentz.dev/input-id": "1b2c3d4e-5f60-4a7b-8c9d-0e1f2a3b4c5d",
+    "agentz.dev/steps": ["extract-a", "extract-b"],
+  },
+}
+const resumed: SessionMessageAssistant = {
+  ...assistant,
+  id: "msg_21",
+  content: [{ type: "text", text: "Both extractions finished" }],
+  time: { created: 21 },
+}
+const resume = (
+  background: Partial<ChatBackground>,
+  messages: SessionMessageInfo[] = [stepResult, resumed],
+  isBusy = true
+) =>
+  projectTimeline({
+    messages,
+    isBusy,
+    classifyBackground: true,
+    background: [
+      { message_id: stepResult.id, completed: false, error: "", step_result: true, ...background },
+    ],
+  }).rows
+
+test("step results resume the conversation live, before and whatever their outcome", () => {
+  const live = resume({})
+  assert.deepEqual(live[0], {
+    type: "step-results",
+    key: `step-results:${stepResult.id}`,
+    messageID: stepResult.id,
+    steps: ["extract-a", "extract-b"],
+  })
+  const reply = live[1]
+  assert.ok(reply?.type === "assistant")
+  assert.equal(reply.isStreaming, true)
+  const outcomes: ChatBackground["outcome"][] = ["quiet", "update", "canceled"]
+  for (const outcome of outcomes)
+    assert.deepEqual(
+      resume({ completed: true, outcome }, undefined, false).map((row) => row.type),
+      ["step-results", "assistant"],
+      outcome
+    )
+})
+
+test("a step result waits for the server to say it is one", () => {
+  const rows = projectTimeline({
+    messages: [stepResult, resumed],
+    isBusy: true,
+    classifyBackground: true,
+    background: [],
+  }).rows
+  assert.deepEqual(rows, [])
+})
+
+test("a failed step-result continuation keeps its answer and the attempts it carried", () => {
+  const failed: Partial<ChatBackground> = {
+    completed: true,
+    outcome: "failed",
+    error: "turn interrupted",
+  }
+  assert.deepEqual(resume(failed, undefined, false).slice(1), [
+    {
+      type: "assistant",
+      key: `assistant:${stepResult.id}`,
+      createdAt: resumed.time.created,
+      entries: [{ type: "text", key: `${resumed.id}:0`, content: "Both extractions finished" }],
+      isStreaming: false,
+    },
+    {
+      type: "failed-delivery",
+      key: `background-error:${stepResult.id}`,
+      error: "turn interrupted",
+      steps: ["extract-a", "extract-b"],
+    },
+  ])
+  assert.deepEqual(resume(failed, []), [
+    {
+      type: "failed-delivery",
+      key: `background-error:${stepResult.id}`,
+      error: "turn interrupted",
+      steps: [],
+    },
+  ])
+})
+
+test("a run_steps call stands alone, naming its steps before the gateway answers", () => {
+  const steps = [
+    { name: "extract-a", bash: "true" },
+    { name: "extract-b", bash: "true" },
+  ]
+  const submitting = tool("call-steps", "run_steps", {
+    status: "running",
+    input: { steps },
+    metadata: { title: "Run 2 steps", scope: "chat", scopeId: "ses_root" },
+  })
+  const submitted = [
+    { id: "steps-1-extract-a", name: "extract-a", batch_id: "steps-1", reused: false },
+    { id: "steps-0-extract-b", name: "extract-b", batch_id: "steps-0", reused: true },
+  ]
+  const started = tool("call-steps", "run_steps", {
+    status: "completed",
+    input: { steps },
+    content: [{ type: "text", text: "Started 1 step. 1 already existed." }],
+    metadata: { scope: "chat", scopeId: "ses_root", steps: submitted },
+  })
+  const read = tool("call-read", "read", {
+    status: "completed",
+    input: { path: "a.txt" },
+    content: [{ type: "text", text: "a" }],
+  })
+  const call = (state: SessionMessageAssistantTool) => {
+    const reply = project([user, { ...assistant, content: [read, state] }], true).rows[1]
+    assert.ok(reply?.type === "assistant")
+    assert.equal(reply.entries.length, 2)
+    const part = reply.entries[1]?.type === "work" ? reply.entries[1].parts[0] : undefined
+    assert.ok(part?.type === "tool")
+    return part.steps
+  }
+  assert.deepEqual(call(submitting), {
+    names: ["extract-a", "extract-b"],
+    scope: "chat",
+    scopeId: "ses_root",
+  })
+  assert.deepEqual(call(started), {
+    names: ["extract-a", "extract-b"],
+    scope: "chat",
+    scopeId: "ses_root",
+    steps: submitted,
+  })
+  assert.deepEqual(
+    call(tool("call-steps", "run_steps", { status: "running", input: {}, metadata: {} })),
+    {
+      names: [],
+    }
+  )
 })
 
 const blocked: SessionStructuredError = {

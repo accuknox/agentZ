@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -39,8 +40,25 @@ var StepCmd = &cli.Command{
 		if err != nil {
 			return err
 		}
+		if err := writeStepPreview(); err != nil {
+			return fmt.Errorf("save step result preview: %w", err)
+		}
 		return cli.Exit("", code)
 	},
+}
+
+func writeStepPreview() error {
+	file, err := os.Open(agentzv1alpha1.StepResultFile)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	// Carry one extra byte so readers know the preview was truncated.
+	preview, err := io.ReadAll(io.LimitReader(file, agentzv1alpha1.StepPreviewBytes+1))
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(agentzv1alpha1.StepPreviewFile, preview, 0600)
 }
 
 // runStep runs argv in its own process group. Once argv has run for timeout

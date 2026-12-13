@@ -612,6 +612,7 @@ export const zChatInput = z.object({
 export const zChatInputs = z.object({
   items: z.array(zChatInput),
   stopping: z.boolean(),
+  steps_active: z.boolean(),
 })
 
 export const zTenant = z.object({
@@ -1299,6 +1300,7 @@ export const zChatBackground = z.object({
   completed: z.boolean(),
   outcome: z.enum(["quiet", "update", "failed", "canceled"]).optional(),
   error: z.string(),
+  step_result: z.boolean().optional(),
   workflow_run: zChatBackgroundWorkflowRun.optional(),
 })
 
@@ -1399,12 +1401,19 @@ export const zStepOutput = z.object({
   type: zStepOutputType,
 })
 
+export const zStepScopeKind = z.enum(["chat", "workflow"])
+
+/**
+ * SHA-256 of the file bytes in lowercase hexadecimal.
+ */
+export const zStepUploadDigest = z.string().regex(/^[a-f0-9]{64}$/)
+
 /**
  * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log). A step input may instead name another step of the same submission (step with output or log), which it then depends on.
  *
  */
 export const zArtifactRef = z.object({
-  upload: zStepFileName.optional(),
+  upload: zStepUploadDigest.optional(),
   step_id: zStepId.optional(),
   step: zStepName.optional(),
   output: zStepFileName.optional(),
@@ -1417,7 +1426,7 @@ export const zStepInput = z.object({
 })
 
 export const zArtifactUploadRequest = z.object({
-  name: zStepFileName,
+  name: zStepUploadDigest,
   size: z.coerce.bigint().gte(BigInt(0)).lte(BigInt(5368709120)),
 })
 
@@ -1453,10 +1462,11 @@ export const zStepSubagent = z.object({
 })
 
 /**
- * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
+ * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry or retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
  *
  */
 export const zStepDefinition = z.object({
+  retry: z.boolean().optional(),
   retry_of: zStepId.optional(),
   name: zStepName.optional(),
   node_name: zWorkflowNodeName.optional(),
@@ -1481,12 +1491,15 @@ export const zCancelStepBatchResponse = z.object({
 })
 
 export const zSubmittedStep = z.object({
+  batch_id: zStepBatchId,
+  reused: z.boolean(),
   id: zStepId,
   name: zStepName,
 })
 
 export const zSubmitStepsResponse = z.object({
-  batch_id: zStepBatchId,
+  error: z.string().optional(),
+  remaining: z.array(zStepName).optional(),
   steps: z.array(zSubmittedStep),
 })
 
@@ -1501,7 +1514,11 @@ export const zRunStep = z.object({
   id: zStepId,
   batch_id: z.string(),
   name: zStepName,
-  node_name: zWorkflowNodeName,
+  node_name: z.string().optional(),
+  script: zStepScript.optional(),
+  subagent: zStepSubagent.optional(),
+  environment: z.string().optional(),
+  disposition: z.enum(["blocked", "omitted"]).optional(),
   kind: zStepKind,
   status: zStepStatus,
   reason: z.string().optional(),
@@ -1531,11 +1548,14 @@ export const zRunStep = z.object({
 })
 
 export const zGetStepsResponse = z.object({
+  total: z.int().optional(),
   batches: z.array(zRunBatch),
   steps: z.array(zRunStep),
 })
 
 export const zReceiveStepsRequest = z.object({
+  message_id: z.string().max(128).optional(),
+  call_id: z.string().max(256).optional(),
   step_ids: z.array(zStepId).min(1).max(100),
 })
 
@@ -5228,8 +5248,25 @@ export const zDashboardNamePath = zDashboardName
  */
 export const zDashboardWidgetNamePath = zDashboardWidgetName
 
+export const zStepScope = zStepScopeKind
+
 /**
- * The OpenCode session the run's Agent acts from. It must be the run's own session.
+ * Root chat session ID or WorkflowRun name.
+ */
+export const zStepScopeId = z.string().min(1).max(128)
+
+/**
+ * Gateway-assigned input that initiated this chat operation.
+ */
+export const zStepInputHeader = z.uuid()
+
+/**
+ * Runtime session for an Agent inspecting chat work.
+ */
+export const zStepReaderSession = z.string().min(1).max(128)
+
+/**
+ * The OpenCode session the Agent acts from. It must own the requested work.
  *
  */
 export const zSessionIdHeader = z.string().min(1).max(128)

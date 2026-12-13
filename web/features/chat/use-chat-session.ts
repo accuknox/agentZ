@@ -8,6 +8,7 @@ import {
   updateChatSessionPreference,
 } from "@/lib/gateway/client"
 import { describeMessageError } from "@/lib/opencode/errors"
+import { agentzMetadata } from "@/lib/opencode/metadata"
 import type { SessionInfo, SessionMessageInfo } from "@opencode/client"
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useEffect, useRef, useState } from "react"
@@ -99,13 +100,15 @@ export function useBackgroundTasks(
   workspaceId: string,
   agentName: string,
   resolvedSessionID: string | undefined,
-  coding: boolean
+  coding: boolean,
+  messages: SessionMessageInfo[]
 ) {
   const removed = useSessionRemoved(agentName, workspaceId, resolvedSessionID)
+  const enabled = Boolean(resolvedSessionID) && !coding && !removed
   const background = useQuery(
     queryOptions({
       queryKey: ["chatBackground", workspaceId, agentName, resolvedSessionID],
-      enabled: Boolean(resolvedSessionID) && !coding && !removed,
+      enabled,
       queryFn: async ({ signal }) => {
         if (!resolvedSessionID) throw new Error("Chat has not been created")
         const result = await listChatBackground({
@@ -121,6 +124,21 @@ export function useBackgroundTasks(
         query.state.data?.some((item) => !item.completed) ? 1_000 : 60_000,
     })
   )
+  // A delivery stays hidden until classified, and a step result resumes the
+  // conversation live. Read each new delivery's classification at once.
+  const unclassified = messages
+    .filter(
+      (message) =>
+        message.type === "synthetic" &&
+        agentzMetadata.parse(message.metadata)["agentz.dev/input-id"] !== undefined &&
+        !background.data?.some((item) => item.message_id === message.id)
+    )
+    .map((message) => message.id)
+    .join()
+  const { refetch } = background
+  useEffect(() => {
+    if (enabled && unclassified) void refetch()
+  }, [enabled, unclassified, refetch])
 
   return background.data
 }

@@ -110,6 +110,7 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 		WithScheme(scheme).
 		WithStatusSubresource(&agentzv1alpha1.Agent{}).
 		WithIndex(&agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent).
+		WithIndex(&agentzv1alpha1.StepRun{}, activeStepsAgentIndex, activeStepsAgent).
 		WithObjects(append(objs, namespace, tenantObj)...).
 		Build()
 	return &Reconciler{

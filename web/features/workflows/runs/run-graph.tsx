@@ -17,9 +17,9 @@ import { Canvas } from "@/components/ai-elements/canvas"
 import { Controls } from "@/components/ai-elements/controls"
 import { GraphEdge } from "@/components/ai-elements/edge"
 import type { BatchView, RunView } from "@/features/workflows/run-view"
-import { Status, statuses } from "@/components/status"
+import { Status } from "@/components/status"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { RunStep, StepStatus, WorkflowEdge } from "@/lib/gateway/client"
+import type { RunStep, WorkflowEdge } from "@/lib/gateway/client"
 import {
   card,
   edgeCounts,
@@ -29,11 +29,11 @@ import {
   type Role,
 } from "@/features/workflows/graph"
 import { cn } from "@/lib/utils"
-import { stageStatus } from "./run-steps"
+import { stageStatus, stepStatus } from "./run-steps"
 
 type StepCardData = {
   name: string
-  status: StepStatus
+  status: ReturnType<typeof stepStatus>
   reason?: string
   superseded: boolean
   selected: boolean
@@ -178,7 +178,7 @@ function layout(
           column.steps.forEach((step, row) => {
             const data: StepCardData = {
               name: step.name,
-              status: step.status,
+              status: stepStatus(step),
               reason: step.reason,
               superseded: view.supersededBy.has(step.id),
               selected: step.id === selectedStep,
@@ -348,7 +348,7 @@ function StepCard({
       >
         {name}
       </span>
-      <Status {...statuses.step[status]} message={reason} className="text-[11px]" />
+      <Status {...status} message={reason} className="text-[11px]" />
       <Handle
         type="source"
         position={Position.Right}

@@ -5178,34 +5178,18 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/workflow/{agentName}/{workflowName}/run/{runName}/batches:
+  /api/agent/{agentName}/steps/{scope}/{scopeId}/batches:
     post:
       operationId: submitSteps
-      summary: Submit a batch of WorkflowRun steps.
-      description: >
-        Validates one batch of steps, compiles it into an Argo Workflow owned by
-        the WorkflowRun, and returns the step ids without waiting for them.
-        Resubmitting the same batch_key with the same steps returns the same
-        ids. Different steps under a used batch_key conflict. A step with
-        retry_of redoes an earlier step of the run as a new step. A sub-agent
-        step's model must be one of the sandbox's models. Steps that could
-        never fit the Organisation's whole quota conflict with exceeds_quota,
-        and an Organisation without quota conflicts with no_quota. Only the
-        run's own session may call it.
+      summary: Submit a set of steps.
+      description: Validate the whole request and submit independent connected components as separate Argo Workflows. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/StepScope'
+      - $ref: '#/components/parameters/StepScopeID'
       - $ref: '#/components/parameters/SessionIDHeader'
-      - name: workflowName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowName'
-      - name: runName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowRunName'
+      - $ref: '#/components/parameters/StepInputHeader'
       requestBody:
         required: true
         content:
@@ -5234,30 +5218,18 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel:
+  /api/agent/{agentName}/steps/{scope}/{scopeId}/batches/{batchId}/cancel:
     post:
       operationId: cancelStepBatch
-      summary: Cancel a batch of WorkflowRun steps.
-      description: >
-        Stops every queued and running step of the batch. The response lists
-        the steps the cancellation stopped. It is 200 once no step pod or quota
-        reservation of the batch remains, and 202 while that cleanup is still
-        under way. Repeating the call is safe. Only the run's own session may
-        call it.
+      summary: Cancel a batch.
+      description: Cancel all unfinished steps in this connected component and return the affected attempts. Cleanup can still be pending.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/StepScope'
+      - $ref: '#/components/parameters/StepScopeID'
       - $ref: '#/components/parameters/SessionIDHeader'
-      - name: workflowName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowName'
-      - name: runName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowRunName'
+      - $ref: '#/components/parameters/StepInputHeader'
       - name: batchId
         in: path
         required: true
@@ -5285,27 +5257,33 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/workflow/{agentName}/{workflowName}/run/{runName}/steps:
+  /api/agent/{agentName}/steps/{scope}/{scopeId}:
     get:
       operationId: getSteps
-      summary: Inspect WorkflowRun steps.
-      description: >
-        Returns every batch of the WorkflowRun and the status of its steps,
-        derived from Argo and Kueue. Any session of the run's Agent and people
-        who may use the Agent can call it.
+      summary: Inspect step attempts.
+      description: Read batches, attempts and admission state from Argo and Kueue. Request detail to inspect definitions.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
-      - name: workflowName
-        in: path
-        required: true
+      - $ref: '#/components/parameters/StepScope'
+      - $ref: '#/components/parameters/StepScopeID'
+      - $ref: '#/components/parameters/StepReaderSession'
+      - $ref: '#/components/parameters/StepInputHeader'
+      - name: detail
+        in: query
+        schema: {type: boolean}
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 500}
+      - name: offset
+        in: query
+        schema: {type: integer, minimum: 0}
+      - name: name
+        in: query
         schema:
-          $ref: '#/components/schemas/WorkflowName'
-      - name: runName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowRunName'
+          type: array
+          maxItems: 500
+          items: {$ref: '#/components/schemas/StepName'}
       - name: step_id
         in: query
         required: false
@@ -5314,7 +5292,7 @@ paths:
         explode: true
         schema:
           type: array
-          maxItems: 100
+          maxItems: 500
           items:
             $ref: '#/components/schemas/StepID'
       responses:
@@ -5369,30 +5347,18 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive:
+  /api/agent/{agentName}/steps/{scope}/{scopeId}/receive:
     post:
       operationId: receiveSteps
-      summary: Receive finished WorkflowRun steps.
-      description: >
-        Returns the current status of the listed steps. Each finished step is
-        recorded as delivered to the caller, so the run never also notifies
-        it. Finished steps whose result is already claimed by a
-        notification are listed in notified. Only the run's own session may
-        call it.
+      summary: Receive completed attempts inline.
+      description: Report which attempts the session has received and which already have a notification.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/StepScope'
+      - $ref: '#/components/parameters/StepScopeID'
       - $ref: '#/components/parameters/SessionIDHeader'
-      - name: workflowName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowName'
-      - name: runName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowRunName'
+      - $ref: '#/components/parameters/StepInputHeader'
       requestBody:
         required: true
         content:
@@ -5419,28 +5385,18 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download:
+  /api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download:
     post:
       operationId: createArtifactDownload
-      summary: Mint a download URL for a WorkflowRun file.
-      description: >
-        Returns a presigned URL for an uploaded file, a declared step output or
-        a step's archived log in this run. The URL is valid for minutes. The bytes
-        move directly between the caller and object storage. Any session of the
-        run's Agent may call it.
+      summary: Download an artifact.
+      description: Sign a short-lived URL for one file in this execution scope.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
-      - name: workflowName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowName'
-      - name: runName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowRunName'
+      - $ref: '#/components/parameters/StepScope'
+      - $ref: '#/components/parameters/StepScopeID'
+      - $ref: '#/components/parameters/StepReaderSession'
+      - $ref: '#/components/parameters/StepInputHeader'
       requestBody:
         required: true
         content:
@@ -5467,29 +5423,18 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload:
+  /api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/upload:
     post:
       operationId: createArtifactUpload
-      summary: Mint an upload URL for a WorkflowRun file.
-      description: >
-        Returns a presigned URL that stores one file of at most 5 GiB under the
-        run's uploads. The URL is valid for minutes. The file replaces any upload
-        with the same name. Steps read uploads through inputs. Only the run's own session may
-        call it.
+      summary: Stage an immutable input.
+      description: Sign a PUT for an exact length and SHA-256 checksum. Supply x-amz-checksum-sha256 in base64 with the upload.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/StepScope'
+      - $ref: '#/components/parameters/StepScopeID'
       - $ref: '#/components/parameters/SessionIDHeader'
-      - name: workflowName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowName'
-      - name: runName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowRunName'
+      - $ref: '#/components/parameters/StepInputHeader'
       requestBody:
         required: true
         content:
@@ -5516,29 +5461,16 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download:
+  /api/agent/{agentName}/steps/{scope}/{scopeId}/files/download:
     post:
       operationId: createRunFileDownload
-      summary: Mint a browser download URL for a WorkflowRun file.
-      description: >
-        Returns a presigned URL that downloads a stored file of this run as an
-        attachment, straight from the object storage endpoint browsers use. The
-        URL is valid for minutes. Returns 404 when the file was never stored,
-        for example a log of a step that never ran. People who may use the Agent
-        can call it.
+      summary: Download an artifact in the browser.
+      description: Return a short-lived attachment URL for a stored file after checking access.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
-      - name: workflowName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowName'
-      - name: runName
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/WorkflowRunName'
+      - $ref: '#/components/parameters/StepScope'
+      - $ref: '#/components/parameters/StepScopeID'
       requestBody:
         required: true
         content:
@@ -6708,13 +6640,34 @@ components:
       schema:
         $ref: '#/components/schemas/DashboardWidgetName'
 
+    StepScope:
+      name: scope
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/StepScopeKind'
+    StepScopeID:
+      name: scopeId
+      in: path
+      required: true
+      description: Root chat session ID or WorkflowRun name.
+      schema: {type: string, minLength: 1, maxLength: 128}
+    StepInputHeader:
+      name: X-AgentZ-Input-ID
+      in: header
+      description: Gateway-assigned input that initiated this chat operation.
+      schema: {type: string, format: uuid}
+    StepReaderSession:
+      name: X-AgentZ-Session-ID
+      in: header
+      description: Runtime session for an Agent inspecting chat work.
+      schema: {type: string, minLength: 1, maxLength: 128}
     SessionIDHeader:
       name: X-AgentZ-Session-ID
       in: header
       required: true
       description: >
-        The OpenCode session the run's Agent acts from. It must be the run's
-        own session.
+        The OpenCode session the Agent acts from. It must own the requested work.
       schema:
         type: string
         minLength: 1
@@ -7873,6 +7826,7 @@ components:
         completed: {type: boolean}
         outcome: {type: string, enum: [quiet, update, failed, canceled]}
         error: {type: string}
+        step_result: {type: boolean}
         workflow_run: {$ref: '#/components/schemas/ChatBackgroundWorkflowRun'}
     ChatBackgroundWorkflowRun:
       type: object
@@ -8050,12 +8004,13 @@ components:
         error: {type: string}
     ChatInputs:
       type: object
-      required: [items, stopping]
+      required: [items, stopping, steps_active]
       properties:
         items:
           type: array
           items: {$ref: '#/components/schemas/ChatInput'}
         stopping: {type: boolean}
+        steps_active: {type: boolean}
     ChatInputUpdate:
       type: object
       additionalProperties: false
@@ -9683,7 +9638,7 @@ components:
         (step with output or log), which it then depends on.
       properties:
         upload:
-          $ref: '#/components/schemas/StepFileName'
+          $ref: '#/components/schemas/StepUploadDigest'
         step_id:
           $ref: '#/components/schemas/StepID'
         step:
@@ -9703,13 +9658,22 @@ components:
         from:
           $ref: '#/components/schemas/ArtifactRef'
 
+    StepScopeKind:
+      type: string
+      enum: [chat, workflow]
+
+    StepUploadDigest:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+      description: SHA-256 of the file bytes in lowercase hexadecimal.
+
     ArtifactUploadRequest:
       type: object
       additionalProperties: false
       required: [name, size]
       properties:
         name:
-          $ref: '#/components/schemas/StepFileName'
+          $ref: '#/components/schemas/StepUploadDigest'
         size:
           type: integer
           format: int64
@@ -9783,11 +9747,14 @@ components:
       additionalProperties: false
       description: >
         A step. name, kind, timeout_seconds and the definition of its kind
-        (script or subagent) are required unless retry_of is set. A retry
+        (script or subagent) are required unless retry or retry_of is set. A retry
         starts from the original step's definition, including its inputs and
         outputs but not its depends_on or node_name. Every field given replaces
         the original's. node_name defaults to the run's Running node.
       properties:
+        retry:
+          type: boolean
+          description: Retry the latest finished attempt of this name.
         retry_of:
           $ref: '#/components/schemas/StepID'
         name:
@@ -9850,10 +9817,14 @@ components:
     SubmitStepsResponse:
       type: object
       additionalProperties: false
-      required: [batch_id, steps]
+      required: [steps]
       properties:
-        batch_id:
-          $ref: '#/components/schemas/StepBatchID'
+        error:
+          type: string
+          description: Why submission stopped after some components were accepted.
+        remaining:
+          type: array
+          items: {$ref: '#/components/schemas/StepName'}
         steps:
           type: array
           items:
@@ -9875,8 +9846,12 @@ components:
     SubmittedStep:
       type: object
       additionalProperties: false
-      required: [id, name]
+      required: [id, name, batch_id, reused]
       properties:
+        batch_id:
+          $ref: '#/components/schemas/StepBatchID'
+        reused:
+          type: boolean
         id:
           $ref: '#/components/schemas/StepID'
         name:
@@ -9900,7 +9875,7 @@ components:
     RunStep:
       type: object
       additionalProperties: false
-      required: [id, batch_id, name, node_name, kind, status, depends_on, outputs, timeout_seconds, created_at]
+      required: [id, batch_id, name, kind, status, depends_on, outputs, timeout_seconds, created_at]
       properties:
         id:
           $ref: '#/components/schemas/StepID'
@@ -9909,7 +9884,19 @@ components:
         name:
           $ref: '#/components/schemas/StepName'
         node_name:
-          $ref: '#/components/schemas/WorkflowNodeName'
+          type: string
+          x-go-type-skip-optional-pointer: true
+          description: Workflow node owning the step. Omitted for chat steps.
+        script:
+          $ref: '#/components/schemas/StepScript'
+        subagent:
+          $ref: '#/components/schemas/StepSubagent'
+        environment:
+          type: string
+        disposition:
+          type: string
+          enum: [blocked, omitted]
+          description: Blocked while waiting for dependencies, omitted if the step never ran.
         kind:
           $ref: '#/components/schemas/StepKind'
         status:
@@ -9931,7 +9918,7 @@ components:
             $ref: '#/components/schemas/StepOutput'
         result:
           type: string
-          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A larger result is not shown, and the reason says so. A sub-agent's result is its final answer.
+          description: Preview of $AGENTZ_RESULT, up to 8 KiB. A larger result is available as the result artifact. A sub-agent's result is its final answer.
         model:
           type: string
           description: The model a sub-agent step runs.
@@ -9974,6 +9961,7 @@ components:
       additionalProperties: false
       required: [batches, steps]
       properties:
+        total: {type: integer}
         batches:
           type: array
           items:
@@ -10006,6 +9994,8 @@ components:
       additionalProperties: false
       required: [step_ids]
       properties:
+        message_id: {type: string, maxLength: 128}
+        call_id: {type: string, maxLength: 256}
         step_ids:
           type: array
           minItems: 1

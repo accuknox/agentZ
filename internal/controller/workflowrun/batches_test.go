@@ -20,22 +20,27 @@ import (
 // Kueue workload per given task, as Argo and Kueue would.
 func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 	h.t.Helper()
-	ctx := h.t.Context()
 	run := &agentzv1alpha1.WorkflowRun{}
-	if err := h.r.Get(ctx, h.key, run); err != nil {
+	if err := h.r.Get(h.t.Context(), h.key, run); err != nil {
 		h.t.Fatal(err)
 	}
+	return h.gatedStepBatch(h.stepRun(run), "collect", key, tasks...)
+}
+
+func (h *harness) gatedStepBatch(owner *agentzv1alpha1.StepRun, node, key string, tasks ...string) client.ObjectKey {
+	h.t.Helper()
+	ctx := h.t.Context()
 	b := steps.Batch{Key: key, Rationale: key}
 	for _, task := range tasks {
 		b.Steps = append(b.Steps, steps.Step{
 			Name:    task,
-			Node:    "collect",
+			Node:    node,
 			Kind:    agentzv1alpha1.StepKindScript,
 			Timeout: 60,
 			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
 		})
 	}
-	wf := steps.Compile(run, "acme", b, scriptTemplate, "")
+	wf := steps.Compile(owner, "acme", b, scriptTemplate, "")
 	wf.Status.Phase = wfv1.WorkflowRunning
 	if err := h.r.Create(ctx, wf); err != nil {
 		h.t.Fatal(err)
@@ -122,6 +127,46 @@ func TestRunningRunKeepsItsBatches(t *testing.T) {
 	key := h.gatedBatch("fetch", "a")
 	if _, wf := h.reconcileBatch(key); wf.Spec.Shutdown != "" || len(h.pods()) != 1 {
 		t.Fatalf("a running run's batch was stopped: %q, %d pods", wf.Spec.Shutdown, len(h.pods()))
+	}
+}
+
+// TestChatBatchFollowsItsStepRun keeps a conversation's batch while its
+// StepRun lives and stops it once the StepRun is gone or replaced, even by one
+// of the same name.
+func TestChatBatchFollowsItsStepRun(t *testing.T) {
+	t.Parallel()
+	chat := func(uid types.UID) *agentzv1alpha1.StepRun {
+		return &agentzv1alpha1.StepRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: testNamespace, UID: uid, OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: agentzv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: "agent", UID: "agent-uid", Controller: new(true),
+			}}},
+			Spec: agentzv1alpha1.StepRunSpec{AgentName: "agent", SessionID: "ses_chat", Generation: 1},
+		}
+	}
+	for _, name := range []string{"deleted", "recreated"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+			run := chat("chat-uid-1")
+			if err := h.r.Create(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			key := h.gatedStepBatch(run, "", "fetch", "a")
+			if _, wf := h.reconcileBatch(key); wf.Spec.Shutdown != "" || len(h.pods()) != 1 {
+				t.Fatalf("a live conversation's batch was stopped: %q, %d pods", wf.Spec.Shutdown, len(h.pods()))
+			}
+			if err := h.r.Delete(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			if name == "recreated" {
+				if err := h.r.Create(t.Context(), chat("chat-uid-2")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, wf := h.reconcileBatch(key); !steps.Canceling(wf) || len(h.pods()) != 0 {
+				t.Fatalf("batch of a %s StepRun kept running: %v, %d pods", name, wf.Annotations, len(h.pods()))
+			}
+		})
 	}
 }
 

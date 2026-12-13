@@ -19,6 +19,7 @@ package agent
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -45,22 +46,38 @@ const (
 	stepRunner = "/nix/var/agentz/runtime/bin/agentz"
 )
 
-// reconcileSteps keeps the worker ServiceAccount that step pods run as and
-// the WorkflowTemplate that this Agent's WorkflowRun step batches reference.
-// The template mounts environment, the one the Agent runs on. The gateway
-// runs each batch on its run's environment instead.
 func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, envCfg sandboxConfig, environment string) error {
-	err := r.reconcileServiceAccount(ctx, agt, agt.Name+agentzv1alpha1.StepWorkerSuffix, resourceLabels(agt))
-	if err != nil {
-		return err
+	cfg := envCfg.openCodeConfig()
+	cfg.Permissions = append(cfg.Permissions, deny("question", "*"), deny("subagent", "*"))
+	labels := resourceLabels(agt)
+	for _, suffix := range []string{agentzv1alpha1.StepWorkerSuffix, agentzv1alpha1.ChatWorkerSuffix} {
+		name := agt.Name + suffix
+		if err := r.reconcileServiceAccount(ctx, agt, name, labels); err != nil {
+			return err
+		}
+		worker := cfg
+		if suffix == agentzv1alpha1.ChatWorkerSuffix {
+			worker.MCP = nil
+		}
+		config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+		if err := r.apply(ctx, agt, config, labels, func() error {
+			data, err := json.Marshal(worker)
+			if err != nil {
+				return err
+			}
+			config.Data = map[string]string{opencodeConfigKey: string(data)}
+			return nil
+		}); err != nil {
+			return err
+		}
 	}
-	desired := r.buildStepTemplate(agt, tier, envCfg, environment)
-	current := &wfv1.WorkflowTemplate{}
-	current.Name = desired.Name
-	current.Namespace = desired.Namespace
-	_, err = controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
-		current.Labels = desired.Labels
-		current.Spec = desired.Spec
+	current := &wfv1.WorkflowTemplate{ObjectMeta: metav1.ObjectMeta{
+		Name: agt.Name + agentzv1alpha1.StepTemplateSuffix, Namespace: agt.Namespace,
+	}}
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		current.Labels = resourceLabels(agt)
+		current.Labels[agentzv1alpha1.ArgoInstanceIDLabel] = agentzv1alpha1.ArgoInstanceID
+		current.Spec = r.stepSpec(agt, tier, envCfg, environment)
 		return ctrl.SetControllerReference(agt, current, r.Scheme)
 	})
 	if err != nil {
@@ -69,13 +86,9 @@ func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Age
 	return nil
 }
 
-// buildStepTemplate runs steps on the Agent's image, environment and
-// sinjector egress, without any of its credentials. Steps are scripts, or
-// sub-agents that run OpenCode headless with the Agent's configuration and the
-// sandbox's models and skills. Steps mount no claim, so they run on any node
-// of the Tenant's placement. The tier sizes and prioritises them. The
-// gateway's compiled Workflow supplies pod identity and quota labels.
-func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, envCfg sandboxConfig, environment string) *wfv1.WorkflowTemplate {
+// Step pods use the Agent's environment and proxy without its credentials
+// or volume claim. The gateway supplies pod identity and quota labels.
+func (r *Reconciler) stepSpec(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, envCfg sandboxConfig, environment string) wfv1.WorkflowSpec {
 	image := cmp.Or(agt.Spec.Image, r.Config.AgentDefaultImage)
 	param := func(name string) string { return "{{inputs.parameters." + name + "}}" }
 
@@ -103,23 +116,6 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1a
 		{Name: "AGENTZ_RESULT", Value: agentzv1alpha1.StepResultFile},
 	}
 
-	labels := resourceLabels(agt)
-	labels[agentzv1alpha1.ArgoInstanceIDLabel] = agentzv1alpha1.ArgoInstanceID
-	parameters := func(names ...string) []wfv1.Parameter {
-		names = append(
-			[]string{
-				agentzv1alpha1.StepParamName,
-				agentzv1alpha1.StepParamNode,
-				agentzv1alpha1.StepParamTimeout,
-			},
-			names...,
-		)
-		params := make([]wfv1.Parameter, len(names))
-		for i, name := range names {
-			params[i].Name = name
-		}
-		return params
-	}
 	// The pod's deadline starts when its node starts it, so queue time never
 	// counts. It bounds start-up, and agentz step times the command itself.
 	deadline := intstr.FromString(fmt.Sprintf(
@@ -127,23 +123,12 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1a
 		agentzv1alpha1.StepParamTimeout,
 		agentzv1alpha1.StepStartupSeconds+agentzv1alpha1.StepStopGraceSeconds,
 	))
-	timed := func(command ...string) []string {
-		return append(
-			[]string{
-				stepRunner,
-				"step",
-				"--timeout=" + param(agentzv1alpha1.StepParamTimeout),
-				"--",
-			},
-			command...,
-		)
-	}
 	step := func(kind agentzv1alpha1.StepKind, inputs wfv1.Inputs, volumes []corev1.Volume, script wfv1.ScriptTemplate) wfv1.Template {
 		// Argo's wait container, which holds the executor token, reads the
 		// result and token count as output parameters, following links. Each
 		// exists before the step runs, owned by root in the sticky outputs
 		// directory. The step can write it but never replace it with a link.
-		files := agentzv1alpha1.StepResultFile
+		files := agentzv1alpha1.StepResultFile + " " + agentzv1alpha1.StepPreviewFile
 		if kind == agentzv1alpha1.StepKindSubagent {
 			files += " " + agentzv1alpha1.StepTokensFile
 		}
@@ -163,6 +148,14 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1a
 			},
 			VolumeMounts: []corev1.VolumeMount{outputsMount, environmentMount},
 		}}
+		inputs.Parameters = slices.Concat([]wfv1.Parameter{
+			{Name: agentzv1alpha1.StepParamName},
+			{Name: agentzv1alpha1.StepParamNode},
+			{Name: agentzv1alpha1.StepParamTimeout},
+		}, inputs.Parameters)
+		script.Command = slices.Concat([]string{
+			stepRunner, "step", "--timeout=" + param(agentzv1alpha1.StepParamTimeout), "--",
+		}, script.Command)
 		script.Image = image
 		script.ImagePullPolicy = agt.Spec.ImagePullPolicy
 		script.WorkingDir = agentHomeDir
@@ -209,14 +202,12 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1a
 		}
 	}
 
-	// A sub-agent reads the Agent's OpenCode configuration and instructions,
-	// loads the sandbox's skills as inputs, and keeps its home and database
-	// in the container's ephemeral filesystem. It gets no gateway token, so
-	// the Agent's gateway tools do not load.
+	// Default to the chat worker without MCP. The gateway selects the
+	// workflow worker's config only for saved runs.
 	subagentVolumes := append(slices.Clone(volumes), corev1.Volume{
-		Name: configVolume,
+		Name: agentzv1alpha1.StepConfigVolume,
 		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-			LocalObjectReference: corev1.LocalObjectReference{Name: agt.Name},
+			LocalObjectReference: corev1.LocalObjectReference{Name: agt.Name + agentzv1alpha1.ChatWorkerSuffix},
 		}},
 	})
 	models := []wfv1.AnyString{}
@@ -250,50 +241,40 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1a
 		}
 	}
 	scriptInputs := wfv1.Inputs{
-		Parameters: parameters(agentzv1alpha1.StepParamInterpreter, agentzv1alpha1.StepParamSource),
+		Parameters: []wfv1.Parameter{{Name: agentzv1alpha1.StepParamInterpreter}, {Name: agentzv1alpha1.StepParamSource}},
 	}
 	subagentInputs := wfv1.Inputs{
-		Parameters: append(parameters(agentzv1alpha1.StepParamPrompt), model),
+		Parameters: []wfv1.Parameter{{Name: agentzv1alpha1.StepParamPrompt}, model},
 		Artifacts:  skills,
 	}
 	subagentMounts := append(slices.Clone(mounts), corev1.VolumeMount{
-		Name:      configVolume,
+		Name:      agentzv1alpha1.StepConfigVolume,
 		MountPath: opencodeConfigDir,
 		ReadOnly:  true,
 	})
 
-	return &wfv1.WorkflowTemplate{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      agt.Name + agentzv1alpha1.StepTemplateSuffix,
-			Namespace: agt.Namespace,
-			Labels:    labels,
-		},
-		Spec: wfv1.WorkflowSpec{
-			ImagePullSecrets: r.Config.ImagePullSecrets,
-			Templates: []wfv1.Template{
-				step(agentzv1alpha1.StepKindScript, scriptInputs, volumes, wfv1.ScriptTemplate{
-					Source: param(agentzv1alpha1.StepParamSource),
-					Container: corev1.Container{
-						Command:      timed(param(agentzv1alpha1.StepParamInterpreter)),
-						Env:          append(r.egressEnv(agt, envCfg.WorkspaceType), stepEnv...),
-						VolumeMounts: mounts,
-					},
-				}),
-				// Argo writes the prompt to a file and passes its path last.
-				step(agentzv1alpha1.StepKindSubagent, subagentInputs, subagentVolumes, wfv1.ScriptTemplate{
-					Source: param(agentzv1alpha1.StepParamPrompt),
-					Container: corev1.Container{
-						Command: timed(stepRunner, "subagent", "--model="+param(agentzv1alpha1.StepParamModel)),
-						Env: slices.Concat(r.runtimeEnv(agt, envCfg), stepEnv, []corev1.EnvVar{
-							{
-								Name:  "OPENCODE_CONFIG",
-								Value: opencodeConfigDir + "/" + opencodeConfigKey,
-							},
-						}),
-						VolumeMounts: subagentMounts,
-					},
-				}),
-			},
+	return wfv1.WorkflowSpec{
+		ImagePullSecrets: r.Config.ImagePullSecrets,
+		Templates: []wfv1.Template{
+			step(agentzv1alpha1.StepKindScript, scriptInputs, volumes, wfv1.ScriptTemplate{
+				Source: param(agentzv1alpha1.StepParamSource),
+				Container: corev1.Container{
+					Command:      []string{param(agentzv1alpha1.StepParamInterpreter)},
+					Env:          append(r.egressEnv(agt, envCfg.WorkspaceType), stepEnv...),
+					VolumeMounts: mounts,
+				},
+			}),
+			// Argo writes the prompt to a file and passes its path last.
+			step(agentzv1alpha1.StepKindSubagent, subagentInputs, subagentVolumes, wfv1.ScriptTemplate{
+				Source: param(agentzv1alpha1.StepParamPrompt),
+				Container: corev1.Container{
+					Command: []string{stepRunner, "subagent", "--model=" + param(agentzv1alpha1.StepParamModel)},
+					Env: slices.Concat(r.runtimeEnv(agt, envCfg), stepEnv, []corev1.EnvVar{
+						{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey},
+					}),
+					VolumeMounts: subagentMounts,
+				},
+			}),
 		},
 	}
 }

@@ -2,7 +2,6 @@ package steps
 
 import (
 	"encoding/json"
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -59,9 +58,9 @@ func request(steps ...gatewayapi.StepDefinition) gatewayapi.SubmitStepsRequest {
 }
 
 func batch(steps ...gatewayapi.StepDefinition) Batch {
-	b, errs, err := Resolve(testRun(), request(steps...), []string{"collect", "report"}, nil, testTemplates())
-	if errs != nil || err != nil {
-		panic(fmt.Sprint(errs, err))
+	b, errs := Component{Request: request(steps...)}.Resolve(testStepRun(), testRun(), []string{"collect", "report"}, nil, testTemplates())
+	if errs != nil {
+		panic(errs)
 	}
 	return b
 }
@@ -101,7 +100,7 @@ func TestResolve(t *testing.T) {
 			name:  "dependency outside the batch",
 			batch: request(script("a", "collect", "earlier")),
 			want: []gatewayapi.FieldError{
-				{Field: "steps.0.depends_on.0", Message: `no step "earlier" in this batch`},
+				{Field: "steps.0.depends_on.0", Message: `no step named "earlier" in this run`},
 			},
 		},
 		{
@@ -160,7 +159,7 @@ func TestResolve(t *testing.T) {
 					return s
 				}(),
 				func() gatewayapi.StepDefinition {
-					s := script("a", "collect")
+					s := script("a", "collect", "s")
 					s.Subagent = &gatewayapi.StepSubagent{Prompt: "x"}
 					return s
 				}(),
@@ -235,7 +234,7 @@ func TestResolveRetry(t *testing.T) {
 		outputs...,
 	)
 	failed.Script.Source = "exit 1"
-	earlier := *compile(batch(script("a", "collect"), failed))
+	earlier := finished(compile(batch(script("a", "collect"), failed)))
 	original := earlier.Name + ".b"
 
 	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
@@ -258,11 +257,10 @@ func TestResolveRetry(t *testing.T) {
 
 	repaired := gatewayapi.StepDefinition{
 		RetryOf: &original,
-		Name:    new("b2"),
 		Script:  &gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"},
 	}
 	fixed, errs := resolve(t, request(repaired), nodes, []wfv1.Workflow{earlier}, testTemplates())
-	want.Name, want.Script = "b2", gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"}
+	want.Script = gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"}
 	if errs != nil || !reflect.DeepEqual(fixed.Steps[0], want) {
 		t.Fatalf("repaired redo = %#v %v, want %#v", fixed.Steps, errs, want)
 	}
@@ -290,11 +288,11 @@ func TestResolveSubagent(t *testing.T) {
 		t.Fatalf("missing template: errors = %#v, want %#v", errs, missing)
 	}
 
-	earlier := *compile(batch(withFiles(
+	earlier := finished(compile(batch(withFiles(
 		subagent("s", "summarise", new("openai/gpt")),
 		nil,
 		gatewayapi.StepOutput{Name: "notes", Type: gatewayapi.StepOutputTypeFile},
-	)))
+	))))
 	original := earlier.Name + ".s"
 	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	want := Step{
@@ -326,6 +324,22 @@ const (
 	pinnedEnvironment = "registry.test/environments@sha256:1111111111111111111111111111111111111111111111111111111111111111"
 	agentEnvironment  = "registry.test/environments@sha256:2222222222222222222222222222222222222222222222222222222222222222"
 )
+
+func testStepRun() *agentzv1alpha1.StepRun {
+	run := WorkflowOwner(testRun())
+	run.UID = "run-uid"
+	return run
+}
+
+func testChatStepRun() *agentzv1alpha1.StepRun {
+	run := testStepRun()
+	run.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: agentzv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: "helper", UID: "agent-uid", Controller: new(true),
+	}}
+	run.Spec.SessionID = "ses_chat"
+	run.Spec.Generation = 1
+	return run
+}
 
 func testRun() *agentzv1alpha1.WorkflowRun {
 	return &agentzv1alpha1.WorkflowRun{
@@ -402,7 +416,12 @@ func testTemplates() *wfv1.WorkflowTemplate {
 							agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent),
 						},
 					},
-					Volumes: environmentVolume(),
+					Volumes: append(environmentVolume(), corev1.Volume{
+						Name: agentzv1alpha1.StepConfigVolume,
+						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+							LocalObjectReference: corev1.LocalObjectReference{Name: "helper.chat-worker"},
+						}},
+					}),
 					Inputs: wfv1.Inputs{
 						Parameters: []wfv1.Parameter{{
 							Name:    agentzv1alpha1.StepParamModel,
@@ -422,16 +441,22 @@ func testTemplates() *wfv1.WorkflowTemplate {
 }
 
 func compile(b Batch) *wfv1.Workflow {
-	return Compile(testRun(), "acme", b, testTemplates(), "gateway-aud")
+	return Compile(testStepRun(), "acme", b, testTemplates(), "gateway-aud")
 }
 
 func resolve(t *testing.T, req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.Workflow, kinds *wfv1.WorkflowTemplate) (Batch, []gatewayapi.FieldError) {
 	t.Helper()
-	b, errs, err := Resolve(testRun(), req, nodes, earlier, kinds)
+	parts, errs, err := Plan(req, earlier, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return b, errs
+	if len(errs) != 0 {
+		return Batch{}, errs
+	}
+	if len(parts) != 1 {
+		t.Fatalf("expected one component, got %d", len(parts))
+	}
+	return parts[0].Resolve(testStepRun(), testRun(), nodes, earlier, kinds)
 }
 
 func status(t *testing.T, wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.PendingWorkload) gatewayapi.GetStepsResponse {
@@ -474,7 +499,7 @@ func TestCompile(t *testing.T) {
 		t.Fatal("different batch keys share a Workflow name")
 	}
 	owner := wf.OwnerReferences
-	ownedByRun := len(owner) == 1 && owner[0].Kind == "WorkflowRun" && owner[0].UID == "run-uid"
+	ownedByRun := len(owner) == 1 && owner[0].Kind == "StepRun" && owner[0].UID == "run-uid"
 	if !ownedByRun || owner[0].Controller == nil || !*owner[0].Controller {
 		t.Fatalf("owner = %#v", owner)
 	}
@@ -482,7 +507,7 @@ func TestCompile(t *testing.T) {
 		"workflows.argoproj.io/controller-instanceid": "agentz",
 		"agentz.accuknox.com/tenant":                  "acme",
 		"agentz.accuknox.com/agent":                   "helper",
-		"agentz.accuknox.com/workflow-run-uid":        "run-uid",
+		"agentz.accuknox.com/step-run-uid":            "run-uid",
 	}
 	if !maps.Equal(wf.Labels, wantLabels) {
 		t.Fatalf("labels = %v", wf.Labels)
@@ -490,15 +515,15 @@ func TestCompile(t *testing.T) {
 	spec := wf.Spec
 	automount := spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken
 	executor := spec.Executor != nil && spec.Executor.ServiceAccountName == "agentz-step-executor"
-	if spec.ServiceAccountName != "helper-worker" || automount || !executor {
+	if spec.ServiceAccountName != "helper.worker" || automount || !executor {
 		t.Fatalf("pod identity = %q automount=%v executor=%v", spec.ServiceAccountName, spec.AutomountServiceAccountToken, spec.Executor)
 	}
 	wantPodLabels := map[string]string{
-		"kueue.x-k8s.io/queue-name":            "helper",
-		"agentz.accuknox.com/tenant":           "acme",
-		"agentz.accuknox.com/agent":            "helper",
-		"agentz.accuknox.com/workspace":        "ws-1",
-		"agentz.accuknox.com/workflow-run-uid": "run-uid",
+		"kueue.x-k8s.io/queue-name":        "helper",
+		"agentz.accuknox.com/tenant":       "acme",
+		"agentz.accuknox.com/agent":        "helper",
+		"agentz.accuknox.com/workspace":    "ws-1",
+		"agentz.accuknox.com/step-run-uid": "run-uid",
 	}
 	if spec.PodMetadata == nil || !maps.Equal(spec.PodMetadata.Labels, wantPodLabels) {
 		t.Fatalf("pod labels = %v", spec.PodMetadata)
@@ -528,7 +553,7 @@ func TestCompileFiles(t *testing.T) {
 	}
 	resolved, errs := resolve(t, request(
 		script("a", "collect"),
-		withFiles(script("b", "report"), inputs, gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
+		withFiles(script("b", "report", "a"), inputs, gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
 	), []string{"collect", "report"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
@@ -641,12 +666,12 @@ func TestResolveRejectsInputs(t *testing.T) {
 			step := withFiles(script("b", "report"), []gatewayapi.StepInput{{Name: "in", From: tt.from}})
 			_, errs := resolve(
 				t,
-				request(script("a", "collect"), step),
+				request(step),
 				[]string{"collect", "report"},
 				[]wfv1.Workflow{tt.earlier},
 				testTemplates(),
 			)
-			want := []gatewayapi.FieldError{{Field: "steps.1.inputs.0.from", Message: tt.want}}
+			want := []gatewayapi.FieldError{{Field: "steps.0.inputs.0.from", Message: tt.want}}
 			if !slices.Equal(errs, want) {
 				t.Fatalf("errors = %#v, want %#v", errs, want)
 			}
@@ -691,7 +716,7 @@ func TestCompileSubagent(t *testing.T) {
 			},
 		},
 	}
-	if !reflect.DeepEqual(tmpl.Outputs.Artifacts, wfv1.Artifacts{transcript}) {
+	if len(tmpl.Outputs.Artifacts) != 2 || !reflect.DeepEqual(tmpl.Outputs.Artifacts[0], transcript) || tmpl.Outputs.Artifacts[1].Name != "result" {
 		t.Fatalf("outputs = %#v", tmpl.Outputs.Artifacts)
 	}
 	paths := map[string]string{}
@@ -726,7 +751,7 @@ func TestCompileRunsOnPinnedEnvironment(t *testing.T) {
 	first := compile(batch(script("a", "collect"), subagent("s", "summarise", nil)))
 	retryOf := first.Name + ".a"
 	retried := request(gatewayapi.StepDefinition{RetryOf: &retryOf})
-	retry, errs := resolve(t, retried, []string{"collect", "report"}, []wfv1.Workflow{*first}, testTemplates())
+	retry, errs := resolve(t, retried, []string{"collect", "report"}, []wfv1.Workflow{finished(first)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}
@@ -737,6 +762,41 @@ func TestCompileRunsOnPinnedEnvironment(t *testing.T) {
 				t.Fatalf("%s step %s runs on %q, want the pinned %q", wf.Name, tmpl.Name, got, pinnedEnvironment)
 			}
 		}
+	}
+}
+
+// TestCompileWorkerIdentity keeps chat workers off the saved workers'
+// identity and configuration, which may reach MCP connections unattended.
+func TestCompileWorkerIdentity(t *testing.T) {
+	t.Parallel()
+	chat := subagent("s", "summarise", nil)
+	chat.NodeName = nil
+	tests := map[string]struct {
+		run    *agentzv1alpha1.StepRun
+		parent *agentzv1alpha1.WorkflowRun
+		step   gatewayapi.StepDefinition
+		want   string
+	}{
+		"saved run": {testStepRun(), testRun(), subagent("s", "summarise", nil), "helper.worker"},
+		"chat":      {testChatStepRun(), nil, chat, "helper.chat-worker"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b, errs := mustPlan(t, request(tt.step))[0].Resolve(tt.run, tt.parent, []string{"collect"}, nil, testTemplates())
+			if errs != nil {
+				t.Fatal(errs)
+			}
+			wf := Compile(tt.run, "acme", b, testTemplates(), "gateway-aud")
+			if wf.Spec.ServiceAccountName != tt.want {
+				t.Fatalf("service account = %q, want %q", wf.Spec.ServiceAccountName, tt.want)
+			}
+			volumes := wf.Spec.Templates[1].Volumes
+			i := slices.IndexFunc(volumes, func(v corev1.Volume) bool { return v.Name == agentzv1alpha1.StepConfigVolume })
+			if i < 0 || volumes[i].ConfigMap.Name != tt.want {
+				t.Fatalf("worker configuration = %#v, want %q", volumes, tt.want)
+			}
+		})
 	}
 }
 
@@ -1110,10 +1170,8 @@ func TestStatusFiles(t *testing.T) {
 	if !slices.Equal(got[0].Outputs, declared) || got[0].Result == nil || *got[0].Result != `{"count":3}` {
 		t.Fatalf("a = outputs %v result %v", got[0].Outputs, got[0].Result)
 	}
-	const tooLarge = "Result not shown because it is 68.4 KiB, over the 64 KiB limit. Write large output to a declared output file."
-	withheld := got[1].Outputs != nil && len(got[1].Outputs) == 0 && got[1].Result == nil
-	if !withheld || got[1].Reason == nil || *got[1].Reason != tooLarge {
-		t.Fatalf("b = outputs %#v result %v reason %v, want none, no result and why", got[1].Outputs, got[1].Result, got[1].Reason)
+	if len(got[1].Outputs) != 1 || got[1].Outputs[0].Name != "result" || got[1].Result == nil || len(*got[1].Result) != maxResult || got[1].Reason == nil {
+		t.Fatalf("expected a bounded preview with full artifact, got %+v", got[1])
 	}
 }
 
@@ -1123,7 +1181,7 @@ func TestStatusLineage(t *testing.T) {
 	original := first.Name + ".a"
 	redo := request(gatewayapi.StepDefinition{RetryOf: &original})
 	redo.BatchKey = "redo"
-	resolved, errs := resolve(t, redo, []string{"collect", "report"}, []wfv1.Workflow{*first}, testTemplates())
+	resolved, errs := resolve(t, redo, []string{"collect", "report"}, []wfv1.Workflow{finished(first)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}
@@ -1521,5 +1579,20 @@ func TestStatusFailures(t *testing.T) {
 				t.Fatalf("step = %s %v, want Failed %q", got.Status, got.Reason, tt.want)
 			}
 		})
+	}
+}
+
+func TestChatScriptHasNoWorkflowNode(t *testing.T) {
+	t.Parallel()
+	def := script("extract", "collect")
+	def.NodeName = nil
+	b, fields := mustPlan(t, request(def))[0].Resolve(testStepRun(), nil, nil, nil, testTemplates())
+	if len(fields) > 0 || b.Steps[0].Node != "" {
+		t.Fatalf("chat script = %+v, %v", b, fields)
+	}
+	def.NodeName = new("collect")
+	_, fields = mustPlan(t, request(def))[0].Resolve(testStepRun(), nil, nil, nil, testTemplates())
+	if len(fields) != 1 || fields[0].Field != "steps.0.node_name" {
+		t.Fatalf("chat node = %v", fields)
 	}
 }

@@ -32,7 +32,7 @@ func TestPermits(t *testing.T) {
 		withFiles(script("a", "collect"),
 			[]gatewayapi.StepInput{{Name: "in", From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")}}},
 			gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
-		script("b", "collect"),
+		script("b", "collect", "a"),
 	), []string{"collect"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
@@ -87,6 +87,7 @@ func TestResolveSiblingInputs(t *testing.T) {
 			Name: "notes",
 			From: gatewayapi.ArtifactRef{Step: new("s"), Output: new("transcript")},
 		},
+		{Name: "answer", From: gatewayapi.ArtifactRef{Step: new("s"), Output: new("result")}},
 	})
 	b := batch(consumer, producer, subagent("s", "summarise", nil))
 	wf := compile(b)
@@ -96,6 +97,7 @@ func TestResolveSiblingInputs(t *testing.T) {
 		{Key: wf.Name + "/a/outputs/pages", Type: gatewayapi.StepOutputTypeDirectory},
 		{Key: wf.Name + "/a/main.log", Type: gatewayapi.StepOutputTypeFile},
 		{Key: wf.Name + "/s/outputs/transcript", Type: gatewayapi.StepOutputTypeFile},
+		{Key: wf.Name + "/s/outputs/result", Type: gatewayapi.StepOutputTypeFile},
 	}
 	for i, input := range got.Inputs {
 		if input.File != want[i] {
@@ -127,7 +129,7 @@ func TestResolveSiblingInputs(t *testing.T) {
 		{Name: "a.log", From: gatewayapi.ArtifactRef{StepId: &a, Log: new(true)}},
 	}
 	refs := *status.Steps[0].Inputs
-	if !reflect.DeepEqual(refs[:3], wantRefs) || *refs[3].From.Output != "transcript" {
+	if !reflect.DeepEqual(refs[:3], wantRefs) || *refs[3].From.Output != "transcript" || *refs[4].From.Output != "result" {
 		t.Fatalf("status inputs = %+v, want the refs they were resolved from", refs)
 	}
 	if out := status.Steps[1].Outputs[0].Name; out != "report.csv" {
@@ -165,7 +167,7 @@ func TestResolveRejectsSiblingInputs(t *testing.T) {
 		{
 			name:  "unknown step",
 			steps: []gatewayapi.StepDefinition{sibling("b", gatewayapi.ArtifactRef{Step: new("z"), Log: new(true)})},
-			want:  []gatewayapi.FieldError{{Field: "steps.0.inputs.0.from.step", Message: `no step "z" in this batch`}},
+			want:  []gatewayapi.FieldError{{Field: "steps.0.inputs.0.from", Message: `no step named "z" in this run`}},
 		},
 		{
 			name:  "own file",
@@ -242,13 +244,24 @@ func TestResolveRunningNode(t *testing.T) {
 			}
 			a, b := script("a", ""), script("b", "")
 			a.NodeName, b.NodeName = tt.given, tt.given
-			got, errs, err := Resolve(run, request(a, b), []string{"collect", "report"}, nil, testTemplates())
-			if err != nil || !slices.Equal(errs, tt.errs) {
-				t.Fatalf("Resolve() errors = %#v, %v, want %#v", errs, err, tt.errs)
+			got, errs := Component{Request: request(a, b)}.Resolve(testStepRun(), run, []string{"collect", "report"}, nil, testTemplates())
+			if !slices.Equal(errs, tt.errs) {
+				t.Fatalf("Resolve() errors = %#v, want %#v", errs, tt.errs)
 			}
 			if tt.errs == nil && (got.Steps[0].Node != tt.want || got.Steps[1].Node != tt.want) {
 				t.Fatalf("nodes = %s, %s, want %s", got.Steps[0].Node, got.Steps[1].Node, tt.want)
 			}
 		})
+	}
+}
+
+func TestResultArtifactIsBoundToItsAttempt(t *testing.T) {
+	wf := compile(batch(script("a", "collect"), script("b", "collect")))
+	file, err := Locate(gatewayapi.ArtifactRef{StepId: new(wf.Name + ".a"), Output: new("result")}, []wfv1.Workflow{*wf})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !Permits(wf, "a", true, file.Key) || Permits(wf, "b", true, file.Key) {
+		t.Fatalf("result artifact authorization for %q", file.Key)
 	}
 }

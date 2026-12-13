@@ -862,8 +862,8 @@ const (
 
 // Defines values for ObservabilityAction.
 const (
-	Allowed ObservabilityAction = "Allowed"
-	Blocked ObservabilityAction = "Blocked"
+	ObservabilityActionAllowed ObservabilityAction = "Allowed"
+	ObservabilityActionBlocked ObservabilityAction = "Blocked"
 )
 
 // Defines values for OpenAICodexInferenceProviderReadKind.
@@ -3275,6 +3275,12 @@ const (
 	ResourceScopeWorkspace    ResourceScope = "Workspace"
 )
 
+// Defines values for RunStepDisposition.
+const (
+	RunStepDispositionBlocked RunStepDisposition = "blocked"
+	RunStepDispositionOmitted RunStepDisposition = "omitted"
+)
+
 // Defines values for SandboxEnvironmentState.
 const (
 	SandboxEnvironmentBuilding SandboxEnvironmentState = "building"
@@ -3310,6 +3316,12 @@ const (
 const (
 	StepOutputTypeDirectory StepOutputType = "directory"
 	StepOutputTypeFile      StepOutputType = "file"
+)
+
+// Defines values for StepScopeKind.
+const (
+	StepScopeKindChat     StepScopeKind = "chat"
+	StepScopeKindWorkflow StepScopeKind = "workflow"
 )
 
 // Defines values for StepStatus.
@@ -4055,8 +4067,8 @@ type ArtifactRef struct {
 	// StepId Stable step identifier returned by submitSteps.
 	StepId *StepID `json:"step_id,omitempty"`
 
-	// Upload Name of a step input, step output or uploaded file.
-	Upload *StepFileName `json:"upload,omitempty"`
+	// Upload SHA-256 of the file bytes in lowercase hexadecimal.
+	Upload *StepUploadDigest `json:"upload,omitempty"`
 }
 
 // ArtifactURL defines model for ArtifactURL.
@@ -4072,8 +4084,8 @@ type ArtifactURL struct {
 
 // ArtifactUploadRequest defines model for ArtifactUploadRequest.
 type ArtifactUploadRequest struct {
-	// Name Name of a step input, step output or uploaded file.
-	Name StepFileName `json:"name"`
+	// Name SHA-256 of the file bytes in lowercase hexadecimal.
+	Name StepUploadDigest `json:"name"`
 
 	// Size Exact size in bytes, at most 5 GiB. The upload must send this Content-Length.
 	Size int64 `json:"size"`
@@ -4411,10 +4423,11 @@ type ChatAttachment struct {
 
 // ChatBackground defines model for ChatBackground.
 type ChatBackground struct {
-	Completed bool                   `json:"completed"`
-	Error     string                 `json:"error"`
-	MessageId string                 `json:"message_id"`
-	Outcome   *ChatBackgroundOutcome `json:"outcome,omitempty"`
+	Completed  bool                   `json:"completed"`
+	Error      string                 `json:"error"`
+	MessageId  string                 `json:"message_id"`
+	Outcome    *ChatBackgroundOutcome `json:"outcome,omitempty"`
+	StepResult *bool                  `json:"step_result,omitempty"`
 
 	// WorkflowRun The workflow run whose result the delivery carries.
 	WorkflowRun *ChatBackgroundWorkflowRun `json:"workflow_run,omitempty"`
@@ -4488,8 +4501,9 @@ type ChatInputUpdateAction string
 
 // ChatInputs defines model for ChatInputs.
 type ChatInputs struct {
-	Items    []ChatInput `json:"items"`
-	Stopping bool        `json:"stopping"`
+	Items       []ChatInput `json:"items"`
+	StepsActive bool        `json:"steps_active"`
+	Stopping    bool        `json:"stopping"`
 }
 
 // ChatSession defines model for ChatSession.
@@ -5651,6 +5665,7 @@ type GeminiProviderConfig struct {
 type GetStepsResponse struct {
 	Batches []RunBatch `json:"batches"`
 	Steps   []RunStep  `json:"steps"`
+	Total   *int       `json:"total,omitempty"`
 }
 
 // GuardrailAgentSource defines model for GuardrailAgentSource.
@@ -14334,7 +14349,9 @@ type QueryDashboardResponse struct {
 
 // ReceiveStepsRequest defines model for ReceiveStepsRequest.
 type ReceiveStepsRequest struct {
-	StepIds []StepID `json:"step_ids"`
+	CallId    *string  `json:"call_id,omitempty"`
+	MessageId *string  `json:"message_id,omitempty"`
+	StepIds   []StepID `json:"step_ids"`
 }
 
 // ReceiveStepsResponse defines model for ReceiveStepsResponse.
@@ -14416,7 +14433,11 @@ type RunStep struct {
 	// Delivered Whether the run's session already received this finished step, from a wait or a notification.
 	Delivered *bool      `json:"delivered,omitempty"`
 	DependsOn []StepName `json:"depends_on"`
-	ExitCode  *int       `json:"exit_code,omitempty"`
+
+	// Disposition Blocked while waiting for dependencies, omitted if the step never ran.
+	Disposition *RunStepDisposition `json:"disposition,omitempty"`
+	Environment *string             `json:"environment,omitempty"`
+	ExitCode    *int                `json:"exit_code,omitempty"`
 
 	// Id Stable step identifier returned by submitSteps.
 	Id StepID `json:"id"`
@@ -14431,9 +14452,9 @@ type RunStep struct {
 	// Name Step name, unique within its batch.
 	Name StepName `json:"name"`
 
-	// NodeName Stable workflow node identifier.
-	NodeName WorkflowNodeName `json:"node_name"`
-	Outputs  []StepOutput     `json:"outputs"`
+	// NodeName Workflow node owning the step. Omitted for chat steps.
+	NodeName string       `json:"node_name,omitempty"`
+	Outputs  []StepOutput `json:"outputs"`
 
 	// QueuePosition Position in the Organisation's quota queue while waiting for quota. Position 1 is admitted next.
 	QueuePosition *int `json:"queue_position,omitempty"`
@@ -14441,25 +14462,30 @@ type RunStep struct {
 	// Reason Why the step is queued, failed or canceled, or why a succeeded step shows no result.
 	Reason *string `json:"reason,omitempty"`
 
-	// Result Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A larger result is not shown, and the reason says so. A sub-agent's result is its final answer.
+	// Result Preview of $AGENTZ_RESULT, up to 8 KiB. A larger result is available as the result artifact. A sub-agent's result is its final answer.
 	Result *string `json:"result,omitempty"`
 
 	// RetriedBy Later steps that redo this one.
 	RetriedBy *[]StepID `json:"retried_by,omitempty"`
 
 	// RetryOf Stable step identifier returned by submitSteps.
-	RetryOf *StepID `json:"retry_of,omitempty"`
+	RetryOf *StepID     `json:"retry_of,omitempty"`
+	Script  *StepScript `json:"script,omitempty"`
 
 	// StartedAt When the step's command started running. Its timeout counts from here.
 	StartedAt *time.Time `json:"started_at,omitempty"`
 
 	// Status Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was canceled before it finished.
-	Status         StepStatus `json:"status"`
-	TimeoutSeconds int        `json:"timeout_seconds"`
+	Status         StepStatus    `json:"status"`
+	Subagent       *StepSubagent `json:"subagent,omitempty"`
+	TimeoutSeconds int           `json:"timeout_seconds"`
 
 	// Tokens Tokens a finished sub-agent step used, including cached input.
 	Tokens *int64 `json:"tokens,omitempty"`
 }
+
+// RunStepDisposition Blocked while waiting for dependencies, omitted if the step never ran.
+type RunStepDisposition string
 
 // Sandbox defines model for Sandbox.
 type Sandbox struct {
@@ -14737,7 +14763,7 @@ type StartWorkflowRunRequest struct {
 // StepBatchID Stable batch identifier returned by submitSteps.
 type StepBatchID = string
 
-// StepDefinition A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
+// StepDefinition A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry or retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
 type StepDefinition struct {
 	// DependsOn Names of steps in the same batch that must succeed first. An input naming a step of the batch adds it.
 	DependsOn *[]StepName `json:"depends_on,omitempty"`
@@ -14754,6 +14780,9 @@ type StepDefinition struct {
 
 	// Outputs Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails. A missing output fails the step. A sub-agent step also stores its transcript as the output named transcript.
 	Outputs *[]StepOutput `json:"outputs,omitempty"`
+
+	// Retry Retry the latest finished attempt of this name.
+	Retry *bool `json:"retry,omitempty"`
 
 	// RetryOf Stable step identifier returned by submitSteps.
 	RetryOf  *StepID       `json:"retry_of,omitempty"`
@@ -14797,6 +14826,9 @@ type StepOutput struct {
 // StepOutputType A directory is stored and downloaded as one gzip-compressed tar archive.
 type StepOutputType string
 
+// StepScopeKind defines model for StepScopeKind.
+type StepScopeKind string
+
 // StepScript defines model for StepScript.
 type StepScript struct {
 	// Interpreter Executable on the Agent's PATH that runs the source file, for example bash or python3.
@@ -14818,6 +14850,9 @@ type StepSubagent struct {
 	Prompt string `json:"prompt"`
 }
 
+// StepUploadDigest SHA-256 of the file bytes in lowercase hexadecimal.
+type StepUploadDigest = string
+
 // SubmitStepsRequest defines model for SubmitStepsRequest.
 type SubmitStepsRequest struct {
 	// BatchKey Caller-chosen idempotency key, unique per batch within the run.
@@ -14830,18 +14865,23 @@ type SubmitStepsRequest struct {
 
 // SubmitStepsResponse defines model for SubmitStepsResponse.
 type SubmitStepsResponse struct {
-	// BatchId Stable batch identifier returned by submitSteps.
-	BatchId StepBatchID     `json:"batch_id"`
-	Steps   []SubmittedStep `json:"steps"`
+	// Error Why submission stopped after some components were accepted.
+	Error     *string         `json:"error,omitempty"`
+	Remaining *[]StepName     `json:"remaining,omitempty"`
+	Steps     []SubmittedStep `json:"steps"`
 }
 
 // SubmittedStep defines model for SubmittedStep.
 type SubmittedStep struct {
+	// BatchId Stable batch identifier returned by submitSteps.
+	BatchId StepBatchID `json:"batch_id"`
+
 	// Id Stable step identifier returned by submitSteps.
 	Id StepID `json:"id"`
 
 	// Name Step name, unique within its batch.
-	Name StepName `json:"name"`
+	Name   StepName `json:"name"`
+	Reused bool     `json:"reused"`
 }
 
 // Tenant defines model for Tenant.
@@ -15701,6 +15741,18 @@ type StartedAfterQuery = time.Time
 // StartedBeforeQuery defines model for StartedBeforeQuery.
 type StartedBeforeQuery = time.Time
 
+// StepInputHeader defines model for StepInputHeader.
+type StepInputHeader = openapi_types.UUID
+
+// StepReaderSession defines model for StepReaderSession.
+type StepReaderSession = string
+
+// StepScope defines model for StepScope.
+type StepScope = StepScopeKind
+
+// StepScopeID defines model for StepScopeID.
+type StepScopeID = string
+
 // ToDateQuery defines model for ToDateQuery.
 type ToDateQuery = openapi_types.Date
 
@@ -15980,6 +16032,68 @@ type ListAgentMutableSkillsParamsSortOrder string
 type ExportAgentMutableSkillsParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+}
+
+// GetStepsParams defines parameters for GetSteps.
+type GetStepsParams struct {
+	Detail *bool       `form:"detail,omitempty" json:"detail,omitempty"`
+	Limit  *int        `form:"limit,omitempty" json:"limit,omitempty"`
+	Offset *int        `form:"offset,omitempty" json:"offset,omitempty"`
+	Name   *[]StepName `form:"name,omitempty" json:"name,omitempty"`
+
+	// StepId Only return these steps. Omit to return every step.
+	StepId *[]StepID `form:"step_id,omitempty" json:"step_id,omitempty"`
+
+	// XAgentZSessionID Runtime session for an Agent inspecting chat work.
+	XAgentZSessionID *StepReaderSession `json:"X-AgentZ-Session-ID,omitempty"`
+
+	// XAgentZInputID Gateway-assigned input that initiated this chat operation.
+	XAgentZInputID *StepInputHeader `json:"X-AgentZ-Input-ID,omitempty"`
+}
+
+// CreateArtifactDownloadParams defines parameters for CreateArtifactDownload.
+type CreateArtifactDownloadParams struct {
+	// XAgentZSessionID Runtime session for an Agent inspecting chat work.
+	XAgentZSessionID *StepReaderSession `json:"X-AgentZ-Session-ID,omitempty"`
+
+	// XAgentZInputID Gateway-assigned input that initiated this chat operation.
+	XAgentZInputID *StepInputHeader `json:"X-AgentZ-Input-ID,omitempty"`
+}
+
+// CreateArtifactUploadParams defines parameters for CreateArtifactUpload.
+type CreateArtifactUploadParams struct {
+	// XAgentZSessionID The OpenCode session the Agent acts from. It must own the requested work.
+	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
+
+	// XAgentZInputID Gateway-assigned input that initiated this chat operation.
+	XAgentZInputID *StepInputHeader `json:"X-AgentZ-Input-ID,omitempty"`
+}
+
+// SubmitStepsParams defines parameters for SubmitSteps.
+type SubmitStepsParams struct {
+	// XAgentZSessionID The OpenCode session the Agent acts from. It must own the requested work.
+	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
+
+	// XAgentZInputID Gateway-assigned input that initiated this chat operation.
+	XAgentZInputID *StepInputHeader `json:"X-AgentZ-Input-ID,omitempty"`
+}
+
+// CancelStepBatchParams defines parameters for CancelStepBatch.
+type CancelStepBatchParams struct {
+	// XAgentZSessionID The OpenCode session the Agent acts from. It must own the requested work.
+	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
+
+	// XAgentZInputID Gateway-assigned input that initiated this chat operation.
+	XAgentZInputID *StepInputHeader `json:"X-AgentZ-Input-ID,omitempty"`
+}
+
+// ReceiveStepsParams defines parameters for ReceiveSteps.
+type ReceiveStepsParams struct {
+	// XAgentZSessionID The OpenCode session the Agent acts from. It must own the requested work.
+	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
+
+	// XAgentZInputID Gateway-assigned input that initiated this chat operation.
+	XAgentZInputID *StepInputHeader `json:"X-AgentZ-Input-ID,omitempty"`
 }
 
 // DeleteAgentToolParams defines parameters for DeleteAgentTool.
@@ -17396,45 +17510,15 @@ type StartWorkflowRunParams struct {
 	IdempotencyKey IdempotencyKeyHeader `json:"Idempotency-Key"`
 }
 
-// CreateArtifactUploadParams defines parameters for CreateArtifactUpload.
-type CreateArtifactUploadParams struct {
-	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
-	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
-}
-
-// SubmitStepsParams defines parameters for SubmitSteps.
-type SubmitStepsParams struct {
-	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
-	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
-}
-
-// CancelStepBatchParams defines parameters for CancelStepBatch.
-type CancelStepBatchParams struct {
-	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
-	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
-}
-
 // PatchWorkflowRunNodeStatusParams defines parameters for PatchWorkflowRunNodeStatus.
 type PatchWorkflowRunNodeStatusParams struct {
-	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
+	// XAgentZSessionID The OpenCode session the Agent acts from. It must own the requested work.
 	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
 }
 
 // PatchWorkflowRunStatusParams defines parameters for PatchWorkflowRunStatus.
 type PatchWorkflowRunStatusParams struct {
-	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
-	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
-}
-
-// GetStepsParams defines parameters for GetSteps.
-type GetStepsParams struct {
-	// StepId Only return these steps. Omit to return every step.
-	StepId *[]StepID `form:"step_id,omitempty" json:"step_id,omitempty"`
-}
-
-// ReceiveStepsParams defines parameters for ReceiveSteps.
-type ReceiveStepsParams struct {
-	// XAgentZSessionID The OpenCode session the run's Agent acts from. It must be the run's own session.
+	// XAgentZSessionID The OpenCode session the Agent acts from. It must own the requested work.
 	XAgentZSessionID SessionIDHeader `json:"X-AgentZ-Session-ID"`
 }
 
@@ -17545,6 +17629,21 @@ type DeleteAgentMutableSkillsJSONRequestBody = DeleteSkillsRequest
 
 // ExportAgentMutableSkillsJSONRequestBody defines body for ExportAgentMutableSkills for application/json ContentType.
 type ExportAgentMutableSkillsJSONRequestBody = ExportMutableSkillsRequest
+
+// CreateArtifactDownloadJSONRequestBody defines body for CreateArtifactDownload for application/json ContentType.
+type CreateArtifactDownloadJSONRequestBody = ArtifactRef
+
+// CreateArtifactUploadJSONRequestBody defines body for CreateArtifactUpload for application/json ContentType.
+type CreateArtifactUploadJSONRequestBody = ArtifactUploadRequest
+
+// SubmitStepsJSONRequestBody defines body for SubmitSteps for application/json ContentType.
+type SubmitStepsJSONRequestBody = SubmitStepsRequest
+
+// CreateRunFileDownloadJSONRequestBody defines body for CreateRunFileDownload for application/json ContentType.
+type CreateRunFileDownloadJSONRequestBody = ArtifactRef
+
+// ReceiveStepsJSONRequestBody defines body for ReceiveSteps for application/json ContentType.
+type ReceiveStepsJSONRequestBody = ReceiveStepsRequest
 
 // CreateAgentToolJSONRequestBody defines body for CreateAgentTool for application/json ContentType.
 type CreateAgentToolJSONRequestBody = WriteAgentToolRequest
@@ -17783,26 +17882,11 @@ type StartWorkflowRunJSONRequestBody = StartWorkflowRunRequest
 // WatchWorkflowRunsJSONRequestBody defines body for WatchWorkflowRuns for application/json ContentType.
 type WatchWorkflowRunsJSONRequestBody = WatchWorkflowRunsRequest
 
-// CreateArtifactDownloadJSONRequestBody defines body for CreateArtifactDownload for application/json ContentType.
-type CreateArtifactDownloadJSONRequestBody = ArtifactRef
-
-// CreateArtifactUploadJSONRequestBody defines body for CreateArtifactUpload for application/json ContentType.
-type CreateArtifactUploadJSONRequestBody = ArtifactUploadRequest
-
-// SubmitStepsJSONRequestBody defines body for SubmitSteps for application/json ContentType.
-type SubmitStepsJSONRequestBody = SubmitStepsRequest
-
-// CreateRunFileDownloadJSONRequestBody defines body for CreateRunFileDownload for application/json ContentType.
-type CreateRunFileDownloadJSONRequestBody = ArtifactRef
-
 // PatchWorkflowRunNodeStatusJSONRequestBody defines body for PatchWorkflowRunNodeStatus for application/json ContentType.
 type PatchWorkflowRunNodeStatusJSONRequestBody = PatchWorkflowRunNodeStatusRequest
 
 // PatchWorkflowRunStatusJSONRequestBody defines body for PatchWorkflowRunStatus for application/json ContentType.
 type PatchWorkflowRunStatusJSONRequestBody = PatchWorkflowRunStatusRequest
-
-// ReceiveStepsJSONRequestBody defines body for ReceiveSteps for application/json ContentType.
-type ReceiveStepsJSONRequestBody = ReceiveStepsRequest
 
 // CreateWorkflowScheduleJSONRequestBody defines body for CreateWorkflowSchedule for application/json ContentType.
 type CreateWorkflowScheduleJSONRequestBody = CreateWorkflowScheduleRequest

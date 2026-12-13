@@ -473,9 +473,9 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 					return ciliumapi.PortRuleHTTP{Path: "^" + inference.AgentRoutePath(regexp.QuoteMeta(agt.Namespace), regexp.QuoteMeta(agt.Name), path) + "/.*$"}
 				}
 				name := regexp.QuoteMeta(owners[i].Name)
-				ingress = append(ingress, networkpolicy.SandboxIngress(agt, true, ciliumapi.PortRulesHTTP{
+				ingress = append(ingress, networkpolicy.SandboxIngress(agt, ciliumapi.PortRulesHTTP{
 					route(inference.SandboxProviderPath(name, "[^/]+")), route(inference.SandboxPoolPath(name, "[^/]+")),
-				}))
+				}, agentzv1alpha1.StepWorkerSuffix, agentzv1alpha1.ChatWorkerSuffix))
 			}
 		}
 		policy.OwnerReferences = sandboxOwnerReferences(owners)

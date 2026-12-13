@@ -2986,6 +2986,7 @@ SELECT
     SELECT 1 FROM chat_inputs input
     WHERE input.workspace_id = @workspace_id AND input.agent_name = @agent_name
       AND input.state IN ('queued', 'sending')
+      AND (input.origin = 'user' OR input.completed_at IS NULL)
   )::boolean AS pending_inputs,
   ARRAY(
     SELECT DISTINCT tree.directory
@@ -3021,6 +3022,13 @@ SELECT EXISTS (SELECT 1 FROM chat_sessions WHERE workspace_id = @workspace_id
   AND agent_name = @agent_name AND session_id = @session_id)::boolean;
 
 -- name: GatewayStopChatInputs :exec
+-- Stop fences every admitted input for good, so a delayed tool call of the
+-- interrupted turn can never act, even after the barrier clears.
+WITH fenced AS (
+  UPDATE chat_inputs SET stopped = true
+  WHERE @stopping::boolean AND workspace_id = @workspace_id AND agent_name = @agent_name
+    AND session_id = @session_id AND message_id <> '' AND NOT stopped
+)
 INSERT INTO chat_input_sessions (workspace_id, agent_name, session_id, stopping)
 VALUES (@workspace_id, @agent_name, @session_id, @stopping)
 ON CONFLICT (workspace_id, agent_name, session_id) DO UPDATE SET stopping = EXCLUDED.stopping;
@@ -3946,3 +3954,138 @@ SELECT e.* FROM copilot_studio_agents a JOIN external_agents e ON e.client_id = 
 JOIN oauth_clients c ON c.client_id = a.client_id AND c.disabled IS NOT TRUE
 WHERE a.integration_id = @integration_id AND a.agent_id = @agent_id
 LIMIT 1;
+
+-- name: GatewayStepInput :one
+-- An admitted input of a live root chat that Stop has not fenced. Its author
+-- is the participant on whose authority the Agent acts.
+SELECT * FROM chat_inputs i
+WHERE i.id = @id AND i.workspace_id = @workspace_id AND i.agent_name = @agent_name
+  AND i.session_id = @session_id AND i.origin IN ('user', 'step_result')
+  AND i.message_id <> '' AND i.state IN ('sending', 'delivered') AND NOT i.stopped
+  AND EXISTS (
+    SELECT 1 FROM chat_sessions s
+    WHERE s.workspace_id = i.workspace_id AND s.agent_name = i.agent_name
+      AND s.session_id = i.session_id AND s.kind = 'chat'
+      AND s.parent_session_id IS NULL AND NOT s.deleting
+  );
+
+-- name: GatewayStepDestination :one
+SELECT s.workspace_id FROM chat_sessions s
+JOIN workspaces w ON w.id = s.workspace_id
+WHERE w.namespace = @namespace AND s.agent_name = @agent_name AND s.session_id = @session_id
+  AND s.generation = @generation AND NOT s.deleting;
+
+-- name: GatewayStepSubmitters :many
+WITH batches AS (
+  SELECT unnest(@batch_ids::text[]) AS batch_id, unnest(@input_ids::uuid[]) AS input_id
+)
+SELECT b.batch_id::text AS batch_id, i.id, i.author_id, i.author_name, i.organization_id, i.stopped
+FROM batches b JOIN chat_inputs i ON i.id = b.input_id
+WHERE i.workspace_id = @workspace_id AND i.agent_name = @agent_name AND i.session_id = @session_id;
+
+-- name: GatewayStepDeliveries :many
+SELECT d.step_id, d.state, d.message_id, d.call_id,
+  (d.state = 'received' OR d.state = 'continued' AND i.message_id <> '')::boolean AS delivered
+FROM chat_step_deliveries d
+JOIN chat_inputs i ON i.id = d.input_id WHERE d.run_uid = @run_uid::text;
+
+-- name: GatewayContinuedSteps :one
+SELECT run_uid, array_agg(step_id ORDER BY step_id)::text[] AS step_ids
+FROM chat_step_deliveries WHERE input_id = @input_id::uuid AND state = 'continued'
+GROUP BY run_uid;
+
+-- name: GatewayUnprocessedSteps :many
+-- A lost admission reuses its original message ID and cutoff. Only the next
+-- delivered user prompt for this participant consumes the reminder.
+SELECT d.step_id FROM chat_inputs prompt
+JOIN chat_sessions s USING (workspace_id, agent_name, session_id)
+JOIN chat_inputs failed ON (failed.workspace_id, failed.agent_name, failed.session_id, failed.author_id)
+  = (prompt.workspace_id, prompt.agent_name, prompt.session_id, prompt.author_id)
+JOIN chat_step_deliveries d ON d.input_id = failed.id
+WHERE prompt.id = @id AND failed.origin = 'step_result' AND failed.outcome = 'failed'
+  AND failed.generation = s.generation AND NOT s.deleting AND NOT failed.stopped
+  AND d.state = 'continued' AND failed.completed_at <= prompt.updated_at
+  AND NOT EXISTS (
+    SELECT 1 FROM chat_inputs prior
+    WHERE (prior.workspace_id, prior.agent_name, prior.session_id, prior.author_id)
+      = (prompt.workspace_id, prompt.agent_name, prompt.session_id, prompt.author_id)
+      AND prior.origin = 'user' AND prior.state = 'delivered'
+      AND prior.updated_at >= failed.completed_at
+  )
+ORDER BY failed.sequence, d.step_id;
+
+-- name: GatewaySuppressSteps :exec
+INSERT INTO chat_step_deliveries (run_uid, step_id, input_id, state)
+SELECT @run_uid::text, step, @input_id::uuid, 'suppressed' FROM unnest(@step_ids::text[]) AS step
+ON CONFLICT (run_uid, step_id) DO NOTHING;
+
+-- name: GatewayEnqueueStepResults :many
+-- Claims the unclaimed steps and queues them in one statement. Results for the
+-- same participant join a continuation that has not been sent yet.
+WITH destination AS (
+  SELECT s.workspace_id, s.agent_name, s.session_id, s.generation FROM chat_sessions s
+  WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
+    AND s.session_id = @session_id AND s.kind = 'chat' AND s.parent_session_id IS NULL
+    AND NOT s.deleting AND s.generation = @generation
+), unclaimed AS (
+  SELECT step FROM unnest(@step_ids::text[]) AS step
+  WHERE NOT EXISTS (
+    SELECT 1 FROM chat_step_deliveries d WHERE d.run_uid = @run_uid::text AND d.step_id = step
+  )
+), pending AS (
+  SELECT i.id FROM chat_inputs i JOIN destination d ON (d.workspace_id, d.agent_name, d.session_id)
+    = (i.workspace_id, i.agent_name, i.session_id)
+  WHERE i.origin = 'step_result' AND i.author_id = @author_id AND i.state = 'queued'
+    AND i.message_id = '' AND i.completed_at IS NULL AND NOT i.stopped
+    AND i.generation = d.generation
+    AND EXISTS (
+      SELECT 1 FROM chat_step_deliveries c
+      WHERE c.input_id = i.id AND c.run_uid = @run_uid::text AND c.state = 'continued'
+    )
+  ORDER BY i.sequence LIMIT 1
+), created AS (
+  INSERT INTO chat_inputs (id, workspace_id, agent_name, session_id, organization_id,
+    author_id, author_name, directory, content, delivery, origin, source_id, part_id, generation)
+  SELECT @id::uuid, d.workspace_id, d.agent_name, d.session_id, @organization_id::text,
+    @author_id::text, @author_name::text, '/home/agentz', '{}'::jsonb, 'queue', 'step_result',
+    (@id::uuid)::text, 'prt_' || replace(gen_random_uuid()::text, '-', ''), d.generation
+  FROM destination d
+  WHERE EXISTS (SELECT 1 FROM unclaimed) AND NOT EXISTS (SELECT 1 FROM pending)
+  RETURNING id
+), target AS (
+  SELECT id FROM pending UNION ALL SELECT id FROM created
+)
+INSERT INTO chat_step_deliveries (run_uid, step_id, input_id, state)
+SELECT @run_uid::text, u.step, t.id, 'continued' FROM unclaimed u CROSS JOIN target t
+ON CONFLICT (run_uid, step_id) DO NOTHING
+RETURNING step_id;
+
+-- name: GatewayReceiveSteps :many
+-- A tentative inline claim wins over a continuation not sent yet, never over
+-- another tool call's claim. It returns the steps delivered some other way.
+WITH received AS (
+  INSERT INTO chat_step_deliveries AS d (run_uid, step_id, input_id, state, message_id, call_id)
+  SELECT @run_uid::text, step, @input_id::uuid, 'receiving', @message_id::text, @call_id::text
+  FROM unnest(@step_ids::text[]) AS step
+  ON CONFLICT (run_uid, step_id) DO UPDATE SET input_id = EXCLUDED.input_id,
+    state = 'receiving', message_id = EXCLUDED.message_id, call_id = EXCLUDED.call_id
+  WHERE d.state = 'receiving' AND d.message_id = EXCLUDED.message_id AND d.call_id = EXCLUDED.call_id
+    OR d.state = 'continued' AND EXISTS (
+      SELECT 1 FROM chat_inputs i WHERE i.id = d.input_id AND i.message_id = ''
+    )
+  RETURNING d.step_id
+)
+SELECT step::text FROM unnest(@step_ids::text[]) AS step
+WHERE step NOT IN (SELECT step_id FROM received);
+
+-- name: GatewaySettleReceipt :exec
+-- Only the tool's recorded receipt confirms an inline delivery. Steps it does
+-- not list return to the continuation path.
+WITH released AS (
+  DELETE FROM chat_step_deliveries
+  WHERE run_uid = @run_uid::text AND state = 'receiving' AND message_id = @message_id::text
+    AND call_id = @call_id::text AND NOT step_id = ANY(@received::text[])
+)
+UPDATE chat_step_deliveries SET state = 'received'
+WHERE run_uid = @run_uid::text AND state = 'receiving' AND message_id = @message_id::text
+  AND call_id = @call_id::text AND step_id = ANY(@received::text[]);

@@ -21,7 +21,6 @@ import (
 	"testing"
 	"time"
 
-	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
@@ -34,6 +33,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	db "github.com/accuknox/agentz/internal/gateway/db"
@@ -574,6 +575,10 @@ func (c *benchmarkChat) Do(r *http.Request) (*http.Response, error) {
 	}
 	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":` + data + "}"))}, nil
 }
+func (*benchmarkChat) GatewayUnprocessedSteps(context.Context, uuid.UUID) ([]string, error) {
+	return nil, nil
+}
+
 func (c *benchmarkChat) GatewayUpdateChatInput(_ context.Context, arg db.GatewayUpdateChatInputParams) (db.GatewayUpdateChatInputRow, error) {
 	c.sqlCalls.Add(1)
 	return db.GatewayUpdateChatInputRow{State: arg.State}, nil

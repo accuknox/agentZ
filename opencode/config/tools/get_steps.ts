@@ -2,38 +2,68 @@ import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import { latestOf, readSteps, renderSteps, zName } from "../lib/steps"
-import { readRequest, runTarget } from "../lib/workflow"
+import type { Inputs } from "../lib/input"
+
+import { zGetStepsQuery } from "../lib/gateway"
+import { budget, reader, readSteps, renderBatches, runName, tally, where } from "../lib/steps"
+
+const defaultLimit = 50
+const detailLimit = 10
 
 const input = z.object({
-  ...runTarget,
-  names: z
-    .array(zName)
-    .max(500)
-    .optional()
-    .describe("Steps to report. Default: every step of the run."),
+  run_name: runName,
+  step_ids: zGetStepsQuery.shape.step_id.describe(
+    "Exact attempts to show, including superseded ones."
+  ),
+  names: zGetStepsQuery.shape.name.describe("Steps to show, with every attempt of each."),
+  detail: zGetStepsQuery.shape.detail.describe(
+    "Also show each attempt's exact script or prompt, environment, node and timeout, and its whole result preview."
+  ),
+  offset: zGetStepsQuery.shape.offset.describe("Attempts to skip, for the next page."),
+  limit: zGetStepsQuery.shape.limit.describe(
+    `Attempts per page. Default ${defaultLimit}, or ${detailLimit} with detail.`
+  ),
 })
 
-export default (ctx: Plugin.Context) =>
+export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "get_steps",
-    description:
-      "Report the latest attempt of a workflow run's steps without waiting: Queued (with the reason), Running, Succeeded, Failed (with the reason) or Canceled, with exit code, result and output refs. Reads the run you execute, or the one workflow_name and run_name name.",
+    description: [
+      "Show step attempts without waiting, grouped by the batch that started them with its rationale: status (Queued with reason and queue position, Running, Succeeded, Failed, Canceled), exit code, queue and running time, tokens, retry lineage, resolved inputs, outputs and result.",
+      'Reads your own steps, or a workflow run\'s with run_name. Read a file with artifact_get, such as { step_id, output: "result" } for a truncated result or { step_id, log: true } for the log, and a subagent step\'s transcript as output "transcript".',
+    ].join(" "),
     input,
     options: { codemode: false },
-    async execute({ names, ...named }, context) {
-      const run = await readRequest(ctx, context, named)
+    async execute({ run_name, step_ids, names, detail, offset = 0, limit }, context) {
+      const scope = await reader(ctx, context, inputs, run_name)
       await context.progress({ title: "Check steps" })
-      const steps = await readSteps(run)
-      if (steps.latest.size === 0) {
-        return { content: "This run has no steps yet." }
+      const page = limit ?? (detail ? detailLimit : defaultLimit)
+      const {
+        batches,
+        steps,
+        total = steps.length,
+      } = await readSteps(scope, {
+        step_id: step_ids,
+        name: names,
+        detail,
+        offset,
+        limit: page,
+      })
+      if (steps.length === 0) {
+        return {
+          content:
+            total === 0
+              ? `No matching steps in ${where(scope)}.`
+              : `No attempts after offset ${offset}; there are ${total}.`,
+        }
       }
+      const shown = `Attempts ${offset + 1}-${offset + steps.length} of ${total} in ${where(scope)}: ${tally(steps)}.`
+      const more =
+        offset + steps.length < total
+          ? `\n\nMore: call again with offset ${offset + steps.length}.`
+          : ""
       return {
-        content: renderSteps(
-          "",
-          steps,
-          names ? latestOf(steps, names) : [...steps.latest.values()]
-        ),
+        content: `${shown}\n\n${renderBatches(batches, steps, budget(), detail)}${more}`,
       }
     },
   }) satisfies Info<typeof input>

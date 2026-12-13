@@ -44,7 +44,7 @@ async function Run({ params }: Props) {
   const [workflow, run, steps, keys] = await Promise.all([
     getWorkflowRunDefinitionCachedQuery(agentName, workflowName, runName, workspaceId),
     getWorkflowRunCachedQuery(agentName, workflowName, runName, workspaceId),
-    getStepsCachedQuery(agentName, workflowName, runName, workspaceId),
+    getStepsCachedQuery(agentName, runName, workspaceId),
     listWebhookAPIKeyDisplaysCachedQuery(workspaceId, agentName),
   ])
   if (run.error?.code === "not_found") return missingRoute()

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"testing"
@@ -11,11 +12,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -32,20 +31,8 @@ type stepTemplateCase struct {
 // load the sandbox's skills as inputs.
 func TestStepTemplates(t *testing.T) {
 	t.Parallel()
-	scheme := runtime.NewScheme()
-	utilruntime.Must(corev1.AddToScheme(scheme))
-	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	utilruntime.Must(wfv1.AddToScheme(scheme))
-	agt := &agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1", UID: "agent-uid"},
-		Spec:       agentzv1alpha1.AgentSpec{Image: "agent:test"},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
-	r := &Reconciler{
-		Client: c,
-		Scheme: scheme,
-		Config: RuntimeConfig{TenantPods: tenantPods},
-	}
+	agt := testAgent(agentzv1alpha1.AgentSpec{Image: "agent:test"})
+	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
 	placed := corev1.Toleration{
 		Key:      "pool",
 		Operator: corev1.TolerationOpEqual,
@@ -67,7 +54,8 @@ func TestStepTemplates(t *testing.T) {
 		},
 	}
 	envCfg := sandboxConfig{
-		Model: "pool/fast",
+		Model:  "pool/fast",
+		MCPURL: "http://gateway/mcp",
 		Providers: map[string]*opencodeProviderFile{
 			"pool":   {Models: map[string]opencodeModelFile{"fast": {}, "deep": {}}},
 			"openai": {Models: map[string]opencodeModelFile{"gpt": {}}},
@@ -77,13 +65,9 @@ func TestStepTemplates(t *testing.T) {
 	if err := r.reconcileSteps(t.Context(), agt, tier, envCfg, testEnvironment); err != nil {
 		t.Fatal(err)
 	}
-	key := client.ObjectKey{Namespace: "ws-1", Name: "helper-worker"}
-	if err := c.Get(t.Context(), key, &corev1.ServiceAccount{}); err != nil {
-		t.Fatalf("worker ServiceAccount: %v", err)
-	}
-	key.Name = "helper-steps"
+	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + "-steps"}
 	wft := &wfv1.WorkflowTemplate{}
-	if err := c.Get(t.Context(), key, wft); err != nil {
+	if err := r.Get(t.Context(), key, wft); err != nil {
 		t.Fatal(err)
 	}
 
@@ -95,16 +79,21 @@ func TestStepTemplates(t *testing.T) {
 	}
 	environment := func(mount corev1.VolumeMount) bool { return reflect.DeepEqual(mount, environmentMount) }
 	cases := []stepTemplateCase{
-		{kind: agentzv1alpha1.StepKindScript, files: "/agentz/outputs/result.json"},
+		{kind: agentzv1alpha1.StepKindScript, files: "/agentz/outputs/result /agentz/outputs/result.json"},
 		{
 			kind:  agentzv1alpha1.StepKindSubagent,
-			files: "/agentz/outputs/result.json /agentz/outputs/tokens.json",
+			files: "/agentz/outputs/result /agentz/outputs/result.json /agentz/outputs/tokens.json",
 		},
 	}
 	for _, tc := range cases {
 		tmpl := wft.GetTemplateByName(string(tc.kind))
 		if tmpl == nil {
 			t.Fatalf("no %s template", tc.kind)
+		}
+		for _, param := range []string{"step", "node", "timeout"} {
+			if tmpl.Inputs.GetParameterByName(param) == nil {
+				t.Fatalf("%s template lacks %s", tc.kind, param)
+			}
 		}
 		main := tmpl.Script.Container
 		for _, item := range main.Env {
@@ -180,9 +169,8 @@ func TestStepTemplates(t *testing.T) {
 		if !slices.Equal(init.Command, want) || !asRoot || !slices.ContainsFunc(init.VolumeMounts, environment) {
 			t.Fatalf("%s first init = %+v, want root running %q on the environment", tc.kind, init.Container, want)
 		}
-		timed := main.Command[0] == "/nix/var/agentz/runtime/bin/agentz" &&
-			main.Command[2] == "--timeout={{inputs.parameters.timeout}}"
-		if !timed {
+		prefix := []string{"/nix/var/agentz/runtime/bin/agentz", "step", "--timeout={{inputs.parameters.timeout}}", "--"}
+		if len(main.Command) <= len(prefix) || !slices.Equal(main.Command[:len(prefix)], prefix) {
 			t.Fatalf("%s step is not timed by the environment's runner: %v", tc.kind, main.Command)
 		}
 	}
@@ -192,6 +180,10 @@ func TestStepTemplates(t *testing.T) {
 		t.Fatalf("script inputs = %v, want none", skills)
 	}
 	subagent := wft.GetTemplateByName(string(agentzv1alpha1.StepKindSubagent))
+	i := slices.IndexFunc(subagent.Volumes, func(v corev1.Volume) bool { return v.Name == agentzv1alpha1.StepConfigVolume })
+	if i < 0 || subagent.Volumes[i].ConfigMap == nil || subagent.Volumes[i].ConfigMap.Name != agt.Name+".chat-worker" {
+		t.Fatalf("sub-agent template config = %v, want the chat worker's", subagent.Volumes)
+	}
 	skillInput := wfv1.Artifact{
 		Name:    "skill-pdf",
 		Path:    "/var/lib/agentz/skills/immutable/pdf",
@@ -274,6 +266,60 @@ func TestBucketEgress(t *testing.T) {
 		direct := slices.Contains(r.agentNoProxyHosts(agt, agentzv1alpha1.WorkspaceTypeGeneral), host)
 		if !direct || slices.Contains(r.agentNoProxyHosts(agt, agentzv1alpha1.WorkspaceTypeCoding), host) {
 			t.Fatalf("%s: NO_PROXY holds the bucket host for general %v, but coding must not", tc.endpoint, direct)
+		}
+	}
+}
+
+// TestStepWorkerIdentities gives saved workflow workers the sandbox's MCP
+// tools without consent prompts, and chat workers no MCP at all.
+func TestStepWorkerIdentities(t *testing.T) {
+	t.Parallel()
+	agt := testAgent(agentzv1alpha1.AgentSpec{})
+	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
+	envCfg := sandboxConfig{
+		MCPURL: "http://gateway/mcp",
+		MCPRefs: []agentzv1alpha1.MCPConnectionRef{{
+			ResourceReference: agentzv1alpha1.ResourceReference{Name: "github"},
+			Tools:             []agentzv1alpha1.SandboxMCPTool{{Name: "create_issue", RequireConsent: true}},
+		}},
+	}
+	if err := r.reconcileSteps(t.Context(), agt, agentzv1alpha1.TierSpec{}, envCfg, testEnvironment); err != nil {
+		t.Fatal(err)
+	}
+	config := func(account string) opencodeConfigFile {
+		key := client.ObjectKey{Namespace: agt.Namespace, Name: account}
+		if err := r.Get(t.Context(), key, &corev1.ServiceAccount{}); err != nil {
+			t.Fatalf("%s ServiceAccount: %v", account, err)
+		}
+		cm := &corev1.ConfigMap{}
+		if err := r.Get(t.Context(), key, cm); err != nil {
+			t.Fatalf("%s ConfigMap: %v", account, err)
+		}
+		var cfg opencodeConfigFile
+		if err := json.Unmarshal([]byte(cm.Data[opencodeConfigKey]), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	saved := config(agt.Name + ".worker")
+	if saved.MCP == nil {
+		t.Fatal("saved workflow workers lost the sandbox's MCP tools")
+	}
+	chat := config(agt.Name + ".chat-worker")
+	if chat.MCP != nil {
+		t.Fatalf("chat workers get MCP %v", chat.MCP)
+	}
+	for _, cfg := range []opencodeConfigFile{saved, chat} {
+		for _, action := range []string{"question", "subagent"} {
+			if got := effect(cfg.Permissions, action, "*"); got != gatewayapi.Deny {
+				t.Fatalf("worker %s = %s, want deny", action, got)
+			}
+		}
+	}
+	for _, action := range []string{"gateway_github_create_issue", "gateway_create_issue"} {
+		if got := effect(saved.Permissions, action, "*"); got != gatewayapi.Allow {
+			t.Fatalf("saved worker %s = %s, want allow without a consent prompt", action, got)
 		}
 	}
 }

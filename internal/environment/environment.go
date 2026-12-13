@@ -524,7 +524,7 @@ func (e *Environments) Start(ctx context.Context) error {
 }
 
 // sweep deletes the environments no Sandbox, Agent Deployment or unfinished
-// WorkflowRun uses, and their queued builds. An environment with any other
+// WorkflowRun or retained StepRun uses, and their queued builds. An environment with any other
 // build Job is young, so it is kept. Image age is unknown because nix2container
 // stamps images with a fixed creation time and registries record no push time.
 // Build Jobs live an hour after finishing, so they mark recent builds.
@@ -545,6 +545,14 @@ func (e *Environments) sweep(ctx context.Context) error {
 		if !run.Status.Phase.Terminal() {
 			used[run.Status.Environment.Hash] = true
 		}
+	}
+
+	var scopes agentzv1alpha1.StepRunList
+	if err := e.client.List(ctx, &scopes); err != nil {
+		return fmt.Errorf("list StepRuns: %w", err)
+	}
+	for _, run := range scopes.Items {
+		used[run.Spec.Environment.Hash] = true
 	}
 
 	young := map[string]bool{}

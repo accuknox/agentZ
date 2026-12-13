@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import type { Info, Metadata } from "@opencode/plugin/promise/tool"
 
+import { trackInputs } from "../lib/input"
 import artifactGet from "../tools/artifact_get"
 import artifactPut from "../tools/artifact_put"
 import cancelSteps from "../tools/cancel_steps"
@@ -55,6 +56,7 @@ export default {
   id: "agentz.tools",
   async setup(ctx) {
     if (!process.env.AGENTZ_GATEWAY_TOKEN_PATH) return
+    const inputs = await trackInputs(ctx)
     const all = [
       reportProgress,
       createWorkflow,
@@ -66,12 +68,12 @@ export default {
       startWorkflowRun(ctx),
       cancelWorkflowRun,
       setWorkflowRunStatus(ctx),
-      runSteps(ctx),
-      getSteps(ctx),
-      waitSteps(ctx),
-      artifactGet(ctx),
-      artifactPut(ctx),
-      cancelSteps(ctx),
+      runSteps(ctx, inputs),
+      getSteps(ctx, inputs),
+      waitSteps(ctx, inputs),
+      artifactGet(ctx, inputs),
+      artifactPut(ctx, inputs),
+      cancelSteps(ctx, inputs),
       createWorkflowSchedule,
       updateWorkflowSchedule,
       deleteWorkflowSchedule(ctx),
@@ -85,5 +87,6 @@ export default {
       journal,
     ]
     await ctx.tool.transform((tools) => all.forEach((tool) => tools.add(keepProgress(tool))))
+    return inputs.stop
   },
 } satisfies Plugin.Plugin

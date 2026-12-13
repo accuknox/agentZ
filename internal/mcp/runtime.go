@@ -167,6 +167,24 @@ func IndexSandboxMCPConnections(ctx context.Context, idx client.FieldIndexer) er
 	return idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByMCPConnectionIndex, index)
 }
 
+// ConsentActions names the OpenCode actions exposed by AgentGateway. A
+// sandbox with one connection also exposes each tool without its prefix.
+func ConsentActions(refs []agentzv1alpha1.MCPConnectionRef) []string {
+	var actions []string
+	for _, ref := range refs {
+		for _, tool := range ref.Tools {
+			if !tool.RequireConsent {
+				continue
+			}
+			actions = append(actions, OpenCodeGatewayToolsetName+"_"+ref.Name+"_"+tool.Name)
+			if len(refs) == 1 {
+				actions = append(actions, OpenCodeGatewayToolsetName+"_"+tool.Name)
+			}
+		}
+	}
+	return actions
+}
+
 // MCPConnectionRefNames returns trimmed, non-empty MCP connection names.
 func MCPConnectionRefNames(env *agentzv1alpha1.Sandbox) []string {
 	names := make([]string, 0, len(env.Spec.MCPConnectionRefs))

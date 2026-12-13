@@ -344,7 +344,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 	}
 	if workspace.Spec.Type != agentzv1alpha1.WorkspaceTypeCoding {
 		stepRule := &ciliumpolicyapi.Rule{
-			Description: "Let Argo's executor in WorkflowRun step pods reach the Kubernetes API.",
+			Description: "Let Argo's executor in step pods reach the Kubernetes API.",
 			EndpointSelector: ciliumpolicyapi.NewESFromK8sLabelSelector(
 				ciliumlabels.LabelSourceK8sKeyPrefix,
 				&slimv1.LabelSelector{
@@ -352,7 +352,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 						agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID,
 					},
 					MatchExpressions: []slimv1.LabelSelectorRequirement{{
-						Key:      agentzv1alpha1.WorkflowRunUIDLabel,
+						Key:      agentzv1alpha1.StepRunUIDLabel,
 						Operator: slimv1.LabelSelectorOpExists,
 					}},
 				},

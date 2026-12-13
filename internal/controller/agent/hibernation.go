@@ -155,8 +155,17 @@ func runningRunAgent(obj client.Object) []string {
 	return []string{run.Spec.AgentName}
 }
 
-// inFlight reports a Running WorkflowRun for the Agent, or a turn or prompt
-// the gateway reports in flight.
+const activeStepsAgentIndex = "agentz.activeStepRun.agentName"
+
+func activeStepsAgent(obj client.Object) []string {
+	run := obj.(*agentzv1alpha1.StepRun)
+	if !run.Status.Active {
+		return nil
+	}
+	return []string{run.Spec.AgentName}
+}
+
+// A chat can end its turn while its steps still need the Agent's proxy.
 func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
 	runs := &agentzv1alpha1.WorkflowRunList{}
 	err := r.List(ctx, runs, client.InNamespace(agt.Namespace), client.MatchingFields{runningRunAgentIndex: agt.Name})
@@ -164,6 +173,13 @@ func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (b
 		return false, fmt.Errorf("list workflow runs: %w", err)
 	}
 	if len(runs.Items) > 0 {
+		return true, nil
+	}
+	steps := &agentzv1alpha1.StepRunList{}
+	if err := r.List(ctx, steps, client.InNamespace(agt.Namespace), client.MatchingFields{activeStepsAgentIndex: agt.Name}); err != nil {
+		return false, fmt.Errorf("list active step runs: %w", err)
+	}
+	if len(steps.Items) > 0 {
 		return true, nil
 	}
 	resp, err := r.GatewayClient.GetAgentActivityWithResponse(ctx, agt.Name, gwreq.RequestEditor(r.TokenPath, agt.Namespace))

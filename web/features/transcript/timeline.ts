@@ -13,6 +13,7 @@ import type {
   StepStatus,
   ToolFileContent,
 } from "@/lib/gateway/client"
+import { zStepScopeKind, zSubmittedStep } from "@/lib/gateway/client/zod.gen"
 import { describeMessageError } from "@/lib/opencode/errors"
 import { agentzMetadata } from "@/lib/opencode/metadata"
 import { z } from "zod"
@@ -28,6 +29,14 @@ const todoSchema = z.object({
   status: z.enum(["pending", "in_progress", "completed", "cancelled"]),
 })
 const todosSchema = z.object({ todos: z.array(todoSchema) })
+// run_steps names its steps in its input and reports where it submitted them,
+// and which attempts it started or reused, as soon as the gateway answers.
+const stepCallInput = z.object({ steps: z.array(z.object({ name: z.string() })) })
+const stepCallMetadata = z.object({
+  scope: zStepScopeKind,
+  scopeId: z.string().min(1),
+  steps: z.array(zSubmittedStep).optional(),
+})
 
 export type Todo = z.infer<typeof todoSchema>
 type Turn = {
@@ -97,7 +106,11 @@ export type ToolCall = {
   verdict?: "allowed" | "blocked"
   // The child session a sub-agent call runs in.
   session?: string
+  // The steps a run_steps call submits.
+  steps?: StepCall
 }
+
+export type StepCall = { names: string[] } & Partial<z.infer<typeof stepCallMetadata>>
 
 // Content items carry no ids. A key from the message position stays stable
 // while the message streams.
@@ -147,13 +160,22 @@ export type TimelineRow =
       type: "assistant-error"
       partialOutput: boolean
     }
-  | { error: string; key: string; run?: ChatBackgroundWorkflowRun; type: "failed-delivery" }
+  | {
+      error: string
+      key: string
+      run?: ChatBackgroundWorkflowRun
+      // The attempts a failed step-result continuation carried.
+      steps?: string[]
+      type: "failed-delivery"
+    }
+  | { key: string; messageID: string; steps: string[]; type: "step-results" }
   | { key: string; label: string; messageID: string; text: string; type: "synthetic" }
 
 const hiddenTools = new Set(["report_progress", "question"])
-// Failures and sub-agents read as rows of their own, never folded into a group.
+// Failures, sub-agents and submitted steps read as rows of their own, never folded into a group.
 const standsAlone = (part?: WorkPart) =>
-  part?.type === "tool" && (part.status === "error" || part.session !== undefined)
+  part?.type === "tool" &&
+  (part.status === "error" || part.session !== undefined || part.steps !== undefined)
 // The input a person reads instead of the call's JSON.
 const toolText = z.string()
 const fileDiffs = z.array(z.object({ patch: z.string() }))
@@ -189,6 +211,14 @@ function describeTool({ name, state }: SessionMessageAssistantTool, key: string)
   call.status = state.status
   call.input = body?.success ? body.data : JSON.stringify(state.input, null, 2)
   if (session?.success) call.session = session.data
+  if (name === "run_steps") {
+    const input = stepCallInput.safeParse(state.input)
+    const metadata = stepCallMetadata.safeParse(state.metadata)
+    call.steps = {
+      names: input.success ? input.data.steps.map((step) => step.name) : [],
+      ...(metadata.success && metadata.data),
+    }
+  }
   if (state.status === "error") call.output = state.error.message
   if (state.status === "completed") {
     const output = state.content.flatMap((item) => (item.type === "text" ? [item.text] : []))
@@ -318,11 +348,15 @@ function groupTurns(messages: SessionMessageInfo[], showSynthetic: boolean) {
   return turns
 }
 
-const failedDelivery = ({ message_id, error, workflow_run }: ChatBackground): TimelineRow => ({
+const failedDelivery = (
+  { message_id, error, workflow_run, step_result }: ChatBackground,
+  steps: string[] = []
+): TimelineRow => ({
   type: "failed-delivery",
   key: `background-error:${message_id}`,
   error,
   ...(workflow_run && { run: workflow_run }),
+  ...(step_result && { steps }),
 })
 
 const turnID = (turn: Turn) => turn.root?.id ?? turn.items[0]?.id ?? ""
@@ -400,7 +434,9 @@ export function projectTimeline(input: ProjectInput): {
   visible.forEach((turn, index) => {
     const root = turn.root
     const background = root && backgroundByMessage.get(root.id)
-    if (background) {
+    // Step results resume the conversation live, so their turn shows while it
+    // streams and whatever it said stays when it fails.
+    if (background && !background.step_result) {
       if (
         !background.completed ||
         background.outcome === "quiet" ||
@@ -415,6 +451,16 @@ export function projectTimeline(input: ProjectInput): {
     // Wait for the server's classification before showing a delivery.
     // Client metadata never supplies trusted origin or completion status.
     if (root?.type === "synthetic" && !background && input.classifyBackground) return
+
+    const delivered =
+      root && background?.step_result ? agentzMetadata.parse(root.metadata)["agentz.dev/steps"] : []
+    if (root && delivered?.length)
+      out.push({
+        type: "step-results",
+        key: `step-results:${root.id}`,
+        messageID: root.id,
+        steps: delivered,
+      })
 
     if (root?.type === "user") {
       const { attachments, text } = userMessageContent(root)
@@ -518,6 +564,9 @@ export function projectTimeline(input: ProjectInput): {
       response.isStreaming = isActive && !error && !retrying
       if (background?.workflow_run) response.run = background.workflow_run
     }
+
+    if (background?.step_result && background.outcome === "failed" && background.error)
+      out.push(failedDelivery(background, delivered))
 
     const described = error && describeMessageError(error)
     const revertMessageID = described?.guardrail ? (guardrailMessageID ?? root?.id) : undefined

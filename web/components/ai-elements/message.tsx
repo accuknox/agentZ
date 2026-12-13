@@ -97,7 +97,7 @@ const mermaid: DiagramPlugin = {
 const streamdownPlugins = { cjk, code, math, mermaid }
 const codeLanguagePattern = /language-([^\s]+)/
 
-function isBundledLanguage(language: string): language is BundledLanguage {
+export function isBundledLanguage(language: string): language is BundledLanguage {
   return language in bundledLanguages
 }
 

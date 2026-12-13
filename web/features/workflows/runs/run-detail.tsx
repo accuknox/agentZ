@@ -10,12 +10,11 @@ import {
   MaximizeIcon,
   MessageSquareIcon,
   MinimizeIcon,
-  RotateCcwIcon,
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 import { active, projectRun, type RunView, type StageView } from "@/features/workflows/run-view"
-import { RunElapsed, useNow } from "@/features/workflows/run-elapsed"
+import { RunElapsed } from "@/features/workflows/run-elapsed"
 import { useLiveRun } from "@/features/workflows/use-live-run"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { ValueFlash } from "@/components/interior/value-flash"
@@ -30,19 +29,18 @@ import type {
   Error,
   GetStepsResponse,
   RunStep,
-  StepKind,
   Workflow,
   WorkflowRunDetail,
   WorkflowRunNodePhase,
 } from "@/lib/gateway/client"
 import { useIsMobile } from "@/hooks/use-media-query"
-import { useLocalTime } from "@/features/preferences/use-local-time"
-import { elapsedSeconds, formatCompactNumber, formatDurationSeconds } from "@/lib/format"
+import { formatCompactNumber, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { triggerIcons } from "./runs-table"
 import { GraphSkeleton } from "../graph-skeleton"
-import { TranscriptSkeleton, RunFiles, StepFiles, StepLog, type FileRun } from "./run-files"
-import { KindIcon, StageSpine, stageStatus, useSettled } from "./run-steps"
+import { RunFiles, type StepSource } from "./run-files"
+import { KindIcon, StageSpine, stageStatus, stepStatus, useSettled } from "./run-steps"
+import { definitions, panel, RunTime, StepPanels, stepTabLabels, stepTabs } from "./step-inspector"
 
 const graphLoading = (
   <div className="relative h-full min-h-[32rem]">
@@ -51,10 +49,6 @@ const graphLoading = (
 )
 
 const RunGraph = dynamic(() => import("./run-graph"), { ssr: false, loading: () => graphLoading })
-const StepTranscript = dynamic(
-  () => import("./step-transcript").then((module) => module.StepTranscript),
-  { loading: () => <TranscriptSkeleton /> }
-)
 
 const headerFrame = "flex flex-col gap-2 border-b px-4 py-3 md:px-6"
 const titleRow = "flex flex-wrap items-center gap-x-3 gap-y-2"
@@ -72,10 +66,6 @@ type RunDetailProps = {
 }
 
 const stageTabs = ["overview", "instructions"] as const
-const stepTabs = {
-  script: ["overview", "logs", "files"],
-  subagent: ["overview", "transcript", "files"],
-} as const satisfies Record<StepKind, readonly string[]>
 
 /** RunDetail shows a run live: a header over its stages, batches and steps, with the selection in an inspector. */
 export function RunDetail({
@@ -124,11 +114,9 @@ export function RunDetail({
       params.set("step", id)
     })
 
-  const files: FileRun = {
+  const files: StepSource = {
     workspaceId,
-    agent_name: run.agent_name,
-    workflow_name: run.workflow_name,
-    name: run.name,
+    path: { agentName: run.agent_name, scope: "workflow", scopeId: run.name },
   }
   // Long transcripts and logs read better with the inspector over the steps.
   const [expanded, setExpanded] = React.useState(false)
@@ -152,7 +140,7 @@ export function RunDetail({
             : undefined
         }
         cancelRunAction={cancelRunAction}
-        files={<RunFiles run={files} view={view} />}
+        files={<RunFiles source={files} view={view} />}
       />
       <div className="flex min-h-0 flex-1">
         <div className={cn("flex min-w-0 flex-1 flex-col", covered && "hidden")}>
@@ -518,7 +506,7 @@ function LiveIndicator({ reconnecting }: { reconnecting: boolean }) {
 }
 
 type InspectorProps = {
-  files: FileRun
+  files: StepSource
   view: RunView
   stage?: StageView
   step?: RunStep
@@ -552,8 +540,8 @@ function Inspector({
   if (step) {
     status = (
       <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <Status {...statuses.step[step.status]} />
-        <span className="truncate">· {step.node_name}</span>
+        <Status {...stepStatus(step)} />
+        {step.node_name ? <span className="truncate">· {step.node_name}</span> : null}
       </span>
     )
   }
@@ -611,13 +599,7 @@ function Inspector({
   ) : null
 }
 
-const tabLabels = {
-  overview: "Overview",
-  instructions: "Instructions",
-  transcript: "Transcript",
-  logs: "Logs",
-  files: "Files",
-}
+const tabLabels = { ...stepTabLabels, instructions: "Instructions" }
 
 function InspectorTabs({
   files,
@@ -631,20 +613,7 @@ function InspectorTabs({
   const tabs = step ? stepTabs[step.kind] : stageTabs
   let content = stage ? <StageTabs stage={stage} /> : null
   if (step) {
-    content = (
-      <>
-        <StepOverview view={view} step={step} onSelectStep={onSelectStep} />
-        <TabsContent value="transcript" className={panel}>
-          <StepTranscript run={files} step={step} />
-        </TabsContent>
-        <TabsContent value="logs" className={panel}>
-          <StepLog run={files} step={step} />
-        </TabsContent>
-        <TabsContent value="files" className={panel}>
-          <StepFiles run={files} step={step} />
-        </TabsContent>
-      </>
-    )
+    content = <StepPanels source={files} view={view} step={step} onSelectStep={onSelectStep} />
   }
   return (
     <Tabs
@@ -661,159 +630,6 @@ function InspectorTabs({
       </TabsList>
       {content}
     </Tabs>
-  )
-}
-
-const panel = "flex flex-col gap-4 border-t px-4 py-4 text-sm"
-
-function RunTime({ value, format = "LTS" }: { value?: string; format?: "LTS" | "lll" }) {
-  const localTime = useLocalTime()
-  if (!value) return "—"
-  const date = localTime(value)
-  return (
-    <time dateTime={value} title={date.format("LLL")}>
-      {date.format(format)}
-    </time>
-  )
-}
-
-const span = (from?: string, to?: number) =>
-  from && to ? formatDurationSeconds(elapsedSeconds(to - Date.parse(from))) : "—"
-
-const instant = (value?: string) => (value ? Date.parse(value) : undefined)
-
-const definitions =
-  "grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs [&_dt]:text-muted-foreground"
-
-function StepOverview({
-  view,
-  step,
-  onSelectStep,
-}: {
-  view: RunView
-  step: RunStep
-  onSelectStep: (step: string) => void
-}) {
-  const batches = view.stages.flatMap((stage) => stage.batches)
-  const batchOf = (id: string) => {
-    const batchId = view.steps.get(id)?.batch_id
-    return batches.find(({ batch }) => batch.id === batchId)
-  }
-  const batch = batchOf(step.id)
-  const supersededBy = view.supersededBy.get(step.id)
-  // While a step waits or runs, its open span counts up on the shared clock.
-  const now = useNow(step.status === "Queued" || step.status === "Running") || undefined
-  const link = (id: string, label: string) => {
-    const linked = batchOf(id)
-    return (
-      <button
-        key={id}
-        type="button"
-        className="inline-flex items-center gap-1.5 text-left text-xs hover:underline"
-        onClick={() => onSelectStep(id)}
-      >
-        <RotateCcwIcon className="size-3 shrink-0" />
-        {label} <span className="font-mono">{view.steps.get(id)?.name ?? id}</span>
-        {linked ? <span className="text-muted-foreground">in batch {linked.number}</span> : null}
-      </button>
-    )
-  }
-
-  return (
-    <TabsContent value="overview" className={panel}>
-      {step.reason && step.status !== "Queued" ? (
-        <p
-          className={cn(
-            "text-pretty whitespace-pre-line",
-            step.status === "Failed" && "border-l-2 border-destructive pl-3 text-destructive"
-          )}
-        >
-          {step.reason}
-        </p>
-      ) : null}
-      {step.retry_of || step.retried_by?.length || supersededBy ? (
-        <div className="flex flex-col items-start gap-1">
-          {step.retry_of ? link(step.retry_of, "Redo of") : null}
-          {step.retried_by?.map((id) => link(id, "Redone by"))}
-          {supersededBy && !step.retried_by?.includes(supersededBy)
-            ? link(supersededBy, "Superseded by")
-            : null}
-        </div>
-      ) : null}
-      <dl className={definitions}>
-        <dt>Batch</dt>
-        <dd className="text-pretty">
-          {batch ? `${batch.number} · ${batch.batch.rationale}` : step.batch_id}
-        </dd>
-        {step.status === "Queued" ? (
-          <>
-            <dt>Waiting</dt>
-            <dd>
-              {step.queue_position ? `#${step.queue_position} in queue` : (step.reason ?? "—")}
-            </dd>
-          </>
-        ) : null}
-        <dt>Waited for</dt>
-        <dd className="tabular-nums">
-          {span(step.created_at, instant(step.started_at) ?? now ?? instant(step.completed_at))}
-        </dd>
-        <dt>Ran for</dt>
-        <dd className="tabular-nums">
-          {span(
-            step.started_at,
-            instant(step.completed_at) ?? (step.status === "Running" ? now : undefined)
-          )}
-        </dd>
-        <dt>Started</dt>
-        <dd className="tabular-nums">
-          <RunTime value={step.started_at} />
-        </dd>
-        <dt>Completed</dt>
-        <dd className="tabular-nums">
-          <RunTime value={step.completed_at} />
-        </dd>
-        {step.exit_code !== undefined ? (
-          <>
-            <dt>Exit code</dt>
-            <dd className="font-mono">{step.exit_code}</dd>
-          </>
-        ) : null}
-        {step.tokens !== undefined ? (
-          <>
-            <dt>Tokens</dt>
-            <dd className="tabular-nums">{step.tokens.toLocaleString("en-US")}</dd>
-          </>
-        ) : null}
-        {step.model ? (
-          <>
-            <dt>Model</dt>
-            <dd className="font-mono break-all">{step.model}</dd>
-          </>
-        ) : null}
-        <dt>Timeout</dt>
-        <dd className="tabular-nums">{formatDurationSeconds(step.timeout_seconds)}</dd>
-        {step.depends_on.length ? (
-          <>
-            <dt>Depends on</dt>
-            <dd className="font-mono">{step.depends_on.join(", ")}</dd>
-          </>
-        ) : null}
-        {step.outputs.length ? (
-          <>
-            <dt>Outputs</dt>
-            <dd className="font-mono">{step.outputs.map((output) => output.name).join(", ")}</dd>
-          </>
-        ) : null}
-      </dl>
-      {step.result ? (
-        <div className="flex flex-col gap-1">
-          <p className="text-xs text-muted-foreground">Result</p>
-          <pre className="max-h-96 overflow-auto rounded-md bg-muted/60 p-3 font-mono text-xs whitespace-pre-wrap">
-            {step.result}
-          </pre>
-        </div>
-      ) : null}
-    </TabsContent>
   )
 }
 

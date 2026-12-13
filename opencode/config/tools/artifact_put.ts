@@ -1,35 +1,40 @@
-import { openAsBlob } from "node:fs"
+import { createHash } from "node:crypto"
+import { createReadStream, openAsBlob } from "node:fs"
 import { stat } from "node:fs/promises"
 import { relative, resolve } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import { createArtifactUpload, gatewayError, zStepFileName } from "../lib/gateway"
+import { createArtifactUpload, gatewayError } from "../lib/gateway"
+import type { Inputs } from "../lib/input"
 import { ask } from "../lib/permission"
-import { runRequest } from "../lib/workflow"
+import { writer } from "../lib/steps"
 
 const input = z.object({
-  name: zStepFileName.describe(
-    'Upload name. Steps take it as input "upload:<name>". Uploading a name again replaces the file.'
-  ),
   path: z
     .string()
     .min(1)
     .describe(
-      "Local file to upload, at most 5 GiB, relative to your working directory. Archive a directory first."
+      "Local file to stage, at most 5 GiB, relative to your working directory. Archive a directory first."
     ),
 })
 
-export default (ctx: Plugin.Context) =>
+async function sha256(path: string, signal: AbortSignal) {
+  const hash = createHash("sha256")
+  for await (const chunk of createReadStream(path, { signal })) hash.update(chunk)
+  return hash.digest()
+}
+
+export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "artifact_put",
     description:
-      'Upload a file from your working directory so steps can read it as input "upload:<name>".',
+      'Stage a file from your working directory for steps to read. Returns its immutable reference { upload: "<sha256>" }: give it as a step input\'s from, under any input name. The same bytes always get the same reference, so staging a file again is safe and changing it gives a new reference.',
     input,
     options: { codemode: false },
-    async execute({ path, name }, context) {
-      const run = await runRequest(ctx, context)
+    async execute({ path }, context) {
+      const scope = await writer(ctx, context, inputs)
       const source = resolve(ctx.location.directory, path)
       await ask(ctx, context, {
         action: "read",
@@ -37,25 +42,35 @@ export default (ctx: Plugin.Context) =>
       })
       const file = await stat(source).catch(() => undefined)
       if (!file?.isFile()) {
-        throw new Error(`${path} is not a file. Archive a directory before uploading it.`)
+        throw new Error(`${path} is not a file. Archive a directory before staging it.`)
       }
-      await context.progress({ title: `Upload ${name}` })
+      await context.progress({ title: `Stage ${path}` })
+      const digest = await sha256(source, context.signal)
+      const name = digest.toString("hex")
       const result = await createArtifactUpload({
-        ...run,
+        path: scope.path,
+        headers: scope.headers,
+        signal: scope.signal,
         body: { name, size: file.size },
       })
       if (!result.data) {
-        throw gatewayError("Uploading", result.error)
+        throw gatewayError("Staging", result.error)
       }
-      // A file Blob streams from disk and sends the exact Content-Length the URL is signed for.
+      // A file Blob streams from disk with the exact Content-Length the URL is signed for. Storage
+      // rejects bytes that no longer match the digest, so a file changed meanwhile never lands.
       const response = await fetch(result.data.url, {
         method: "PUT",
+        headers: { "x-amz-checksum-sha256": digest.toString("base64") },
         body: await openAsBlob(source),
         signal: context.signal,
       })
       if (!response.ok) {
-        throw new Error(`Uploading failed: storage answered ${response.status}.`)
+        throw new Error(
+          `Staging failed: storage answered ${response.status}. If ${path} changed while it was uploaded, stage it again.`
+        )
       }
-      return { content: `Uploaded ${file.size} bytes as upload:${name}.` }
+      return {
+        content: `Staged ${path} (${file.size} bytes) as { "upload": "${name}" }.`,
+      }
     },
   }) satisfies Info<typeof input>

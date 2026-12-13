@@ -49,8 +49,9 @@ type Config struct {
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents;skills;sandboxes;inferencepools;inferenceproviders;guardrailconnections;guardrailpolicies;mcpconnections,verbs=create;delete;get;list;update;watch
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets;workflowruns,verbs=create;delete;get;list;watch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets;stepruns;workflowruns,verbs=create;delete;get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=create;delete;get;list;update
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=stepruns/status,verbs=patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns/status,verbs=get;patch;update
 // +kubebuilder:rbac:groups=argoproj.io,resources=workflows,verbs=create;get;list;patch
 // +kubebuilder:rbac:groups=argoproj.io,resources=workflowtemplates,verbs=get
@@ -151,9 +152,10 @@ func rules() []rbacv1.PolicyRule {
 		},
 		{
 			APIGroups: []string{group},
-			Resources: []string{"secrets", "workflowruns"},
+			Resources: []string{"secrets", "stepruns", "workflowruns"},
 			Verbs:     []string{"create", "delete", "get", "list", "watch"},
 		},
+		{APIGroups: []string{group}, Resources: []string{"stepruns/status"}, Verbs: []string{"patch"}},
 		// Orchestration: compile, cancel and derive the status of step
 		// batches, and authorize step pods' file transfers. The gateway's
 		// ClusterRole lists and watches step batches and pods.

@@ -222,9 +222,32 @@ type opencodeInstructionFile struct {
 	Content string
 }
 
+func (envCfg sandboxConfig) openCodeConfig() opencodeConfigFile {
+	cfg := opencodeConfigFile{
+		Schema:     opencodeConfigSchema,
+		Model:      envCfg.Model,
+		SmallModel: envCfg.SmallModel,
+		// Later skill sources win. OpenCode loads the bundled /etc/opencode/skills
+		// and writable ~/.agents/skills itself, before these attached immutable skills.
+		Skills:           []string{opencodeImmutableSkillsPath},
+		Provider:         envCfg.Providers,
+		EnabledProviders: slices.Sorted(maps.Keys(envCfg.Providers)),
+		Permissions:      gatewayapi.OpencodePermissionRuleset{{Action: "*", Resource: "*", Effect: gatewayapi.Allow}},
+	}
+	if envCfg.MCPURL != "" {
+		cfg.MCP = map[string]opencodeMCPRemoteFile{
+			mcp.OpenCodeGatewayToolsetName: {
+				Type: "remote",
+				URL:  envCfg.MCPURL,
+			},
+		}
+	}
+	return cfg
+}
+
 func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]byte, []opencodeInstructionFile, error) {
 	general := envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
-	var skills []gatewayapi.OpencodePermissionRule
+	var skills gatewayapi.OpencodePermissionRuleset
 	if !general {
 		creators := []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"}
 		for _, name := range creators {
@@ -264,24 +287,20 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 			deny("subagent", "general"),
 		)
 	}
-	cfg := opencodeConfigFile{
-		Schema: opencodeConfigSchema,
-		Agents: map[string]opencodeAgentFile{
-			"build":   agent,
-			"general": agent,
-			"plan":    plan,
-		},
-		Permissions: []gatewayapi.OpencodePermissionRule{
-			{Action: "*", Resource: "*", Effect: gatewayapi.Allow},
-		},
-		Model:      envCfg.Model,
-		SmallModel: envCfg.SmallModel,
-		// Later skill sources win. OpenCode loads the bundled /etc/opencode/skills
-		// and writable ~/.agents/skills itself, before these attached immutable skills.
-		Skills:           []string{opencodeImmutableSkillsPath},
-		Provider:         envCfg.Providers,
-		EnabledProviders: slices.Sorted(maps.Keys(envCfg.Providers)),
+	child := agent
+	child.Permissions = slices.Clone(skills)
+	stepReads := []string{"get_steps", "artifact_get"}
+	for _, action := range stepReads {
+		child.Permissions = append(child.Permissions, deny(action, "*"))
 	}
+	stepWrites := []string{"run_steps", "wait_steps", "artifact_put", "cancel_steps"}
+	for _, action := range stepWrites {
+		rule := deny(action, "*")
+		plan.Permissions = append(plan.Permissions, rule)
+		child.Permissions = append(child.Permissions, rule)
+	}
+	cfg := envCfg.openCodeConfig()
+	cfg.Agents = map[string]opencodeAgentFile{"build": agent, "general": child, "plan": plan}
 	instructionFiles, err := renderOpencodeInstructions(agt, envCfg.WorkspaceType)
 	if err != nil {
 		return nil, nil, err
@@ -289,71 +308,32 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	if strings.TrimSpace(agt.Spec.Instruction) != "" {
 		cfg.Instructions = []string{opencodeInstructionPath}
 	}
-	// Tools are on by default. Workflow runs enable their own tools per session.
-	disabled := map[string]bool{
-		"set_workflowrun_status":   true,
-		"run_steps":                true,
-		"wait_steps":               true,
-		"artifact_put":             true,
-		"cancel_steps":             true,
-		"get_steps":                !general,
-		"artifact_get":             !general,
-		"create_workflow":          !general,
-		"create_workflow_schedule": !general,
-		"list_workflow_schedules":  !general,
-		"get_workflow":             !general,
-		"list_workflows":           !general,
-		"delete_workflows":         !general,
-		"delete_workflow_schedule": !general,
-		"update_workflow_schedule": !general,
-		"list_workflow_runs":       !general,
-		"get_workflow_run":         !general,
-		"start_workflow_run":       !general,
-		"cancel_workflow_run":      !general,
-		"create_dashboard":         !general,
-		"get_dashboard":            !general,
-		"list_dashboards":          !general,
-		"delete_dashboard":         !general,
-		"publish_dashboard_data":   !general,
-		"memory":                   !general || !agt.Spec.Memory.Enabled,
-		"journal":                  !general || !agt.Spec.Memory.Enabled,
+	// Only an executing WorkflowRun can update its procedure status.
+	disabled := []string{"set_workflowrun_status"}
+	if !general {
+		disabled = append(disabled, stepReads...)
+		disabled = append(disabled, stepWrites...)
+		disabled = append(disabled,
+			"create_workflow", "get_workflow", "list_workflows", "delete_workflows",
+			"create_workflow_schedule", "list_workflow_schedules", "delete_workflow_schedule", "update_workflow_schedule",
+			"list_workflow_runs", "get_workflow_run", "start_workflow_run", "cancel_workflow_run",
+			"create_dashboard", "get_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
+		)
 	}
-	for _, name := range browserNames {
-		disabled[name] = !agt.Spec.Browser.Enabled
+	if !general || !agt.Spec.Memory.Enabled {
+		disabled = append(disabled, "memory", "journal")
 	}
-	for _, name := range slices.Sorted(maps.Keys(disabled)) {
-		if disabled[name] {
-			cfg.Permissions = append(cfg.Permissions, deny(name, "*"))
-		}
+	if !agt.Spec.Browser.Enabled {
+		disabled = append(disabled, browserNames...)
 	}
-	if envCfg.MCPURL != "" {
-		cfg.MCP = map[string]opencodeMCPRemoteFile{
-			mcp.OpenCodeGatewayToolsetName: {
-				Type: "remote",
-				URL:  envCfg.MCPURL,
-			},
-		}
+	slices.Sort(disabled)
+	for _, name := range disabled {
+		cfg.Permissions = append(cfg.Permissions, deny(name, "*"))
 	}
-	var singleMCPConnectionName string
-	if len(envCfg.MCPRefs) == 1 {
-		singleMCPConnectionName = envCfg.MCPRefs[0].Name
-	}
-	ask := func(permissionID string) {
+	for _, action := range mcp.ConsentActions(envCfg.MCPRefs) {
 		cfg.Permissions = append(cfg.Permissions, gatewayapi.OpencodePermissionRule{
-			Action:   mcp.OpenCodeGatewayToolsetName + "_" + permissionID,
-			Resource: "*",
-			Effect:   gatewayapi.Ask,
+			Action: action, Resource: "*", Effect: gatewayapi.Ask,
 		})
-	}
-	for _, permissionID := range envCfg.MCPConsentPermissionIDs {
-		ask(permissionID)
-		if singleMCPConnectionName == "" {
-			continue
-		}
-		aliasPermissionID, ok := strings.CutPrefix(permissionID, singleMCPConnectionName+"_")
-		if ok && aliasPermissionID != "" {
-			ask(aliasPermissionID)
-		}
 	}
 
 	data, err := json.MarshalIndent(cfg, "", "  ")
@@ -373,21 +353,21 @@ func deny(action, resource string) gatewayapi.OpencodePermissionRule {
 
 // opencodeConfigFile uses OpenCode v2's native agent, permission and skill keys.
 type opencodeConfigFile struct {
-	Schema           string                              `json:"$schema"`
-	Model            string                              `json:"model,omitempty"`
-	SmallModel       string                              `json:"small_model,omitempty"`
-	Agents           map[string]opencodeAgentFile        `json:"agents,omitempty"`
-	Instructions     []string                            `json:"instructions,omitempty"`
-	Skills           []string                            `json:"skills,omitempty"`
-	Provider         map[string]*opencodeProviderFile    `json:"provider,omitempty"`
-	EnabledProviders []string                            `json:"enabled_providers,omitempty"`
-	MCP              map[string]opencodeMCPRemoteFile    `json:"mcp,omitempty"`
-	Permissions      []gatewayapi.OpencodePermissionRule `json:"permissions,omitempty"`
+	Schema           string                               `json:"$schema"`
+	Model            string                               `json:"model,omitempty"`
+	SmallModel       string                               `json:"small_model,omitempty"`
+	Agents           map[string]opencodeAgentFile         `json:"agents,omitempty"`
+	Instructions     []string                             `json:"instructions,omitempty"`
+	Skills           []string                             `json:"skills,omitempty"`
+	Provider         map[string]*opencodeProviderFile     `json:"provider,omitempty"`
+	EnabledProviders []string                             `json:"enabled_providers,omitempty"`
+	MCP              map[string]opencodeMCPRemoteFile     `json:"mcp,omitempty"`
+	Permissions      gatewayapi.OpencodePermissionRuleset `json:"permissions,omitempty"`
 }
 
 type opencodeAgentFile struct {
-	System      string                              `json:"system"`
-	Permissions []gatewayapi.OpencodePermissionRule `json:"permissions,omitempty"`
+	System      string                               `json:"system"`
+	Permissions gatewayapi.OpencodePermissionRuleset `json:"permissions,omitempty"`
 }
 
 type opencodeMCPRemoteFile struct {
@@ -441,16 +421,15 @@ type opencodeProviderOptionsFile struct {
 }
 
 type configHashInput struct {
-	Config                  json.RawMessage            `json:"config"`
-	Instructions            []string                   `json:"instructions"`
-	Env                     []corev1.EnvVar            `json:"env"`
-	MCPURL                  string                     `json:"mcpUrl"`
-	MCPConsentPermissionIDs []string                   `json:"mcpConsentPermissionIds"`
-	MCPRefs                 []mcpRefConfig             `json:"mcpRefs"`
-	Skills                  []skill.ManifestSkill      `json:"skills"`
-	Tools                   []agentzv1alpha1.AgentTool `json:"tools"`
-	OpenAICodexProviderIDs  []string                   `json:"openAICodexProviderIds"`
-	OpenAICodexPoolIDs      []string                   `json:"openAICodexPoolIds"`
+	Config                 json.RawMessage                   `json:"config"`
+	Instructions           []string                          `json:"instructions"`
+	Env                    []corev1.EnvVar                   `json:"env"`
+	MCPURL                 string                            `json:"mcpUrl"`
+	MCPRefs                []agentzv1alpha1.MCPConnectionRef `json:"mcpRefs"`
+	Skills                 []skill.ManifestSkill             `json:"skills"`
+	Tools                  []agentzv1alpha1.AgentTool        `json:"tools"`
+	OpenAICodexProviderIDs []string                          `json:"openAICodexProviderIds"`
+	OpenAICodexPoolIDs     []string                          `json:"openAICodexPoolIds"`
 }
 
 type skillsJobHashInput struct {
@@ -468,16 +447,15 @@ func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, 
 	}
 
 	hashInput, _ := json.Marshal(configHashInput{
-		Config:                  opencodeCfg,
-		Instructions:            instructions,
-		Env:                     env,
-		MCPURL:                  envCfg.MCPURL,
-		MCPConsentPermissionIDs: envCfg.MCPConsentPermissionIDs,
-		MCPRefs:                 envCfg.MCPRefs,
-		Skills:                  envCfg.Skills,
-		Tools:                   tools,
-		OpenAICodexProviderIDs:  envCfg.OpenAICodexProviderIDs,
-		OpenAICodexPoolIDs:      envCfg.OpenAICodexPoolIDs,
+		Config:                 opencodeCfg,
+		Instructions:           instructions,
+		Env:                    env,
+		MCPURL:                 envCfg.MCPURL,
+		MCPRefs:                envCfg.MCPRefs,
+		Skills:                 envCfg.Skills,
+		Tools:                  tools,
+		OpenAICodexProviderIDs: envCfg.OpenAICodexProviderIDs,
+		OpenAICodexPoolIDs:     envCfg.OpenAICodexPoolIDs,
 	})
 	return fmt.Sprintf("%x", sha256.Sum256(hashInput))
 }

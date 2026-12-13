@@ -8,6 +8,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -39,6 +40,7 @@ type Querier interface {
 	GatewayCodingWorktreeBound(ctx context.Context, worktreeID string) (bool, error)
 	GatewayCompleteBackgroundInput(ctx context.Context, arg GatewayCompleteBackgroundInputParams) (ChatInput, error)
 	GatewayCompleteCleanupJob(ctx context.Context, arg GatewayCompleteCleanupJobParams) (int64, error)
+	GatewayContinuedSteps(ctx context.Context, inputID uuid.UUID) (GatewayContinuedStepsRow, error)
 	GatewayCopilotStudioRuntimeSubjects(ctx context.Context) ([]GatewayCopilotStudioRuntimeSubjectsRow, error)
 	GatewayCopilotStudioTenants(ctx context.Context) ([]string, error)
 	GatewayCountChatSessionShelves(ctx context.Context, arg GatewayCountChatSessionShelvesParams) (GatewayCountChatSessionShelvesRow, error)
@@ -70,6 +72,9 @@ type Querier interface {
 	GatewayDeleteWorkspaceInheritedResources(ctx context.Context, arg GatewayDeleteWorkspaceInheritedResourcesParams) (int64, error)
 	GatewayDeletingCodingProjects(ctx context.Context) ([]GatewayDeletingCodingProjectsRow, error)
 	GatewayDeletingCodingWorktree(ctx context.Context, arg GatewayDeletingCodingWorktreeParams) error
+	// Claims the unclaimed steps and queues them in one statement. Results for the
+	// same participant join a continuation that has not been sent yet.
+	GatewayEnqueueStepResults(ctx context.Context, arg GatewayEnqueueStepResultsParams) ([]string, error)
 	GatewayEnqueueWorkflowSession(ctx context.Context, arg GatewayEnqueueWorkflowSessionParams) error
 	// The aggregate forces execution of the notification CTE.
 	GatewayExpireChatSessions(ctx context.Context, arg GatewayExpireChatSessionsParams) (GatewayExpireChatSessionsRow, error)
@@ -202,6 +207,9 @@ type Querier interface {
 	GatewayPruneDelegationSessions(ctx context.Context) error
 	GatewayPruneDelegationTransactions(ctx context.Context) error
 	GatewayReadyCodingWorktree(ctx context.Context, arg GatewayReadyCodingWorktreeParams) error
+	// A tentative inline claim wins over a continuation not sent yet, never over
+	// another tool call's claim. It returns the steps delivered some other way.
+	GatewayReceiveSteps(ctx context.Context, arg GatewayReceiveStepsParams) ([]string, error)
 	GatewayRecordCodingMainCheckout(ctx context.Context, arg GatewayRecordCodingMainCheckoutParams) error
 	GatewayRecoverChatInputs(ctx context.Context, arg GatewayRecoverChatInputsParams) error
 	GatewayRefreshCodingConnection(ctx context.Context, arg GatewayRefreshCodingConnectionParams) error
@@ -224,7 +232,19 @@ type Querier interface {
 	GatewaySessionMetadata(ctx context.Context, arg GatewaySessionMetadataParams) ([]GatewaySessionMetadataRow, error)
 	GatewaySetChatSessionState(ctx context.Context, arg GatewaySetChatSessionStateParams) (interface{}, error)
 	GatewaySettleChatTitle(ctx context.Context, arg GatewaySettleChatTitleParams) error
+	// Only the tool's recorded receipt confirms an inline delivery. Steps it does
+	// not list return to the continuation path.
+	GatewaySettleReceipt(ctx context.Context, arg GatewaySettleReceiptParams) error
+	GatewayStepDeliveries(ctx context.Context, runUid string) ([]GatewayStepDeliveriesRow, error)
+	GatewayStepDestination(ctx context.Context, arg GatewayStepDestinationParams) (string, error)
+	// An admitted input of a live root chat that Stop has not fenced. Its author
+	// is the participant on whose authority the Agent acts.
+	GatewayStepInput(ctx context.Context, arg GatewayStepInputParams) (ChatInput, error)
+	GatewayStepSubmitters(ctx context.Context, arg GatewayStepSubmittersParams) ([]GatewayStepSubmittersRow, error)
+	// Stop fences every admitted input for good, so a delayed tool call of the
+	// interrupted turn can never act, even after the barrier clears.
 	GatewayStopChatInputs(ctx context.Context, arg GatewayStopChatInputsParams) error
+	GatewaySuppressSteps(ctx context.Context, arg GatewaySuppressStepsParams) error
 	GatewaySyncAgentChatSessionStatuses(ctx context.Context, arg GatewaySyncAgentChatSessionStatusesParams) error
 	GatewayTeamExists(ctx context.Context, arg GatewayTeamExistsParams) (bool, error)
 	GatewayTouchAgent(ctx context.Context, arg GatewayTouchAgentParams) (Agent, error)
@@ -236,6 +256,9 @@ type Querier interface {
 	GatewayTryLockResource(ctx context.Context, identity string) (bool, error)
 	GatewayUnlockResource(ctx context.Context, arg GatewayUnlockResourceParams) (bool, error)
 	GatewayUnlockResources(ctx context.Context) error
+	// A lost admission reuses its original message ID and cutoff. Only the next
+	// delivered user prompt for this participant consumes the reminder.
+	GatewayUnprocessedSteps(ctx context.Context, id uuid.UUID) ([]string, error)
 	GatewayUpdateChatInput(ctx context.Context, arg GatewayUpdateChatInputParams) (GatewayUpdateChatInputRow, error)
 	GatewayUpdateChatSession(ctx context.Context, arg GatewayUpdateChatSessionParams) (GatewayUpdateChatSessionRow, error)
 	GatewayUpdateCodingBranch(ctx context.Context, arg GatewayUpdateCodingBranchParams) error

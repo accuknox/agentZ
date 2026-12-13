@@ -52,6 +52,22 @@ var scriptTemplate = &wfv1.WorkflowTemplate{
 	},
 }
 
+func (h *harness) stepRun(parent *agentzv1alpha1.WorkflowRun) *agentzv1alpha1.StepRun {
+	h.t.Helper()
+	run, err := steps.ForWorkflow(h.t.Context(), h.r.Client, parent)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if run == nil {
+		run = steps.WorkflowOwner(parent)
+		run.UID = "steps-" + parent.UID
+		if err := h.r.Create(h.t.Context(), run); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return run
+}
+
 // batch submits one batch of steps for the run, all running.
 func (h *harness) batch(run *agentzv1alpha1.WorkflowRun, names ...string) *wfv1.Workflow {
 	h.t.Helper()
@@ -65,7 +81,7 @@ func (h *harness) batch(run *agentzv1alpha1.WorkflowRun, names ...string) *wfv1.
 			Timeout: 60,
 		})
 	}
-	wf := steps.Compile(run, "acme", b, scriptTemplate, "")
+	wf := steps.Compile(h.stepRun(run), "acme", b, scriptTemplate, "")
 	if err := h.r.Create(h.t.Context(), wf); err != nil {
 		h.t.Fatal(err)
 	}
@@ -134,7 +150,7 @@ func TestStepNotifiedOnce(t *testing.T) {
 	first := h.agent.notifications[0]
 	queued := first.session == run.Status.SessionID &&
 		*first.body.Delivery == gatewayapi.OpencodeSessionInboxDeliveryQueue
-	if !queued || !strings.Contains(first.body.Text, "\n- a [Succeeded]\n") || *first.body.Description != "a finished" {
+	if !queued || !strings.Contains(first.body.Text, "\n- a [Succeeded] "+wf.Name+".a\n") || *first.body.Description != "a finished" {
 		t.Fatalf("notification = %+v %q", first, first.body.Text)
 	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
@@ -181,7 +197,7 @@ func TestNotificationNamesAttempts(t *testing.T) {
 			RetryOf: first.Name + ".a",
 		}},
 	}
-	second := steps.Compile(run, "acme", retry, scriptTemplate, "")
+	second := steps.Compile(h.stepRun(run), "acme", retry, scriptTemplate, "")
 	if err := h.r.Create(t.Context(), second); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +207,7 @@ func TestNotificationNamesAttempts(t *testing.T) {
 		t.Fatalf("notifications %d", len(h.agent.notifications))
 	}
 	body := h.agent.notifications[1].body
-	if !strings.HasPrefix(body.Text, "<step-results>\n- a #2 [Succeeded]\n") || *body.Description != "a #2 finished" {
+	if !strings.Contains(body.Text, "\n- a #2 [Succeeded] "+second.Name+".a\n") || *body.Description != "a #2 finished" {
 		t.Fatalf("notification %q (%s), want the second attempt of a", body.Text, *body.Description)
 	}
 }
@@ -217,7 +233,7 @@ func TestBusySessionHoldsNotifications(t *testing.T) {
 		t.Fatalf("notifications %d, phase %q", len(h.agent.notifications), run.Status.Phase)
 	}
 	text := h.agent.notifications[0].body.Text
-	if !strings.Contains(text, "- a [Succeeded]\n- b [Succeeded]\n") {
+	if !strings.Contains(text, "2 finished: 2 Succeeded\n- a [Succeeded] "+wf.Name+".a\n- b [Succeeded] "+wf.Name+".b\n") {
 		t.Fatalf("notification = %q", text)
 	}
 }
@@ -369,7 +385,7 @@ func TestNotificationSummarizesResults(t *testing.T) {
 			Timeout: 60,
 		})
 	}
-	wf := steps.Compile(run, "acme", b, scriptTemplate, "")
+	wf := steps.Compile(h.stepRun(run), "acme", b, scriptTemplate, "")
 	wf.Status.Nodes = wfv1.Nodes{}
 	result := strings.Repeat("\u00e9", 400)
 	for _, step := range b.Steps {
@@ -396,10 +412,10 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	shown := strings.Count(text, "... (truncated, use get_steps)")
 	hidden := strings.Count(text, "result: not shown, use get_steps")
 	refs := strings.Count(text, "/report\n")
-	if !strings.Contains(text, "  outputs: s07/report\n") || refs != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
+	if !strings.Contains(text, "  outputs: "+wf.Name+".s07/report\n") || refs != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
 		t.Fatalf("outputs %d, shown %d, hidden %d in %q", refs, shown, hidden, text)
 	}
-	if !utf8.ValidString(text) || len(text) > 2*resultBudget {
+	if !utf8.ValidString(text) || len(text) > 2*steps.SummaryBudget {
 		t.Fatalf("notification of %d bytes is not bounded valid UTF-8", len(text))
 	}
 }

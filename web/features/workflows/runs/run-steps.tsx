@@ -90,6 +90,13 @@ export function StageSpine({ stages, ...props }: SpineProps & { stages: StageVie
 }
 
 const notStarted = { status: "pending", label: "Not started" } as const
+const dispositions = {
+  blocked: { status: "pending", label: "Blocked" },
+  omitted: { status: "skipped", label: "Skipped" },
+} as const
+
+export const stepStatus = (step: Pick<RunStep, "status" | "disposition">) =>
+  step.disposition ? dispositions[step.disposition] : statuses.step[step.status]
 
 export function stageStatus(stage: StageView) {
   return stage.status ? statuses.node[stage.status.phase] : notStarted
@@ -259,7 +266,7 @@ const reportDelay = 30_000
 
 const stepEnd = (step: RunStep) => step.completed_at ?? step.started_at ?? step.created_at
 
-function Batch({
+export function Batch({
   batch,
   timeoutSeconds,
   supersededBy,
@@ -378,7 +385,7 @@ function GroupLine({
         <span className="truncate font-mono text-[13px]">{row.label}</span>
         <span className="text-xs text-muted-foreground tabular-nums">×{row.steps.length}</span>
       </span>
-      <StatusCell status={row.status} changed={changed} />
+      <StatusCell status={statuses.step[row.status]} changed={changed} />
       <span className="truncate text-right text-xs text-muted-foreground tabular-nums">
         {groupTiming(row.steps)}
       </span>
@@ -458,7 +465,7 @@ function StepLine({
           </LineageLink>
         ) : null}
       </span>
-      <StatusCell status={step.status} changed={changed} message={step.reason} />
+      <StatusCell status={stepStatus(step)} changed={changed} message={step.reason} />
       <StepTiming step={step} />
       <DurationBar steps={[step]} status={step.status} at={at} />
     </div>
@@ -493,19 +500,19 @@ function StatusCell({
   changed,
   message,
 }: {
-  status: StepStatus
+  status: ReturnType<typeof stepStatus>
   changed: boolean
   message?: string
 }) {
   return (
     <span
-      key={status}
+      key={status.label}
       className={cn(
         "flex",
         changed && "duration-150 motion-safe:animate-in motion-safe:zoom-in-90 motion-safe:fade-in"
       )}
     >
-      <Status {...statuses.step[status]} message={message} />
+      <Status {...status} message={message} />
     </span>
   )
 }

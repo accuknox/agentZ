@@ -120,6 +120,7 @@ export const statuses = {
   } satisfies Record<EvaluationExecution["state"], StatusEntry>,
   delivery: {
     failed: { status: "failed", label: "Workflow update failed" },
+    steps: { status: "failed", label: "Step results not delivered" },
   },
   agent: {
     UNSPECIFIED: { status: "pending", label: "Unknown" },

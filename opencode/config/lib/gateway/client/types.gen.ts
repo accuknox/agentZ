@@ -295,6 +295,8 @@ export type DashboardName = string
 
 export type DashboardWidgetName = string
 
+export type StepScopeKind = "chat" | "workflow"
+
 export type Error = {
   code: string
   message: string
@@ -664,11 +666,17 @@ export type WorkflowRunNodePhase =
   "Skipped" | "Running" | "Unacked" | "Succeeded" | "Failed" | "Canceled"
 
 /**
+ * Step name, unique within its batch.
+ */
+export type StepName = string
+
+/**
  * Stable step identifier returned by submitSteps.
  */
 export type StepId = string
 
 export type GetStepsResponse = {
+  total?: number
   batches: Array<RunBatch>
   steps: Array<RunStep>
 }
@@ -684,7 +692,17 @@ export type RunStep = {
   id: StepId
   batch_id: string
   name: StepName
-  node_name: WorkflowNodeName
+  /**
+   * Workflow node owning the step. Omitted for chat steps.
+   */
+  node_name?: string
+  script?: StepScript
+  subagent?: StepSubagent
+  environment?: string
+  /**
+   * Blocked while waiting for dependencies, omitted if the step never ran.
+   */
+  disposition?: "blocked" | "omitted"
   kind: StepKind
   status: StepStatus
   /**
@@ -698,7 +716,7 @@ export type RunStep = {
   depends_on: Array<StepName>
   outputs: Array<StepOutput>
   /**
-   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A larger result is not shown, and the reason says so. A sub-agent's result is its final answer.
+   * Preview of $AGENTZ_RESULT, up to 8 KiB. A larger result is available as the result artifact. A sub-agent's result is its final answer.
    */
   result?: string
   /**
@@ -732,10 +750,27 @@ export type RunStep = {
   completed_at?: string
 }
 
-/**
- * Step name, unique within its batch.
- */
-export type StepName = string
+export type StepScript = {
+  /**
+   * Executable on the Agent's PATH that runs the source file, for example bash or python3.
+   */
+  interpreter: string
+  /**
+   * Inline script body.
+   */
+  source: string
+}
+
+export type StepSubagent = {
+  /**
+   * The task for the sub-agent. Its final answer becomes the step result.
+   */
+  prompt: string
+  /**
+   * One of the sandbox's models as provider/model. Omit to use the sandbox's default model.
+   */
+  model?: string
+}
 
 export type StepKind = "script" | "subagent"
 
@@ -770,12 +805,17 @@ export type StepInput = {
  *
  */
 export type ArtifactRef = {
-  upload?: StepFileName
+  upload?: StepUploadDigest
   step_id?: StepId
   step?: StepName
   output?: StepFileName
   log?: boolean
 }
+
+/**
+ * SHA-256 of the file bytes in lowercase hexadecimal.
+ */
+export type StepUploadDigest = string
 
 export type PatchWorkflowRunNodeStatusRequest = {
   phase: WorkflowRunNodePatchPhase
@@ -862,7 +902,7 @@ export type ArtifactUrl = {
 }
 
 export type ArtifactUploadRequest = {
-  name: StepFileName
+  name: StepUploadDigest
   /**
    * Exact size in bytes, at most 5 GiB. The upload must send this Content-Length.
    */
@@ -882,10 +922,14 @@ export type SubmitStepsRequest = {
 }
 
 /**
- * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
+ * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry or retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
  *
  */
 export type StepDefinition = {
+  /**
+   * Retry the latest finished attempt of this name.
+   */
+  retry?: boolean
   retry_of?: StepId
   name?: StepName
   node_name?: WorkflowNodeName
@@ -910,42 +954,26 @@ export type StepDefinition = {
   timeout_seconds?: number
 }
 
-export type StepScript = {
-  /**
-   * Executable on the Agent's PATH that runs the source file, for example bash or python3.
-   */
-  interpreter: string
-  /**
-   * Inline script body.
-   */
-  source: string
-}
-
-export type StepSubagent = {
-  /**
-   * The task for the sub-agent. Its final answer becomes the step result.
-   */
-  prompt: string
-  /**
-   * One of the sandbox's models as provider/model. Omit to use the sandbox's default model.
-   */
-  model?: string
-}
-
 export type SubmitStepsResponse = {
-  batch_id: StepBatchId
+  /**
+   * Why submission stopped after some components were accepted.
+   */
+  error?: string
+  remaining?: Array<StepName>
   steps: Array<SubmittedStep>
+}
+
+export type SubmittedStep = {
+  batch_id: StepBatchId
+  reused: boolean
+  id: StepId
+  name: StepName
 }
 
 /**
  * Stable batch identifier returned by submitSteps.
  */
 export type StepBatchId = string
-
-export type SubmittedStep = {
-  id: StepId
-  name: StepName
-}
 
 export type CancelStepBatchResponse = {
   batch_id: StepBatchId
@@ -956,6 +984,8 @@ export type CancelStepBatchResponse = {
 }
 
 export type ReceiveStepsRequest = {
+  message_id?: string
+  call_id?: string
   step_ids: Array<StepId>
 }
 
@@ -1270,8 +1300,25 @@ export type DashboardNamePath = DashboardName
  */
 export type DashboardWidgetNamePath = DashboardWidgetName
 
+export type StepScope = StepScopeKind
+
 /**
- * The OpenCode session the run's Agent acts from. It must be the run's own session.
+ * Root chat session ID or WorkflowRun name.
+ */
+export type StepScopeId = string
+
+/**
+ * Gateway-assigned input that initiated this chat operation.
+ */
+export type StepInputHeader = string
+
+/**
+ * Runtime session for an Agent inspecting chat work.
+ */
+export type StepReaderSession = string
+
+/**
+ * The OpenCode session the Agent acts from. It must own the requested work.
  *
  */
 export type SessionIdHeader = string
@@ -1964,7 +2011,7 @@ export type PatchWorkflowRunStatusData = {
   body: PatchWorkflowRunStatusRequest
   headers: {
     /**
-     * The OpenCode session the run's Agent acts from. It must be the run's own session.
+     * The OpenCode session the Agent acts from. It must own the requested work.
      *
      */
     "X-AgentZ-Session-ID": string
@@ -2037,7 +2084,7 @@ export type PatchWorkflowRunNodeStatusData = {
   body: PatchWorkflowRunNodeStatusRequest
   headers: {
     /**
-     * The OpenCode session the run's Agent acts from. It must be the run's own session.
+     * The OpenCode session the Agent acts from. It must own the requested work.
      *
      */
     "X-AgentZ-Session-ID": string
@@ -2114,21 +2161,28 @@ export type SubmitStepsData = {
   body: SubmitStepsRequest
   headers: {
     /**
-     * The OpenCode session the run's Agent acts from. It must be the run's own session.
+     * The OpenCode session the Agent acts from. It must own the requested work.
      *
      */
     "X-AgentZ-Session-ID": string
+    /**
+     * Gateway-assigned input that initiated this chat operation.
+     */
+    "X-AgentZ-Input-ID"?: string
   }
   path: {
     /**
      * Agent name.
      */
     agentName: AgentName
-    workflowName: WorkflowName
-    runName: WorkflowRunName
+    scope: StepScopeKind
+    /**
+     * Root chat session ID or WorkflowRun name.
+     */
+    scopeId: string
   }
   query?: never
-  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches"
+  url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/batches"
 }
 
 export type SubmitStepsErrors = {
@@ -2179,22 +2233,29 @@ export type CancelStepBatchData = {
   body?: never
   headers: {
     /**
-     * The OpenCode session the run's Agent acts from. It must be the run's own session.
+     * The OpenCode session the Agent acts from. It must own the requested work.
      *
      */
     "X-AgentZ-Session-ID": string
+    /**
+     * Gateway-assigned input that initiated this chat operation.
+     */
+    "X-AgentZ-Input-ID"?: string
   }
   path: {
     /**
      * Agent name.
      */
     agentName: AgentName
-    workflowName: WorkflowName
-    runName: WorkflowRunName
+    scope: StepScopeKind
+    /**
+     * Root chat session ID or WorkflowRun name.
+     */
+    scopeId: string
     batchId: StepBatchId
   }
   query?: never
-  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel"
+  url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/batches/{batchId}/cancel"
 }
 
 export type CancelStepBatchErrors = {
@@ -2234,21 +2295,38 @@ export type CancelStepBatchResponse2 = CancelStepBatchResponses[keyof CancelStep
 
 export type GetStepsData = {
   body?: never
+  headers?: {
+    /**
+     * Runtime session for an Agent inspecting chat work.
+     */
+    "X-AgentZ-Session-ID"?: string
+    /**
+     * Gateway-assigned input that initiated this chat operation.
+     */
+    "X-AgentZ-Input-ID"?: string
+  }
   path: {
     /**
      * Agent name.
      */
     agentName: AgentName
-    workflowName: WorkflowName
-    runName: WorkflowRunName
+    scope: StepScopeKind
+    /**
+     * Root chat session ID or WorkflowRun name.
+     */
+    scopeId: string
   }
   query?: {
+    detail?: boolean
+    limit?: number
+    offset?: number
+    name?: Array<StepName>
     /**
      * Only return these steps. Omit to return every step.
      */
     step_id?: Array<StepId>
   }
-  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps"
+  url: "/api/agent/{agentName}/steps/{scope}/{scopeId}"
 }
 
 export type GetStepsErrors = {
@@ -2286,21 +2364,28 @@ export type ReceiveStepsData = {
   body: ReceiveStepsRequest
   headers: {
     /**
-     * The OpenCode session the run's Agent acts from. It must be the run's own session.
+     * The OpenCode session the Agent acts from. It must own the requested work.
      *
      */
     "X-AgentZ-Session-ID": string
+    /**
+     * Gateway-assigned input that initiated this chat operation.
+     */
+    "X-AgentZ-Input-ID"?: string
   }
   path: {
     /**
      * Agent name.
      */
     agentName: AgentName
-    workflowName: WorkflowName
-    runName: WorkflowRunName
+    scope: StepScopeKind
+    /**
+     * Root chat session ID or WorkflowRun name.
+     */
+    scopeId: string
   }
   query?: never
-  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive"
+  url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/receive"
 }
 
 export type ReceiveStepsErrors = {
@@ -2344,16 +2429,29 @@ export type ReceiveStepsResponse2 = ReceiveStepsResponses[keyof ReceiveStepsResp
 
 export type CreateArtifactDownloadData = {
   body: ArtifactRef
+  headers?: {
+    /**
+     * Runtime session for an Agent inspecting chat work.
+     */
+    "X-AgentZ-Session-ID"?: string
+    /**
+     * Gateway-assigned input that initiated this chat operation.
+     */
+    "X-AgentZ-Input-ID"?: string
+  }
   path: {
     /**
      * Agent name.
      */
     agentName: AgentName
-    workflowName: WorkflowName
-    runName: WorkflowRunName
+    scope: StepScopeKind
+    /**
+     * Root chat session ID or WorkflowRun name.
+     */
+    scopeId: string
   }
   query?: never
-  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download"
+  url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download"
 }
 
 export type CreateArtifactDownloadErrors = {
@@ -2401,21 +2499,28 @@ export type CreateArtifactUploadData = {
   body: ArtifactUploadRequest
   headers: {
     /**
-     * The OpenCode session the run's Agent acts from. It must be the run's own session.
+     * The OpenCode session the Agent acts from. It must own the requested work.
      *
      */
     "X-AgentZ-Session-ID": string
+    /**
+     * Gateway-assigned input that initiated this chat operation.
+     */
+    "X-AgentZ-Input-ID"?: string
   }
   path: {
     /**
      * Agent name.
      */
     agentName: AgentName
-    workflowName: WorkflowName
-    runName: WorkflowRunName
+    scope: StepScopeKind
+    /**
+     * Root chat session ID or WorkflowRun name.
+     */
+    scopeId: string
   }
   query?: never
-  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload"
+  url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/upload"
 }
 
 export type CreateArtifactUploadErrors = {

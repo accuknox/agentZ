@@ -348,6 +348,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		svc.runDashboardRetention,
 		svc.runChatInputs,
 		svc.runChatCleanup,
+		svc.runStepDelivery,
 		svc.runCoding,
 		svc.runCleanupJobs,
 		svc.runStreamNotifications,

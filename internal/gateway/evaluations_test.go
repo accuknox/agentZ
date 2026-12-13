@@ -23,6 +23,7 @@ import (
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
+	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -527,6 +528,14 @@ func TestEvaluationWaitsForSteps(t *testing.T) {
 				t.Fatal(err)
 			}
 			run.Labels = map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: id.String()}
+			scope, err := steps.ForWorkflow(t.Context(), g.k8s, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			scope.Spec.AgentName = "coder"
+			if err := g.k8s.Update(t.Context(), scope); err != nil {
+				t.Fatal(err)
+			}
 			run.Spec.AgentName = "coder"
 			if err := g.k8s.Update(t.Context(), run); err != nil {
 				t.Fatal(err)

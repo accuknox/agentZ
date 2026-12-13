@@ -24,6 +24,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -38,7 +39,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const runPrefix = "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/run-uid/"
+const runPrefix = "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/steps-run-uid/"
 
 // memFiles is an in-memory step file bucket.
 type memFiles struct {
@@ -127,17 +128,21 @@ func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key 
 			},
 		},
 	}
-	b, errs, err := steps.Resolve(
-		run,
-		gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs},
-		[]string{"collect"},
-		earlier,
-		templates,
-	)
-	if len(errs) > 0 || err != nil {
+	scope := steps.WorkflowOwner(run)
+	scope.UID = "steps-" + run.UID
+	if err := g.k8s.Create(t.Context(), scope); err != nil && !apierrors.IsAlreadyExists(err) {
+		t.Fatal(err)
+	}
+	req := gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs}
+	parts, errs, err := steps.Plan(req, earlier, "")
+	if err != nil || len(errs) > 0 || len(parts) != 1 {
 		t.Fatal(errs, err)
 	}
-	wf := steps.Compile(run, testOrgNamespace, b, templates, "gateway-aud")
+	b, errs := parts[0].Resolve(scope, run, []string{"collect"}, earlier, templates)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	wf := steps.Compile(scope, testOrgNamespace, b, templates, "gateway-aud")
 	wf.UID = types.UID(wf.Name + "-uid")
 	if done {
 		wf.Status.Nodes = wfv1.Nodes{}
@@ -163,6 +168,7 @@ func stepPod(t *testing.T, g stepsGateway, wf *wfv1.Workflow, task string) *core
 		Controller: new(true),
 	}
 	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{ServiceAccountName: "helper.worker"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:            wf.Name + "-" + task,
 			Namespace:       wf.Namespace,
@@ -183,7 +189,7 @@ func podToken(pod *corev1.Pod, uid types.UID) authenticationv1.TokenReviewStatus
 		Authenticated: true,
 		Audiences:     []string{"gateway-aud"},
 		User: authenticationv1.UserInfo{
-			Username: "system:serviceaccount:" + pod.Namespace + ":helper-worker",
+			Username: "system:serviceaccount:" + pod.Namespace + ":helper.worker",
 			Extra: map[string]authenticationv1.ExtraValue{
 				"authentication.kubernetes.io/pod-name": {pod.Name},
 				"authentication.kubernetes.io/pod-uid":  {string(uid)},
@@ -452,9 +458,9 @@ func TestOrchestratorArtifacts(t *testing.T) {
 		{
 			name: "an upload",
 			path: "artifacts/download",
-			body: `{"upload":"data"}`,
+			body: `{"upload":"` + uploadDigest + `"}`,
 			code: http.StatusOK,
-			key:  "uploads/data",
+			key:  "uploads/" + uploadDigest,
 			typ:  gatewayapi.StepOutputTypeFile,
 		},
 		{
@@ -466,16 +472,16 @@ func TestOrchestratorArtifacts(t *testing.T) {
 		{
 			name:   "a new upload",
 			path:   "artifacts/upload",
-			body:   `{"name":"data","size":10}`,
+			body:   `{"name":"` + uploadDigest + `","size":10}`,
 			code:   http.StatusOK,
-			key:    "uploads/data",
+			key:    "uploads/" + uploadDigest,
 			typ:    gatewayapi.StepOutputTypeFile,
 			signed: true,
 		},
 		{
 			name: "an upload over 5 GiB",
 			path: "artifacts/upload",
-			body: `{"name":"data","size":5368709121}`,
+			body: `{"name":"` + uploadDigest + `","size":5368709121}`,
 			code: http.StatusBadRequest,
 		},
 		{
@@ -534,7 +540,7 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 			if (&ctrlclient.ListOptions{}).ApplyOptions(opts).Namespace != testWorkspaceNS {
 				return nil
 			}
-			run := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{
+			run := &agentzv1alpha1.StepRun{ObjectMeta: metav1.ObjectMeta{
 				Name:      "triage-2",
 				Namespace: testWorkspaceNS,
 				UID:       "created-uid",
@@ -573,6 +579,7 @@ type workerRequest struct {
 func TestWorkerIdentity(t *testing.T) {
 	t.Parallel()
 	pod := &corev1.Pod{
+		Spec: corev1.PodSpec{ServiceAccountName: "helper.worker"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "steps-x-s",
 			Namespace: testWorkspaceNS,
@@ -610,12 +617,12 @@ func TestWorkerIdentity(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 	}
-	run := "/api/workflow/{agentName}/{workflowName}/run/{runName}"
+	run := "/api/agent/{agentName}/steps/{scope}/{scopeId}"
 	patterns := []string{
 		run + "/batches",
-		run + "/steps",
-		run + "/steps/receive",
-		run + "/status",
+		run,
+		run + "/receive",
+		"/api/workflow/{agentName}/{workflowName}/run/{runName}/status",
 		run + "/artifacts/download",
 		"/api/workflow/{agentName}",
 		"/api/opencode/{agentName}/*",
@@ -627,12 +634,12 @@ func TestWorkerIdentity(t *testing.T) {
 	requests := []workerRequest{
 		{
 			method: http.MethodPost,
-			path:   "/api/workflow/helper/triage/run/triage-1/batches",
+			path:   "/api/agent/helper/steps/workflow/triage-1/batches",
 		},
-		{method: http.MethodGet, path: "/api/workflow/helper/triage/run/triage-1/steps"},
+		{method: http.MethodGet, path: "/api/agent/helper/steps/workflow/triage-1"},
 		{
 			method: http.MethodPost,
-			path:   "/api/workflow/helper/triage/run/triage-1/steps/receive",
+			path:   "/api/agent/helper/steps/workflow/triage-1/receive",
 		},
 		{
 			method: http.MethodPatch,
@@ -640,13 +647,13 @@ func TestWorkerIdentity(t *testing.T) {
 		},
 		{
 			method: http.MethodPost,
-			path:   "/api/workflow/helper/triage/run/triage-1/artifacts/download",
+			path:   "/api/agent/helper/steps/workflow/triage-1/artifacts/download",
 		},
 		{method: http.MethodPost, path: "/api/workflow/helper"},
 		{method: http.MethodPost, path: "/api/opencode/helper/api/session"},
 		{
 			method:    http.MethodPost,
-			path:      "/api/workflow/helper/triage/run/triage-1/batches",
+			path:      "/api/agent/helper/steps/workflow/triage-1/batches",
 			namespace: testOrgNamespace,
 		},
 	}
@@ -761,9 +768,9 @@ func TestAgentRunRoutes(t *testing.T) {
 		{http.MethodPost, run, "start-workflow-run"},
 		{http.MethodGet, run + "/{runName}", "get-workflow-run"},
 		{http.MethodPost, run + "/{runName}/cancel", "cancel-workflow-run"},
-		{http.MethodPost, run + "/{runName}/artifacts/download", "get-artifact"},
+		{http.MethodPost, "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download", "get-artifact"},
 		{http.MethodDelete, run + "/{runName}", ""},
-		{http.MethodPost, run + "/{runName}/files/download", ""},
+		{http.MethodPost, "/api/agent/{agentName}/steps/{scope}/{scopeId}/files/download", ""},
 	}
 	for _, tt := range tests {
 		routes := chi.NewRouteContext()

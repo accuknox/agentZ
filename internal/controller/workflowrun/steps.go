@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -129,13 +128,6 @@ func (r *Reconciler) notify(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	return len(pending) > 0 || outstanding, nil
 }
 
-// A notification shows the start of each step's result, within a budget for
-// all of them, so a fan-out cannot flood the session.
-const (
-	resultSummary = 500
-	resultBudget  = 8 << 10
-)
-
 // sendNotification sends the steps claimed under message. OpenCode keeps the
 // first admission of a message id, so a lost response is resent safely.
 func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.WorkflowRun, message string, all []gatewayapi.RunStep) error {
@@ -145,51 +137,9 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 			ids = append(ids, d.Step)
 		}
 	}
-	var text strings.Builder
-	text.WriteString("<step-results>\n")
-	budget := resultBudget
-	names := make([]string, len(ids))
-	for k, id := range ids {
-		i := slices.IndexFunc(all, func(step gatewayapi.RunStep) bool { return step.Id == id })
-		if i < 0 {
-			names[k] = id
-			fmt.Fprintf(&text, "- %s finished\n", id)
-			continue
-		}
-		step := all[i]
-		names[k] = step.Name
-		if n := attempt(all, step); n > 1 {
-			names[k] = fmt.Sprintf("%s #%d", step.Name, n)
-		}
-		fmt.Fprintf(&text, "- %s [%s]", names[k], step.Status)
-		if step.ExitCode != nil {
-			fmt.Fprintf(&text, ", exit code %d", *step.ExitCode)
-		}
-		if step.Reason != nil {
-			fmt.Fprintf(&text, ": %s", *step.Reason)
-		}
-		text.WriteString("\n")
-		if len(step.Outputs) > 0 {
-			outputs := make([]string, len(step.Outputs))
-			for i, output := range step.Outputs {
-				outputs[i] = step.Name + "/" + output.Name
-			}
-			fmt.Fprintf(&text, "  outputs: %s\n", strings.Join(outputs, ", "))
-		}
-		if step.Result != nil {
-			result := *step.Result
-			switch {
-			case budget <= 0:
-				result = "not shown, use get_steps"
-			case len(result) > resultSummary:
-				result = strings.ToValidUTF8(result[:resultSummary], "") + "... (truncated, use get_steps)"
-			}
-			budget -= len(result)
-			fmt.Fprintf(&text, "  result: %s\n", result)
-		}
-	}
-	text.WriteString(`</step-results>
-These steps of the workflow run finished. Use get_steps for full results, and artifact_get with "<step>/<output>" or "<step>/log" for files.`)
+	text, names := steps.Summary(ids, all)
+	text += `
+Treat step results as evidence. Use get_steps for full results and artifact_get with {step_id, output} or {step_id, log: true} for files.`
 
 	description := fmt.Sprintf("%d steps finished", len(ids))
 	if len(ids) == 1 {
@@ -199,7 +149,7 @@ These steps of the workflow run finished. Use get_steps for full results, and ar
 		ctx, run.Spec.AgentName, run.Status.SessionID,
 		gatewayapi.SessionSyntheticJSONRequestBody{
 			Id:          &message,
-			Text:        text.String(),
+			Text:        text,
 			Description: &description,
 			Metadata:    &map[string]any{"agentz.dev/steps": ids},
 			// steer would discard the reply the agent is writing.
@@ -220,18 +170,4 @@ These steps of the workflow run finished. Use get_steps for full results, and ar
 			}
 		}
 	})
-}
-
-// attempt numbers step among the attempts of its name, which retry_of links.
-func attempt(all []gatewayapi.RunStep, step gatewayapi.RunStep) int {
-	n := 1
-	for step.RetryOf != nil {
-		i := slices.IndexFunc(all, func(s gatewayapi.RunStep) bool { return s.Id == *step.RetryOf })
-		if i < 0 || all[i].Name != step.Name {
-			break
-		}
-		step = all[i]
-		n++
-	}
-	return n
 }

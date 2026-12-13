@@ -13,11 +13,12 @@ import type {
   WorkflowRunStatus,
 } from "@/lib/gateway/client"
 
-export type RunState = {
-  run: WorkflowRunDetail
+export type StepState = {
   batches: ReadonlyMap<string, RunBatch>
   steps: ReadonlyMap<string, RunStep>
 }
+
+export type RunState = StepState & { run: WorkflowRunDetail }
 
 export type StepRow =
   | { type: "step"; step: RunStep }
@@ -50,17 +51,22 @@ export type StageView = {
 
 type RunActivity = "planning" | "waiting-for-capacity"
 
-export type RunView = {
-  run: WorkflowRunDetail
-  activity?: RunActivity
-  detail?: string
-  stages: StageView[]
+export type StepsView = {
   steps: ReadonlyMap<string, RunStep>
   supersededBy: ReadonlyMap<string, string>
   /** Statuses of each step's latest attempt. */
   counts: Record<StepStatus, number>
   /** Attempts a redo replaced. */
   redone: number
+  tokens: number
+  batches: BatchView[]
+}
+
+export type RunView = Omit<StepsView, "tokens"> & {
+  run: WorkflowRunDetail
+  activity?: RunActivity
+  detail?: string
+  stages: StageView[]
   /** The orchestrator's tokens are known once the run has finished. */
   tokens: { total: number; orchestrator?: number; steps: number }
   firstFailure?: RunSelection
@@ -133,23 +139,52 @@ export function applyRunEvents(
   return { run, batches, steps }
 }
 
-export function projectRun(workflow: Workflow, state: RunState): RunView {
-  const { run } = state
-  // An attempt is superseded by the latest redo of it, or of the step it redoes.
+// An attempt is superseded by the latest redo of it, or of the step it redoes.
+function tally(steps: ReadonlyMap<string, RunStep>) {
   const supersededBy = new Map<string, string>()
-  for (const step of state.steps.values()) {
+  for (const step of steps.values()) {
     const redo =
       step.retried_by?.at(-1) ??
-      (step.retry_of ? state.steps.get(step.retry_of)?.retried_by?.at(-1) : undefined)
+      (step.retry_of ? steps.get(step.retry_of)?.retried_by?.at(-1) : undefined)
     if (redo && redo !== step.id) supersededBy.set(step.id, redo)
   }
   const latest = (step: RunStep): RunStep => {
     const redo = supersededBy.get(step.id)
-    const next = redo && state.steps.get(redo)
+    const next = redo && steps.get(redo)
     return next ? latest(next) : step
   }
-  const current = [...state.steps.values()].filter((step) => !supersededBy.has(step.id))
-  const counts = countStatuses(current)
+  const current = [...steps.values()].filter((step) => !supersededBy.has(step.id))
+  const summary = {
+    steps,
+    supersededBy,
+    counts: countStatuses(current),
+    redone: supersededBy.size,
+    tokens: steps.values().reduce((sum, step) => sum + (step.tokens ?? 0), 0),
+  }
+  return { summary, latest, current }
+}
+
+/** projectSteps lays out attempts outside a workflow: each batch as one connected component. */
+export function projectSteps(state: StepState): StepsView {
+  const { summary, latest } = tally(state.steps)
+  const stepsByBatch = Map.groupBy(state.steps.values(), (step) => step.batch_id)
+  return {
+    ...summary,
+    batches: state.batches
+      .values()
+      .map((batch, index) => {
+        const steps = stepsByBatch.get(batch.id)
+        return steps && batchView(batch, index + 1, steps, latest)
+      })
+      .filter((view) => view !== undefined)
+      .toArray(),
+  }
+}
+
+export function projectRun(workflow: Workflow, state: RunState): RunView {
+  const { run } = state
+  const { summary, latest, current } = tally(state.steps)
+  const { counts, tokens } = summary
   const currentByNode = Map.groupBy(current, (step) => step.node_name)
   let activity: RunActivity | undefined
   if (run.status === "Running" && state.batches.size && !counts.Running)
@@ -161,7 +196,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
   // edit drops or renames them.
   const dropped = new Set([
     ...run.node_statuses.map((status) => status.name),
-    ...state.steps.values().map((step) => step.node_name),
+    ...[...state.steps.values()].flatMap((step) => step.node_name ?? []),
   ]).difference(new Set(workflow.nodes.map((node) => node.name)))
   const nodes = [
     ...workflow.nodes,
@@ -185,45 +220,50 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     }
   })
 
-  const stepTokens = state.steps.values().reduce((sum, step) => sum + (step.tokens ?? 0), 0)
-
   return {
+    ...summary,
     run,
     activity,
     detail,
     stages,
-    steps: state.steps,
-    supersededBy,
-    counts,
-    redone: supersededBy.size,
     tokens: {
-      total: (run.orchestrator_tokens ?? 0) + stepTokens,
+      total: (run.orchestrator_tokens ?? 0) + tokens,
       orchestrator: run.orchestrator_tokens,
-      steps: stepTokens,
+      steps: tokens,
     },
-    firstFailure: firstFailure(stages, supersededBy),
+    batches: stages.flatMap((stage) => stage.batches),
+    firstFailure: firstFailure(stages, summary.supersededBy),
+  }
+}
+
+function batchView(
+  batch: RunBatch,
+  number: number,
+  steps: RunStep[],
+  latest: (step: RunStep) => RunStep
+): BatchView {
+  const count = countStatuses(steps)
+  const outcome = countStatuses(steps.map(latest))
+  return {
+    batch,
+    number,
+    status: batchPrecedence.find((status) => outcome[status] > 0) ?? "Succeeded",
+    queued: count.Queued,
+    running: count.Running,
+    rows: groupRows(steps),
   }
 }
 
 function projectBatches(state: RunState, latest: (step: RunStep) => RunStep) {
   const stepsByBatch = Map.groupBy(state.steps.values(), (step) => step.batch_id)
-  const batchesByNode = new Map<string, BatchView[]>()
+  const batchesByNode = new Map<string | undefined, BatchView[]>()
   let number = 0
   for (const batch of state.batches.values()) {
     number++
     const steps = stepsByBatch.get(batch.id)
     if (!steps) continue
     for (const [node, group] of Map.groupBy(steps, (step) => step.node_name)) {
-      const count = countStatuses(group)
-      const outcome = countStatuses(group.map(latest))
-      const view: BatchView = {
-        batch,
-        number,
-        status: batchPrecedence.find((status) => outcome[status] > 0) ?? "Succeeded",
-        queued: count.Queued,
-        running: count.Running,
-        rows: groupRows(group),
-      }
+      const view = batchView(batch, number, group, latest)
       const batches = batchesByNode.get(node)
       if (batches) batches.push(view)
       else batchesByNode.set(node, [view])

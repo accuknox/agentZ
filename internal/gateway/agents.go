@@ -2177,24 +2177,12 @@ func (s *Service) ListAgentModelCatalog(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	ref := agt.Spec.SandboxRef
-	namespace, err := scope.SelectedNamespace(r.Context(), s.kube.client, access.namespace, scope.Selection{
-		Scope: ref.Scope,
-		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-		Name:  ref.Name,
-	})
+	sandbox, err := s.agentSandbox(r.Context(), agt)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	var sandbox agentzv1alpha1.Sandbox
-	key := client.ObjectKey{Namespace: namespace, Name: ref.Name}
-	err = s.kube.client.Get(r.Context(), key, &sandbox)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	catalog, err := agentModelCatalog(r.Context(), s.kube.client, &sandbox)
+	catalog, err := agentModelCatalog(r.Context(), s.kube.client, sandbox)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return

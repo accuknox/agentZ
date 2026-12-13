@@ -282,6 +282,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return fmt.Errorf("index running workflow runs: %w", err)
 	}
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &agentzv1alpha1.StepRun{}, activeStepsAgentIndex, activeStepsAgent); err != nil {
+		return fmt.Errorf("index active step runs: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.Agent{}).
 		Watches(&agentzv1alpha1.Sandbox{}, handler.EnqueueRequestsFromMapFunc(r.agentsForSandbox)).

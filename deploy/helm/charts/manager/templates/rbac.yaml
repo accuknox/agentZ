@@ -135,6 +135,12 @@ rules:
       - workspaces/status
     verbs: ["get", "patch", "update"]
   - apiGroups: ["agentz.accuknox.com"]
+    resources: ["stepruns"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["stepruns/status"]
+    verbs: ["patch"]
+  - apiGroups: ["agentz.accuknox.com"]
     resources: ["skills", "workflowruns"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: ["agentz.accuknox.com"]

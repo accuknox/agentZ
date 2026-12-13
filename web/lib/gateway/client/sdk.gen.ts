@@ -3677,17 +3677,16 @@ export const patchWorkflowRunNodeStatus = <ThrowOnError extends boolean = false>
   })
 
 /**
- * Submit a batch of WorkflowRun steps.
+ * Submit a set of steps.
  *
- * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids. Different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. A sub-agent step's model must be one of the sandbox's models. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own session may call it.
- *
+ * Validate the whole request and submit independent connected components as separate Argo Workflows. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
  */
 export const submitSteps = <ThrowOnError extends boolean = false>(
   options: Options<SubmitStepsData, ThrowOnError>
 ): RequestResult<SubmitStepsResponses, SubmitStepsErrors, ThrowOnError> =>
   (options.client ?? client).post<SubmitStepsResponses, SubmitStepsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches",
+    url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/batches",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -3696,32 +3695,30 @@ export const submitSteps = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Cancel a batch of WorkflowRun steps.
+ * Cancel a batch.
  *
- * Stops every queued and running step of the batch. The response lists the steps the cancellation stopped. It is 200 once no step pod or quota reservation of the batch remains, and 202 while that cleanup is still under way. Repeating the call is safe. Only the run's own session may call it.
- *
+ * Cancel all unfinished steps in this connected component and return the affected attempts. Cleanup can still be pending.
  */
 export const cancelStepBatch = <ThrowOnError extends boolean = false>(
   options: Options<CancelStepBatchData, ThrowOnError>
 ): RequestResult<CancelStepBatchResponses, CancelStepBatchErrors, ThrowOnError> =>
   (options.client ?? client).post<CancelStepBatchResponses, CancelStepBatchErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel",
+    url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/batches/{batchId}/cancel",
     ...options,
   })
 
 /**
- * Inspect WorkflowRun steps.
+ * Inspect step attempts.
  *
- * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. Any session of the run's Agent and people who may use the Agent can call it.
- *
+ * Read batches, attempts and admission state from Argo and Kueue. Request detail to inspect definitions.
  */
 export const getSteps = <ThrowOnError extends boolean = false>(
   options: Options<GetStepsData, ThrowOnError>
 ): RequestResult<GetStepsResponses, GetStepsErrors, ThrowOnError> =>
   (options.client ?? client).get<GetStepsResponses, GetStepsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps",
+    url: "/api/agent/{agentName}/steps/{scope}/{scopeId}",
     ...options,
   })
 
@@ -3745,17 +3742,16 @@ export const watchWorkflowRun = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Receive finished WorkflowRun steps.
+ * Receive completed attempts inline.
  *
- * Returns the current status of the listed steps. Each finished step is recorded as delivered to the caller, so the run never also notifies it. Finished steps whose result is already claimed by a notification are listed in notified. Only the run's own session may call it.
- *
+ * Report which attempts the session has received and which already have a notification.
  */
 export const receiveSteps = <ThrowOnError extends boolean = false>(
   options: Options<ReceiveStepsData, ThrowOnError>
 ): RequestResult<ReceiveStepsResponses, ReceiveStepsErrors, ThrowOnError> =>
   (options.client ?? client).post<ReceiveStepsResponses, ReceiveStepsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive",
+    url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/receive",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -3764,10 +3760,9 @@ export const receiveSteps = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Mint a download URL for a WorkflowRun file.
+ * Download an artifact.
  *
- * Returns a presigned URL for an uploaded file, a declared step output or a step's archived log in this run. The URL is valid for minutes. The bytes move directly between the caller and object storage. Any session of the run's Agent may call it.
- *
+ * Sign a short-lived URL for one file in this execution scope.
  */
 export const createArtifactDownload = <ThrowOnError extends boolean = false>(
   options: Options<CreateArtifactDownloadData, ThrowOnError>
@@ -3778,7 +3773,7 @@ export const createArtifactDownload = <ThrowOnError extends boolean = false>(
     ThrowOnError
   >({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download",
+    url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -3787,10 +3782,9 @@ export const createArtifactDownload = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Mint an upload URL for a WorkflowRun file.
+ * Stage an immutable input.
  *
- * Returns a presigned URL that stores one file of at most 5 GiB under the run's uploads. The URL is valid for minutes. The file replaces any upload with the same name. Steps read uploads through inputs. Only the run's own session may call it.
- *
+ * Sign a PUT for an exact length and SHA-256 checksum. Supply x-amz-checksum-sha256 in base64 with the upload.
  */
 export const createArtifactUpload = <ThrowOnError extends boolean = false>(
   options: Options<CreateArtifactUploadData, ThrowOnError>
@@ -3801,7 +3795,7 @@ export const createArtifactUpload = <ThrowOnError extends boolean = false>(
     ThrowOnError
   >({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload",
+    url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/upload",
     ...options,
     headers: {
       "Content-Type": "application/json",
@@ -3810,10 +3804,9 @@ export const createArtifactUpload = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Mint a browser download URL for a WorkflowRun file.
+ * Download an artifact in the browser.
  *
- * Returns a presigned URL that downloads a stored file of this run as an attachment, straight from the object storage endpoint browsers use. The URL is valid for minutes. Returns 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
- *
+ * Return a short-lived attachment URL for a stored file after checking access.
  */
 export const createRunFileDownload = <ThrowOnError extends boolean = false>(
   options: Options<CreateRunFileDownloadData, ThrowOnError>
@@ -3824,7 +3817,7 @@ export const createRunFileDownload = <ThrowOnError extends boolean = false>(
     ThrowOnError
   >({
     security: [{ scheme: "bearer", type: "http" }],
-    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/files/download",
+    url: "/api/agent/{agentName}/steps/{scope}/{scopeId}/files/download",
     ...options,
     headers: {
       "Content-Type": "application/json",

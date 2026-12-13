@@ -53,7 +53,7 @@ function render(run: WorkflowRunDetail) {
       ({ name, phase, message }) => `- ${name}: ${phase}${message ? `. ${message}` : ""}`
     ),
     "",
-    `Read its steps, their logs, outputs and sub-agent transcripts with get_steps and artifact_get, giving workflow_name "${run.workflow_name}" and run_name "${run.name}".`,
+    `Read its steps, their logs, outputs and sub-agent transcripts with get_steps and artifact_get, giving run_name "${run.name}".`,
   ]
   if (run.session_id) {
     lines.push(

@@ -616,15 +616,10 @@ var runReasons = map[string]gatewayapi.WorkflowRunReason{
 }
 
 func workflowRunMessage(run *agentzv1alpha1.WorkflowRun) string {
+	// The terminal message is the run's report or failure. The Ready condition
+	// copies it only once the controller catches up.
 	if run.Status.Phase.Terminal() {
-		cond := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-		if cond != nil && cond.Message != "" {
-			return cond.Message
-		}
-		if run.Status.Message != "" {
-			return run.Status.Message
-		}
-		return string(run.Status.Phase)
+		return cmp.Or(run.Status.Message, string(run.Status.Phase))
 	}
 
 	for _, node := range run.Status.Nodes {

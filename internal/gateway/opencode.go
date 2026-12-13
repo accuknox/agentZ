@@ -44,6 +44,7 @@ const (
 	opencodeProxyBodyLimitBytes = 16 * 1024 * 1024
 	opencodeActorMetadataKey    = "agentz.dev/actor"
 	opencodeInputMetadataKey    = "agentz.dev/input-id"
+	unprocessedStepsKey         = "agentz.dev/unprocessed-steps"
 	// Attached files are rendered into the prompt text before the typed text.
 	opencodeAttachmentsMetadataKey = "agentz.dev/attachments"
 	opencodeLocationQuery          = "location[directory]"
@@ -709,6 +710,7 @@ func attributeMessage(metadata *map[string]any, auth requestAuth, inputID string
 		out = maps.Clone(*metadata)
 	}
 	delete(out, opencodeInputMetadataKey)
+	delete(out, unprocessedStepsKey)
 	if inputID != "" {
 		out[opencodeInputMetadataKey] = inputID
 	}

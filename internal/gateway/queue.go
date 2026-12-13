@@ -177,6 +177,11 @@ func (s *Service) ListChatInputs(w http.ResponseWriter, r *http.Request, agent s
 		return
 	}
 	result := gatewayapi.ChatInputs{Items: make([]gatewayapi.ChatInput, 0, len(rows))}
+	result.StepsActive, err = s.kube.chatStepsActive(r.Context(), access.namespace, agent, session)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
 	result.Stopping, err = s.db.queries.GatewayChatInputsStopping(r.Context(), gatewaydb.GatewayChatInputsStoppingParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
@@ -429,6 +434,10 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 		if err != nil {
 			return false, err
 		}
+		// Cancel steps after the fence, so an interrupted call cannot start more.
+		if err := s.stopChatSteps(ctx, access, agent, session, false); err != nil {
+			return false, err
+		}
 	}
 	client, err := s.agentClient(ctx, access.namespace, agent, s.agents.http)
 	if err != nil {
@@ -619,10 +628,28 @@ func (s *Service) runChatInputs(ctx context.Context) {
 	}
 }
 
+func chatInputAuthor(row gatewaydb.ChatInput) requestAuth {
+	claims := gatewayClaims{
+		UserID:         row.AuthorID,
+		OrganizationID: row.OrganizationID,
+		WorkspaceID:    row.WorkspaceID,
+	}
+	return requestAuth{
+		claims:         &claims,
+		userID:         row.AuthorID,
+		userName:       row.AuthorName,
+		actorID:        row.AuthorID,
+		actorName:      row.AuthorName,
+		actorType:      requestActorUser,
+		workspaceID:    row.WorkspaceID,
+		organizationID: row.OrganizationID,
+	}
+}
+
 func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if row.Origin != gatewaydb.ChatInputOriginUser {
+	if row.Origin == gatewaydb.ChatInputOriginWorkflowResult {
 		owner, err := s.db.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
 			OrganizationID: row.OrganizationID,
 			WorkspaceID:    row.WorkspaceID,
@@ -633,21 +660,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		}
 		row.AuthorID = owner.OwnerUserID
 	}
-	claims := gatewayClaims{
-		UserID:         row.AuthorID,
-		OrganizationID: row.OrganizationID,
-		WorkspaceID:    row.WorkspaceID,
-	}
-	ctx = context.WithValue(ctx, authContextKey{}, requestAuth{
-		claims:         &claims,
-		userID:         row.AuthorID,
-		userName:       row.AuthorName,
-		actorID:        row.AuthorID,
-		actorName:      row.AuthorName,
-		actorType:      requestActorUser,
-		workspaceID:    row.WorkspaceID,
-		organizationID: row.OrganizationID,
-	})
+	ctx = context.WithValue(ctx, authContextKey{}, chatInputAuthor(row))
 	access, directory, project, err := s.chatAccess(ctx, row.AgentName, row.SessionID)
 	if (err == nil || agentNotReady(err)) && row.State == string(gatewayapi.ChatInputStateQueued) {
 		// A waiting prompt is user activity; this retries a wake its admission
@@ -657,7 +670,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		}
 	}
 	if err != nil {
-		if row.Origin != gatewaydb.ChatInputOriginUser {
+		if row.Origin == gatewaydb.ChatInputOriginWorkflowResult {
 			return err
 		}
 		var denied *apiutil.APIError
@@ -671,7 +684,13 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 			if _, _, err := s.authorizeChat(ctx, access, row.AgentName, row.SessionID); err != nil {
 				return err
 			}
-
+			if row.Origin == gatewaydb.ChatInputOriginStepResult {
+				_, err := s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
+					ID:    row.ID,
+					Error: "The participant who started this work no longer has access to this conversation or its agent.",
+				})
+				return err
+			}
 			row.State = string(gatewayapi.ChatInputStateFailed)
 			row.Error = "The author no longer has access to this conversation or its agent. Restore access before retrying."
 			_, saveErr := s.saveChatInput(ctx, row)
@@ -768,6 +787,20 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	if !ready || err != nil {
 		return err
 	}
+	if row.Origin == gatewaydb.ChatInputOriginStepResult {
+		content, err := s.stepResults(ctx, access.namespace, row.ID)
+		if err != nil {
+			return err
+		}
+		if content == nil {
+			_, err := s.db.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
+				ID:      row.ID,
+				Outcome: gatewaydb.NullChatBackgroundOutcome{ChatBackgroundOutcome: gatewaydb.ChatBackgroundOutcomeQuiet, Valid: true},
+			})
+			return err
+		}
+		row.Content = content
+	}
 	if row.Origin == gatewaydb.ChatInputOriginUser {
 		var content gatewayapi.ChatInputContent
 		if err := json.Unmarshal(row.Content, &content); err != nil {
@@ -825,11 +858,17 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	return s.recordOpenCodePrompt(ctx, route, auth, row.WorkspaceID, row.AgentName)
 }
 
+// Freeze the IDs with the summary so a retried send carries the same evidence.
+type queuedContent struct {
+	gatewayapi.ChatInputContent
+	StepIDs []string `json:"step_ids,omitempty"`
+}
+
 // admitChatInput sends an input under its message id. OpenCode keeps the
 // first admission of an id, so resending after a lost response never adds a
 // second message. Without wake, a lost input waits for the session's next run.
 func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWithResponsesInterface, row gatewaydb.ChatInput, wake bool) (gatewaydb.ChatInput, error) {
-	var content gatewayapi.ChatInputContent
+	var content queuedContent
 	if err := json.Unmarshal(row.Content, &content); err != nil {
 		return row, err
 	}
@@ -838,6 +877,7 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 		resume = new(false)
 	}
 	delivery := gatewayapi.OpencodeSessionInboxDelivery(row.Delivery)
+	author := chatInputAuthor(row)
 	var status int
 	switch row.Origin {
 	case gatewaydb.ChatInputOriginUser:
@@ -857,21 +897,21 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 			text.WriteString("\n\n")
 		}
 		text.WriteString(strings.TrimSpace(content.Text))
-		author := requestAuth{
-			userID:    row.AuthorID,
-			userName:  row.AuthorName,
-			actorID:   row.AuthorID,
-			actorName: row.AuthorName,
-			actorType: requestActorUser,
+		metadata := attributeMessage(nil, author, row.ID.String())
+		unprocessed, err := s.db.queries.GatewayUnprocessedSteps(ctx, row.ID)
+		if err != nil {
+			return row, err
 		}
-		metadata := map[string]any{}
+		if len(unprocessed) > 0 {
+			(*metadata)[unprocessedStepsKey] = unprocessed
+		}
 		if len(content.Attachments) > 0 {
-			metadata[opencodeAttachmentsMetadataKey] = content.Attachments
+			(*metadata)[opencodeAttachmentsMetadataKey] = content.Attachments
 		}
 		prompt := gatewayapi.SessionPromptJSONRequestBody{
 			Id:       &row.MessageID,
 			Text:     text.String(),
-			Metadata: attributeMessage(&metadata, author, row.ID.String()),
+			Metadata: metadata,
 			Delivery: &delivery,
 			Resume:   resume,
 		}
@@ -881,17 +921,25 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 		}
 		status = response.StatusCode()
 	default:
-		system := requestAuth{
-			actorType: requestActorSystem,
-			actorID:   string(row.Origin),
-			actorName: "AgentZ",
-		}
 		synthetic := gatewayapi.SessionSyntheticJSONRequestBody{
 			Id:       &row.MessageID,
-			Text:     strings.TrimSpace(workflowNotificationInstruction) + "\n\n" + strings.TrimSpace(content.Text),
-			Metadata: attributeMessage(nil, system, row.ID.String()),
+			Text:     content.Text,
 			Delivery: &delivery,
 			Resume:   resume,
+		}
+		if row.Origin == gatewaydb.ChatInputOriginStepResult {
+			// A step continuation speaks for the participant who started the work.
+			description := fmt.Sprintf("%d steps finished", len(content.StepIDs))
+			if len(content.StepIDs) == 1 {
+				description = "1 step finished"
+			}
+			metadata := map[string]any{"agentz.dev/steps": content.StepIDs}
+			synthetic.Description = &description
+			synthetic.Metadata = attributeMessage(&metadata, author, row.ID.String())
+		} else {
+			system := requestAuth{actorType: requestActorSystem, actorID: string(row.Origin), actorName: "AgentZ"}
+			synthetic.Text = strings.TrimSpace(workflowNotificationInstruction) + "\n\n" + strings.TrimSpace(content.Text)
+			synthetic.Metadata = attributeMessage(nil, system, row.ID.String())
 		}
 		response, err := client.SessionSyntheticWithResponse(ctx, row.AgentName, row.SessionID, synthetic)
 		if err != nil {

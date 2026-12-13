@@ -150,6 +150,7 @@ type ChatInputOrigin string
 const (
 	ChatInputOriginUser           ChatInputOrigin = "user"
 	ChatInputOriginWorkflowResult ChatInputOrigin = "workflow_result"
+	ChatInputOriginStepResult     ChatInputOrigin = "step_result"
 )
 
 func (e *ChatInputOrigin) Scan(src interface{}) error {
@@ -315,6 +316,50 @@ func (ns NullChatSessionStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.ChatSessionStatus), nil
+}
+
+type ChatStepDeliveryState string
+
+const (
+	ChatStepDeliveryStateReceiving  ChatStepDeliveryState = "receiving"
+	ChatStepDeliveryStateReceived   ChatStepDeliveryState = "received"
+	ChatStepDeliveryStateContinued  ChatStepDeliveryState = "continued"
+	ChatStepDeliveryStateSuppressed ChatStepDeliveryState = "suppressed"
+)
+
+func (e *ChatStepDeliveryState) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ChatStepDeliveryState(s)
+	case string:
+		*e = ChatStepDeliveryState(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ChatStepDeliveryState: %T", src)
+	}
+	return nil
+}
+
+type NullChatStepDeliveryState struct {
+	ChatStepDeliveryState ChatStepDeliveryState `json:"chat_step_delivery_state"`
+	Valid                 bool                  `json:"valid"` // Valid is true if ChatStepDeliveryState is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullChatStepDeliveryState) Scan(value interface{}) error {
+	if value == nil {
+		ns.ChatStepDeliveryState, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ChatStepDeliveryState.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullChatStepDeliveryState) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ChatStepDeliveryState), nil
 }
 
 type CleanupState string
@@ -935,6 +980,7 @@ type ChatInput struct {
 	Outcome         NullChatBackgroundOutcome `json:"outcome"`
 	WorkflowName    pgtype.Text               `json:"workflow_name"`
 	WorkflowRunName pgtype.Text               `json:"workflow_run_name"`
+	Stopped         bool                      `json:"stopped"`
 }
 
 type ChatSession struct {

@@ -136,6 +136,23 @@ func TestValidatorRejectsEnvReferences(t *testing.T) {
 	}
 }
 
+// TestValidatorRequiresLabelName keeps Agent names free of dots, so no Agent
+// can take a step worker's ServiceAccount name and its token.
+func TestValidatorRequiresLabelName(t *testing.T) {
+	t.Parallel()
+	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	for _, name := range []string{"x" + agentzv1alpha1.StepWorkerSuffix, "x" + agentzv1alpha1.ChatWorkerSuffix} {
+		_, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, name))
+		var status *apierrors.StatusError
+		if !errors.As(err, &status) || status.ErrStatus.Details.Causes[0].Field != "metadata.name" {
+			t.Fatalf("ValidateCreate(%q) = %v, want metadata.name rejected", name, err)
+		}
+	}
+	if _, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, "x-chat-worker")); err != nil {
+		t.Fatalf("ValidateCreate(x-chat-worker) = %v", err)
+	}
+}
+
 const workspaceNS = "ws-test"
 
 var (

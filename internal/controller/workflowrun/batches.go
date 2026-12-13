@@ -110,21 +110,34 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{}, steps.ConfirmCanceled(ctx, r.Client, wf)
 }
 
-// runEnded reports whether the batch's WorkflowRun no longer wants it.
 func (r *BatchReconciler) runEnded(ctx context.Context, wf *wfv1.Workflow) (bool, error) {
 	owner := metav1.GetControllerOf(wf)
-	if owner == nil {
+	if owner == nil || owner.Kind != "StepRun" {
 		return true, nil
 	}
-	run := &agentzv1alpha1.WorkflowRun{}
-	err := r.Get(ctx, client.ObjectKey{Namespace: wf.Namespace, Name: owner.Name}, run)
+	var scope agentzv1alpha1.StepRun
+	key := client.ObjectKey{Namespace: wf.Namespace, Name: owner.Name}
+	err := r.Get(ctx, key, &scope)
 	if apierrors.IsNotFound(err) {
-		return true, nil
+		// The Workflow informer may beat the StepRun informer.
+		err = r.APIReader.Get(ctx, key, &scope)
 	}
 	if err != nil {
-		return false, fmt.Errorf("get WorkflowRun of batch %s: %w", wf.Name, err)
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 	}
-	return run.UID != owner.UID || !run.DeletionTimestamp.IsZero() || run.Status.Phase.Terminal(), nil
+	parent := metav1.GetControllerOf(&scope)
+	if scope.UID != owner.UID || !scope.DeletionTimestamp.IsZero() || parent == nil {
+		return true, nil
+	}
+	if parent.Kind == "Agent" {
+		return false, nil
+	}
+	var run agentzv1alpha1.WorkflowRun
+	key.Name = parent.Name
+	if err := r.Get(ctx, key, &run); err != nil {
+		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
+	}
+	return parent.Kind != "WorkflowRun" || run.UID != parent.UID || !run.DeletionTimestamp.IsZero() || run.Status.Phase.Terminal(), nil
 }
 
 // WorkloadByBatchIndex indexes Kueue workloads by the batch of the pod that
@@ -215,7 +228,7 @@ func (r *BatchReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return err
 	}
 	isBatch := predicate.NewPredicateFuncs(func(obj client.Object) bool {
-		_, ok := obj.GetLabels()[agentzv1alpha1.WorkflowRunUIDLabel]
+		_, ok := obj.GetLabels()[agentzv1alpha1.StepRunUIDLabel]
 		return ok
 	})
 	return ctrl.NewControllerManagedBy(mgr).
@@ -226,14 +239,21 @@ func (r *BatchReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *BatchReconciler) batchesOf(ctx context.Context, run client.Object) []reconcile.Request {
-	list := &wfv1.WorkflowList{}
-	if err := r.List(ctx, list, steps.OfRun(run)...); err != nil {
+	child := &agentzv1alpha1.StepRun{}
+	if err := r.Get(ctx, steps.WorkflowKey(run), child); err != nil {
+		if !apierrors.IsNotFound(err) {
+			slog.ErrorContext(ctx, "find batches of WorkflowRun", "run", run.GetName(), "error", err)
+		}
+		return nil
+	}
+	list, err := steps.Batches(ctx, r, child)
+	if err != nil {
 		slog.ErrorContext(ctx, "list batches of WorkflowRun", "run", run.GetName(), "error", err)
 		return nil
 	}
-	requests := make([]reconcile.Request, len(list.Items))
-	for i := range list.Items {
-		requests[i] = reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list.Items[i])}
+	requests := make([]reconcile.Request, len(list))
+	for i := range list {
+		requests[i] = reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&list[i])}
 	}
 	return requests
 }

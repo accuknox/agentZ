@@ -882,3 +882,37 @@ func TestRetryFailedWake(t *testing.T) {
 		})
 	}
 }
+
+func TestChatStepsKeepAgentAndProxyAwakeUntilHandoff(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout)
+	run := &agentzv1alpha1.StepRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: tenantName},
+		Spec:       agentzv1alpha1.StepRunSpec{AgentName: h.agent.Name},
+	}
+	if err := h.c.Create(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	h.sleep()
+	h.renewAgo(0)
+	h.settle()
+	run.Status.Active = true
+	if err := h.c.Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	h.renewAgo(expired)
+	h.settle()
+	h.assertReplicas(1)
+	h.gateway.inFlight.Store(true)
+	run.Status.Active = false
+	if err := h.c.Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	h.renewAgo(expired)
+	h.settle()
+	h.assertReplicas(1)
+	h.gateway.inFlight.Store(false)
+	h.renewAgo(expired)
+	h.settle()
+	h.assertReplicas(0)
+}

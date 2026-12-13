@@ -96,7 +96,7 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 	message := strings.TrimSpace(ptr.Deref(req.Message, ""))
 
 	if req.Phase == gatewayapi.WorkflowRunNodePatchPhaseSucceeded {
-		status, err := s.stepStatus(r.Context(), run)
+		status, err := s.stepStatus(r.Context(), s.kube.live, run)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return

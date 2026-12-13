@@ -4,67 +4,48 @@ import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import { type ArtifactRef, createArtifactDownload, gatewayError } from "../lib/gateway"
+import type { Inputs } from "../lib/input"
+
+import { createArtifactDownload, gatewayError, zArtifactRef } from "../lib/gateway"
+import type { ArtifactRef } from "../lib/gateway/client/types.gen"
 import { ask } from "../lib/permission"
-import {
-  latestOf,
-  missingOutput,
-  notARef,
-  parseRef,
-  readSteps,
-  type Ref,
-  type RunRead,
-  zRef,
-} from "../lib/steps"
-import { readRequest, runTarget } from "../lib/workflow"
+import { latestOf, type Reader, reader, refText, runName } from "../lib/steps"
 
 const textLimit = 64 << 10
 
-/** The latest attempt's file a step ref names. */
-async function stepFile(run: RunRead, ref: Exclude<Ref, { upload: string }>): Promise<ArtifactRef> {
-  const [step] = latestOf(await readSteps(run), [ref.step])
-  if ("log" in ref) {
-    return { step_id: step.id, log: true }
-  }
-  const missing = missingOutput(
-    ref.step,
-    step.outputs.map((o) => o.name),
-    ref.output
-  )
-  if (missing) {
-    throw new Error(missing.charAt(0).toUpperCase() + missing.slice(1) + ".")
-  }
-  return { step_id: step.id, output: ref.output }
-}
-
 const input = z.object({
-  ...runTarget,
-  ref: zRef.describe('"<step>/<output>", "<step>/log" or "upload:<name>".'),
+  run_name: runName,
+  ref: zArtifactRef.describe(
+    'The file: { step_id, output } or { step_id, log: true } for an exact attempt, { step, output } or { step, log: true } for the latest attempt of a step name, or { upload }. A truncated result is output "result"; a subagent step\'s transcript is output "transcript".'
+  ),
   path: z
     .string()
     .min(1)
     .optional()
     .describe(
-      "Where to save it, relative to your working directory. A directory output is saved as one gzip-compressed tar archive. Omit to get the text back instead (at most 64 KiB)."
+      "Where to save it, relative to your working directory. A directory output is saved as one gzip-compressed tar archive. Omit to get text back instead (at most 64 KiB)."
     ),
 })
 
-export default (ctx: Plugin.Context) =>
+/** The exact file ref names: a step name resolves once to its latest attempt. */
+async function exact(scope: Reader, { step, ...ref }: ArtifactRef): Promise<ArtifactRef> {
+  if (step === undefined) return ref
+  if (ref.step_id !== undefined) {
+    throw new Error("Give step or step_id, not both.")
+  }
+  const [attempt] = await latestOf(scope, [step])
+  return { ...ref, step_id: attempt!.id }
+}
+
+export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "artifact_get",
-    description: [
-      'Download a file of a workflow run: a step\'s output ("<step>/<output>", a sub-agent\'s transcript is "<step>/transcript"), its log ("<step>/log") or an upload ("upload:<name>"). Reads the run you execute, or the one workflow_name and run_name name. With path, saves it in your working directory; without, returns its text.',
-      "Use tar or Python 3 in your sandbox to unpack directory outputs. Prefer file outputs when you need to read them directly.",
-    ].join(" "),
+    description:
+      "Download a file of your steps, or of a workflow run's with run_name: a step attempt's declared output, its log, or a staged upload. With path, saves it in your working directory; without, returns its text. Unpack a directory output with tar.",
     input,
     options: { codemode: false },
-    async execute({ ref, path, ...named }, context) {
-      const run = await readRequest(ctx, context, named)
-      const parsed = parseRef(ref)
-      if (!parsed) {
-        throw new Error(notARef(ref) + ".")
-      }
-      const body = "upload" in parsed ? { upload: parsed.upload } : await stepFile(run, parsed)
+    async execute({ run_name, ref, path }, context) {
+      const scope = await reader(ctx, context, inputs, run_name)
       const target = path === undefined ? undefined : resolve(ctx.location.directory, path)
       if (target !== undefined) {
         await ask(ctx, context, {
@@ -72,38 +53,49 @@ export default (ctx: Plugin.Context) =>
           resources: [relative(ctx.location.project.directory, target)],
         })
       }
-      await context.progress({ title: `Download ${ref}` })
-      const result = await createArtifactDownload({ ...run, body })
+      const file = await exact(scope, ref)
+      const name = refText(file)
+      await context.progress({ title: `Download ${name}` })
+      const result = await createArtifactDownload({
+        path: scope.path,
+        headers: scope.headers,
+        signal: scope.signal,
+        body: file,
+      })
       if (!result.data) {
-        throw gatewayError("Downloading", result.error)
+        throw gatewayError(`Downloading ${name}`, result.error)
       }
       if (target === undefined && result.data.type === "directory") {
         throw new Error(
-          `${ref} is a directory output. Give path to save it as a gzip-compressed tar archive.`
+          `${name} is a directory output. Give path to save it as a gzip-compressed tar archive.`
         )
       }
       const response = await fetch(result.data.url, { signal: context.signal })
       if (!response.ok || !response.body) {
         throw new Error(
           response.status === 404
-            ? `Downloading failed: ${ref} does not exist yet.`
-            : `Downloading failed: storage answered ${response.status}.`
+            ? `${name} was never stored, or has expired: the step may not have written it.`
+            : `Downloading ${name} failed: storage answered ${response.status}.`
         )
       }
       if (target === undefined) {
         const bytes = new Uint8Array(await response.arrayBuffer())
-        const text = new TextDecoder().decode(bytes.subarray(0, textLimit))
+        const shown = bytes.subarray(0, textLimit)
+        if (shown.includes(0)) {
+          return { content: `${name} is binary (${bytes.length} bytes). Give path to save it.` }
+        }
+        const text = new TextDecoder().decode(shown)
         if (bytes.length <= textLimit) {
-          return { content: text }
+          return { content: `${name}:\n${text}` }
         }
         return {
-          content: `${text}\n... (truncated: ${ref} has ${bytes.length} bytes. Give path to save all of it)`,
+          content: `${name}:\n${text}\n... (truncated: ${bytes.length} bytes in all. Give path to save all of it)`,
         }
       }
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, response.body, { signal: context.signal })
       const { size } = await stat(target)
       const archive = result.data.type === "directory" ? " as a gzip-compressed tar archive" : ""
-      return { content: `Saved ${ref} (${size} bytes) to ${target}${archive}.` }
+      return { content: `Saved ${name} (${size} bytes) to ${target}${archive}.` }
     },
   }) satisfies Info<typeof input>

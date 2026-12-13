@@ -55,10 +55,14 @@ const (
 	StepExecutorServiceAccount = "agentz-step-executor"
 	// StepPolicyName is the Workspace network policy for step pods.
 	StepPolicyName = "agentz-steps"
-	// StepWorkerSuffix names the ServiceAccount step pods run as:
-	// <agent>-worker. It holds no Agent verbs, so the gateway token mounted
-	// into a step's artifact plugin cannot act as the Agent.
-	StepWorkerSuffix = "-worker"
+	// StepWorkerSuffix names the ServiceAccount saved workflow steps run as:
+	// <agent>.worker. It holds no Agent verbs, so the gateway token mounted
+	// into a step's artifact plugin cannot act as the Agent. Agent names are
+	// DNS labels, so a dotted worker name is never any Agent's name.
+	StepWorkerSuffix = ".worker"
+	// Chat workers have their own network identity. Only saved workers may use MCP.
+	ChatWorkerSuffix = ".chat-worker"
+	StepConfigVolume = "step-config"
 	// StepArtifactPlugin is the Argo artifact driver name the
 	// workflow-controller configuration registers for the AgentZ plugin.
 	StepArtifactPlugin = "agentz"
@@ -66,8 +70,10 @@ const (
 	StepInputsDir = "/agentz/inputs"
 	// StepOutputsDir is where a step writes its declared outputs.
 	StepOutputsDir = "/agentz/outputs"
-	// StepResultFile is where a step may write its small JSON result.
-	StepResultFile = StepOutputsDir + "/result.json"
+	// Keep the full result in object storage and bound the Argo status parameter.
+	StepResultFile   = StepOutputsDir + "/result"
+	StepPreviewFile  = StepOutputsDir + "/result.json"
+	StepPreviewBytes = 8 << 10
 	// StepTranscriptOutput is the output a sub-agent step stores its
 	// transcript as, at StepOutputsDir/transcript.
 	StepTranscriptOutput = "transcript"
@@ -109,8 +115,8 @@ const (
 	// StepNodeAnnotation names the workflow node on a step pod. Node names
 	// may exceed the 63 characters a label value allows.
 	StepNodeAnnotation = "agentz.accuknox.com/node"
-	// WorkflowRunUIDLabel binds batches and their pods to a WorkflowRun.
-	WorkflowRunUIDLabel = "agentz.accuknox.com/workflow-run-uid"
+	// StepRunUIDLabel binds batches and their pods to a StepRun.
+	StepRunUIDLabel = "agentz.accuknox.com/step-run-uid"
 	// AgentLabel names the Agent that owns a resource.
 	AgentLabel = "agentz.accuknox.com/agent"
 )

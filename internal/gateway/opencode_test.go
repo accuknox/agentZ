@@ -42,7 +42,12 @@ type proxyCredentialCase struct {
 // chatQueries records chat inputs persisted by the queue.
 type chatQueries struct {
 	gatewaydb.Querier
-	saved []gatewaydb.ChatInput
+	saved       []gatewaydb.ChatInput
+	unprocessed []string
+}
+
+func (q *chatQueries) GatewayUnprocessedSteps(context.Context, uuid.UUID) ([]string, error) {
+	return q.unprocessed, nil
 }
 
 // v2Agent behaves like an OpenCode v2 server: a repeated message id returns
@@ -326,7 +331,7 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 // TestPromptAttribution makes the authenticated owner the message actor and
 // keeps queue identity server-owned.
 func TestPromptAttribution(t *testing.T) {
-	forged := `{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","client":"tui"}}`
+	forged := `{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","agentz.dev/unprocessed-steps":["forged"],"client":"tui"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/session/ses_test/prompt", strings.NewReader(forged))
 	auth := requestAuth{
 		actorType: requestActorAPIKey,
@@ -344,7 +349,7 @@ func TestPromptAttribution(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadata := *body.Metadata
-	if _, forged := metadata[opencodeInputMetadataKey]; forged || metadata["client"] != "tui" {
+	if _, forged := metadata[opencodeInputMetadataKey]; forged || metadata[unprocessedStepsKey] != nil || metadata["client"] != "tui" {
 		t.Fatalf("metadata = %v", metadata)
 	}
 	want := gatewayapi.MessageActor{
@@ -361,7 +366,7 @@ func TestPromptAttribution(t *testing.T) {
 // TestChatInputRecoveryKeepsMessageID resends a lost admission under the same
 // message id, so the agent holds one message attributed to its author.
 func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
-	queries := &chatQueries{}
+	queries := &chatQueries{unprocessed: []string{"batch.extract"}}
 	service := &Service{db: database{queries: queries}}
 	agent := &v2Agent{messages: map[string]string{}, lose: true}
 	row := chatInputRow(t, gatewaydb.ChatInputOriginUser)
@@ -383,6 +388,9 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 	}
 	for _, prompt := range agent.prompts {
 		metadata := *prompt.Metadata
+		if !slices.Equal(metadata[unprocessedStepsKey].([]string), queries.unprocessed) {
+			t.Fatalf("missing unprocessed attempts: %v", metadata)
+		}
 		if *prompt.Id != "msg_test" || metadata[opencodeInputMetadataKey] != row.ID.String() {
 			t.Fatalf("resend used id %s, metadata %v", *prompt.Id, metadata)
 		}

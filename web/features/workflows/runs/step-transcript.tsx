@@ -14,18 +14,18 @@ import {
   Note,
   transcriptOutput,
   Unavailable,
-  type FileRun,
+  type StepSource,
 } from "./run-files"
 
 const sessionExportSchema = z.object({ info: zSessionInfo, messages: z.array(zSessionMessageInfo) })
 
 /** StepTranscript renders a sub-agent step's stored session. */
-export function StepTranscript({ run, step }: { run: FileRun; step: RunStep }) {
+export function StepTranscript({ source, step }: { source: StepSource; step: RunStep }) {
   const transcript = useQuery(
     queryOptions({
-      queryKey: ["stepTranscript", run, step.id],
+      queryKey: ["stepTranscript", source, step.id],
       queryFn: async ({ signal }) => {
-        const url = await fileURL(run, { step_id: step.id, output: transcriptOutput }, signal)
+        const url = await fileURL(source, { step_id: step.id, output: transcriptOutput }, signal)
         const response = await fetch(url, { signal })
         if (!response.ok) throw new FileError(`the bucket answered ${response.status}`)
         const { messages } = sessionExportSchema.parse(await response.json())

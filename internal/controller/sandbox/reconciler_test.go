@@ -31,12 +31,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/accuknox/agentz/internal/environment"
-	"github.com/accuknox/agentz/internal/inference"
-	"github.com/accuknox/agentz/internal/mcp"
-	"github.com/accuknox/agentz/internal/networkpolicy"
-	"github.com/accuknox/agentz/internal/sandboxutil"
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
@@ -67,10 +61,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/accuknox/agentz/internal/environment"
+	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/sandboxutil"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// TestReconcileMCPAgentRouteIdentity admits only the Agent and its sub-agent
-// workers to the Agent's own MCP route.
+// TestReconcileMCPAgentRouteIdentity admits only the Agent and its saved
+// workflow workers to the Agent's own MCP route. Chat workers never reach MCP.
 func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -180,9 +181,11 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 			t.Errorf("MCP CiliumNetworkPolicy path %q admits %q = %v, want %v", gotL7Path, path, !want, want)
 		}
 	}
-	worker := networkpolicy.AgentPods(namespace, agentName, agentName+agentzv1alpha1.StepWorkerSuffix)
-	if !slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker)) {
-		t.Fatalf("MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too", policy.Spec.Ingress[0].FromEndpoints)
+	sources := policy.Spec.Ingress[0].FromEndpoints
+	saved := networkpolicy.AgentPods(namespace, agentName, agentName+agentzv1alpha1.StepWorkerSuffix)
+	chat := networkpolicy.AgentPods(namespace, agentName, agentName+agentzv1alpha1.ChatWorkerSuffix)
+	if !slices.ContainsFunc(sources, selects(saved)) || slices.ContainsFunc(sources, selects(chat)) {
+		t.Fatalf("MCP CiliumNetworkPolicy sources = %v, want saved workflow workers but no chat workers", sources)
 	}
 
 	tracePolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{}
@@ -222,7 +225,7 @@ type inferenceExtAuthCase struct {
 }
 
 // TestReconcileInferenceGatewayExtAuthEgress lets the inference gateway reach
-// ext-auth only for subscription providers, and admits sub-agent workers.
+// ext-auth only for subscription providers, and admits saved and chat workers.
 func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 	t.Parallel()
 
@@ -346,13 +349,13 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			if err := k8sClient.Get(context.Background(), key, policy); err != nil {
 				t.Fatalf("get inference CiliumNetworkPolicy: %v", err)
 			}
-			worker := networkpolicy.AgentPods(workspaceNamespace, "helper", "helper-worker")
 			admitted := len(policy.Spec.Ingress) == 1
-			if admitted {
-				admitted = slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker))
+			for _, account := range []string{"helper.worker", "helper.chat-worker"} {
+				worker := networkpolicy.AgentPods(workspaceNamespace, "helper", account)
+				admitted = admitted && slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker))
 			}
 			if !admitted {
-				t.Fatalf("inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted", policy.Spec.Ingress)
+				t.Fatalf("inference CiliumNetworkPolicy ingress = %v, want saved and chat workers admitted", policy.Spec.Ingress)
 			}
 			want := networkpolicy.ServiceEgress(organizationNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)[0]
 			hasExtAuth := slices.ContainsFunc(policy.Spec.Egress, func(rule ciliumapi.EgressRule) bool {

@@ -24,7 +24,7 @@ import (
 const (
 	admissionGate = "kueue.x-k8s.io/admission"
 	// maxResult bounds the step result the orchestrator reads inline.
-	maxResult = 64 << 10
+	maxResult = agentzv1alpha1.StepPreviewBytes
 	// Argo's containers of a step pod.
 	mainContainer = "main"
 	waitContainer = "wait"
@@ -34,30 +34,41 @@ const (
 	interrupted        = "Interrupted by the cluster before it finished"
 )
 
-// OfRun selects a WorkflowRun's batches and their pods.
-func OfRun(run metav1.Object) []ctrlclient.ListOption {
+func ofRun(run *agentzv1alpha1.StepRun) []ctrlclient.ListOption {
 	return []ctrlclient.ListOption{
 		ctrlclient.InNamespace(run.GetNamespace()),
 		ctrlclient.MatchingLabels{
-			agentzv1alpha1.WorkflowRunUIDLabel: string(run.GetUID()),
+			agentzv1alpha1.StepRunUIDLabel: string(run.GetUID()),
 		},
 	}
 }
 
-// List reads a run's batches and their pods, the input of Status.
-func List(ctx context.Context, c ctrlclient.Reader, run metav1.Object) ([]wfv1.Workflow, []corev1.Pod, error) {
-	batches := &wfv1.WorkflowList{}
-	if err := c.List(ctx, batches, OfRun(run)...); err != nil {
-		return nil, nil, fmt.Errorf("list step batches: %w", err)
+// Batches verifies controller ownership after the label lookup. Labels alone
+// must never grant access to another run's files or attempts.
+func Batches(ctx context.Context, c ctrlclient.Reader, run *agentzv1alpha1.StepRun) ([]wfv1.Workflow, error) {
+	if run == nil {
+		return nil, nil
 	}
-	if len(batches.Items) == 0 {
-		return nil, nil, nil
+	var batches wfv1.WorkflowList
+	if err := c.List(ctx, &batches, ofRun(run)...); err != nil {
+		return nil, fmt.Errorf("list step batches: %w", err)
+	}
+	return slices.DeleteFunc(batches.Items, func(wf wfv1.Workflow) bool {
+		return !metav1.IsControlledBy(&wf, run)
+	}), nil
+}
+
+// List reads a run's batches and their pods, the input of Status.
+func List(ctx context.Context, c ctrlclient.Reader, run *agentzv1alpha1.StepRun) ([]wfv1.Workflow, []corev1.Pod, error) {
+	batches, err := Batches(ctx, c, run)
+	if err != nil || len(batches) == 0 {
+		return nil, nil, err
 	}
 	pods := &corev1.PodList{}
-	if err := c.List(ctx, pods, OfRun(run)...); err != nil {
+	if err := c.List(ctx, pods, ofRun(run)...); err != nil {
 		return nil, nil, fmt.Errorf("list step pods: %w", err)
 	}
-	return batches.Items, pods.Items, nil
+	return batches, pods.Items, nil
 }
 
 // Status derives a run's batches and steps from its Argo Workflows, their
@@ -65,6 +76,14 @@ func List(ctx context.Context, c ctrlclient.Reader, run metav1.Object) ([]wfv1.W
 // never report their own status. A step its batch's cancellation stops keeps
 // its last status until the manager confirms nothing of the batch is left.
 func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.PendingWorkload) (gatewayapi.GetStepsResponse, error) {
+	return readStatus(wfs, pods, pending, "", nil)
+}
+
+func Details(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.PendingWorkload, environment string) (gatewayapi.GetStepsResponse, error) {
+	return readStatus(wfs, pods, pending, environment, nil)
+}
+
+func readStatus(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.PendingWorkload, environment string, originals map[string]*Step) (gatewayapi.GetStepsResponse, error) {
 	podByNode := make(map[string]*corev1.Pod, len(pods))
 	for i := range pods {
 		podByNode[pods[i].Annotations[agentzv1alpha1.ArgoNodeIDAnnotation]] = &pods[i]
@@ -105,7 +124,7 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 		if err != nil {
 			return gatewayapi.GetStepsResponse{}, err
 		}
-		for _, def := range defs {
+		for j, def := range defs {
 			step := gatewayapi.RunStep{
 				Id:             stepID(wf, def.Name),
 				BatchId:        wf.Name,
@@ -117,6 +136,18 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 				Outputs:        def.Outputs,
 				TimeoutSeconds: def.Timeout,
 				CreatedAt:      wf.CreationTimestamp.Time,
+			}
+			if originals != nil {
+				originals[step.Id] = &defs[j]
+			}
+			if environment != "" {
+				step.Environment = &environment
+				switch def.Kind {
+				case agentzv1alpha1.StepKindScript:
+					step.Script = &def.Script
+				case agentzv1alpha1.StepKindSubagent:
+					step.Subagent = &def.Subagent
+				}
 			}
 			if len(def.Inputs) > 0 {
 				inputs := make([]gatewayapi.StepInput, len(def.Inputs))
@@ -182,6 +213,7 @@ func fileRefs(wfs []wfv1.Workflow) map[string]gatewayapi.ArtifactRef {
 // the status it had, so nothing waiting on it sees it finish early.
 func canceling(step *gatewayapi.RunStep, confirmed bool) {
 	step.QueuePosition = nil
+	step.Disposition = nil
 	if confirmed {
 		step.Status = gatewayapi.StepStatusCanceled
 		step.Reason = new("Its batch was canceled")
@@ -214,9 +246,11 @@ func notStarted(step *gatewayapi.RunStep, wf *wfv1.Workflow) {
 	switch {
 	case wf.Status.Phase.Completed():
 		step.Status = gatewayapi.StepStatusFailed
+		step.Disposition = new(gatewayapi.RunStepDispositionOmitted)
 		step.Reason = new("Its batch ended before it started")
 	case len(step.DependsOn) > 0:
 		step.Status = gatewayapi.StepStatusQueued
+		step.Disposition = new(gatewayapi.RunStepDispositionBlocked)
 		step.Reason = new("Waiting for " + strings.Join(step.DependsOn, ", "))
 	default:
 		step.Status = gatewayapi.StepStatusQueued
@@ -244,9 +278,9 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 			case resultParam:
 				switch {
 				case len(value) > maxResult:
-					// A failed step's reason replaces this one.
-					step.Reason = new(fmt.Sprintf("Result not shown because it is %.1f KiB, over the %d KiB limit. Write large output to a declared output file.",
-						float64(len(value))/1024, maxResult>>10))
+					step.Result = new(strings.ToValidUTF8(value[:maxResult], ""))
+					step.Outputs = append(step.Outputs, gatewayapi.StepOutput{Name: resultParam, Type: gatewayapi.StepOutputTypeFile})
+					step.Reason = new("Result truncated. Read the result artifact for the complete output.")
 				case value != "":
 					step.Result = &value
 				}
@@ -263,6 +297,7 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 	case wfv1.NodeOmitted, wfv1.NodeSkipped:
 		step.Status = gatewayapi.StepStatusFailed
 		step.Reason = new("A dependency did not succeed")
+		step.Disposition = new(gatewayapi.RunStepDispositionOmitted)
 	case wfv1.NodeFailed, wfv1.NodeError:
 		step.Status = gatewayapi.StepStatusFailed
 		step.Reason = new(failure(step, node, pod))

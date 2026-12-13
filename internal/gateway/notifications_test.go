@@ -30,6 +30,11 @@ func TestNotificationOutcomeIsTheTurns(t *testing.T) {
 	)
 	tests := []notificationCase{
 		{
+			name:    "interruption without an idle outcome leaves delivery unconfirmed",
+			history: []string{notified, interrupted},
+			want:    notification{},
+		},
+		{
 			name:    "continued after a restart",
 			history: []string{notified, toolCall, interrupted, restarted, reported, succeeded},
 			want:    notification{terminal: true, text: "The run succeeded."},

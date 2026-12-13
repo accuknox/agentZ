@@ -15,6 +15,7 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -39,6 +40,7 @@ type v2Agent struct {
 	createStatus int
 	admitted     map[string]string
 	prompts      int
+	promptText   string
 	loseNext     bool
 	active       map[string]bool
 	outcomes     map[string]gatewayapi.OpencodeSessionMessageIdle
@@ -136,6 +138,7 @@ func (a *v2Agent) SessionCreateWithResponse(_ context.Context, _ string, body ga
 
 func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, body gatewayapi.SessionPromptJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionPromptResp, error) {
 	a.prompts++
+	a.promptText = body.Text
 	if _, ok := a.admitted[*body.Id]; !ok {
 		a.admitted[*body.Id] = sessionID
 	}
@@ -1015,6 +1018,34 @@ func TestRunSessionWorksInItsDirectory(t *testing.T) {
 				t.Fatalf("session location = %q, want %q", location, tt.location)
 			}
 		})
+	}
+}
+
+// TestRunPromptIsUnattended renders the run's prompt: its identity, inputs and
+// definition, no approval waits, and a terminal message that carries the result.
+func TestRunPromptIsUnattended(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec: agentzv1alpha1.WorkflowRunSpec{
+			Inputs:     apiextensionsv1.JSON{Raw: []byte(`{"folder":"invoices"}`)},
+			Definition: apiextensionsv1.JSON{Raw: []byte(`{"nodes":[{"name":"compare"}]}`)},
+		},
+	})
+	h.start()
+	prompt := h.agent.promptText
+	for _, want := range []string{
+		`Execute the workflow "triage" for agent "agent"`,
+		"never ask questions or wait for approval",
+		"Its message is the result delivered",
+		"WorkflowRun name: run\n",
+		"Keep this run's files in /home/agentz/runs/run.",
+		"Inputs JSON:\n\n{\"folder\":\"invoices\"}\n",
+		"Frozen workflow JSON:\n\n{\"nodes\":[{\"name\":\"compare\"}]}\n",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("prompt lacks %q:\n%s", want, prompt)
+		}
 	}
 }
 

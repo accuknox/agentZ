@@ -23,6 +23,20 @@ test("prefixes attributed user messages with a sender marker", () => {
   assert.deepEqual(messages[0].metadata, { "agentz.dev/actor": alice })
 })
 
+test("surfaces unprocessed results without changing the request", () => {
+  const messages = [
+    user("continue", {
+      "agentz.dev/actor": alice,
+      "agentz.dev/unprocessed-steps": ["batch.extract"],
+    }),
+  ]
+  attribute(messages)
+  const [sender, prompt] = messages[0].content
+  assert.equal(sender.type, "text")
+  assert.match(sender.text, /get_steps.*batch\.extract/)
+  assert.deepEqual(prompt, { type: "text", text: "continue" })
+})
+
 test("leaves unattributed, malformed and non-user messages alone", () => {
   const messages: SessionRequestMessage[] = [
     user("plain"),

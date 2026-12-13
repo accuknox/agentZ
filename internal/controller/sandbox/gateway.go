@@ -557,9 +557,10 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 				routePath := mcp.AgentRoutePath(owners[i].Name, agt.Namespace, agt.Name)
 				// Cilium matches the path and query string. OpenCode adds ?codemode=false.
 				path := "^" + regexp.QuoteMeta(routePath) + "([/?].*)?$"
-				ingress = append(ingress, networkpolicy.SandboxIngress(agt, false, ciliumapi.PortRulesHTTP{
+				// Chat workers never reach MCP. Their parent calls connectors under chat consent.
+				ingress = append(ingress, networkpolicy.SandboxIngress(agt, ciliumapi.PortRulesHTTP{
 					{Method: "GET", Path: path}, {Method: "POST", Path: path}, {Method: "DELETE", Path: path},
-				}))
+				}, agentzv1alpha1.StepWorkerSuffix))
 			}
 		}
 		policy.OwnerReferences = sandboxOwnerReferences(owners)

@@ -38,6 +38,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gwreq"
+	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -427,25 +428,19 @@ func sessionPermissions(refs []agentzv1alpha1.MCPConnectionRef) gatewayapi.Openc
 	rule := func(tool string, effect gatewayapi.OpencodePermissionEffect) gatewayapi.OpencodePermissionRule {
 		return gatewayapi.OpencodePermissionRule{Action: tool, Resource: "*", Effect: effect}
 	}
-	rules := gatewayapi.OpencodePermissionRuleset{
+	consent := mcp.ConsentActions(refs)
+	rules := make(gatewayapi.OpencodePermissionRuleset, 0, 5+len(consent))
+	rules = append(rules,
 		rule("question", gatewayapi.Deny),
 		rule("set_workflowrun_status", gatewayapi.Allow),
-		rule("run_steps", gatewayapi.Allow),
-		rule("wait_steps", gatewayapi.Allow),
-		rule("artifact_put", gatewayapi.Allow),
-		rule("cancel_steps", gatewayapi.Allow),
 		// A run ends itself with set_workflowrun_status and never starts runs.
 		rule("start_workflow_run", gatewayapi.Deny),
 		rule("cancel_workflow_run", gatewayapi.Deny),
 		rule("get_workflow", gatewayapi.Deny),
-	}
+	)
 	// Nobody can answer consent prompts during an unattended run.
-	for _, ref := range refs {
-		for _, tool := range ref.Tools {
-			if tool.RequireConsent {
-				rules = append(rules, rule(ref.Name+"_"+tool.Name, gatewayapi.Allow))
-			}
-		}
+	for _, action := range consent {
+		rules = append(rules, rule(action, gatewayapi.Allow))
 	}
 	return rules
 }

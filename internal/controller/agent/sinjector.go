@@ -209,23 +209,13 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 	return r.apply(ctx, agt, policy, sinjectorLabels(agt), func() error {
 		policy.Spec = &ciliumapi.Rule{
 			EndpointSelector: ciliumapi.NewESFromLabels(
-				ciliumlabels.NewLabel("agentz.accuknox.com/sinjector", agt.Name, ciliumlabels.LabelSourceK8s),
+				networkpolicy.PodLabel(sinjectorLabel, agt.Name),
 			),
-			Ingress: []ciliumapi.IngressRule{{
-				IngressCommonRule: ciliumapi.IngressCommonRule{
-					// The Agent and its step pods, which run as its worker.
-					FromEndpoints: []ciliumapi.EndpointSelector{
-						networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name),
-						networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
-					},
-				},
-				ToPorts: ciliumapi.PortRules{{
-					Ports: []ciliumapi.PortProtocol{{
-						Port:     "4096",
-						Protocol: ciliumapi.ProtoTCP,
-					}},
-				}},
-			}},
+			Ingress: []ciliumapi.IngressRule{networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{
+				networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name),
+				networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
+				networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.ChatWorkerSuffix),
+			}, "4096")},
 			Egress: egress,
 		}
 		return nil

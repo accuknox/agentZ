@@ -33,12 +33,16 @@ import (
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"github.com/accuknox/agentz/internal/controller/workflowrun"
+	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/skill"
+	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const stepsURL = "/api/workflow/helper/triage/run/triage-1/"
+const stepsURL = "/api/agent/helper/steps/workflow/triage-1"
+const uploadDigest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const workflowURL = "/api/workflow/helper/triage/run/triage-1/"
 
 type stepsGateway struct {
 	k8s    ctrlclient.WithWatch
@@ -117,10 +121,12 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		Name:   testWorkspaceNS,
 		Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: testOrgNamespace},
 	}}
+	scope := steps.WorkflowOwner(run)
+	scope.UID = "steps-" + run.UID
 	k8s := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithObjects(append(objects, run, template, namespace)...).
-		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).
+		WithObjects(append(objects, run, scope, template, namespace)...).
+		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &agentzv1alpha1.StepRun{}).
 		WithIndex(&kueue.Workload{}, workflowrun.WorkloadByBatchIndex, workflowrun.WorkloadBatch).
 		Build()
 	spec, err := gatewayapi.GetSwagger()
@@ -134,8 +140,8 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		Credentials:  credentials.NewStaticCredentialsProvider("key", "secret", ""),
 	})
 	svc := &Service{
-		kube:    kubeClients{client: k8s, cache: k8s},
-		storage: objectStorage{files: files, fileSigner: s3.NewPresignClient(files)},
+		kube:    kubeClients{client: k8s, cache: k8s, live: k8s},
+		storage: objectStorage{files: newMemFiles(), fileSigner: s3.NewPresignClient(files)},
 		cfg: Config{
 			InternalK8sTokenAudience: "gateway-aud",
 			SkillStore:               skill.Config{Bucket: "agentz"},
@@ -155,7 +161,8 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				auth := *g.caller
 				auth.authority = svc.streams.authority.Load()
-				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, auth)))
+				ctx := context.WithValue(r.Context(), gatewayLockKey{}, gatewaydb.New(readinessLocks{}))
+				next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, authContextKey{}, auth)))
 			})
 		}},
 	})
@@ -165,7 +172,15 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 
 func (g stepsGateway) do(t *testing.T, method, path, body string) (int, string) {
 	t.Helper()
-	req := httptest.NewRequest(method, stepsURL+path, strings.NewReader(body))
+	url := stepsURL
+	if path == "status" || strings.HasPrefix(path, "nodes/") {
+		url = workflowURL + path
+	} else if path == "steps" || strings.HasPrefix(path, "steps?") {
+		url += strings.TrimPrefix(path, "steps")
+	} else {
+		url += "/" + path
+	}
+	req := httptest.NewRequest(method, url, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if g.session != "" {
 		req.Header.Set("X-AgentZ-Session-ID", g.session)
@@ -232,7 +247,7 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 	if err := json.Unmarshal([]byte(first), &submitted); err != nil {
 		t.Fatal(err)
 	}
-	if len(submitted.Steps) != 3 || submitted.Steps[2].Id != submitted.BatchId+".c" {
+	if len(submitted.Steps) != 3 || submitted.Steps[2].Id != submitted.Steps[0].BatchId+".c" {
 		t.Fatalf("submitted = %+v", submitted)
 	}
 
@@ -247,7 +262,7 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 		t.Fatalf("conflicting resubmit = %d %s", code, body)
 	}
 
-	code, body = g.do(t, http.MethodGet, "steps?step_id="+submitted.BatchId+".c", "")
+	code, body = g.do(t, http.MethodGet, "steps?step_id="+submitted.Steps[0].BatchId+".c", "")
 	var status gatewayapi.GetStepsResponse
 	if err := json.Unmarshal([]byte(body), &status); code != http.StatusOK || err != nil {
 		t.Fatalf("get_steps = %d %s", code, body)
@@ -258,6 +273,74 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 	step := status.Steps[0]
 	if step.Status != gatewayapi.StepStatusQueued || *step.Reason != "Waiting for a, b" {
 		t.Fatalf("get_steps = %s", body)
+	}
+}
+
+func TestSubmitStepsReusesSubsetWithoutGrowingBatch(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
+	batch := g.submit(t, map[string]wfv1.NodePhase{"a": wfv1.NodeSucceeded})
+	annotations := func() map[string]string {
+		var wf wfv1.Workflow
+		if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch}, &wf); err != nil {
+			t.Fatal(err)
+		}
+		return wf.Annotations
+	}
+	before := annotations()
+	const reuse = `{"batch_key":"reuse","rationale":"check a","steps":[
+        {"name":"a","node_name":"collect","kind":"script","script":{"interpreter":"bash","source":"echo a"},"timeout_seconds":30}]}`
+	want := gatewayapi.SubmitStepsResponse{Steps: []gatewayapi.SubmittedStep{
+		{Id: batch + ".a", Name: "a", BatchId: batch, Reused: true},
+	}}
+	for _, key := range []string{"reuse", "second", "third"} {
+		if got := g.post(t, strings.Replace(reuse, "reuse", key, 1)); !reflect.DeepEqual(got, want) {
+			t.Fatalf("reuse = %+v, want %+v", got, want)
+		}
+	}
+	if !reflect.DeepEqual(annotations(), before) {
+		t.Fatal("reuse-only submissions modified the original batch")
+	}
+	retry := `{"batch_key":"repair","rationale":"repair a","steps":[{"name":"a","node_name":"collect","retry":true}]}`
+	repaired := g.post(t, retry)
+	if repaired.Steps[0].Reused || repaired.Steps[0].Id == batch+".a" || !reflect.DeepEqual(g.post(t, retry), repaired) {
+		t.Fatalf("retry receipt = %+v", repaired)
+	}
+	if got := g.post(t, reuse); !reflect.DeepEqual(got, want) {
+		t.Fatalf("reuse followed the repair = %+v", got)
+	}
+	if code, body := g.do(t, http.MethodPost, "batches", strings.Replace(reuse, "echo a", "echo changed", 1)); code != http.StatusConflict {
+		t.Fatalf("changed reuse = %d %s", code, body)
+	}
+}
+
+func TestSubmitStepsRecoversPartialOperation(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
+	batch := g.submit(t, map[string]wfv1.NodePhase{"b": wfv1.NodeFailed})
+	const body = `{"batch_key":"partial","rationale":"resume work","steps":[
+        {"name":"b","node_name":"collect","retry":true},
+        {"name":"a","node_name":"collect","kind":"script","script":{"interpreter":"bash","source":"echo a"},"timeout_seconds":30},
+        {"name":"d","node_name":"collect","kind":"script","script":{"interpreter":"bash","source":"echo d"},"timeout_seconds":30}]}`
+	creates := 0
+	g.svc.kube.client = interceptor.NewClient(g.k8s, interceptor.Funcs{
+		Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			creates++
+			if creates == 2 {
+				return io.ErrUnexpectedEOF
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	partial := g.post(t, body)
+	if partial.Error == nil || partial.Remaining == nil || !slices.Equal(*partial.Remaining, []string{"d"}) ||
+		len(partial.Steps) != 2 || partial.Steps[0].Reused || !partial.Steps[1].Reused || partial.Steps[1].Id != batch+".a" {
+		t.Fatalf("partial receipt = %+v", partial)
+	}
+	complete := g.post(t, body)
+	if len(complete.Steps) != 3 || !slices.Equal(complete.Steps[:2], partial.Steps) || complete.Steps[2].Reused ||
+		!reflect.DeepEqual(g.post(t, body), complete) || creates != 3 {
+		t.Fatalf("recovered receipt = %+v, %d creates", complete, creates)
 	}
 }
 
@@ -311,6 +394,9 @@ func TestSubmitStepsAnswersAConcurrentRetryAfterDefaultsChange(t *testing.T) {
 	var accepted string
 	g.svc.kube.client = interceptor.NewClient(g.k8s, interceptor.Funcs{
 		Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			if _, batch := obj.(*wfv1.Workflow); !batch {
+				return c.Create(ctx, obj, opts...)
+			}
 			// A second submission wins the create after the run advances to report.
 			g.svc.kube.client = g.k8s
 			run.Status.Nodes[0].Name = "report"
@@ -353,7 +439,7 @@ func TestSubmitStepsRejects(t *testing.T) {
 	}
 	worker := requestAuth{
 		actorType:       requestActorSystem,
-		actorName:       "helper-worker",
+		actorName:       "helper.worker",
 		tenantNamespace: testWorkspaceNS,
 	}
 	rawPodField := strings.Replace(threeSteps, `"timeout_seconds":30}]`, `"timeout_seconds":30,"image":"evil"}]`, 1)
@@ -452,18 +538,18 @@ type runRequest struct {
 	body   string
 }
 
-// TestRunAccess lets any session of the run's Agent, and people who may use
-// it, read the run's steps, and only the run's own session orchestrate them
-// and report the run's progress.
+// TestRunAccess lets people who may use the run's Agent read the run's steps,
+// and only the run's own session orchestrate them and report the run's
+// progress. TestAgentReadsActForAParticipant covers the Agent's other sessions.
 func TestRunAccess(t *testing.T) {
 	t.Parallel()
 	requests := []runRequest{
 		{http.MethodGet, "steps", ""},
-		{http.MethodPost, "artifacts/download", `{"upload":"data"}`},
+		{http.MethodPost, "artifacts/download", `{"upload":"` + uploadDigest + `"}`},
 		{http.MethodPost, "batches", threeSteps},
-		{http.MethodPost, "steps/receive", `{"step_ids":["steps-0.a"]}`},
+		{http.MethodPost, "receive", `{"step_ids":["steps-0.a"]}`},
 		{http.MethodPost, "batches/steps-0/cancel", ""},
-		{http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`},
+		{http.MethodPost, "artifacts/upload", `{"name":"` + uploadDigest + `","size":1}`},
 		{http.MethodPatch, "nodes/collect/status", `{"phase":"Running"}`},
 		{http.MethodPatch, "status", `{"phase":"Failed"}`},
 	}
@@ -473,12 +559,7 @@ func TestRunAccess(t *testing.T) {
 		tenantNamespace: testWorkspaceNS,
 	}
 	tests := []runAccessCase{
-		{
-			name:    "another session of the Agent",
-			caller:  helperAgent,
-			session: "ses_chat",
-			allowed: []string{"steps", "artifacts/download"},
-		},
+		{name: "another session of the Agent", caller: helperAgent, session: "ses_chat"},
 		{name: "a person", caller: helperUser, session: runSession, allowed: []string{"steps"}},
 		{name: "another Agent", caller: other, session: runSession},
 	}
@@ -505,7 +586,7 @@ func (g stepsGateway) submit(t *testing.T, phases map[string]wfv1.NodePhase) str
 	t.Helper()
 	submitted := g.post(t, threeSteps)
 	wf := &wfv1.Workflow{}
-	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf)
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.Steps[0].BatchId}, wf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -517,7 +598,26 @@ func (g stepsGateway) submit(t *testing.T, phases map[string]wfv1.NodePhase) str
 	if err := g.k8s.Update(t.Context(), wf); err != nil {
 		t.Fatal(err)
 	}
-	return submitted.BatchId
+	return submitted.Steps[0].BatchId
+}
+
+func TestStepReadRejectsStaleController(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
+	name := g.submit(t, nil)
+	var batch wfv1.Workflow
+	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: name}, &batch); err != nil {
+		t.Fatal(err)
+	}
+	batch.OwnerReferences[0].UID = "old-step-run"
+	if err := g.k8s.Update(t.Context(), &batch); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range g.steps(t) {
+		if step.BatchId == name {
+			t.Fatalf("read step %s from a replaced owner", step.Id)
+		}
+	}
 }
 
 // run reads the run triage-1.
@@ -562,7 +662,7 @@ func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 	})
 
 	body := `{"step_ids":["` + batch + `.a","` + batch + `.b","` + batch + `.c","steps-unknown.x"]}`
-	code, res := g.do(t, http.MethodPost, "steps/receive", body)
+	code, res := g.do(t, http.MethodPost, "receive", body)
 	var received gatewayapi.ReceiveStepsResponse
 	if err := json.Unmarshal([]byte(res), &received); code != http.StatusOK || err != nil {
 		t.Fatalf("receive = %d %s", code, res)
@@ -583,7 +683,7 @@ func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 	}
 
 	// Receiving again returns the same steps without claiming anything new.
-	code, again := g.do(t, http.MethodPost, "steps/receive", body)
+	code, again := g.do(t, http.MethodPost, "receive", body)
 	if code != http.StatusOK || again != res {
 		t.Fatalf("receive again = %d %s, want %s", code, again, res)
 	}
@@ -598,6 +698,8 @@ func TestNodeSucceededWaitsForSteps(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	batch := g.submit(t, map[string]wfv1.NodePhase{"a": wfv1.NodeSucceeded, "b": wfv1.NodeRunning})
+	// Admission must see the new batch even before its informer catches up.
+	g.svc.kube.cache = fake.NewClientBuilder().WithScheme(g.k8s.Scheme()).Build()
 	node := func(name, phase string) (int, string) {
 		return g.do(t, http.MethodPatch, "nodes/"+name+"/status", `{"phase":"`+phase+`"}`)
 	}
@@ -647,13 +749,13 @@ func TestSubmitStepsReadsSiblings(t *testing.T) {
 	pipeline := `{"batch_key":"pipeline","rationale":"report","steps":[
 	{"name":"extract","kind":"script","script":{"interpreter":"bash","source":"true"},"outputs":[{"name":"errors.txt","type":"file"}],"timeout_seconds":30},
 	{"name":"report","kind":"script","script":{"interpreter":"bash","source":"true"},"timeout_seconds":30,
-	 "inputs":[{"name":"errors.txt","from":{"step":"extract","output":"errors.txt"}},{"name":"upload","from":{"upload":"data"}}]}]}`
+	 "inputs":[{"name":"errors.txt","from":{"step":"extract","output":"errors.txt"}},{"name":"upload","from":{"upload":"` + uploadDigest + `"}}]}]}`
 	code, body := g.do(t, http.MethodPatch, "nodes/collect/status", `{"phase":"Running"}`)
 	if code != http.StatusNoContent {
 		t.Fatalf("collect Running = %d %s", code, body)
 	}
 	submitted := g.post(t, pipeline)
-	extract, report := submitted.BatchId+".extract", submitted.BatchId+".report"
+	extract, report := submitted.Steps[0].BatchId+".extract", submitted.Steps[0].BatchId+".report"
 	steps := g.steps(t)
 	got := steps[report]
 	wantInputs := []gatewayapi.StepInput{
@@ -661,14 +763,14 @@ func TestSubmitStepsReadsSiblings(t *testing.T) {
 			Name: "errors.txt",
 			From: gatewayapi.ArtifactRef{StepId: &extract, Output: new("errors.txt")},
 		},
-		{Name: "upload", From: gatewayapi.ArtifactRef{Upload: new("data")}},
+		{Name: "upload", From: gatewayapi.ArtifactRef{Upload: new(uploadDigest)}},
 	}
 	if got.NodeName != "collect" || !slices.Equal(got.DependsOn, []string{"extract"}) || !reflect.DeepEqual(*got.Inputs, wantInputs) {
 		t.Fatalf("report = %+v, want it on collect, after extract, reading its output", got)
 	}
 
 	wf := &wfv1.Workflow{}
-	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf)
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.Steps[0].BatchId}, wf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -678,7 +780,7 @@ func TestSubmitStepsReadsSiblings(t *testing.T) {
 	if err := g.k8s.Update(t.Context(), wf); err != nil {
 		t.Fatal(err)
 	}
-	code, body = g.do(t, http.MethodPost, "steps/receive", `{"step_ids":["`+extract+`"]}`)
+	code, body = g.do(t, http.MethodPost, "receive", `{"step_ids":["`+extract+`"]}`)
 	if code != http.StatusOK {
 		t.Fatalf("receive = %d %s", code, body)
 	}
@@ -698,39 +800,31 @@ func TestRedoStep(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "steps-foreign",
 			Namespace: testWorkspaceNS,
-			Labels:    map[string]string{agentzv1alpha1.WorkflowRunUIDLabel: "other-run"},
+			Labels:    map[string]string{agentzv1alpha1.StepRunUIDLabel: "other-run"},
 		},
 		Spec: wfv1.WorkflowSpec{
 			Templates: []wfv1.Template{{DAG: &wfv1.DAGTemplate{Tasks: []wfv1.DAGTask{task}}}},
 		},
 	}
 	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"), foreign)
-	first := g.post(t, threeSteps)
-	original := first.BatchId + ".c"
+	original := g.submit(t, map[string]wfv1.NodePhase{"c": wfv1.NodeFailed}) + ".c"
 
 	code, body := g.do(t, http.MethodPatch, "nodes/report/status", `{"phase":"Running"}`)
 	if code != http.StatusNoContent {
 		t.Fatalf("report Running = %d %s", code, body)
 	}
 	again := g.post(t, `{"batch_key":"again","rationale":"redo c","steps":[{"retry_of":"`+original+`"}]}`)
-	fix := `{"retry_of":"` + original + `","name":"c-fixed","script":{"interpreter":"python3","source":"print('c')"}}`
-	repaired := g.post(t, `{"batch_key":"repaired","rationale":"fix c","steps":[`+fix+`]}`)
-	if again.Steps[0].Name != "c" || repaired.Steps[0].Name != "c-fixed" {
-		t.Fatalf("redo names = %+v %+v", again, repaired)
-	}
-
 	steps := g.steps(t)
-	redo, fixed := steps[again.Steps[0].Id], steps[repaired.Steps[0].Id]
-	retried := redo.RetryOf != nil && *redo.RetryOf == original
-	if !retried || redo.NodeName != "report" || len(redo.DependsOn) != 0 || redo.TimeoutSeconds != 30 {
+	redo := steps[again.Steps[0].Id]
+	if redo.RetryOf == nil || *redo.RetryOf != original || redo.NodeName != "report" || len(redo.DependsOn) != 0 || redo.TimeoutSeconds != 30 {
 		t.Fatalf("unchanged redo = %+v", redo)
 	}
-	if fixed.RetryOf == nil || *fixed.RetryOf != original {
-		t.Fatalf("repaired redo = %+v", fixed)
-	}
-	by := steps[original].RetriedBy
-	if by == nil || !slices.Equal(*by, []string{again.Steps[0].Id, repaired.Steps[0].Id}) {
+	if by := steps[original].RetriedBy; by == nil || !slices.Equal(*by, []string{redo.Id}) {
 		t.Fatalf("original retried_by = %v", by)
+	}
+	stale := `{"batch_key":"stale","rationale":"fix c","steps":[{"retry_of":"` + original + `"}]}`
+	if code, body := g.do(t, http.MethodPost, "batches", stale); code != http.StatusBadRequest || !strings.Contains(body, "stale predecessor") {
+		t.Fatalf("stale retry = %d %s", code, body)
 	}
 
 	stolen := `{"batch_key":"stolen","rationale":"r","steps":[{"retry_of":"steps-foreign.a"}]}`
@@ -751,7 +845,7 @@ func testCancelStepBatch(t *testing.T) {
 	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	batch := g.post(t, threeSteps)
 	wf := &wfv1.Workflow{}
-	key := ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.BatchId}
+	key := ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.Steps[0].BatchId}
 	if err := g.k8s.Get(t.Context(), key, wf); err != nil {
 		t.Fatal(err)
 	}
@@ -759,20 +853,20 @@ func testCancelStepBatch(t *testing.T) {
 	wf.Status.Phase = wfv1.WorkflowRunning
 	wf.Status.Nodes = wfv1.Nodes{}
 	for _, task := range []string{"a", "b"} {
-		id := batch.BatchId + "-" + task
+		id := batch.Steps[0].BatchId + "-" + task
 		wf.Status.Nodes[id] = wfv1.NodeStatus{
 			ID:    id,
-			Name:  batch.BatchId + "." + task,
+			Name:  batch.Steps[0].BatchId + "." + task,
 			Type:  wfv1.NodeTypePod,
 			Phase: wfv1.NodeRunning,
 		}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-			Name:      batch.BatchId + "-script-" + task,
+			Name:      batch.Steps[0].BatchId + "-script-" + task,
 			Namespace: testWorkspaceNS,
 			UID:       types.UID("pod-" + task),
 			Labels: map[string]string{
-				agentzv1alpha1.ArgoWorkflowLabel:   batch.BatchId,
-				agentzv1alpha1.WorkflowRunUIDLabel: "run-uid",
+				agentzv1alpha1.ArgoWorkflowLabel: batch.Steps[0].BatchId,
+				agentzv1alpha1.StepRunUIDLabel:   "steps-run-uid",
 			},
 			Annotations: map[string]string{"workflows.argoproj.io/node-id": id},
 		}}
@@ -800,14 +894,14 @@ func testCancelStepBatch(t *testing.T) {
 
 	cancel := func() (int, gatewayapi.CancelStepBatchResponse) {
 		t.Helper()
-		code, raw := g.do(t, http.MethodPost, "batches/"+batch.BatchId+"/cancel", "")
+		code, raw := g.do(t, http.MethodPost, "batches/"+batch.Steps[0].BatchId+"/cancel", "")
 		var body gatewayapi.CancelStepBatchResponse
 		if err := json.Unmarshal([]byte(raw), &body); err != nil {
 			t.Fatal(err)
 		}
 		return code, body
 	}
-	all := []string{batch.BatchId + ".a", batch.BatchId + ".b", batch.BatchId + ".c"}
+	all := []string{batch.Steps[0].BatchId + ".a", batch.Steps[0].BatchId + ".b", batch.Steps[0].BatchId + ".c"}
 
 	code, body := cancel()
 	if code != http.StatusAccepted || !slices.Equal(body.Steps, all) {
@@ -884,7 +978,7 @@ func TestCancelStepBatchRejects(t *testing.T) {
 	foreign := &wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{
 		Name:      "steps-foreign",
 		Namespace: testWorkspaceNS,
-		Labels:    map[string]string{agentzv1alpha1.WorkflowRunUIDLabel: "other-run"},
+		Labels:    map[string]string{agentzv1alpha1.StepRunUIDLabel: "other-run"},
 	}}
 	g := newStepsGateway(t, helperAgent, foreign)
 	for _, batch := range []string{"steps-0", "steps-foreign"} {
@@ -913,14 +1007,14 @@ func TestWatchWorkflowRun(t *testing.T) {
 	}
 
 	wf := &wfv1.Workflow{}
-	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.BatchId}, wf)
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.Steps[0].BatchId}, wf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := batch.BatchId + "-a"
+	id := batch.Steps[0].BatchId + "-a"
 	wf.Status.Nodes = wfv1.Nodes{id: {
 		ID:    id,
-		Name:  batch.BatchId + ".a",
+		Name:  batch.Steps[0].BatchId + ".a",
 		Type:  wfv1.NodeTypePod,
 		Phase: wfv1.NodeRunning,
 	}}
@@ -934,7 +1028,7 @@ func TestWatchWorkflowRun(t *testing.T) {
 		t.Fatalf("second event = %+v, want only step a Running", second)
 	}
 	step := second.Steps[0]
-	if step.Id != batch.BatchId+".a" || step.Status != gatewayapi.StepStatusRunning {
+	if step.Id != batch.Steps[0].BatchId+".a" || step.Status != gatewayapi.StepStatusRunning {
 		t.Fatalf("second event = %+v, want only step a Running", second)
 	}
 }
@@ -950,7 +1044,7 @@ func (g stepsGateway) watch(t *testing.T) func() gatewayapi.WatchWorkflowRunEven
 	t.Cleanup(server.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	t.Cleanup(cancel)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+stepsURL+"watch", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+workflowURL+"watch", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1024,7 +1118,7 @@ func TestWatchWorkflowRunEndsTokenWait(t *testing.T) {
 		g.svc.ctx = t.Context()
 		ctx, cancel := context.WithTimeout(t.Context(), stepRefresh+time.Second)
 		defer cancel()
-		req := httptest.NewRequestWithContext(ctx, http.MethodGet, stepsURL+"watch", nil)
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, workflowURL+"watch", nil)
 		res := httptest.NewRecorder()
 		g.router.ServeHTTP(res, req)
 		next := runEvents(t, res.Body)

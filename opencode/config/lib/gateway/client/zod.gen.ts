@@ -340,6 +340,8 @@ export const zDashboardWidgetName = z
   .max(63)
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
+export const zStepScopeKind = z.enum(["chat", "workflow"])
+
 export const zFieldError = z.object({
   field: z.string().min(1),
   message: z.string().min(1),
@@ -796,6 +798,15 @@ export const zWorkflowRunDetail = z.object({
 })
 
 /**
+ * Step name, unique within its batch.
+ */
+export const zStepName = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
+
+/**
  * Stable step identifier returned by submitSteps.
  */
 export const zStepId = z.string().min(1).max(128)
@@ -807,14 +818,19 @@ export const zRunBatch = z.object({
   created_at: z.iso.datetime({ offset: true }),
 })
 
-/**
- * Step name, unique within its batch.
- */
-export const zStepName = z
-  .string()
-  .min(1)
-  .max(63)
-  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
+export const zStepScript = z.object({
+  interpreter: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9._+-]+$/),
+  source: z.string().min(1).max(16384),
+})
+
+export const zStepSubagent = z.object({
+  prompt: z.string().min(1).max(16384),
+  model: z.string().min(1).max(256).optional(),
+})
 
 export const zStepKind = z.enum(["script", "subagent"])
 
@@ -844,11 +860,16 @@ export const zStepOutput = z.object({
 })
 
 /**
+ * SHA-256 of the file bytes in lowercase hexadecimal.
+ */
+export const zStepUploadDigest = z.string().regex(/^[a-f0-9]{64}$/)
+
+/**
  * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log). A step input may instead name another step of the same submission (step with output or log), which it then depends on.
  *
  */
 export const zArtifactRef = z.object({
-  upload: zStepFileName.optional(),
+  upload: zStepUploadDigest.optional(),
   step_id: zStepId.optional(),
   step: zStepName.optional(),
   output: zStepFileName.optional(),
@@ -864,7 +885,11 @@ export const zRunStep = z.object({
   id: zStepId,
   batch_id: z.string(),
   name: zStepName,
-  node_name: zWorkflowNodeName,
+  node_name: z.string().optional(),
+  script: zStepScript.optional(),
+  subagent: zStepSubagent.optional(),
+  environment: z.string().optional(),
+  disposition: z.enum(["blocked", "omitted"]).optional(),
   kind: zStepKind,
   status: zStepStatus,
   reason: z.string().optional(),
@@ -894,6 +919,7 @@ export const zRunStep = z.object({
 })
 
 export const zGetStepsResponse = z.object({
+  total: z.int().optional(),
   batches: z.array(zRunBatch),
   steps: z.array(zRunStep),
 })
@@ -977,29 +1003,16 @@ export const zArtifactUrl = z.object({
 })
 
 export const zArtifactUploadRequest = z.object({
-  name: zStepFileName,
+  name: zStepUploadDigest,
   size: z.coerce.bigint().gte(BigInt(0)).lte(BigInt(5368709120)),
 })
 
-export const zStepScript = z.object({
-  interpreter: z
-    .string()
-    .min(1)
-    .max(64)
-    .regex(/^[A-Za-z0-9._+-]+$/),
-  source: z.string().min(1).max(16384),
-})
-
-export const zStepSubagent = z.object({
-  prompt: z.string().min(1).max(16384),
-  model: z.string().min(1).max(256).optional(),
-})
-
 /**
- * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
+ * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry or retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
  *
  */
 export const zStepDefinition = z.object({
+  retry: z.boolean().optional(),
   retry_of: zStepId.optional(),
   name: zStepName.optional(),
   node_name: zWorkflowNodeName.optional(),
@@ -1024,12 +1037,15 @@ export const zSubmitStepsRequest = z.object({
 export const zStepBatchId = z.string().min(1).max(63)
 
 export const zSubmittedStep = z.object({
+  batch_id: zStepBatchId,
+  reused: z.boolean(),
   id: zStepId,
   name: zStepName,
 })
 
 export const zSubmitStepsResponse = z.object({
-  batch_id: zStepBatchId,
+  error: z.string().optional(),
+  remaining: z.array(zStepName).optional(),
   steps: z.array(zSubmittedStep),
 })
 
@@ -1039,6 +1055,8 @@ export const zCancelStepBatchResponse = z.object({
 })
 
 export const zReceiveStepsRequest = z.object({
+  message_id: z.string().max(128).optional(),
+  call_id: z.string().max(256).optional(),
   step_ids: z.array(zStepId).min(1).max(100),
 })
 
@@ -1348,8 +1366,25 @@ export const zDashboardNamePath = zDashboardName
  */
 export const zDashboardWidgetNamePath = zDashboardWidgetName
 
+export const zStepScope = zStepScopeKind
+
 /**
- * The OpenCode session the run's Agent acts from. It must be the run's own session.
+ * Root chat session ID or WorkflowRun name.
+ */
+export const zStepScopeId = z.string().min(1).max(128)
+
+/**
+ * Gateway-assigned input that initiated this chat operation.
+ */
+export const zStepInputHeader = z.uuid()
+
+/**
+ * Runtime session for an Agent inspecting chat work.
+ */
+export const zStepReaderSession = z.string().min(1).max(128)
+
+/**
+ * The OpenCode session the Agent acts from. It must own the requested work.
  *
  */
 export const zSessionIdHeader = z.string().min(1).max(128)
@@ -1548,12 +1583,13 @@ export const zSubmitStepsBody = zSubmitStepsRequest
 
 export const zSubmitStepsHeaders = z.object({
   "X-AgentZ-Session-ID": z.string().min(1).max(128),
+  "X-AgentZ-Input-ID": z.uuid().optional(),
 })
 
 export const zSubmitStepsPath = z.object({
   agentName: zAgentName,
-  workflowName: zWorkflowName,
-  runName: zWorkflowRunName,
+  scope: zStepScopeKind,
+  scopeId: z.string().min(1).max(128),
 })
 
 /**
@@ -1563,12 +1599,13 @@ export const zSubmitStepsResponse2 = zSubmitStepsResponse
 
 export const zCancelStepBatchHeaders = z.object({
   "X-AgentZ-Session-ID": z.string().min(1).max(128),
+  "X-AgentZ-Input-ID": z.uuid().optional(),
 })
 
 export const zCancelStepBatchPath = z.object({
   agentName: zAgentName,
-  workflowName: zWorkflowName,
-  runName: zWorkflowRunName,
+  scope: zStepScopeKind,
+  scopeId: z.string().min(1).max(128),
   batchId: zStepBatchId,
 })
 
@@ -1577,14 +1614,23 @@ export const zCancelStepBatchPath = z.object({
  */
 export const zCancelStepBatchResponse2 = zCancelStepBatchResponse
 
+export const zGetStepsHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+  "X-AgentZ-Input-ID": z.uuid().optional(),
+})
+
 export const zGetStepsPath = z.object({
   agentName: zAgentName,
-  workflowName: zWorkflowName,
-  runName: zWorkflowRunName,
+  scope: zStepScopeKind,
+  scopeId: z.string().min(1).max(128),
 })
 
 export const zGetStepsQuery = z.object({
-  step_id: z.array(zStepId).max(100).optional(),
+  detail: z.boolean().optional(),
+  limit: z.int().gte(1).lte(500).optional(),
+  offset: z.int().gte(0).optional(),
+  name: z.array(zStepName).max(500).optional(),
+  step_id: z.array(zStepId).max(500).optional(),
 })
 
 /**
@@ -1596,12 +1642,13 @@ export const zReceiveStepsBody = zReceiveStepsRequest
 
 export const zReceiveStepsHeaders = z.object({
   "X-AgentZ-Session-ID": z.string().min(1).max(128),
+  "X-AgentZ-Input-ID": z.uuid().optional(),
 })
 
 export const zReceiveStepsPath = z.object({
   agentName: zAgentName,
-  workflowName: zWorkflowName,
-  runName: zWorkflowRunName,
+  scope: zStepScopeKind,
+  scopeId: z.string().min(1).max(128),
 })
 
 /**
@@ -1611,10 +1658,15 @@ export const zReceiveStepsResponse2 = zReceiveStepsResponse
 
 export const zCreateArtifactDownloadBody = zArtifactRef
 
+export const zCreateArtifactDownloadHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+  "X-AgentZ-Input-ID": z.uuid().optional(),
+})
+
 export const zCreateArtifactDownloadPath = z.object({
   agentName: zAgentName,
-  workflowName: zWorkflowName,
-  runName: zWorkflowRunName,
+  scope: zStepScopeKind,
+  scopeId: z.string().min(1).max(128),
 })
 
 /**
@@ -1626,12 +1678,13 @@ export const zCreateArtifactUploadBody = zArtifactUploadRequest
 
 export const zCreateArtifactUploadHeaders = z.object({
   "X-AgentZ-Session-ID": z.string().min(1).max(128),
+  "X-AgentZ-Input-ID": z.uuid().optional(),
 })
 
 export const zCreateArtifactUploadPath = z.object({
   agentName: zAgentName,
-  workflowName: zWorkflowName,
-  runName: zWorkflowRunName,
+  scope: zStepScopeKind,
+  scopeId: z.string().min(1).max(128),
 })
 
 /**

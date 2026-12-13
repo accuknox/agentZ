@@ -14,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -141,6 +143,10 @@ func (q *readinessQueries) GatewayGetChatInput(context.Context, gatewaydb.Gatewa
 
 func (q *readinessQueries) GatewayHeadChatInput(context.Context, gatewaydb.GatewayHeadChatInputParams) (gatewaydb.ChatInput, error) {
 	return q.input, nil
+}
+
+func (*readinessQueries) GatewayUnprocessedSteps(context.Context, uuid.UUID) ([]string, error) {
+	return nil, nil
 }
 
 func (q *readinessQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.GatewayUpdateChatInputRow, error) {

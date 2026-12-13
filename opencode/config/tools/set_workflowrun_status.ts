@@ -6,6 +6,7 @@ import {
   gatewayError,
   patchWorkflowRunNodeStatus,
   patchWorkflowRunStatus,
+  zPatchWorkflowRunStatusRequest,
   zWorkflowNodeName,
   zWorkflowRunNodePatchPhase,
 } from "../lib/gateway"
@@ -19,14 +20,16 @@ const input = z.object({
   phase: zWorkflowRunNodePatchPhase.describe(
     "New phase of the node, or the run's final phase: Succeeded or Failed."
   ),
-  message: z.string().max(4096).optional().describe("Short summary of the outcome or the failure."),
+  message: zPatchWorkflowRunStatusRequest.shape.message.describe(
+    "For a node, its outcome or failure in one line. For the run, its result report. Put longer detail in a file and cite its path."
+  ),
 })
 
 export default (ctx: Plugin.Context) =>
   ({
     name: "set_workflowrun_status",
     description:
-      'Report this workflow run\'s progress. With mode "node", set phase "Running" before you start a node, "Succeeded" or "Failed" as soon as it finishes, and "Skipped" for each node the workflow does not take. With mode "run", set phase "Succeeded" or "Failed" exactly once, after the whole workflow finishes.',
+      'Report this workflow run\'s progress. With mode "node", set phase "Running" before you start a node, "Succeeded" or "Failed" as soon as it finishes, and "Skipped" for each node the workflow does not take. With mode "run", set phase "Succeeded" or "Failed" exactly once, after the whole workflow finishes. Its message is the result delivered to whoever started or subscribed to the run: the outcome, what it covered out of what, exceptions such as failed, skipped, unreadable or missing items, and the absolute paths of deliverables, or the steps and outputs holding them. Cite only deliverables you checked exist.',
     input,
     options: { codemode: false },
     async execute({ mode, node_name, phase, message }, context) {

@@ -178,6 +178,22 @@ rules:
 - apiGroups:
   - agentz.accuknox.com
   resources:
+  - stepruns
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - agentz.accuknox.com
+  resources:
+  - stepruns/status
+  verbs:
+  - patch
+- apiGroups:
+  - agentz.accuknox.com
+  resources:
   - tenants
   verbs:
   - get

@@ -1,6 +1,8 @@
-{{- if .Status.SessionID -}}
-Workflow {{.Spec.WorkflowName}} run {{.Name}} finished with status {{.Status.Phase}}. OpenCode session: {{.Status.SessionID}}.
-{{- else -}}
-Workflow {{.Spec.WorkflowName}} run {{.Name}} never started an execution session. {{.Status.Message}}
-{{- end -}}
-{{- if eq .Status.Phase "Canceled"}} Cancellation was requested. Do not resume or repair this canceled work.{{end -}}
+Workflow {{.Spec.WorkflowName}} run {{.Name}} ended with status {{.Status.Phase}}.
+{{- if .Status.SessionID}} Execution session: {{.Status.SessionID}}.
+{{- else}} It never started an execution session.
+{{- end}}
+{{- if eq .Status.Phase "Canceled"}} Cancellation was requested. Do not resume or repair this canceled work.{{end}}
+
+Final message:
+{{.Status.Message}}

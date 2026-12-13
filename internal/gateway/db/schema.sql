@@ -214,7 +214,7 @@ WHERE archived_at IS NULL AND parent_session_id IS NULL
   AND snoozed_until IS NULL AND status = 'idle';
 
 
-CREATE TYPE chat_input_origin AS ENUM ('user', 'workflow_result');
+CREATE TYPE chat_input_origin AS ENUM ('user', 'workflow_result', 'step_result');
 CREATE TYPE chat_background_outcome AS ENUM ('quiet', 'update', 'failed', 'canceled');
 ALTER TABLE chat_inputs
   ADD COLUMN origin chat_input_origin NOT NULL DEFAULT 'user',
@@ -236,3 +236,17 @@ ALTER TABLE chat_inputs
 CREATE UNIQUE INDEX chat_inputs_source_idx
 ON chat_inputs(workspace_id, agent_name, session_id, origin, source_id)
 WHERE origin <> 'user';
+
+ALTER TABLE chat_inputs ADD COLUMN stopped BOOLEAN NOT NULL DEFAULT false;
+CREATE TYPE chat_step_delivery_state AS ENUM ('receiving', 'received', 'continued', 'suppressed');
+CREATE TABLE chat_step_deliveries (
+  run_uid TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  input_id UUID NOT NULL REFERENCES chat_inputs(id) ON DELETE CASCADE,
+  state chat_step_delivery_state NOT NULL,
+  message_id TEXT NOT NULL DEFAULT '',
+  call_id TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (run_uid, step_id),
+  CHECK (state NOT IN ('receiving', 'received') OR message_id <> '' AND call_id <> '')
+);
+CREATE INDEX chat_step_deliveries_input_idx ON chat_step_deliveries(input_id);

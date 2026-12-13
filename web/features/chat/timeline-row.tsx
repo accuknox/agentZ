@@ -4,6 +4,7 @@ import { Shimmer } from "@/components/ai-elements/shimmer"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { DisabledReason, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { useChatContext } from "./chat-context"
 import { useFileWorkspace } from "./file-workspace-store"
 import { type TimelineRow } from "@/features/transcript/timeline"
 import { TranscriptRow } from "@/features/transcript/transcript"
@@ -127,10 +128,12 @@ export function TimelineRowView({
   workspaceId: string
 }) {
   const { previewFile } = useFileWorkspace()
+  const { sessionId } = useChatContext()
   const agent = {
     name: agentName,
     workspaceId,
     openFile: (path: string, name: string) => previewFile(agentName, { name, path }),
+    chat: sessionId,
   }
   if (row.type !== "pending" && row.type !== "user")
     return (

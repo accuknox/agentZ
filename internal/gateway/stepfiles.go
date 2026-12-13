@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -51,7 +53,7 @@ type stepFileStore interface {
 // stepArtifact mints the presigned URL a step pod's artifact plugin moves
 // one file with. The bytes never pass through the gateway. The caller must
 // be the exact pod its gateway-audience token was issued to, that pod must
-// run a step of a WorkflowRun batch, and the step must have declared the
+// run a step of a StepRun batch, and the step must have declared the
 // file.
 func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -80,7 +82,7 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	url, err := s.signArtifact(ctx, key, req.Save, req.Size)
+	url, err := s.signArtifact(ctx, key, req.Save, req.Size, nil)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -91,7 +93,7 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 
 // stepArtifactKey authorizes a plugin request against the records of the
 // pod named in its token: pod UID, then the pod's Workflow, then the
-// Workflow's WorkflowRun. The returned key lies in that run's prefix.
+// Workflow's StepRun. The returned key lies in that run's prefix.
 func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.UserInfo, req steps.ArtifactRequest) (string, *apiutil.APIError) {
 	forbidden := func(reason string) *apiutil.APIError {
 		return apiutil.Forbidden("this pod may not transfer this file", errors.New(reason))
@@ -112,7 +114,7 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", unreadable(err)
 	}
-	if err != nil || pod.UID != types.UID(podUID[0]) {
+	if err != nil || pod.UID != types.UID(podUID[0]) || pod.Spec.ServiceAccountName != account.name {
 		return "", forbidden("token pod is gone")
 	}
 	wf := &wfv1.Workflow{}
@@ -123,13 +125,13 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	if !ok {
 		return "", forbidden("pod is not a step of a batch")
 	}
-	run := &agentzv1alpha1.WorkflowRun{}
-	ok, err = s.owned(ctx, wf, agentzv1alpha1.SchemeGroupVersion.WithKind("WorkflowRun"), run)
+	run := &agentzv1alpha1.StepRun{}
+	ok, err = s.owned(ctx, wf, agentzv1alpha1.SchemeGroupVersion.WithKind("StepRun"), run)
 	if err != nil {
 		return "", unreadable(err)
 	}
 	if !ok {
-		return "", forbidden("batch belongs to no WorkflowRun")
+		return "", forbidden("batch belongs to no StepRun")
 	}
 	task, ok := strings.CutPrefix(pod.Annotations[agentzv1alpha1.ArgoNodeNameAnnotation], wf.Name+".")
 	if !ok || !steps.Permits(wf, task, req.Save, req.Key) {
@@ -141,7 +143,7 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	}
 	prefix, err := s.runPrefix(ctx, run)
 	if err != nil {
-		return "", mapKubeHTTPError("workflow run", err)
+		return "", mapKubeHTTPError("step run", err)
 	}
 	return prefix + req.Key, nil
 }
@@ -157,10 +159,10 @@ func (s *Service) owned(ctx context.Context, obj metav1.Object, gvk schema.Group
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
-	return err == nil && owner.GetUID() == ref.UID, err
+	return err == nil && owner.GetUID() == ref.UID && owner.GetDeletionTimestamp().IsZero(), err
 }
 
-func (s *Service) runPrefix(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (string, error) {
+func (s *Service) runPrefix(ctx context.Context, run *agentzv1alpha1.StepRun) (string, error) {
 	tenant, err := s.runTenant(ctx, run)
 	if err != nil {
 		return "", err
@@ -169,7 +171,7 @@ func (s *Service) runPrefix(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 }
 
 // runTenant names the Tenant whose Workspace namespace holds run.
-func (s *Service) runTenant(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (string, error) {
+func (s *Service) runTenant(ctx context.Context, run *agentzv1alpha1.StepRun) (string, error) {
 	ns := &corev1.Namespace{}
 	if err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: run.Namespace}, ns); err != nil {
 		return "", err
@@ -181,7 +183,7 @@ func (s *Service) runTenant(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	return tenant, nil
 }
 
-func (s *Service) signArtifact(ctx context.Context, key string, put bool, size int64) (gatewayapi.ArtifactURL, error) {
+func (s *Service) signArtifact(ctx context.Context, key string, put bool, size int64, digest *string) (gatewayapi.ArtifactURL, error) {
 	bucket := aws.String(s.cfg.SkillStore.Bucket)
 	expires := time.Now().Add(artifactURLTTL)
 	var signed *v4.PresignedHTTPRequest
@@ -189,7 +191,7 @@ func (s *Service) signArtifact(ctx context.Context, key string, put bool, size i
 	if put {
 		// S3 signs the length, so the upload must be exactly the size
 		// checked against the cap.
-		in := &s3.PutObjectInput{Bucket: bucket, Key: &key, ContentLength: &size}
+		in := &s3.PutObjectInput{Bucket: bucket, Key: &key, ContentLength: &size, ChecksumSHA256: digest}
 		signed, err = s.storage.fileSigner.PresignPutObject(ctx, in, s3.WithPresignExpires(artifactURLTTL))
 	} else {
 		in := &s3.GetObjectInput{Bucket: bucket, Key: &key}
@@ -288,35 +290,28 @@ func (s *Service) archiveSkill(ctx context.Context, version, key string) error {
 	return err
 }
 
-// CreateArtifactDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download.
-func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
-	ctx := r.Context()
-	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
+func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, params gatewayapi.CreateArtifactDownloadParams) {
+	auth, _ := requestAuthState(r.Context())
+	if auth.actorType != requestActorSystem {
+		apiutil.WriteError(w, r, resourceForbidden(errors.New("only the Agent can request an internal file URL")))
 		return
 	}
-	var ref gatewayapi.ArtifactRef
-	if apiErr := apiutil.DecodeJSONBody(r, &ref, false); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	file, apiErr := s.locate(ctx, run, ref)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	s.writeArtifactURL(w, r, run, file, false, 0)
+	s.downloadStepFile(w, r, agent, scope, id, params.XAgentZSessionID, params.XAgentZInputID, false)
 }
 
-// CreateRunFileDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download.
-// People download a file straight from the bucket, as an attachment, through
-// the bucket's public endpoint.
-func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string) {
+	s.downloadStepFile(w, r, agent, scope, id, nil, nil, true)
+}
+
+func (s *Service) downloadStepFile(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, session *string, input *gatewayapi.StepInputHeader, attachment bool) {
 	ctx := r.Context()
-	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName)
+	target, apiErr := s.readSteps(ctx, agent, scope, id, session, input)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	if target.run == nil {
+		apiutil.WriteError(w, r, apiutil.NotFound("no files for this run", nil))
 		return
 	}
 	var ref gatewayapi.ArtifactRef
@@ -324,17 +319,27 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	file, apiErr := s.locate(ctx, run, ref)
+	file, apiErr := s.locate(ctx, target.run, ref)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	prefix, err := s.runPrefix(ctx, run)
+	prefix, err := s.runPrefix(ctx, target.run)
 	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("workflow run", err))
+		apiutil.WriteError(w, r, mapKubeHTTPError("step run", err))
 		return
 	}
 	key := prefix + file.Key
+	if !attachment {
+		url, err := s.signArtifact(ctx, key, false, 0, nil)
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+		url.Type = file.Type
+		apiutil.WriteJSON(w, http.StatusOK, url)
+		return
+	}
 	stored, err := s.fileExists(ctx, key)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -375,50 +380,58 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 }
 
 // locate resolves a reference to a file of run.
-func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.WorkflowRun, ref gatewayapi.ArtifactRef) (steps.File, *apiutil.APIError) {
-	batches := &wfv1.WorkflowList{}
-	if err := s.kube.cache.List(ctx, batches, steps.OfRun(run)...); err != nil {
+func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.StepRun, ref gatewayapi.ArtifactRef) (steps.File, *apiutil.APIError) {
+	batches, err := steps.Batches(ctx, s.kube.cache, run)
+	if err != nil {
 		return steps.File{}, apiutil.Internal("unexpected server error", err)
 	}
-	file, err := steps.Locate(ref, batches.Items)
+	file, err := steps.Locate(ref, batches)
 	if err != nil {
 		return steps.File{}, apiutil.BadRequest(err.Error(), errBadRequest)
 	}
 	return file, nil
 }
 
-// CreateArtifactUpload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload.
-func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.CreateArtifactUploadParams) {
-	run, apiErr := s.orchestratorRun(r.Context(), agentName, workflowName, runName, params.XAgentZSessionID)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
+func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, params gatewayapi.CreateArtifactUploadParams) {
 	var req gatewayapi.ArtifactUploadRequest
 	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	file, _ := steps.Locate(gatewayapi.ArtifactRef{Upload: &req.Name}, nil)
-	s.writeArtifactURL(w, r, run, file, true, req.Size)
-}
-
-func (s *Service) writeArtifactURL(w http.ResponseWriter, r *http.Request, run *agentzv1alpha1.WorkflowRun, file steps.File, put bool, size int64) {
-	prefix, err := s.runPrefix(r.Context(), run)
+	digest, err := hex.DecodeString(req.Name)
 	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("workflow run", err))
+		apiutil.WriteError(w, r, apiutil.BadRequest("invalid upload digest", err))
 		return
 	}
-	url, err := s.signArtifact(r.Context(), prefix+file.Key, put, size)
+	target, release, apiErr := s.writeSteps(r.Context(), agent, scope, id, params.XAgentZSessionID, params.XAgentZInputID, true)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	defer release()
+	if run := target.run; target.workflow == nil && !run.Status.Active {
+		before := ctrlclient.MergeFromWithOptions(run.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
+		run.Status.IdleSince = new(metav1.Now())
+		if err := s.kube.client.Status().Patch(r.Context(), run, before); err != nil {
+			apiutil.WriteError(w, r, mapKubeHTTPError("retain uploaded steps", err))
+			return
+		}
+	}
+	prefix, err := s.runPrefix(r.Context(), target.run)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("step run", err))
+		return
+	}
+	file, _ := steps.Locate(gatewayapi.ArtifactRef{Upload: &req.Name}, nil)
+	url, err := s.signArtifact(r.Context(), prefix+file.Key, true, req.Size, new(base64.StdEncoding.EncodeToString(digest)))
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	url.Type = file.Type
 	apiutil.WriteJSON(w, http.StatusOK, url)
 }
 
-// runStepFileCleanup deletes the files of WorkflowRuns that no longer
+// runStepFileCleanup deletes the files of StepRuns that no longer
 // exist. Sweeping rather than reacting to deletions also removes the files
 // of runs deleted while no gateway ran, deleted with their namespace, or
 // written by a pod that outlived its run.
@@ -454,10 +467,10 @@ func (s *Service) sweepStepFiles(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
-			runs := &agentzv1alpha1.WorkflowRunList{}
+			runs := &agentzv1alpha1.StepRunList{}
 			namespace := strings.TrimSuffix(strings.TrimPrefix(workspace, tenant), "/")
 			if err := s.kube.client.List(ctx, runs, ctrlclient.InNamespace(namespace)); err != nil {
-				return fmt.Errorf("list WorkflowRuns in %s: %w", namespace, err)
+				return fmt.Errorf("list StepRuns in %s: %w", namespace, err)
 			}
 			live := make(map[string]struct{}, len(runs.Items))
 			for i := range runs.Items {
@@ -470,7 +483,7 @@ func (s *Service) sweepStepFiles(ctx context.Context) error {
 				if err := s.deletePrefix(ctx, prefix); err != nil {
 					return err
 				}
-				slog.InfoContext(ctx, "deleted files of a deleted WorkflowRun", "prefix", prefix)
+				slog.InfoContext(ctx, "deleted files of a deleted StepRun", "prefix", prefix)
 			}
 		}
 	}

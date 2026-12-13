@@ -456,3 +456,42 @@ func TestRunDetailOrchestratorTokensPending(t *testing.T) {
 		})
 	}
 }
+
+// TestReportedRunShowsItsReport shows the agent's terminal report before the
+// controller copies it into the Ready condition.
+func TestReportedRunShowsItsReport(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	run := &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "audit-1", Namespace: "tenant"},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: "agent", WorkflowName: "audit"},
+		Status: agentzv1alpha1.WorkflowRunStatus{
+			Phase:     agentzv1alpha1.WorkflowRunPhaseRunning,
+			SessionID: "ses_run",
+			Conditions: []metav1.Condition{{
+				Type:    agentzv1alpha1.WorkflowRunConditionReady,
+				Status:  metav1.ConditionFalse,
+				Reason:  agentzv1alpha1.WorkflowRunReasonSessionRunning,
+				Message: "workflow session is running",
+			}},
+		},
+	}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
+	ctx := t.Context()
+	report := "Checked 198 of 200 invoices. 2 unreadable. Report: /home/agentz/runs/audit-1/report.md"
+	err := PatchRunStatus(ctx, k8s, "tenant", "agent", "audit", "audit-1",
+		gatewayapi.PatchWorkflowRunStatusRequest{Phase: gatewayapi.WorkflowRunTerminalPhaseSucceeded}, report)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	current := &agentzv1alpha1.WorkflowRun{}
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "audit-1"}, current); err != nil {
+		t.Fatal(err)
+	}
+	if got := RunSummary(current).Message; got != report {
+		t.Fatalf("message = %q, want the agent's report", got)
+	}
+}

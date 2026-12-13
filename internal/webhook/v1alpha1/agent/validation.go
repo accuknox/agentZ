@@ -27,6 +27,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -144,8 +145,12 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 		}
 	}
 
+	namePath := field.NewPath("metadata", "name")
+	for _, msg := range validation.IsDNS1123Label(agt.Name) {
+		allErrs = append(allErrs, field.Invalid(namePath, agt.Name, msg))
+	}
 	if agt.Name == agentzv1alpha1.AgentNameMCPConnection {
-		allErrs = append(allErrs, field.Invalid(field.NewPath("metadata", "name"), agt.Name, "reserved agent name"))
+		allErrs = append(allErrs, field.Invalid(namePath, agt.Name, "reserved agent name"))
 	}
 
 	sandboxPath := specPath.Child("sandboxRef")

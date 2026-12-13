@@ -352,18 +352,19 @@ func TCPIngress(from []ciliumapi.EndpointSelector, port string, more ...string) 
 	return ciliumapi.IngressRule{IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: from}, ToPorts: ciliumapi.PortRules{{Ports: ports}}}
 }
 
-// SandboxIngress restricts an Agent and its workers to their own native routes.
-func SandboxIngress(agent *agentzv1alpha1.Agent, managed bool, routes ciliumapi.PortRulesHTTP) ciliumapi.IngressRule {
-	labels := []ciliumlabels.Label{
+// SandboxIngress admits an Agent, and its step pods that run as the worker
+// accounts named by workerSuffixes, to the Agent's own routes.
+func SandboxIngress(agent *agentzv1alpha1.Agent, routes ciliumapi.PortRulesHTTP, workerSuffixes ...string) ciliumapi.IngressRule {
+	sources := make([]ciliumapi.EndpointSelector, 1, 1+len(workerSuffixes))
+	sources[0] = ciliumapi.NewESFromLabels(
 		PodLabel("io.kubernetes.pod.namespace", agent.Namespace), PodLabel("app.kubernetes.io/name", "agentz-agent"),
 		PodLabel("app.kubernetes.io/instance", agent.Name), PodLabel(agentzv1alpha1.AgentLabel, agent.Name),
+		PodLabel("agentz.accuknox.com/managed", "true"),
+	)
+	for _, suffix := range workerSuffixes {
+		sources = append(sources, AgentPods(agent.Namespace, agent.Name, agent.Name+suffix))
 	}
-	if managed {
-		labels = append(labels, PodLabel("agentz.accuknox.com/managed", "true"))
-	}
-	rule := TCPIngress([]ciliumapi.EndpointSelector{
-		ciliumapi.NewESFromLabels(labels...), AgentPods(agent.Namespace, agent.Name, agent.Name+agentzv1alpha1.StepWorkerSuffix),
-	}, "80")
+	rule := TCPIngress(sources, "80")
 	rule.ToPorts[0].Rules = &ciliumapi.L7Rules{HTTP: routes}
 	return rule
 }

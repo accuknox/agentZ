@@ -44,7 +44,7 @@ export function gatewayError(action: string, response: unknown) {
   for (const field of errors) {
     lines.push(`${field.field}: ${field.message}`)
   }
-  if (details !== undefined) {
+  if (details != null) {
     lines.push(`details: ${JSON.stringify(details)}`)
   }
   return new Error(lines.join("\n"))

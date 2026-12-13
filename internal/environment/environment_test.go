@@ -102,6 +102,7 @@ func TestSweep(t *testing.T) {
 		"env-sandbox", "env-sandbox-amd64",
 		"env-deployment", "env-deployment-amd64",
 		"env-run-amd64",
+		"env-scope-amd64",
 		"env-finished-amd64",
 		"env-young-amd64",
 		"env-unused", "env-unused-amd64", "env-unused-arm64",
@@ -161,6 +162,10 @@ func TestSweep(t *testing.T) {
 				},
 			},
 		},
+		&agentzv1alpha1.StepRun{
+			ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: "workspace"},
+			Spec:       agentzv1alpha1.StepRunSpec{Environment: agentzv1alpha1.SandboxEnvironment{Hash: "scope"}},
+		},
 		run("run", "run", agentzv1alpha1.WorkflowRunPhasePending),
 		run("finished", "finished", agentzv1alpha1.WorkflowRunPhaseSucceeded),
 		build("env-young-arm64", "young", false),
@@ -207,6 +212,7 @@ func TestSweep(t *testing.T) {
 		"env-deployment", "env-deployment-amd64",
 		"env-run-amd64",
 		"env-sandbox", "env-sandbox-amd64",
+		"env-scope-amd64",
 		"env-young-amd64",
 	}
 	if !slices.Equal(kept, want) {

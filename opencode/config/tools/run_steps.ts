@@ -2,127 +2,120 @@ import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import { gatewayError, submitSteps, zError } from "../lib/gateway"
-import type { SubmitStepsRequest } from "../lib/gateway/client/types.gen"
+import { gatewayError, submitSteps, zSubmitStepsRequest } from "../lib/gateway"
+import type { Inputs } from "../lib/input"
 import {
-  accepted,
-  MAX_STEPS_PER_CALL,
   MAX_WAIT_SECONDS,
-  plan,
-  readSteps,
-  renderSteps,
+  operation,
+  receive,
+  renderReceived,
   waitFor,
-  zStep,
+  waitSummary,
+  where,
+  writer,
   zUntil,
 } from "../lib/steps"
-import { runRequest } from "../lib/workflow"
 
 const input = z.object({
-  steps: z
-    .array(zStep)
-    .min(1)
-    .max(MAX_STEPS_PER_CALL)
-    .describe(`At most ${MAX_STEPS_PER_CALL} steps per call.`),
+  rationale: zSubmitStepsRequest.shape.rationale.describe(
+    "One line on why this work exists. It stays with the attempts."
+  ),
+  steps: zSubmitStepsRequest.shape.steps.describe("The steps to start, at most 50."),
+  resume: zSubmitStepsRequest.shape.batch_key
+    .regex(/^[a-f0-9]{64}$/)
+    .optional()
+    .describe(
+      "Recovery key from an interrupted run_steps call. Repeat the entire original steps array unchanged, including retries. Omit for new work."
+    ),
   wait: zUntil
     .optional()
     .describe(
       `Block until all, or any one, of these steps has finished, for at most ${MAX_WAIT_SECONDS} seconds. Omit to return at once.`
     ),
-  rationale: z
-    .string()
-    .min(1)
-    .max(500)
-    .optional()
-    .describe("One line saying why this work exists."),
 })
 
-const example = `Example:
-run_steps({ steps: [
-  { name: "lines-a", bash: "wc -l < /data/a.txt > \\"$AGENTZ_RESULT\\"" },
-  { name: "lines-b", bash: "wc -l < /data/b.txt > \\"$AGENTZ_RESULT\\"" },
-  { name: "extract", bash: "grep ERROR /data/app.log > \\"$AGENTZ_OUTPUTS/errors.txt\\"", outputs: ["errors.txt"] },
-  { name: "report", python: "import os\\nn = len(open(os.environ['AGENTZ_INPUTS'] + '/errors.txt').readlines())\\nopen(os.environ['AGENTZ_RESULT'], 'w').write(str(n))", inputs: { "errors.txt": "extract/errors.txt" } },
+const example = `Example: run_steps({ rationale: "Count errors per log", steps: [
+  { name: "extract", kind: "script", timeout_seconds: 300,
+    script: { interpreter: "bash", source: "grep ERROR \\"$AGENTZ_INPUTS/app.log\\" > \\"$AGENTZ_OUTPUTS/errors.txt\\"" },
+    inputs: [{ name: "app.log", from: { upload: "<sha256 from artifact_put>" } }],
+    outputs: [{ name: "errors.txt", type: "file" }] },
+  { name: "count", kind: "script", timeout_seconds: 60,
+    script: { interpreter: "python3", source: "import os\\nn = len(open(os.environ['AGENTZ_INPUTS'] + '/errors.txt').readlines())\\nopen(os.environ['AGENTZ_RESULT'], 'w').write(str(n))" },
+    inputs: [{ name: "errors.txt", from: { step: "extract", output: "errors.txt" } }] },
 ] })
-starts lines-a, lines-b and extract at once, and report once extract has succeeded.
-Redo a failed extract and the report that depended on it: run_steps({ steps: [{ name: "extract", retry: true, bash: "<repaired script>", outputs: ["errors.txt"] }, { name: "report", retry: true }] }).
-Race: start mirror-1 to mirror-3, wait_steps({ names: ["mirror-1", "mirror-2", "mirror-3"], until: "any" }), then cancel_steps({ names: [<the unfinished ones>] }).`
+Repair extract and redo count with it: run_steps({ rationale: "Fix the extractor", steps: [{ name: "extract", retry: true, script: { interpreter: "bash", source: "<repaired>" } }, { name: "count", retry: true }] }).`
 
-/** Names the steps the gateway's field errors point to by index into one batch. */
-function batchError(action: string, request: SubmitStepsRequest, error: unknown) {
-  const parsed = zError.safeParse(error)
-  if (!parsed.success) {
-    return gatewayError(action, error)
-  }
-  const errors = parsed.data.errors?.map(({ field, message }) => {
-    const [, i, rest] = field.match(/^steps\.(\d+)(.*)$/) ?? []
-    const step = i === undefined ? undefined : request.steps[Number(i)]
-    return { field: step ? `${step.name}${rest}` : field, message }
-  })
-  return gatewayError(action, { ...parsed.data, errors })
-}
-
-export default (ctx: Plugin.Context) =>
+export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "run_steps",
     description: [
       [
-        "Start steps of this workflow run. They run in parallel, each in its own sandbox with your image and packages. A step sees none of your files, this conversation or your credentials: only the inputs you give it.",
-        "- A step is exactly one of bash, python or agent.",
-        '- A script reads inputs at $AGENTZ_INPUTS/<local name>, writes each declared output to $AGENTZ_OUTPUTS/<name>, and may write a short result to $AGENTZ_RESULT. Its stdout and stderr are "<step>/log".',
-        "- A step that takes another step's output as input, or lists it in after, starts once that step succeeds, so one call can hold a whole pipeline. A failed step never stops independent ones, and nothing retries on its own.",
-        "- Sending the same name and definition again is safe: it returns the existing step. retry: true starts a new attempt of a finished step, also of one skipped because a dependency failed.",
-        "- Returns at once unless wait is set. Keep working or end your turn: a <step-results> message wakes you when steps finish.",
+        "Start steps, each in its own sandbox with your environment. A step sees none of your files, this conversation or your credentials: only its script or prompt and the inputs it declares.",
+        '- A step is kind "script" (script.interpreter such as bash or python3, script.source) or "subagent" (subagent.prompt, optional subagent.model as provider/model). A subagent has no MCP connectors and cannot start steps; its final answer is its result and its transcript is output "transcript".',
+        "- A step reads each input at $AGENTZ_INPUTS/<input name>, writes each declared output to $AGENTZ_OUTPUTS/<output name>, and may write a short result to $AGENTZ_RESULT. A missing output fails the step. Its stdout and stderr are its log.",
+        '- An input comes from an upload ({ upload: "<sha256>" } from artifact_put), from a step of this call or the latest attempt of an earlier step if it succeeded ({ step: "<name>", output: "<name>" } or { step: "<name>", log: true }), or from an exact attempt ({ step_id, output }). Use the returned attempt id for evidence and follow-up inputs so later retries cannot change what you read. depends_on names steps that must succeed first without passing a file. A step waits for the steps it reads; independent steps run in parallel and keep running when another fails.',
+        "- timeout_seconds limits running time only; time queued for quota does not count.",
+        "- A name you already used with an identical definition and inputs returns its existing attempt. A different definition under that name is rejected. retry: true, or retry_of with the exact attempt id, starts a new attempt of a finished step from its last definition, and the fields you give replace it. Retry a producer and its consumers in one call to feed them its new output. A new call with retry: true can start another attempt. Use resume for interrupted submissions.",
+        "- Returns the attempt ids at once unless wait is set. Keep working or end your turn: a <step-results> message resumes this conversation when they finish.",
       ].join("\n"),
       example,
     ].join("\n\n"),
     input,
     options: { codemode: false },
-    async execute({ steps, wait, rationale }, context) {
-      const run = await runRequest(ctx, context)
-      const before = await readSteps(run)
-      const { requests, existing } = plan(steps, rationale, before)
-      await context.progress({ title: `Run ${steps.length} steps` })
-      const started = new Map<string, string>()
-      for (const request of requests) {
-        const result = await submitSteps({ ...run, body: request })
-        if (!result.data) {
-          const error = batchError("Starting steps", request, result.error)
-          if (started.size === 0) {
-            throw error
-          }
-          throw new Error(
-            `Started ${[...started.keys()].join(", ")}. ${error.message}\nSending this same call again is safe: it returns the steps that started and starts the rest.`
-          )
-        }
-        for (const step of result.data.steps) {
-          started.set(step.name, step.id)
-        }
+    async execute({ rationale, steps, wait, resume }, context) {
+      const scope = await writer(ctx, context, inputs)
+      const { scope: kind, scopeId } = scope.path
+      const title = `Run ${steps.length} step${steps.length === 1 ? "" : "s"}`
+      await context.progress({ title, scope: kind, scopeId })
+      const key = resume ?? operation(context)
+      const recovery = `To recover, call run_steps with resume: "${key}" and the entire original steps array unchanged. A new retry could duplicate work.`
+      const request = {
+        path: scope.path,
+        headers: scope.headers,
+        signal: scope.signal,
+        body: { batch_key: key, rationale, steps },
       }
-      const targets = steps.map(({ name }) => ({
-        name,
-        id: started.get(name) ?? existing.get(name)!.id,
-      }))
-      let summary = `Started ${started.size} step${started.size === 1 ? "" : "s"}.`
-      if (existing.size > 0) {
-        summary += ` ${existing.size} already existed.`
+      let result = await submitSteps(request)
+      const lost = ({ data, response }: typeof result) =>
+        !data && (!response || response.ok || response.status >= 500)
+      if (result.data?.error !== undefined || lost(result)) {
+        scope.signal.throwIfAborted()
+        const replay = await submitSteps(request)
+        if (replay.data || !result.data) result = replay
       }
-      if (wait === undefined) {
-        const after = await readSteps(run)
-        const shown = targets.map(
-          (target) =>
-            after.byId.get(target.id) ?? accepted(target, before.latest.get(target.name)?.id)
+      if (!result.data) {
+        scope.signal.throwIfAborted()
+        throw lost(result)
+          ? new Error(`Submission could not be confirmed. ${recovery}`)
+          : gatewayError("Starting steps", result.error)
+      }
+      const submitted = result.data.steps
+      await context.progress({ title, scope: kind, scopeId, steps: submitted })
+      const ids = submitted.map((step) => step.id)
+      const started = submitted.filter((step) => !step.reused).length
+      let summary = `Accepted ${started} new attempt${started === 1 ? "" : "s"} in ${where(scope)}.`
+      if (started < submitted.length) {
+        summary += ` ${submitted.length - started} already existed with the same definition.`
+      }
+      if (result.data.error !== undefined) {
+        const accepted = ids.join(", ") || "none"
+        throw new Error(
+          `${summary} ${result.data.error}\nConfirmed attempts: ${accepted}.\nUnconfirmed: ${result.data.remaining?.join(", ")}. ${recovery}`
         )
-        return { content: renderSteps(summary, after, shown) }
       }
-      await context.progress({ title: `Wait for ${steps.length} steps` })
-      const waited = await waitFor(run, targets, wait, MAX_WAIT_SECONDS)
+      const received = await (
+        wait ? waitFor(scope, ids, wait, MAX_WAIT_SECONDS) : receive(scope, ids)
+      ).catch((error: unknown) => {
+        scope.signal.throwIfAborted()
+        throw new Error(
+          `${summary} Use get_steps or wait_steps for ${ids.join(", ")}. Do not resubmit these attempts.`,
+          { cause: error }
+        )
+      })
+      if (wait) summary += ` ${waitSummary(ids, received.steps, wait)}`
       return {
-        content: renderSteps(
-          `${summary} ${waited.summary}`,
-          waited.run,
-          waited.steps,
-          waited.notified
-        ),
+        content: renderReceived(summary, ids, received),
+        metadata: { receivedSteps: received.received },
       }
     },
   }) satisfies Info<typeof input>

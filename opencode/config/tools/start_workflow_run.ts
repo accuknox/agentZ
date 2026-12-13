@@ -43,7 +43,7 @@ export default (ctx: Plugin.Context) =>
       const { name, status } = result.data
       const follow = delivery
         ? "Its result arrives in this conversation when it ends, so keep working or end your turn instead of polling it."
-        : `Follow it with get_workflow_run and get_steps, giving workflow_name "${workflow_name}" and run_name "${name}".`
+        : `Follow it with get_workflow_run, giving workflow_name "${workflow_name}" and run_name "${name}", and its steps with get_steps, giving run_name "${name}".`
       return { content: `Started run ${name} of ${workflow_name}. It is ${status}. ${follow}` }
     },
   }) satisfies Info<typeof input>

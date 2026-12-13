@@ -28,6 +28,7 @@ import { Separator } from "@/components/ui/separator"
 import { sessionMessagesQueryOptions } from "@/features/chat/use-opencode-chat"
 import { active, projectRun, type RunSelection } from "@/features/workflows/run-view"
 import { useLiveRun } from "@/features/workflows/use-live-run"
+import type { StepSource } from "@/features/workflows/runs/run-files"
 import { useObjectURL } from "@/hooks/use-object-url"
 import type {
   ChatAttachment,
@@ -45,6 +46,7 @@ import {
 import { elapsedSeconds, formatDurationSeconds } from "@/lib/format"
 import { workflowRunPath } from "@/lib/workflow-routes"
 import { cn } from "@/lib/utils"
+import { StepResults, StepsCall } from "./steps"
 import { projectTimeline, subAgentState, type TimelineRow, type ToolCall } from "./timeline"
 import { isSelected, selectedClass, WorkGroup } from "./work"
 
@@ -53,6 +55,8 @@ type TranscriptAgent = {
   name: string
   workspaceId: string
   openFile: (path: string, name: string) => void
+  // The root chat whose steps report back into this transcript.
+  chat?: string
 }
 
 type RowProps = {
@@ -196,6 +200,18 @@ export function TranscriptRow({
                     call={part}
                     session={part.session}
                     agent={agent}
+                    scope={`${scope}:${row.key}`}
+                  />
+                )
+              if (agent && part?.type === "tool" && part.steps)
+                return (
+                  <StepsCall
+                    key={entry.key}
+                    call={part}
+                    steps={part.steps}
+                    agentName={agent.name}
+                    workspaceId={agent.workspaceId}
+                    active={active && row.isStreaming}
                     scope={`${scope}:${row.key}`}
                   />
                 )
@@ -376,14 +392,51 @@ export function TranscriptRow({
       return (
         <div className="mx-auto flex max-w-full flex-col items-center gap-1">
           <p className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-            <Status {...statuses.delivery.failed} className="text-sm" />
+            <Status
+              {...(row.steps ? statuses.delivery.steps : statuses.delivery.failed)}
+              className="text-sm"
+            />
             <span className="text-muted-foreground">{row.error}</span>
           </p>
+          {row.steps ? (
+            <p className="text-xs text-muted-foreground">
+              The finished steps and their files are kept. Send a message to continue with them.
+            </p>
+          ) : null}
           {row.run && agent ? <RunLine run={row.run} agent={agent} /> : null}
+          {row.steps?.length && agent?.chat ? (
+            <div className="w-full max-w-xl">
+              <StepResults
+                source={chatSteps(agent, agent.chat)}
+                ids={row.steps}
+                scope={`${scope}:${row.key}`}
+              />
+            </div>
+          ) : null}
+        </div>
+      )
+
+    case "step-results":
+      if (!agent?.chat) return null
+      return (
+        <div
+          data-selected={row.messageID === selected || undefined}
+          className={cn(row.messageID === selected && selectedClass)}
+        >
+          <StepResults
+            source={chatSteps(agent, agent.chat)}
+            ids={row.steps}
+            scope={`${scope}:${row.key}`}
+          />
         </div>
       )
   }
 }
+
+const chatSteps = (agent: TranscriptAgent, chat: string): StepSource => ({
+  workspaceId: agent.workspaceId,
+  path: { agentName: agent.name, scope: "chat", scopeId: chat },
+})
 
 // A sub-agent reads as a step that opens one level into its own transcript.
 // Its session stays live through the conversation's event stream.
@@ -472,7 +525,10 @@ function RunLine({ run, agent }: { run: ChatBackgroundWorkflowRun; agent: Transc
   })
   const live = detail.data !== undefined && (active(detail.data) || detail.data.status === "Failed")
   const steps = useQuery({
-    ...getStepsOptions({ headers, path }),
+    ...getStepsOptions({
+      headers,
+      path: { agentName: agent.name, scope: "workflow", scopeId: run.name },
+    }),
     retry: false,
     enabled: live,
   })

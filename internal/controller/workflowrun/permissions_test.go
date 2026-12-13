@@ -22,7 +22,7 @@ func effect(rules gatewayapi.OpencodePermissionRuleset, action string) gatewayap
 func TestSessionPermissions(t *testing.T) {
 	t.Parallel()
 	refs := []agentzv1alpha1.MCPConnectionRef{{
-		Name: "github",
+		ResourceReference: agentzv1alpha1.ResourceReference{Name: "github"},
 		Tools: []agentzv1alpha1.SandboxMCPTool{
 			{Name: "create_issue", RequireConsent: true},
 			{Name: "list_issues"},
@@ -35,10 +35,13 @@ func TestSessionPermissions(t *testing.T) {
 		want   gatewayapi.OpencodePermissionEffect
 	}{
 		{"no questions", "question", deny},
+		{"reports its own outcome", "set_workflowrun_status", allow},
 		{"no runs started from a run", "start_workflow_run", deny},
 		{"frozen definition only", "get_workflow", deny},
-		{"consented MCP tool preapproved", "github_create_issue", allow},
-		{"other MCP tool untouched", "github_list_issues", ""},
+		{"consented MCP tool preapproved", "gateway_github_create_issue", allow},
+		{"single connection alias", "gateway_create_issue", allow},
+		{"no unqualified grant", "github_create_issue", ""},
+		{"other MCP tool untouched", "gateway_github_list_issues", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -13,6 +13,7 @@ import {
   applyRunEvents,
   createRunState,
   projectRun,
+  projectSteps,
   settled,
   type BatchView,
   type RunView,
@@ -533,4 +534,43 @@ test("a run settles once its steps finish and its orchestrator tokens are final"
     false
   )
   assert.equal(settled(createRunState(ended, done)), true)
+})
+
+test("chat attempts lay out one batch per component and count each step by its latest attempt", () => {
+  const { node_name: _, ...chatStep } = step("extract")
+  const attempt = (id: string, overrides: Partial<RunStep>) => ({ ...chatStep, id, ...overrides })
+  const view = projectSteps({
+    batches: new Map([
+      ["c1", batch("c1", "2026-11-30T00:01:00Z")],
+      ["c2", batch("c2", "2026-11-30T00:02:00Z")],
+      ["c3", batch("c3", "2026-11-30T00:03:00Z")],
+    ]),
+    steps: new Map(
+      [
+        attempt("c1-extract", { batch_id: "c1", status: "Failed", retried_by: ["c3-extract"] }),
+        attempt("c1-compare", {
+          batch_id: "c1",
+          name: "compare",
+          status: "Failed",
+          disposition: "omitted",
+        }),
+        attempt("c3-extract", { batch_id: "c3", status: "Running", retry_of: "c1-extract" }),
+        attempt("c2-sample", { batch_id: "c2", name: "sample", kind: "subagent", tokens: 1200 }),
+      ].map((attempt) => [attempt.id, attempt])
+    ),
+  })
+
+  assert.deepEqual(
+    view.batches.map((b) => ({ batch: b.batch.id, number: b.number, status: b.status })),
+    [
+      { batch: "c1", number: 1, status: "Running" },
+      { batch: "c2", number: 2, status: "Succeeded" },
+      { batch: "c3", number: 3, status: "Running" },
+    ]
+  )
+  assert.deepEqual([...view.supersededBy], [["c1-extract", "c3-extract"]])
+  assert.deepEqual(
+    { ...view.counts, redone: view.redone, tokens: view.tokens },
+    { Queued: 0, Running: 1, Succeeded: 1, Failed: 1, Canceled: 0, redone: 1, tokens: 1200 }
+  )
 })

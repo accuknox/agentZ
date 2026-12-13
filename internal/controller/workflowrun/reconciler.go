@@ -23,7 +23,6 @@ import (
 	"net/http"
 	"time"
 
-	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -314,13 +313,16 @@ func (r *Reconciler) pruneOrphanRuns(ctx context.Context, run *agentzv1alpha1.Wo
 }
 
 func (r *Reconciler) batchesSettled(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (bool, error) {
-	batches := &wfv1.WorkflowList{}
-	err := r.List(ctx, batches, steps.OfRun(run)...)
+	child, err := steps.ForWorkflow(ctx, r.APIReader, run)
 	if err != nil {
-		return false, fmt.Errorf("list step batches: %w", err)
+		return false, err
 	}
-	for i := range batches.Items {
-		if !steps.Settled(&batches.Items[i]) {
+	batches, err := steps.Batches(ctx, r.APIReader, child)
+	if err != nil {
+		return false, err
+	}
+	for i := range batches {
+		if !steps.Settled(&batches[i]) {
 			return false, nil
 		}
 	}
@@ -414,7 +416,11 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
 	}
-	batches, pods, err := steps.List(ctx, r.APIReader, run)
+	child, err := steps.ForWorkflow(ctx, r.APIReader, run)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	batches, pods, err := steps.List(ctx, r.APIReader, child)
 	if err != nil {
 		return ctrl.Result{}, err
 	}

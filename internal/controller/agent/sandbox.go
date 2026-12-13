@@ -39,42 +39,28 @@ type sandboxConfig struct {
 	WorkspaceType agentzv1alpha1.WorkspaceType
 	// Environment is the Sandbox's environment image, set only while its
 	// EnvironmentReady condition is true.
-	Environment             string
-	EnvironmentReady        *metav1.Condition
-	AllowedHosts            []string
-	Model                   string
-	SmallModel              string
-	AttachmentModel         string
-	Providers               map[string]*opencodeProviderFile
-	OpenAICodexProviderIDs  []string
-	OpenAICodexPoolIDs      []string
-	InferenceURL            string
-	MCPURL                  string
-	SandboxNamespace        string
-	MCPConsentPermissionIDs []string
-	MCPRefs                 []mcpRefConfig
-	Skills                  []skillpkg.ManifestSkill
-}
-
-type mcpRefConfig struct {
-	Name  string
-	Tools []mcpToolConfig
-}
-
-type mcpToolConfig struct {
-	Name           string
-	RequireConsent bool
+	Environment            string
+	EnvironmentReady       *metav1.Condition
+	AllowedHosts           []string
+	Model                  string
+	SmallModel             string
+	AttachmentModel        string
+	Providers              map[string]*opencodeProviderFile
+	OpenAICodexProviderIDs []string
+	OpenAICodexPoolIDs     []string
+	InferenceURL           string
+	MCPURL                 string
+	MCPRefs                []agentzv1alpha1.MCPConnectionRef
+	Skills                 []skillpkg.ManifestSkill
 }
 
 func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Agent) (sandboxConfig, error) {
 	cfg := sandboxConfig{
-		AllowedHosts:            []string{},
-		Providers:               map[string]*opencodeProviderFile{},
-		OpenAICodexProviderIDs:  []string{},
-		OpenAICodexPoolIDs:      []string{},
-		MCPConsentPermissionIDs: []string{},
-		MCPRefs:                 []mcpRefConfig{},
-		Skills:                  []skillpkg.ManifestSkill{},
+		AllowedHosts:           []string{},
+		Providers:              map[string]*opencodeProviderFile{},
+		OpenAICodexProviderIDs: []string{},
+		OpenAICodexPoolIDs:     []string{},
+		Skills:                 []skillpkg.ManifestSkill{},
 	}
 	var workspace agentzv1alpha1.Workspace
 	err := r.Get(ctx, client.ObjectKey{Name: agt.Namespace}, &workspace)
@@ -106,7 +92,6 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	if err != nil {
 		return sandboxConfig{}, err
 	}
-	sandboxNamespace := sandbox.Namespace
 	if err := r.resolveModels(ctx, agt, sandbox, &cfg); err != nil {
 		return sandboxConfig{}, err
 	}
@@ -115,26 +100,6 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	}
 	allowedHosts := make([]string, len(sandbox.Spec.AllowedHosts))
 	copy(allowedHosts, sandbox.Spec.AllowedHosts)
-	mcpConsentPermissionIDs := make([]string, 0, len(sandbox.Spec.MCPConnectionRefs))
-	mcpRefs := make([]mcpRefConfig, 0, len(sandbox.Spec.MCPConnectionRefs))
-	for _, ref := range sandbox.Spec.MCPConnectionRefs {
-		tools := make([]mcpToolConfig, 0, len(ref.Tools))
-		for _, tool := range ref.Tools {
-			tools = append(tools, mcpToolConfig{
-				Name:           tool.Name,
-				RequireConsent: tool.RequireConsent,
-			})
-			if !tool.RequireConsent {
-				continue
-			}
-			mcpConsentPermissionIDs = append(mcpConsentPermissionIDs, ref.Name+"_"+tool.Name)
-		}
-		mcpRefs = append(mcpRefs, mcpRefConfig{
-			Name:  ref.Name,
-			Tools: tools,
-		})
-	}
-	slices.Sort(mcpConsentPermissionIDs)
 	skills, err := r.resolveImmutableSkills(ctx, skillKeys)
 	if err != nil {
 		return sandboxConfig{}, err
@@ -145,9 +110,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	}
 	cfg.AllowedHosts = allowedHosts
 	cfg.MCPURL = r.sandboxMCPURL(ctx, agt, sandbox)
-	cfg.SandboxNamespace = sandboxNamespace
-	cfg.MCPConsentPermissionIDs = mcpConsentPermissionIDs
-	cfg.MCPRefs = mcpRefs
+	cfg.MCPRefs = sandbox.Spec.MCPConnectionRefs
 	cfg.Skills = skills
 	return cfg, nil
 }

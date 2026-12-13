@@ -3,7 +3,7 @@
 import * as React from "react"
 import { DownloadIcon, FileIcon, FilesIcon, FolderArchiveIcon } from "lucide-react"
 import { toast } from "sonner"
-import { finished, type RunView } from "@/features/workflows/run-view"
+import { finished, type StepsView } from "@/features/workflows/run-view"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -11,9 +11,9 @@ import { Spinner } from "@/components/ui/spinner"
 import {
   createRunFileDownload,
   type ArtifactRef,
+  type CreateRunFileDownloadData,
   type RunStep,
   type StepOutput,
-  type WorkflowRunDetail,
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 
@@ -31,17 +31,15 @@ export class FileError extends Error {
   }
 }
 
-/** FileRun names the run whose files are fetched, straight from the bucket. */
-export type FileRun = Pick<WorkflowRunDetail, "agent_name" | "workflow_name" | "name"> & {
-  workspaceId: string
-}
+/** StepSource names the workflow run or chat whose steps and files are read. */
+export type StepSource = { workspaceId: string; path: CreateRunFileDownloadData["path"] }
 
 // The gateway only signs the URL. The bytes come from the bucket.
-export async function fileURL(run: FileRun, ref: ArtifactRef, signal?: AbortSignal) {
+export async function fileURL(source: StepSource, ref: ArtifactRef, signal?: AbortSignal) {
   const { data, error } = await createRunFileDownload({
     baseUrl: await getGatewayBaseURL(),
-    headers: { "X-AgentZ-Workspace-ID": run.workspaceId },
-    path: { agentName: run.agent_name, workflowName: run.workflow_name, runName: run.name },
+    headers: { "X-AgentZ-Workspace-ID": source.workspaceId },
+    path: source.path,
     body: ref,
     signal,
   })
@@ -49,9 +47,9 @@ export async function fileURL(run: FileRun, ref: ArtifactRef, signal?: AbortSign
   return data.url
 }
 
-async function download(run: FileRun, ref: ArtifactRef) {
+async function download(source: StepSource, ref: ArtifactRef) {
   try {
-    window.location.assign(await fileURL(run, ref))
+    window.location.assign(await fileURL(source, ref))
   } catch (error) {
     toast.error("Could not download file", {
       description: error instanceof Error ? error.message : undefined,
@@ -60,12 +58,12 @@ async function download(run: FileRun, ref: ArtifactRef) {
 }
 
 function FileRow({
-  run,
+  source,
   step,
   output,
   from,
 }: {
-  run: FileRun
+  source: StepSource
   step: RunStep
   output: StepOutput
   from?: string
@@ -86,7 +84,7 @@ function FileRow({
         aria-label={`Download ${output.name}`}
         disabled={!finished(step)}
         title={finished(step) ? undefined : "Available when the step finishes"}
-        onClick={() => void download(run, { step_id: step.id, output: output.name })}
+        onClick={() => void download(source, { step_id: step.id, output: output.name })}
       >
         <DownloadIcon />
       </Button>
@@ -95,19 +93,25 @@ function FileRow({
 }
 
 /** StepFiles lists a step's declared outputs with downloads. */
-export function StepFiles({ run, step }: { run: FileRun; step: RunStep }) {
+export function StepFiles({ source, step }: { source: StepSource; step: RunStep }) {
   if (!step.outputs.length) return <Note>This step declares no files.</Note>
   return (
     <ul className="divide-y divide-border/60">
       {step.outputs.map((output) => (
-        <FileRow key={output.name} run={run} step={step} output={output} />
+        <FileRow key={output.name} source={source} step={step} output={output} />
       ))}
     </ul>
   )
 }
 
 /** RunFiles lists the files of the latest attempt of every succeeded step. */
-export function RunFiles({ run, view }: { run: FileRun; view: RunView }) {
+export function RunFiles({
+  source,
+  view,
+}: {
+  source: StepSource
+  view: Pick<StepsView, "steps" | "supersededBy">
+}) {
   const files = view.steps
     .values()
     .filter((step) => step.status === "Succeeded" && !view.supersededBy.has(step.id))
@@ -134,7 +138,7 @@ export function RunFiles({ run, view }: { run: FileRun; view: RunView }) {
           {files.map(({ step, output }) => (
             <FileRow
               key={`${step.id}/${output.name}`}
-              run={run}
+              source={source}
               step={step}
               output={output}
               from={step.name}
@@ -179,10 +183,11 @@ export function Unavailable({
 type Log = { text: string; trimmed: boolean; done: boolean; error?: unknown }
 
 /** StepLog streams a script step's archived log from the bucket, keeping its tail. */
-export function StepLog({ run, step }: { run: FileRun; step: RunStep }) {
+export function StepLog({ source, step }: { source: StepSource; step: RunStep }) {
   const [log, setLog] = React.useState<Log>()
   const ready = finished(step)
-  const { workspaceId, agent_name, workflow_name, name } = run
+  const { workspaceId } = source
+  const { agentName, scope, scopeId } = source.path
   React.useEffect(() => {
     if (!ready) return
     const controller = new AbortController()
@@ -192,7 +197,7 @@ export function StepLog({ run, step }: { run: FileRun; step: RunStep }) {
     const show = (done: boolean) => setLog({ text, trimmed, done })
     void (async () => {
       const url = await fileURL(
-        { workspaceId, agent_name, workflow_name, name },
+        { workspaceId, path: { agentName, scope, scopeId } },
         { step_id: step.id, log: true },
         controller.signal
       )
@@ -224,7 +229,7 @@ export function StepLog({ run, step }: { run: FileRun; step: RunStep }) {
       window.cancelAnimationFrame(frame)
       setLog(undefined)
     }
-  }, [ready, workspaceId, agent_name, workflow_name, name, step.id])
+  }, [ready, workspaceId, agentName, scope, scopeId, step.id])
 
   if (!ready) return <Note>The log is stored when the step finishes.</Note>
   if (log?.error) return <Unavailable step={step} error={log.error} file="log" />
@@ -239,7 +244,7 @@ export function StepLog({ run, step }: { run: FileRun; step: RunStep }) {
           className="ml-auto"
           size="xs"
           variant="ghost"
-          onClick={() => void download(run, { step_id: step.id, log: true })}
+          onClick={() => void download(source, { step_id: step.id, log: true })}
         >
           <DownloadIcon /> Download log
         </Button>

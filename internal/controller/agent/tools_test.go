@@ -90,9 +90,15 @@ func TestPermissionRulesets(t *testing.T) {
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "create_workflow", "*", "allow"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "memory", "*", "allow"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "set_workflowrun_status", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "run_steps", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "wait_steps", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "artifact_put", "*", "deny"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "run_steps", "*", "allow"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "wait_steps", "*", "allow"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "artifact_put", "*", "allow"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "cancel_steps", "*", "allow"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "plan", "run_steps", "*", "deny"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "plan", "get_steps", "*", "allow"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "general", "run_steps", "*", "deny"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "general", "get_steps", "*", "deny"},
+		{agentzv1alpha1.WorkspaceTypeCoding, "build", "run_steps", "*", "deny"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "get_steps", "*", "allow"},
 		{agentzv1alpha1.WorkspaceTypeCoding, "build", "get_steps", "*", "deny"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "skill", "workflow-creator", "allow"},
@@ -122,9 +128,11 @@ func TestPermissionRulesets(t *testing.T) {
 func TestMCPConsent(t *testing.T) {
 	t.Parallel()
 	cfg := render(t, &agentzv1alpha1.Agent{}, sandboxConfig{
-		MCPURL:                  "http://gateway/mcp",
-		MCPConsentPermissionIDs: []string{"github_create_issue"},
-		MCPRefs:                 []mcpRefConfig{{Name: "github"}},
+		MCPURL: "http://gateway/mcp",
+		MCPRefs: []agentzv1alpha1.MCPConnectionRef{{
+			ResourceReference: agentzv1alpha1.ResourceReference{Name: "github"},
+			Tools:             []agentzv1alpha1.SandboxMCPTool{{Name: "create_issue", RequireConsent: true}},
+		}},
 	})
 	for _, action := range []string{"gateway_github_create_issue", "gateway_create_issue"} {
 		if got := effect(cfg.Permissions, action, "*"); got != "ask" {

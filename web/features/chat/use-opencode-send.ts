@@ -65,6 +65,7 @@ function chatInputsOptions(workspaceId: string, agentName: string, sessionID?: s
     // while work is queued and a slower fallback for missed idle notifications.
     refetchInterval: (query) =>
       query.state.data?.stopping ||
+      query.state.data?.steps_active ||
       query.state.data?.items.some((item) => item.state === "queued" || item.state === "sending")
         ? 2_000
         : 30_000,
@@ -101,7 +102,7 @@ export function useOpencodeSend(
         throw new Error(opencodeErrorMessage(error, "Could not stop the run"))
       })
       if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner)
-        return { items: [], stopping: false }
+        return { items: [], stopping: false, steps_active: false }
       void queryClient.invalidateQueries({ queryKey: queueKey, refetchType: "none" })
       return queryClient.fetchQuery(options)
     },
@@ -236,6 +237,7 @@ export function useOpencodeSend(
         } else {
           queryClient.setQueryData<ChatInputs>(target.queryKey, (current) => ({
             stopping: current?.stopping ?? false,
+            steps_active: current?.steps_active ?? false,
             items: [
               ...(current?.items ?? []).filter((item) => item.id !== result.data.id),
               ...(result.data.state === "delivered" || result.data.state === "removed"
@@ -263,6 +265,7 @@ export function useOpencodeSend(
     hasSession: Boolean(resolvedSessionID),
     // A persisted stop holds sending, but must still allow cancellation retries.
     canStop: !abort.isPending,
+    stepsActive: queue.data?.steps_active,
     canSubmit: !abort.isPending && !queue.data?.stopping,
     isStopping: abort.isPending || queue.data?.stopping === true,
     sendMessage: send.mutateAsync,

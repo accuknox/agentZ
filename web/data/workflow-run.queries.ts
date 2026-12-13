@@ -63,8 +63,7 @@ export async function getWorkflowRunCachedQuery(
 }
 export async function getStepsCachedQuery(
   agentName: GetStepsData["path"]["agentName"],
-  workflowName: GetStepsData["path"]["workflowName"],
-  runName: GetStepsData["path"]["runName"],
+  runName: GetStepsData["path"]["scopeId"],
   workspaceId: string
 ) {
   "use cache: private"
@@ -74,7 +73,7 @@ export async function getStepsCachedQuery(
 
   const { data, error } = await getSteps({
     ...privateCall(workspaceId),
-    path: { agentName, workflowName, runName },
+    path: { agentName, scope: "workflow", scopeId: runName },
   })
   return error ? { error } : { steps: data, error: undefined }
 }

@@ -90,10 +90,16 @@ export default function Chat(props: ChatProps) {
     sendState,
     pending: pendingMessages,
   } = send
-  const background = useBackgroundTasks(workspaceId, agentName, send.resolvedSessionID, coding)
   const rememberAgent = useRememberAgent(workspaceId, userID, props.chatPreferences)
   const chat = useChatHistory(identity, send.resolvedSessionID, userID, readiness)
   const { history, paging, isBusy, isPending, blocked, pane, waitingReason } = chat
+  const background = useBackgroundTasks(
+    workspaceId,
+    agentName,
+    send.resolvedSessionID,
+    coding,
+    history.messages
+  )
   const {
     selector,
     selection,
@@ -272,7 +278,11 @@ export default function Chat(props: ChatProps) {
             actions={{
               inputDisabled,
               submitDisabled,
-              busy: running || isStopping || queue.some((item) => item.state !== "recovered"),
+              busy:
+                running ||
+                send.stepsActive ||
+                isStopping ||
+                queue.some((item) => item.state !== "recovered"),
               isStopping,
               canStop: send.canStop,
               handleStop,

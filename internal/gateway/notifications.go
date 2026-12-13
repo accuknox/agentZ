@@ -81,9 +81,10 @@ func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, age
 	result := make([]gatewayapi.ChatBackground, len(rows))
 	for i, row := range rows {
 		result[i] = gatewayapi.ChatBackground{
-			MessageId: row.MessageID,
-			Completed: row.CompletedAt.Valid,
-			Error:     row.Error,
+			MessageId:  row.MessageID,
+			Completed:  row.CompletedAt.Valid,
+			Error:      row.Error,
+			StepResult: new(row.Origin == gatewaydb.ChatInputOriginStepResult),
 		}
 		if row.Outcome.Valid {
 			result[i].Outcome = new(gatewayapi.ChatBackgroundOutcome(row.Outcome.ChatBackgroundOutcome))
@@ -169,16 +170,15 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	if err != nil {
 		return err
 	}
-	session, err := client.SessionGetWithResponse(ctx, row.AgentName, row.SessionID)
+	active, err := client.SessionActiveWithResponse(ctx, row.AgentName)
 	if err != nil {
 		return err
 	}
-	if session.JSON200 == nil {
+	if active.JSON200 == nil {
 		return errors.New("cannot confirm background status")
 	}
-	// A turn an agent restart cut short is still busy until OpenCode
-	// resumes it on start.
-	if inputworkflow.SessionBusy(session.JSON200.Data) {
+	// A denied permission can end the turn without updating the session's idle time.
+	if _, running := active.JSON200.Data[row.SessionID]; running {
 		return nil
 	}
 	history, err := inputworkflow.SessionMessages(ctx, client, row.AgentName, row.SessionID)
@@ -192,7 +192,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	if result.failed {
 		_, err = s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
-			Error: "The agent could not process the workflow notification.",
+			Error: "The agent could not process the results.",
 		})
 		return err
 	}
@@ -212,7 +212,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		}
 		_, err = s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
-			Error: "The workflow notification ended without a confirmed result. It will not be replayed.",
+			Error: "The agent did not confirm processing the results. They will not be sent again automatically.",
 		})
 		return err
 	}
@@ -231,8 +231,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	return err
 }
 
-// notification is what a session's history tells of a workflow notification
-// once the session's execution has ended.
+// notification records the outcome of a background turn in the session history.
 type notification struct {
 	superseded bool
 	terminal   bool
@@ -276,7 +275,8 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 			if err != nil {
 				return result, err
 			}
-			result.failed = result.failed || idle.Outcome != gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded
+			result.failed = idle.Outcome != gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded
+			result.terminal = result.terminal || result.failed
 		case kind == "assistant":
 			assistant, err := message.AsOpencodeSessionMessageAssistant()
 			if err != nil {
@@ -288,7 +288,10 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 			}
 			switch *finish {
 			case gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls,
-				gatewayapi.OpencodeSessionMessageAssistantFinishUnknown:
+				gatewayapi.OpencodeSessionMessageAssistantFinishUnknown,
+				gatewayapi.OpencodeSessionMessageAssistantFinishError:
+				// An interrupted assistant step can be resumed after a restart.
+				// Without an idle outcome it does not confirm delivery.
 				continue
 			}
 			result.terminal = true
@@ -460,6 +463,9 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		if err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
+	}
+	if err := s.stopChatSteps(ctx, access, root.AgentName, root.SessionID, true); err != nil {
+		return err
 	}
 	// Remove future triggers even when the agent cannot yet stop its sessions.
 	client, err := s.agentClient(ctx, access.namespace, root.AgentName, s.agents.http)

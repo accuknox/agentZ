@@ -769,27 +769,27 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 		if r.Method == http.MethodPatch {
 			return agentName, "set-workflowrun-status", true
 		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches":
+	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/batches":
 		if r.Method == http.MethodPost {
 			return agentName, "submit-steps", true
 		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel":
+	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/batches/{batchId}/cancel":
 		if r.Method == http.MethodPost {
 			return agentName, "cancel-steps", true
 		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps":
+	case "/api/agent/{agentName}/steps/{scope}/{scopeId}":
 		if r.Method == http.MethodGet {
 			return agentName, "get-steps", true
 		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive":
+	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/receive":
 		if r.Method == http.MethodPost {
 			return agentName, "receive-steps", true
 		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download":
+	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download":
 		if r.Method == http.MethodPost {
 			return agentName, "get-artifact", true
 		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload":
+	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/upload":
 		if r.Method == http.MethodPost {
 			return agentName, "put-artifact", true
 		}

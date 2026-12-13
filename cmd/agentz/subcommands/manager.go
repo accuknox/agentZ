@@ -183,7 +183,7 @@ func newManagerCmd() *cli.Command {
 			&cli.BoolFlag{Name: "enable-http2", Destination: &cfg.enableHTTP2},
 			&cli.DurationFlag{
 				Name:        "workflowrun-orphan-retention",
-				Usage:       "Age limit for orphan terminal WorkflowRuns. 0 disables pruning",
+				Usage:       "Age limit for terminal orphan WorkflowRuns and idle chat StepRuns. 0 disables pruning",
 				Value:       workflowruncontroller.DefaultOrphanRetention,
 				Destination: &cfg.workflowRunOrphanRetention,
 			},
@@ -792,6 +792,7 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		OrphanRetention: cfg.workflowRunOrphanRetention,
 		TokenPath:       cfg.managerGatewayTokenPath,
 	}
+	stepRunReconciler := &workflowruncontroller.StepRunReconciler{Client: mgr.GetClient(), Retention: cfg.workflowRunOrphanRetention}
 	batchReconciler := &workflowruncontroller.BatchReconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
@@ -859,7 +860,7 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	for _, controller := range []interface{ SetupWithManager(ctrl.Manager) error }{
 		reconciler, guardrailConnectionReconciler, guardrailPolicyReconciler,
 		inferenceProviderReconciler, inferencePoolReconciler, sandboxReconciler,
-		workflowScheduleReconciler, workflowRunReconciler, batchReconciler,
+		workflowScheduleReconciler, workflowRunReconciler, stepRunReconciler, batchReconciler,
 		mcpConnReconciler, extAuthRuntimeReconciler, tenantReconciler,
 		workspaceReconciler, secretReconciler, skillReconciler,
 	} {

@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -906,11 +905,15 @@ func (s *Service) cancelEvaluation(ctx context.Context, job workflowdb.WorkflowR
 // finishedSteps returns a run's steps once every one has finished. A canceled
 // step can report its tokens after the run ends.
 func (s *Service) finishedSteps(ctx context.Context, run *agentzv1alpha1.WorkflowRun) ([]gatewayapi.RunStep, error) {
-	var batches wfv1.WorkflowList
-	if err := s.kube.cache.List(ctx, &batches, steps.OfRun(run)...); err != nil {
+	child, err := steps.ForWorkflow(ctx, s.kube.client, run)
+	if err != nil || child == nil {
 		return nil, err
 	}
-	status, err := steps.Status(batches.Items, nil, nil)
+	batches, err := steps.Batches(ctx, s.kube.client, child)
+	if err != nil {
+		return nil, err
+	}
+	status, err := steps.Status(batches, nil, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -627,19 +627,37 @@ func (s *Service) authorizeMCPTarget(ctx context.Context, sandboxNamespace, sand
 		return nil, fmt.Errorf("get sandbox %q: %w: %w", sandboxName, err, errCredentialUnavailable)
 	}
 
-	connections, err := mcp.LoadConnections(targetCtx, scope.Snapshot(s.authorityReader()), sandbox)
-	if err != nil {
-		return nil, fmt.Errorf("load sandbox mcp connections: %w: %w", err, errCredentialUnavailable)
-	}
-	for i := range connections {
-		conn := &connections[i]
-		if conn.Namespace != connectionNamespace {
+	reader := scope.Snapshot(s.authorityReader())
+	var scopeErr error
+	for _, ref := range sandbox.Spec.MCPConnectionRefs {
+		if ref.Name != connectionName {
 			continue
 		}
-		if conn.Name != connectionName {
+		ns, err := scope.SelectedNamespace(targetCtx, reader, sandbox.Namespace, scope.Selection{
+			Scope: ref.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
+			Name:  ref.Name,
+		})
+		if err != nil {
+			// a same-named reference in the other scope may still match.
+			scopeErr = err
 			continue
+		}
+		if ns != connectionNamespace {
+			continue
+		}
+		conn := &agentzv1alpha1.MCPConnection{}
+		key := ctrlclient.ObjectKey{Namespace: ns, Name: ref.Name}
+		if err := reader.Get(targetCtx, key, conn); err != nil {
+			if apierrors.IsNotFound(err) {
+				return nil, fmt.Errorf("mcp connection %q does not exist", ref.Name)
+			}
+			return nil, fmt.Errorf("get mcp connection %q: %w: %w", ref.Name, err, errCredentialUnavailable)
 		}
 		return conn, nil
+	}
+	if scopeErr != nil {
+		return nil, fmt.Errorf("resolve mcp connection %q scope: %w: %w", connectionName, scopeErr, errCredentialUnavailable)
 	}
 	return nil, fmt.Errorf("sandbox %q does not include mcp connection %q", sandboxName, connectionName)
 }

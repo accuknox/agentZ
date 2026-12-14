@@ -4,6 +4,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/labels"
+	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
+	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -80,5 +83,70 @@ func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 	metadata := sandboxConfig{AllowedHosts: []string{"169.254.169.254/32"}}
 	if _, err := r.buildEgressPolicySpec(agt, metadata); err == nil {
 		t.Fatal("a metadata CIDR produced an egress policy")
+	}
+}
+
+// TestStepEgress checks that only Argo steps can reach the API on a cluster node.
+func TestStepEgress(t *testing.T) {
+	t.Parallel()
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1"},
+	}
+	spec, err := (&Reconciler{}).buildEgressPolicySpec(agt, sandboxConfig{
+		WorkspaceType: agentzv1alpha1.WorkspaceTypeGeneral,
+		AllowedHosts:  []string{"0.0.0.0/0"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := agentAndStepRules(spec)
+	const k8s = ciliumlabels.LabelSourceK8sKeyPrefix
+	agent := labels.Set{k8s + agentzv1alpha1.AgentLabel: agt.Name}
+	step := labels.Set{
+		k8s + agentzv1alpha1.AgentLabel:          agt.Name,
+		k8s + agentzv1alpha1.StepRunUIDLabel:     "run",
+		k8s + agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID,
+	}
+	for i, rule := range rules {
+		if err := rule.DeepCopy().Sanitize(); err != nil {
+			t.Fatal(err)
+		}
+		selector, err := slimv1.LabelSelectorAsSelector(rule.EndpointSelector.LabelSelector)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if selector.Matches(agent) != (i == 0) || selector.Matches(step) != (i == 1) {
+			t.Fatalf("unexpected policy selector %s", selector)
+		}
+	}
+
+	var denied []labels.Selector
+	for _, deny := range rules[1].EgressDeny {
+		if len(deny.ToEntities) != 0 && len(deny.ToPorts) == 0 {
+			t.Fatalf("blanket entity deny overrides step egress: %v", deny.ToEntities)
+		}
+		for _, node := range deny.ToEndpoints {
+			selector, err := slimv1.LabelSelectorAsSelector(node.LabelSelector)
+			if err != nil {
+				t.Fatal(err)
+			}
+			denied = append(denied, selector)
+		}
+	}
+	for _, key := range []string{"reserved.host", "reserved.remote-node"} {
+		node := labels.Set{key: ""}
+		apiServer := labels.Set{key: "", "reserved.kube-apiserver": ""}
+		blocked := false
+		for _, selector := range denied {
+			if selector.Matches(node) {
+				blocked = true
+			}
+			if selector.Matches(apiServer) {
+				t.Errorf("%s blocks API on %s", selector, key)
+			}
+		}
+		if !blocked {
+			t.Errorf("step can reach non-API node %s", key)
+		}
 	}
 }

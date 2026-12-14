@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -43,7 +44,11 @@ func (r *Reconciler) reconcileEgressPolicy(ctx context.Context, agt *agentzv1alp
 		ObjectMeta: metav1.ObjectMeta{Name: agt.Name + egressPolicySuffix, Namespace: agt.Namespace},
 	}
 	return r.apply(ctx, agt, policy, resourceLabels(agt), func() error {
-		policy.Spec = spec
+		if envCfg.WorkspaceType == agentzv1alpha1.WorkspaceTypeGeneral {
+			policy.Spec, policy.Specs = nil, agentAndStepRules(spec)
+			return nil
+		}
+		policy.Spec, policy.Specs = spec, nil
 		return nil
 	})
 }
@@ -91,6 +96,44 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 			}},
 		}),
 	}, nil
+}
+
+func agentAndStepRules(agent *ciliumapi.Rule) ciliumapi.Rules {
+	const stepUID = ciliumlabels.LabelSourceK8sKeyPrefix + agentzv1alpha1.StepRunUIDLabel
+	const instance = ciliumlabels.LabelSourceK8sKeyPrefix + agentzv1alpha1.ArgoInstanceIDLabel
+	step := agent.DeepCopy()
+	agent.EndpointSelector.AddMatchExpression(stepUID, slimv1.LabelSelectorOpDoesNotExist, nil)
+	step.EndpointSelector.AddMatchExpression(stepUID, slimv1.LabelSelectorOpExists, nil)
+	step.EndpointSelector.AddMatch(instance, agentzv1alpha1.ArgoInstanceID)
+
+	// the API server can share a host identity. A blanket node deny overrides
+	// the workspace's API allow for Argo's wait container.
+	const apiServer = ciliumlabels.LabelSourceReservedKeyPrefix + ciliumlabels.IDNameKubeAPIServer
+	nodes := make([]ciliumapi.EndpointSelector, 0, 2)
+	for _, name := range []string{ciliumlabels.IDNameHost, ciliumlabels.IDNameRemoteNode} {
+		label := ciliumlabels.NewLabel(name, "", ciliumlabels.LabelSourceReserved)
+		node := ciliumapi.NewESFromLabels(label)
+		node.AddMatchExpression(apiServer, slimv1.LabelSelectorOpDoesNotExist, nil)
+		nodes = append(nodes, node)
+	}
+
+	// deny all API host ports except TCP 443 and 6443, even with a public CIDR allow.
+	blocked := []ciliumapi.PortProtocol{
+		{Port: "1", EndPort: 442, Protocol: ciliumapi.ProtoTCP},
+		{Port: "444", EndPort: 6442, Protocol: ciliumapi.ProtoTCP},
+		{Port: "6444", EndPort: 65535, Protocol: ciliumapi.ProtoTCP},
+		{Port: "0", Protocol: ciliumapi.ProtoUDP},
+		{Port: "0", Protocol: ciliumapi.ProtoSCTP},
+	}
+	step.EgressDeny = append(networkpolicy.MetadataEgressDeny(),
+		ciliumapi.EgressDenyRule{
+			EgressCommonRule: ciliumapi.EgressCommonRule{ToEndpoints: nodes},
+		},
+		ciliumapi.EgressDenyRule{
+			EgressCommonRule: networkpolicy.KubeAPIServerEgress().EgressCommonRule,
+			ToPorts:          ciliumapi.PortDenyRules{{Ports: blocked}},
+		})
+	return ciliumapi.Rules{agent, step}
 }
 
 func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host) []ciliumapi.EgressRule {

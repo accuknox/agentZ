@@ -72,7 +72,7 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 		status.URL = ""
 		if svcErr == nil {
 			status.ServiceName = svc.Name
-			status.URL = fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", svc.Name, svc.Namespace, 4096)
+			status.URL = fmt.Sprintf("http://%s.%s.svc.cluster.local:4096", svc.Name, svc.Namespace)
 		}
 		status.ObservedGeneration = agt.Generation
 		set := func(t agentzv1alpha1.ConditionType, s metav1.ConditionStatus, reason, message string) {
@@ -83,7 +83,11 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 		yes, no := metav1.ConditionTrue, metav1.ConditionFalse
 		// Only a wake from sleep reads as Waking; rollouts keep their own reasons.
 		lastReady := apimeta.FindStatusCondition(agt.Status.Conditions, ready.String())
-		wasAsleep := lastReady != nil && (lastReady.Reason == agentzv1alpha1.ReasonAsleep || lastReady.Reason == agentzv1alpha1.ReasonWaking)
+		var lastReason string
+		if lastReady != nil {
+			lastReason = lastReady.Reason
+		}
+		wasAsleep := lastReason == agentzv1alpha1.ReasonAsleep || lastReason == agentzv1alpha1.ReasonWaking
 		switch {
 		case blocked != nil:
 			moving, failing := yes, no

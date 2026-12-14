@@ -155,15 +155,17 @@ func insertTraceEventBatch(ctx context.Context, tx pgx.Tx, traces []traceSpanEve
 	spans := make([]observerdb.InsertTraceSpanParams, 0, len(traces))
 	payloads := make([]observerdb.InsertTraceSpanPayloadParams, 0, len(traces))
 	mcpInvocations := make([]observerdb.InsertMCPToolInvocationParams, 0, len(traces))
+	mcpTraceIndex := make([]int, 0, len(traces))
 	traceIDs := make([][]byte, 0, len(traces))
 	traceSessions := make([]observerdb.RefreshTraceSessionSummaryParams, 0, len(traces))
 	seenTraceIDs := make(map[string]struct{}, len(traces))
 	seenTraceSessions := make(map[string]struct{}, len(traces))
-	for _, ev := range traces {
+	for i, ev := range traces {
 		spans = append(spans, ev.span)
 		payloads = append(payloads, ev.payload)
 		if ev.mcpToolCall != nil {
 			mcpInvocations = append(mcpInvocations, *ev.mcpToolCall)
+			mcpTraceIndex = append(mcpTraceIndex, i)
 		}
 
 		traceKey := string(ev.span.TraceID)
@@ -205,16 +207,7 @@ func insertTraceEventBatch(ctx context.Context, tx pgx.Tx, traces []traceSpanEve
 	if len(mcpInvocations) > 0 {
 		q.InsertMCPToolInvocation(ctx, mcpInvocations).Exec(func(i int, err error) {
 			if err != nil && batchErr == nil {
-				for j, ev := range traces {
-					if ev.mcpToolCall == nil {
-						continue
-					}
-					if i == 0 {
-						batchErr = &recordError{error: err, index: j, stage: "MCP invocation"}
-						break
-					}
-					i--
-				}
+				batchErr = &recordError{error: err, index: mcpTraceIndex[i], stage: "MCP invocation"}
 			}
 		})
 		if batchErr != nil {
@@ -254,8 +247,8 @@ type appInvocation struct {
 }
 
 func insertAppOperationBatch(ctx context.Context, q *observerdb.Queries, operations []observerdb.InsertAppOperationParams) error {
-	invocations := make([]appInvocation, 0)
-	lockKeys := make([]string, 0)
+	var invocations []appInvocation
+	var lockKeys []string
 	seen := make(map[appInvocation]bool)
 	for _, op := range operations {
 		ids := []string{op.ToolCallID}

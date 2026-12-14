@@ -46,6 +46,13 @@ let database: ReturnType<typeof openDB<DraftDatabase>> | undefined
 let channel: BroadcastChannel | undefined
 let generation = 0
 
+function setMetadata(
+  key: string,
+  { message: _message, submission: _submission, queueEdit: _queueEdit, ...info }: SessionDraft
+) {
+  metadata.set(key, info)
+}
+
 function forget() {
   generation += 1
   for (const timer of writes.values()) clearTimeout(timer)
@@ -115,8 +122,7 @@ async function openDrafts(): ReturnType<typeof openDB<DraftDatabase>> {
         // A remote edit must not replace this tab's unflushed input.
         if (!draft || writes.has(key) || writing.has(key)) return
         records.set(key, draft)
-        const { message: _message, submission: _submission, queueEdit: _queueEdit, ...info } = draft
-        metadata.set(key, info)
+        setMetadata(key, draft)
         persisted.add(key)
         publish(data.scope)
       } catch {
@@ -186,8 +192,7 @@ export const sessionDrafts = {
           : row
         const key = JSON.stringify([scope, row.id])
         records.set(key, draft)
-        const { message: _message, submission: _submission, queueEdit: _queueEdit, ...info } = draft
-        metadata.set(key, info)
+        setMetadata(key, draft)
         persisted.add(key)
       }
       await tx.done
@@ -243,8 +248,7 @@ export const sessionDrafts = {
     }
     const key = JSON.stringify([scope, draft.id])
     records.set(key, draft)
-    const { message: _message, submission: _submission, queueEdit: _queueEdit, ...info } = draft
-    metadata.set(key, info)
+    setMetadata(key, draft)
     publish(scope)
     return draft
   },
@@ -264,10 +268,7 @@ export const sessionDrafts = {
     const draft = { ...current, ...change }
     records.set(key, draft)
     const contentOnly = Object.keys(change).every((key) => key === "message")
-    if (!contentOnly) {
-      const { message: _message, submission: _submission, queueEdit: _queueEdit, ...info } = draft
-      metadata.set(key, info)
-    }
+    if (!contentOnly) setMetadata(key, draft)
     if (!contentOnly || !active.has(key)) publish(scope)
     clearTimeout(writes.get(key))
     writes.set(

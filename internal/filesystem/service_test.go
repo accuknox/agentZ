@@ -13,6 +13,16 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
+type routeRequest struct {
+	method, target string
+	body           any
+}
+
+type gitPathCase struct {
+	req  GitRequest
+	want string
+}
+
 // newTestService roots a service at home and places a secret beside it, linked
 // from inside the root as both a file and a directory.
 func newTestService(t *testing.T) (http.Handler, string, string) {
@@ -25,13 +35,14 @@ func newTestService(t *testing.T) (http.Handler, string, string) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o600); err != nil {
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(outside, filepath.Join(home, "escape")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(home, "secret-link")); err != nil {
+	if err := os.Symlink(secret, filepath.Join(home, "secret-link")); err != nil {
 		t.Fatal(err)
 	}
 	root, err := os.OpenRoot(home)
@@ -84,10 +95,11 @@ func TestCheckPath(t *testing.T) {
 			t.Errorf("checkPath(%q) = %+v, want valid", name, ferr)
 		}
 	}
-	for _, name := range []string{
+	invalid := []string{
 		"", "/etc/passwd", "..", "../home", "a/../../b", "a/..", "./a", "a/.", "a//b", "a/", "a\x00b",
 		strings.Repeat("a", 4097),
-	} {
+	}
+	for _, name := range invalid {
 		if ferr := checkPath(name); ferr == nil || ferr.code != "invalid_path" {
 			t.Errorf("checkPath(%q) = %+v, want invalid_path", name, ferr)
 		}
@@ -100,10 +112,7 @@ func TestFileRoutesStayInsideRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home, "inside.txt"), []byte("inside"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	requests := []struct {
-		method, target string
-		body           any
-	}{
+	requests := []routeRequest{
 		{http.MethodGet, "/file?path=../outside/secret.txt", nil},
 		{http.MethodGet, "/file?path=secret-link", nil},
 		{http.MethodGet, "/raw?path=secret-link", nil},
@@ -129,15 +138,18 @@ func TestFileRoutesStayInsideRoot(t *testing.T) {
 		t.Fatalf("inside.txt was moved: %v", err)
 	}
 
-	if rec := serve(t, h, http.MethodPut, "/raw?path=secret-link", "replaced"); rec.Code != http.StatusOK {
+	rec := serve(t, h, http.MethodPut, "/raw?path=secret-link", "replaced")
+	if rec.Code != http.StatusOK {
 		t.Fatalf("write over link = %d %s, want the link replaced in place", rec.Code, rec.Body)
 	}
-	if info, err := os.Lstat(filepath.Join(home, "secret-link")); err != nil || !info.Mode().IsRegular() {
+	info, err := os.Lstat(filepath.Join(home, "secret-link"))
+	if err != nil || !info.Mode().IsRegular() {
 		t.Fatalf("secret-link = %v, %v; want a regular file inside the root", info, err)
 	}
 	assertOutsideUntouched(t, outside)
 
-	if rec := serve(t, h, http.MethodDelete, "/entry?path=escape", nil); rec.Code != http.StatusNoContent {
+	rec = serve(t, h, http.MethodDelete, "/entry?path=escape", nil)
+	if rec.Code != http.StatusNoContent {
 		t.Fatalf("delete link = %d %s, want 204", rec.Code, rec.Body)
 	}
 	if _, err := os.Lstat(filepath.Join(home, "escape")); !os.IsNotExist(err) {
@@ -161,7 +173,8 @@ func TestWriteFileRequiresCurrentVersion(t *testing.T) {
 	stale := gatewayapi.WriteAgentFileRequest{Path: "notes/todo.md", Content: "lost", ExpectedVersion: "stale"}
 	rec = serve(t, h, http.MethodPut, "/file", stale)
 	var conflict gatewayapi.AgentFileConflict
-	if err := json.Unmarshal(rec.Body.Bytes(), &conflict); err != nil || rec.Code != http.StatusConflict || conflict.Current.Version != meta.Version {
+	err := json.Unmarshal(rec.Body.Bytes(), &conflict)
+	if err != nil || rec.Code != http.StatusConflict || conflict.Current.Version != meta.Version {
 		t.Fatalf("stale write = %d %s, want 409 with the current version", rec.Code, rec.Body)
 	}
 
@@ -186,13 +199,12 @@ func TestWriteFileRequiresCurrentVersion(t *testing.T) {
 func TestGitStaysInsideManagedProjects(t *testing.T) {
 	t.Parallel()
 	h, home, outside := newTestService(t)
-	s := &service{}
 	root, err := os.OpenRoot(home)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	s.root = root
+	s := &service{root: root}
 	if err := os.Mkdir(filepath.Join(home, "Projects"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -203,10 +215,7 @@ func TestGitStaysInsideManagedProjects(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(home, "notes"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, tt := range []struct {
-		req  GitRequest
-		want string
-	}{
+	cases := []gitPathCase{
 		{GitRequest{Root: "Other/p", Directory: "Other/p/wt"}, "managed project path"},
 		{GitRequest{Root: "/Projects/p", Directory: "/Projects/p/wt"}, "managed project path"},
 		{GitRequest{Root: "Projects/../notes", Directory: "Projects/../notes/wt", Prepare: true}, "managed project path"},
@@ -214,21 +223,24 @@ func TestGitStaysInsideManagedProjects(t *testing.T) {
 		{GitRequest{Root: "Projects/p", Directory: "Projects/q/wt"}, "does not belong to project"},
 		{GitRequest{Root: "Projects/linked", Directory: "Projects/linked/wt"}, "escapes agent home"},
 		{GitRequest{Root: "Projects/linked", Directory: "Projects/linked/wt", Prepare: true}, "escapes"},
-	} {
+	}
+	for _, tt := range cases {
 		_, err := s.runGit(t.Context(), tt.req)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("runGit(%+v) = %v, want %q", tt.req, err, tt.want)
 		}
 	}
-	if entries, err := os.ReadDir(filepath.Join(home, "notes")); err != nil || len(entries) != 0 {
+	entries, err := os.ReadDir(filepath.Join(home, "notes"))
+	if err != nil || len(entries) != 0 {
 		t.Fatalf("notes entries = %v, %v; want nothing created outside Projects", entries, err)
 	}
 	assertOutsideUntouched(t, outside)
 
-	for _, projectRoot := range []string{
+	invalidRoots := []string{
 		"Projects/u/github", "Projects/u/gitlab/p", "Projects/u/github/p/x", "Projects/u/github/../p",
 		"Projects/linked/github/p",
-	} {
+	}
+	for _, projectRoot := range invalidRoots {
 		rec := serve(t, h, http.MethodDelete, "/project", GitRequest{Root: projectRoot})
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("delete %q = %d %s, want 400", projectRoot, rec.Code, rec.Body)
@@ -240,7 +252,8 @@ func TestGitStaysInsideManagedProjects(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(project, "repo"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if rec := serve(t, h, http.MethodDelete, "/project", GitRequest{Root: "Projects/u/github/p"}); rec.Code != http.StatusOK {
+	rec := serve(t, h, http.MethodDelete, "/project", GitRequest{Root: "Projects/u/github/p"})
+	if rec.Code != http.StatusOK {
 		t.Fatalf("delete project = %d %s, want 200", rec.Code, rec.Body)
 	}
 	if _, err := os.Stat(project); !os.IsNotExist(err) {

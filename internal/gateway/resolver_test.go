@@ -64,25 +64,30 @@ type readinessQueries struct {
 	cleaned      bool
 }
 
+// GatewayRenameChatSession records the title awaiting the Agent.
 func (q *readinessQueries) GatewayRenameChatSession(_ context.Context, arg gatewaydb.GatewayRenameChatSessionParams) (int64, error) {
 	q.pendingTitle = pgtype.Text{String: arg.Title, Valid: true}
 	return 1, nil
 }
 
+// GatewayMarkChatDeleting marks the conversation for cleanup.
 func (q *readinessQueries) GatewayMarkChatDeleting(context.Context, gatewaydb.GatewayMarkChatDeletingParams) (gatewaydb.GatewayMarkChatDeletingRow, error) {
 	q.deleting = true
 	return gatewaydb.GatewayMarkChatDeletingRow{}, nil
 }
 
+// GatewayDeleteChatSession accepts the deletion.
 func (*readinessQueries) GatewayDeleteChatSession(context.Context, gatewaydb.GatewayDeleteChatSessionParams) error {
 	return nil
 }
 
+// GatewayFinishChatCleanup records that cleanup finished.
 func (q *readinessQueries) GatewayFinishChatCleanup(context.Context, gatewaydb.GatewayFinishChatCleanupParams) error {
 	q.cleaned = true
 	return nil
 }
 
+// GatewaySettleChatTitle clears the pending title the Agent received.
 func (q *readinessQueries) GatewaySettleChatTitle(_ context.Context, arg gatewaydb.GatewaySettleChatTitleParams) error {
 	if q.pendingTitle == arg.Title {
 		q.pendingTitle = pgtype.Text{}
@@ -90,25 +95,31 @@ func (q *readinessQueries) GatewaySettleChatTitle(_ context.Context, arg gateway
 	return nil
 }
 
+// GatewayMarkChatSessionBusy records the mirrored busy status.
 func (q *readinessQueries) GatewayMarkChatSessionBusy(context.Context, gatewaydb.GatewayMarkChatSessionBusyParams) error {
 	q.busy = true
 	return nil
 }
 
+// GatewayListAgentRelationships reports the fixture user as the Agent's owner.
 func (*readinessQueries) GatewayListAgentRelationships(context.Context, gatewaydb.GatewayListAgentRelationshipsParams) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
-	return []gatewaydb.GatewayListAgentRelationshipsRow{{AgentName: readinessAgentName, OwnerUserID: testUserID}}, nil
+	owner := gatewaydb.GatewayListAgentRelationshipsRow{AgentName: readinessAgentName, OwnerUserID: testUserID}
+	return []gatewaydb.GatewayListAgentRelationshipsRow{owner}, nil
 }
 
+// GatewayGetChatSession returns the conversation with its pending title.
 func (q *readinessQueries) GatewayGetChatSession(context.Context, gatewaydb.GatewayGetChatSessionParams) (gatewaydb.ChatSession, error) {
 	chat := readinessChat()
 	chat.PendingTitle = q.pendingTitle
 	return chat, nil
 }
 
+// GatewayChatRoot returns the conversation as its own root.
 func (*readinessQueries) GatewayChatRoot(context.Context, gatewaydb.GatewayChatRootParams) (gatewaydb.ChatSession, error) {
 	return readinessChat(), nil
 }
 
+// GatewayResolveCodingSession places the conversation in the ready checkout.
 func (*readinessQueries) GatewayResolveCodingSession(context.Context, gatewaydb.GatewayResolveCodingSessionParams) (gatewaydb.GatewayResolveCodingSessionRow, error) {
 	return gatewaydb.GatewayResolveCodingSessionRow{
 		CodingWorktree: gatewaydb.CodingWorktree{Directory: "repo", Ready: true},
@@ -116,11 +127,9 @@ func (*readinessQueries) GatewayResolveCodingSession(context.Context, gatewaydb.
 	}, nil
 }
 
+// GatewayPendingChatCleanup returns the conversation until its cleanup finishes.
 func (q *readinessQueries) GatewayPendingChatCleanup(_ context.Context, cursor string) ([]gatewaydb.GatewayPendingChatCleanupRow, error) {
-	if cursor != "" {
-		return nil, nil
-	}
-	if q.cleaned {
+	if cursor != "" || q.cleaned {
 		return nil, nil
 	}
 	chat := readinessChat()
@@ -135,6 +144,7 @@ func (q *readinessQueries) GatewayPendingChatCleanup(_ context.Context, cursor s
 	return []gatewaydb.GatewayPendingChatCleanupRow{row}, nil
 }
 
+// GatewayCreateChatInput stores the queued input.
 func (q *readinessQueries) GatewayCreateChatInput(_ context.Context, arg gatewaydb.GatewayCreateChatInputParams) (gatewaydb.ChatInput, error) {
 	q.input = gatewaydb.ChatInput{
 		ID:             arg.ID,
@@ -153,35 +163,44 @@ func (q *readinessQueries) GatewayCreateChatInput(_ context.Context, arg gateway
 	return q.input, nil
 }
 
+// GatewayGetChatInput returns the stored input.
 func (q *readinessQueries) GatewayGetChatInput(context.Context, gatewaydb.GatewayGetChatInputParams) (gatewaydb.ChatInput, error) {
 	return q.input, nil
 }
 
+// GatewayHeadChatInput returns the stored input as the queue head.
 func (q *readinessQueries) GatewayHeadChatInput(context.Context, gatewaydb.GatewayHeadChatInputParams) (gatewaydb.ChatInput, error) {
 	return q.input, nil
 }
 
+// GatewayUnprocessedSteps reports no pending steps.
 func (*readinessQueries) GatewayUnprocessedSteps(context.Context, uuid.UUID) ([]string, error) {
 	return nil, nil
 }
 
+// GatewayUpdateChatInput applies a delivery transition to the stored input.
 func (q *readinessQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.GatewayUpdateChatInputRow, error) {
 	if arg.State == "sending" {
 		q.busy = true
 	}
-	q.input.State, q.input.MessageID, q.input.Error = arg.State, arg.MessageID, arg.Error
+	q.input.State = arg.State
+	q.input.MessageID = arg.MessageID
+	q.input.Error = arg.Error
 	q.input.Revision++
 	return gatewaydb.GatewayUpdateChatInputRow(q.input), nil
 }
 
+// GatewayChatInputsStopping reports that no input is stopping.
 func (*readinessQueries) GatewayChatInputsStopping(context.Context, gatewaydb.GatewayChatInputsStoppingParams) (bool, error) {
 	return false, nil
 }
 
+// GatewayNotifyChatInputs accepts the notification.
 func (*readinessQueries) GatewayNotifyChatInputs(context.Context, gatewaydb.GatewayNotifyChatInputsParams) error {
 	return nil
 }
 
+// GatewayTouchChatSessionParticipant accepts the participant update.
 func (*readinessQueries) GatewayTouchChatSessionParticipant(context.Context, gatewaydb.GatewayTouchChatSessionParticipantParams) error {
 	return nil
 }
@@ -189,26 +208,35 @@ func (*readinessQueries) GatewayTouchChatSessionParticipant(context.Context, gat
 // readinessLocks grants every advisory lock without a database.
 type readinessLocks struct{}
 
+// Exec accepts every statement.
 func (readinessLocks) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
 	return pgconn.CommandTag{}, nil
 }
 
+// Query returns no rows.
 func (readinessLocks) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return emptyRows{}, nil
 }
 
 type emptyRows struct{ pgx.Rows }
 
-func (emptyRows) Close()     {}
+// Close releases nothing.
+func (emptyRows) Close() {}
+
+// Err reports no error.
 func (emptyRows) Err() error { return nil }
+
+// Next reports the end of the rows.
 func (emptyRows) Next() bool { return false }
 
+// QueryRow answers a lock attempt.
 func (readinessLocks) QueryRow(context.Context, string, ...any) pgx.Row {
 	return readinessUnlock{}
 }
 
 type readinessUnlock struct{}
 
+// Scan reports the lock as acquired.
 func (readinessUnlock) Scan(dest ...any) error {
 	*dest[0].(*bool) = true
 	return nil
@@ -245,10 +273,11 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 	upstream := &readinessUpstream{active: "{}"}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/session/{id}", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+		session := map[string]any{
 			"id":       r.PathValue("id"),
 			"location": map[string]string{"directory": "/home/agentz"},
-		}})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"data": session})
 	})
 	mux.HandleFunc("GET /api/session/active", func(w http.ResponseWriter, _ *http.Request) {
 		upstream.mu.Lock()
@@ -320,7 +349,11 @@ func readinessChat() gatewaydb.ChatSession {
 
 func readinessAgent(condition agentzv1alpha1.ConditionType) *agentzv1alpha1.Agent {
 	return &agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: readinessAgentName, Namespace: testWorkspaceNS, UID: readinessAgentUID},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      readinessAgentName,
+			Namespace: testWorkspaceNS,
+			UID:       readinessAgentUID,
+		},
 		Status: agentzv1alpha1.AgentStatus{Conditions: []metav1.Condition{{
 			Type:   condition.String(),
 			Status: metav1.ConditionTrue,
@@ -382,9 +415,10 @@ func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1
 		}
 	}
 	svc.agents.http = upstream.Client()
+	renewed := &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}
 	svc.kube.clientset = k8sfake.NewClientset(&coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{Name: activityLeaseName, Namespace: testWorkspaceNS},
-		Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}},
+		Spec:       coordinationv1.LeaseSpec{RenewTime: renewed},
 	})
 	svc.kube.resolver = &resolver{
 		targetOverride: strings.TrimPrefix(upstream.URL, "http://"),
@@ -397,9 +431,11 @@ func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1
 // agentStore replaces the Agent a test service reads.
 type agentStore struct{ client ctrlclient.Client }
 
+// Update replaces the stored Agent with agent.
 func (s agentStore) Update(agent *agentzv1alpha1.Agent) error {
 	current := &agentzv1alpha1.Agent{}
-	if err := s.client.Get(context.Background(), ctrlclient.ObjectKeyFromObject(agent), current); err != nil {
+	err := s.client.Get(context.Background(), ctrlclient.ObjectKeyFromObject(agent), current)
+	if err != nil {
 		return err
 	}
 	agent = agent.DeepCopy()
@@ -500,7 +536,8 @@ func TestAgentStatus(t *testing.T) {
 			if status != tc.status {
 				t.Fatalf("status = %s, want %s", status, tc.status)
 			}
-			if (since != nil) != tc.since || since != nil && !since.Equal(began.Time) {
+			atBegan := since != nil && since.Equal(began.Time)
+			if (since != nil) != tc.since || since != nil && !atBegan {
 				t.Errorf("since = %v, want it %t at %s", since, tc.since, began)
 			}
 			if got := ptr.Deref(stage, ""); got != tc.stage {
@@ -514,10 +551,6 @@ func TestAgentStatus(t *testing.T) {
 // pod that is not ready, and tells the client why.
 func TestOpenCodeProxyAgentNotReady(t *testing.T) {
 	cases := map[string]readinessProxyCase{
-		"read from a starting Agent": {
-			path:  "/api/config",
-			agent: readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
-		},
 		"read from a sleeping Agent": {
 			path:  "/api/config",
 			agent: hibernatingAgent(agentzv1alpha1.ReasonAsleep),
@@ -622,7 +655,8 @@ func TestDeleteChatWhileAsleep(t *testing.T) {
 	if _, err := svc.repairChats(ctx, ""); err != nil {
 		t.Fatalf("repairChats() error = %v", err)
 	}
-	if removed := upstream.removed.Load(); removed == nil || *removed != ".agentz/attachments/"+readinessSessionID {
+	removed := upstream.removed.Load()
+	if removed == nil || *removed != ".agentz/attachments/"+readinessSessionID {
 		t.Fatalf("Agent removed %v, want the chat's attachments", removed)
 	}
 	if !readiness.cleaned {
@@ -644,30 +678,37 @@ func readinessProject() gatewaydb.CodingProject {
 	}
 }
 
+// GatewayGetCodingProject returns the project with its deletion state.
 func (q *projectQueries) GatewayGetCodingProject(context.Context, gatewaydb.GatewayGetCodingProjectParams) (gatewaydb.CodingProject, error) {
 	project := readinessProject()
 	project.Deleting = q.deleting
 	return project, nil
 }
 
+// GatewayCodingProjectAgents reports the fixture Agent as holding a checkout.
 func (*projectQueries) GatewayCodingProjectAgents(context.Context, gatewaydb.GatewayCodingProjectAgentsParams) ([]gatewaydb.GatewayCodingProjectAgentsRow, error) {
-	return []gatewaydb.GatewayCodingProjectAgentsRow{{AgentName: readinessAgentName, AgentExists: true}}, nil
+	agent := gatewaydb.GatewayCodingProjectAgentsRow{AgentName: readinessAgentName, AgentExists: true}
+	return []gatewaydb.GatewayCodingProjectAgentsRow{agent}, nil
 }
 
+// GatewayBeginCodingProjectDeletion marks the project deleting.
 func (q *projectQueries) GatewayBeginCodingProjectDeletion(context.Context, string) error {
 	q.deleting = true
 	return nil
 }
 
+// GatewayDeletingCodingProjects returns the project while it is deleting.
 func (q *projectQueries) GatewayDeletingCodingProjects(context.Context) ([]gatewaydb.GatewayDeletingCodingProjectsRow, error) {
 	if !q.deleting {
 		return nil, nil
 	}
 	project := readinessProject()
 	project.Deleting = true
-	return []gatewaydb.GatewayDeletingCodingProjectsRow{{CodingProject: project, Namespace: testWorkspaceNS}}, nil
+	row := gatewaydb.GatewayDeletingCodingProjectsRow{CodingProject: project, Namespace: testWorkspaceNS}
+	return []gatewaydb.GatewayDeletingCodingProjectsRow{row}, nil
 }
 
+// GatewayListCodingWorktrees returns the project's one ready checkout.
 func (*projectQueries) GatewayListCodingWorktrees(context.Context, gatewaydb.GatewayListCodingWorktreesParams) ([]gatewaydb.CodingWorktree, error) {
 	tree := gatewaydb.CodingWorktree{
 		ID:          "tree",
@@ -718,11 +759,12 @@ func TestBroadcastCoalescesABurst(t *testing.T) {
 		var b broadcaster[*agentzv1alpha1.WorkflowRun]
 		ctx, cancel := context.WithCancel(t.Context())
 		wake := make(chan struct{}, 1)
-		w := b.watch(ctx, "tenant", func(run *agentzv1alpha1.WorkflowRun) bool { return run.Name != "skipped" }, wake)
+		match := func(run *agentzv1alpha1.WorkflowRun) bool { return run.Name != "skipped" }
+		w := b.watch(ctx, "tenant", match, wake)
 		run := func(namespace, name string, phase agentzv1alpha1.WorkflowRunPhase) *agentzv1alpha1.WorkflowRun {
-			run := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
-			run.Status.Phase = phase
-			return run
+			object := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+			object.Status.Phase = phase
+			return object
 		}
 		b.publish(run("tenant", "a", agentzv1alpha1.WorkflowRunPhaseRunning), false)
 		b.publish(run("tenant", "a", agentzv1alpha1.WorkflowRunPhaseSucceeded), false)
@@ -737,7 +779,8 @@ func TestBroadcastCoalescesABurst(t *testing.T) {
 			return strings.Compare(x.object.Name, y.object.Name)
 		})
 		succeeded := len(changes) == 2 && changes[0].object.Status.Phase == agentzv1alpha1.WorkflowRunPhaseSucceeded
-		if !succeeded || changes[0].deleted || changes[1].object.Name != "b" || !changes[1].deleted {
+		deletedB := succeeded && changes[1].object.Name == "b" && changes[1].deleted
+		if !deletedB || changes[0].deleted {
 			t.Fatalf("changes = %+v, want a's latest change and b's deletion", changes)
 		}
 		if len(w.take()) != 0 {

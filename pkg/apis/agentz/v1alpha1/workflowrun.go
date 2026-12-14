@@ -115,8 +115,11 @@ type WorkflowRunNodePhase string
 
 // Terminal returns true when the phase is terminal.
 func (p WorkflowRunPhase) Terminal() bool {
-	return p == WorkflowRunPhaseSucceeded || p == WorkflowRunPhaseFailed ||
-		p == WorkflowRunPhaseCanceled || p == WorkflowRunPhaseUnacked
+	switch p {
+	case WorkflowRunPhaseSucceeded, WorkflowRunPhaseFailed, WorkflowRunPhaseCanceled, WorkflowRunPhaseUnacked:
+		return true
+	}
+	return false
 }
 
 // Terminal returns true when the node phase is terminal.

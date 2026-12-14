@@ -347,7 +347,6 @@ export function TwoFactorSettings({
           {mode === "reauth" ? (
             <ReauthDialog
               action={requestedAction}
-              credential={provider === "credential"}
               error={error ?? socialError}
               form={form}
               pending={reauthenticating}
@@ -501,7 +500,6 @@ function LoadingDialog() {
 
 function ReauthDialog({
   action,
-  credential,
   error,
   form,
   onCredentialSubmitAction,
@@ -512,7 +510,6 @@ function ReauthDialog({
   socialActions,
 }: {
   action: ManageAction
-  credential: boolean
   error: string | undefined
   form: ReturnType<typeof useForm<z.infer<typeof reauthenticateSchema>>>
   onCredentialSubmitAction: (values: z.infer<typeof reauthenticateSchema>) => Promise<void>
@@ -531,7 +528,7 @@ function ReauthDialog({
           authentication.
         </DialogDescription>
       </DialogHeader>
-      {credential ? (
+      {provider === "credential" ? (
         <form
           className="flex flex-col gap-5"
           method="post"
@@ -585,7 +582,7 @@ function ReauthDialog({
             </LoadingButton>
           </DialogFooter>
         </form>
-      ) : provider === "github" || provider === "google" ? (
+      ) : (
         <SocialAuthButtons
           actions={socialActions}
           authPath="/signin"
@@ -595,10 +592,9 @@ function ReauthDialog({
           onPendingChangeAction={onPendingProviderAction}
           pendingProvider={pendingProvider}
           providers={[provider]}
-          returnTo={undefined}
           submitLabel="Sign in"
         />
-      ) : null}
+      )}
     </>
   )
 }

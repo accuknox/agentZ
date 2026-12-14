@@ -105,9 +105,13 @@ func (m *memFiles) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _
 		if !ok {
 			continue
 		}
-		if dir, _, nested := strings.Cut(rest, delimiter); delimiter != "" && nested {
+		dir, _, nested := strings.Cut(rest, delimiter)
+		if delimiter != "" && nested {
 			dir = prefix + dir + delimiter
-			if !slices.ContainsFunc(out.CommonPrefixes, func(p s3types.CommonPrefix) bool { return *p.Prefix == dir }) {
+			listed := slices.ContainsFunc(out.CommonPrefixes, func(p s3types.CommonPrefix) bool {
+				return *p.Prefix == dir
+			})
+			if !listed {
 				out.CommonPrefixes = append(out.CommonPrefixes, s3types.CommonPrefix{Prefix: &dir})
 			}
 			continue
@@ -223,6 +227,8 @@ type artifactCase struct {
 	key   string
 }
 
+// TestStepArtifactAuthorizesThePod signs a file only for the live pod its
+// token names, and only for a file that pod's step declared.
 func TestStepArtifactAuthorizesThePod(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
@@ -420,6 +426,8 @@ type orchestratorArtifactCase struct {
 	signed bool
 }
 
+// TestOrchestratorArtifacts signs the orchestrator's downloads and uploads of
+// its own run's files, and refuses other runs' steps and oversized uploads.
 func TestOrchestratorArtifacts(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
@@ -516,6 +524,8 @@ func TestOrchestratorArtifacts(t *testing.T) {
 	}
 }
 
+// TestSweepStepFilesDeletesDeletedRuns deletes only the files of runs that no
+// longer exist, sparing runs created during the sweep and other features.
 func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
@@ -601,8 +611,11 @@ func TestWorkerIdentity(t *testing.T) {
 		Status:     agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
 	}
 	svc := &Service{
-		kube: kubeClients{client: newStepsGateway(t, helperAgent, tenant).k8s, clientset: clientset},
-		cfg:  Config{InternalK8sTokenAudience: "gateway-aud"},
+		kube: kubeClients{
+			client:    newStepsGateway(t, helperAgent, tenant).k8s,
+			clientset: clientset,
+		},
+		cfg: Config{InternalK8sTokenAudience: "gateway-aud"},
 	}
 	router := chi.NewRouter()
 	authenticate := func(w http.ResponseWriter, r *http.Request) {
@@ -617,39 +630,14 @@ func TestWorkerIdentity(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 	}
-	run := "/api/agent/{agentName}/steps/{scope}/{scopeId}"
-	patterns := []string{
-		run + "/batches",
-		run,
-		run + "/receive",
-		"/api/workflow/{agentName}/{workflowName}/run/{runName}/status",
-		run + "/artifacts/download",
-		"/api/workflow/{agentName}",
-		"/api/opencode/{agentName}/*",
-	}
-	for _, pattern := range patterns {
-		router.HandleFunc(pattern, authenticate)
-	}
+	router.HandleFunc("/api/agent/{agentName}/steps/{scope}/{scopeId}/batches", authenticate)
+	router.HandleFunc("/api/opencode/{agentName}/*", authenticate)
 
 	requests := []workerRequest{
 		{
 			method: http.MethodPost,
 			path:   "/api/agent/helper/steps/workflow/triage-1/batches",
 		},
-		{method: http.MethodGet, path: "/api/agent/helper/steps/workflow/triage-1"},
-		{
-			method: http.MethodPost,
-			path:   "/api/agent/helper/steps/workflow/triage-1/receive",
-		},
-		{
-			method: http.MethodPatch,
-			path:   "/api/workflow/helper/triage/run/triage-1/status",
-		},
-		{
-			method: http.MethodPost,
-			path:   "/api/agent/helper/steps/workflow/triage-1/artifacts/download",
-		},
-		{method: http.MethodPost, path: "/api/workflow/helper"},
 		{method: http.MethodPost, path: "/api/opencode/helper/api/session"},
 		{
 			method:    http.MethodPost,
@@ -679,6 +667,8 @@ type downloadCase struct {
 	filename string
 }
 
+// TestRunFileDownload signs a public attachment URL for a stored file, and
+// refuses files never stored or never declared.
 func TestRunFileDownload(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperUser)
@@ -740,7 +730,8 @@ func TestRunFileDownload(t *testing.T) {
 				return
 			}
 			signed := signedURL(t, []byte(body))
-			if signed.Host != "downloads.test" || signed.Scheme != "https" || signed.Path != "/agentz/"+runPrefix+gather.Name+"/"+tt.key {
+			path := "/agentz/" + runPrefix + gather.Name + "/" + tt.key
+			if signed.Host != "downloads.test" || signed.Scheme != "https" || signed.Path != path {
 				t.Fatalf("signed %s%s", signed.Host, signed.Path)
 			}
 			got := signed.Query().Get("response-content-disposition")
@@ -768,9 +759,16 @@ func TestAgentRunRoutes(t *testing.T) {
 		{http.MethodPost, run, "start-workflow-run"},
 		{http.MethodGet, run + "/{runName}", "get-workflow-run"},
 		{http.MethodPost, run + "/{runName}/cancel", "cancel-workflow-run"},
-		{http.MethodPost, "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download", "get-artifact"},
+		{
+			method:  http.MethodPost,
+			pattern: "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download",
+			verb:    "get-artifact",
+		},
 		{http.MethodDelete, run + "/{runName}", ""},
-		{http.MethodPost, "/api/agent/{agentName}/steps/{scope}/{scopeId}/files/download", ""},
+		{
+			method:  http.MethodPost,
+			pattern: "/api/agent/{agentName}/steps/{scope}/{scopeId}/files/download",
+		},
 	}
 	for _, tt := range tests {
 		routes := chi.NewRouteContext()

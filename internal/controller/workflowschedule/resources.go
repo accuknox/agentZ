@@ -19,6 +19,7 @@ package workflowschedule
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 
@@ -63,24 +64,30 @@ func scheduleLabels(schedule *agentzv1alpha1.WorkflowSchedule) map[string]string
 
 func (r *Reconciler) reconcileServiceAccount(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) error {
 	account := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{Name: scheduleRunnerName(schedule), Namespace: schedule.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scheduleRunnerName(schedule),
+			Namespace: schedule.Namespace,
+		},
 	}
 	return r.apply(ctx, schedule, account, func() {})
 }
 
 func (r *Reconciler) reconcileRole(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) error {
 	role := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{Name: scheduleRunnerName(schedule), Namespace: schedule.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      scheduleRunnerName(schedule),
+			Namespace: schedule.Namespace,
+		},
 	}
 	return r.apply(ctx, schedule, role, func() {
 		role.Rules = []rbacv1.PolicyRule{
 			{
-				APIGroups: []string{"agentz.accuknox.com"},
+				APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
 				Resources: []string{"workflowschedules"},
 				Verbs:     []string{"get"},
 			},
 			{
-				APIGroups: []string{"agentz.accuknox.com"},
+				APIGroups: []string{agentzv1alpha1.SchemeGroupVersion.Group},
 				Resources: []string{"workflowruns"},
 				Verbs:     []string{"create", "get", "list", "watch"},
 			},
@@ -135,7 +142,7 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 		inputsJSON = string(schedule.Spec.Inputs.Raw)
 	}
 	if !json.Valid([]byte(inputsJSON)) {
-		return nil, fmt.Errorf("workflow inputs are not valid json")
+		return nil, errors.New("workflow inputs are not valid json")
 	}
 
 	cronJob := &batchv1.CronJob{

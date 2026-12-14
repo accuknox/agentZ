@@ -45,10 +45,19 @@ func TestReconcileStatusReportsReadinessOnce(t *testing.T) {
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	workspace := &agentzv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "ws-1"},
-		Spec:       agentzv1alpha1.WorkspaceSpec{WorkspaceID: "1", OrganizationID: "org", ProvisioningAttempt: 1},
+		Spec: agentzv1alpha1.WorkspaceSpec{
+			WorkspaceID:         "1",
+			OrganizationID:      "org",
+			ProvisioningAttempt: 1,
+		},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).WithStatusSubresource(workspace).Build()
-	r := &Reconciler{Direct: c, Scheme: scheme, GatewayClient: gateway, TokenPath: tokenPath}
+	r := &Reconciler{
+		Direct:        c,
+		Scheme:        scheme,
+		GatewayClient: gateway,
+		TokenPath:     tokenPath,
+	}
 
 	read := func() *agentzv1alpha1.Workspace {
 		current := &agentzv1alpha1.Workspace{}
@@ -57,19 +66,21 @@ func TestReconcileStatusReportsReadinessOnce(t *testing.T) {
 		}
 		return current
 	}
-	if err := r.reconcileStatus(t.Context(), workspace, agentzv1alpha1.WorkspaceStateProvisioning); err == nil {
+	provisioning := agentzv1alpha1.WorkspaceStateProvisioning
+	if err := r.reconcileStatus(t.Context(), workspace, provisioning); err == nil {
 		t.Fatal("reconcileStatus() succeeded although the gateway rejected the report")
 	}
 	if state := read().Status.State; state == agentzv1alpha1.WorkspaceStateReady {
 		t.Fatal("workspace marked Ready before the gateway accepted the report")
 	}
-	if err := r.reconcileStatus(t.Context(), workspace, agentzv1alpha1.WorkspaceStateProvisioning); err != nil {
+	if err := r.reconcileStatus(t.Context(), workspace, provisioning); err != nil {
 		t.Fatal(err)
 	}
 	if state := read().Status.State; state != agentzv1alpha1.WorkspaceStateReady {
 		t.Fatalf("state = %q, want Ready", state)
 	}
-	for _, state := range []agentzv1alpha1.WorkspaceState{agentzv1alpha1.WorkspaceStateReady, agentzv1alpha1.WorkspaceStateFailed} {
+	terminal := []agentzv1alpha1.WorkspaceState{agentzv1alpha1.WorkspaceStateReady, agentzv1alpha1.WorkspaceStateFailed}
+	for _, state := range terminal {
 		if err := r.reconcileStatus(t.Context(), read(), state); err != nil {
 			t.Fatal(err)
 		}

@@ -34,10 +34,6 @@ type appPageScope struct {
 	Before         time.Time `json:"before"`
 }
 
-func (c appSpanPageCursor) valid() bool    { return !c.StartTime.IsZero() && c.ID >= 1 }
-func (c appSessionPageCursor) valid() bool { return !c.LastSeen.IsZero() && c.SessionID != "" }
-func (c appTracePageCursor) valid() bool   { return !c.StartedAt.IsZero() && c.TraceID != "" }
-
 type appSpanPageCursor struct {
 	Scope     appPageScope `json:"scope"`
 	StartTime time.Time    `json:"start_time"`
@@ -56,6 +52,10 @@ type appTracePageCursor struct {
 	StartedAt time.Time    `json:"started_at"`
 	TraceID   string       `json:"trace_id"`
 }
+
+func (c appSpanPageCursor) valid() bool    { return !c.StartTime.IsZero() && c.ID >= 1 }
+func (c appSessionPageCursor) valid() bool { return !c.LastSeen.IsZero() && c.SessionID != "" }
+func (c appTracePageCursor) valid() bool   { return !c.StartedAt.IsZero() && c.TraceID != "" }
 
 func (s *Service) appObservability(ctx context.Context, clientID string) (resourceAccess, *apiutil.APIError) {
 	claims, apiErr := externalWorkspaceClaims(ctx)
@@ -93,14 +93,14 @@ func (s *Service) appObservability(ctx context.Context, clientID string) (resour
 
 // ListLensApps lists apps with approved selections or telemetry in the active Workspace.
 func (s *Service) ListLensApps(w http.ResponseWriter, r *http.Request) {
-	req, apiErr := s.appObservability(r.Context(), "")
+	access, apiErr := s.appObservability(r.Context(), "")
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	rows, err := s.db.queries.GatewayListLensApps(r.Context(), gatewaydb.GatewayListLensAppsParams{
-		OrganizationID: req.organizationID,
-		WorkspaceID:    req.workspaceID,
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -129,7 +129,7 @@ func (s *Service) ListLensApps(w http.ResponseWriter, r *http.Request) {
 
 // ListAppSessions lists native conversation IDs using workspace observability authorization.
 func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, clientID string, params gatewayapi.ListAppSessionsParams) {
-	req, apiErr := s.appObservability(r.Context(), clientID)
+	access, apiErr := s.appObservability(r.Context(), clientID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -142,8 +142,8 @@ func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, client
 		return
 	}
 	scope := appPageScope{
-		OrganizationID: req.organizationID,
-		WorkspaceID:    req.workspaceID,
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
 		ClientID:       clientID,
 		Kind:           "sessions",
 	}
@@ -152,8 +152,8 @@ func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, client
 		return
 	}
 	rows, err := s.db.queries.GatewayListAppSessions(r.Context(), gatewaydb.GatewayListAppSessionsParams{
-		OrganizationID:  req.organizationID,
-		WorkspaceID:     req.workspaceID,
+		OrganizationID:  access.organizationID,
+		WorkspaceID:     access.workspaceID,
 		ClientID:        clientID,
 		SessionID:       sessionID,
 		CursorSet:       set,
@@ -186,7 +186,7 @@ func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, client
 
 // ListAppTraces lists scoped app traces without requiring a runtime session.
 func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID string, params gatewayapi.ListAppTracesParams) {
-	req, apiErr := s.appObservability(r.Context(), clientID)
+	access, apiErr := s.appObservability(r.Context(), clientID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -202,22 +202,16 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	after, before := time.Unix(0, 0).UTC(), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-	if params.StartedAfter != nil {
-		after = params.StartedAfter.UTC()
-	}
-	if params.StartedBefore != nil {
-		before = params.StartedBefore.UTC()
-	}
-	if after.After(before) {
-		apiutil.WriteError(w, r, apiutil.BadRequest("started_after must not exceed started_before", errBadRequest))
+	after, before, apiErr := startedRange(params.StartedAfter, params.StartedBefore)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	sessionID := ptr.Deref(params.SessionId, "")
 	userID := ptr.Deref(params.UserId, "")
 	scope := appPageScope{
-		OrganizationID: req.organizationID,
-		WorkspaceID:    req.workspaceID,
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
 		ClientID:       clientID,
 		SessionID:      sessionID,
 		UserID:         userID,
@@ -230,8 +224,8 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		return
 	}
 	rows, err := s.db.queries.GatewayListAppTraces(r.Context(), gatewaydb.GatewayListAppTracesParams{
-		OrganizationID:  req.organizationID,
-		WorkspaceID:     req.workspaceID,
+		OrganizationID:  access.organizationID,
+		WorkspaceID:     access.workspaceID,
 		ClientID:        clientID,
 		SessionID:       sessionID,
 		UserID:          userID,
@@ -246,7 +240,7 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	items, next := cursorPage(rows, limit, func(row gatewaydb.GatewayListAppTracesRow) gatewayapi.AppTrace {
+	trace := func(row gatewaydb.GatewayListAppTracesRow) gatewayapi.AppTrace {
 		item := gatewayapi.AppTrace{
 			TraceId:    hex.EncodeToString(row.TraceID),
 			RootSpanId: hex.EncodeToString(row.RootSpanID),
@@ -279,37 +273,33 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 			item.CostUsd = &row.CostUsd
 		}
 		return item
-	}, func(row gatewaydb.GatewayListAppTracesRow) appTracePageCursor {
+	}
+	pageCursor := func(row gatewaydb.GatewayListAppTracesRow) appTracePageCursor {
 		return appTracePageCursor{
 			Scope:     scope,
 			StartedAt: row.StartedAt,
 			TraceID:   hex.EncodeToString(row.TraceID),
 		}
-	})
+	}
+	items, next := cursorPage(rows, limit, trace, pageCursor)
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListAppTracesResponse{Traces: items, NextPageToken: next})
 }
 
 // GetAppTraceChart aggregates the complete requested range independently of pagination.
 func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clientID string, params gatewayapi.GetAppTraceChartParams) {
-	req, apiErr := s.appObservability(r.Context(), clientID)
+	access, apiErr := s.appObservability(r.Context(), clientID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	after, before := time.Unix(0, 0).UTC(), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
-	if params.StartedAfter != nil {
-		after = params.StartedAfter.UTC()
-	}
-	if params.StartedBefore != nil {
-		before = params.StartedBefore.UTC()
-	}
-	if after.After(before) {
-		apiutil.WriteError(w, r, apiutil.BadRequest("started_after must not exceed started_before", errBadRequest))
+	after, before, apiErr := startedRange(params.StartedAfter, params.StartedBefore)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	rows, err := s.db.queries.GatewayGetAppTraceChart(r.Context(), gatewaydb.GatewayGetAppTraceChartParams{
-		OrganizationID: req.organizationID,
-		WorkspaceID:    req.workspaceID,
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
 		ClientID:       clientID,
 		SessionID:      ptr.Deref(params.SessionId, ""),
 		UserID:         ptr.Deref(params.UserId, ""),
@@ -329,7 +319,7 @@ func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clien
 
 // ListAppSpans lists operation metadata within the authenticated app and Workspace.
 func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID string, traceID gatewayapi.TraceID, params gatewayapi.ListAppSpansParams) {
-	req, apiErr := s.appObservability(r.Context(), clientID)
+	access, apiErr := s.appObservability(r.Context(), clientID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -346,8 +336,8 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 		return
 	}
 	scope := appPageScope{
-		OrganizationID: req.organizationID,
-		WorkspaceID:    req.workspaceID,
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
 		ClientID:       clientID,
 		TraceID:        traceID,
 		Kind:           "spans",
@@ -357,8 +347,8 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 		return
 	}
 	rows, err := s.db.queries.GatewayListAppSpans(r.Context(), gatewaydb.GatewayListAppSpansParams{
-		OrganizationID:  req.organizationID,
-		WorkspaceID:     req.workspaceID,
+		OrganizationID:  access.organizationID,
+		WorkspaceID:     access.workspaceID,
 		ClientID:        clientID,
 		TraceID:         trace,
 		CursorSet:       set,
@@ -371,23 +361,24 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	spans, next := cursorPage(rows, limit, func(row gatewaydb.GatewayListAppSpansRow) gatewayapi.AppSpan {
+	span := func(row gatewaydb.GatewayListAppSpansRow) gatewayapi.AppSpan {
 		return appSpan(row.ObserverAppSpan)
-	}, func(row gatewaydb.GatewayListAppSpansRow) appSpanPageCursor {
-		span := row.ObserverAppSpan
+	}
+	pageCursor := func(row gatewaydb.GatewayListAppSpansRow) appSpanPageCursor {
 		return appSpanPageCursor{
 			Scope:     scope,
-			NonRoot:   span.ResourceKind != "turn",
-			StartTime: span.StartTime,
-			ID:        span.ID,
+			NonRoot:   row.ObserverAppSpan.ResourceKind != "turn",
+			StartTime: row.ObserverAppSpan.StartTime,
+			ID:        row.ObserverAppSpan.ID,
 		}
-	})
+	}
+	spans, next := cursorPage(rows, limit, span, pageCursor)
 	result := gatewayapi.ListAppSpansResponse{
 		Spans:         spans,
 		NextPageToken: next,
 		Recording:     []gatewayapi.AppOperationResponse{},
 	}
-	if params.IncludeRecording != nil && *params.IncludeRecording && len(spans) > 0 {
+	if ptr.Deref(params.IncludeRecording, false) && len(spans) > 0 {
 		ids := make([]int64, len(spans))
 		var prompt int64
 		for i, span := range spans {
@@ -398,8 +389,8 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 			}
 		}
 		rows, err := s.db.queries.GatewayGetAppOperations(r.Context(), gatewaydb.GatewayGetAppOperationsParams{
-			OrganizationID:    req.organizationID,
-			WorkspaceID:       req.workspaceID,
+			OrganizationID:    access.organizationID,
+			WorkspaceID:       access.workspaceID,
 			ClientID:          clientID,
 			OperationIds:      ids,
 			Recording:         true,
@@ -428,14 +419,14 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 
 // GetAppOperation retrieves one operation and its payload using the complete viewer scope.
 func (s *Service) GetAppOperation(w http.ResponseWriter, r *http.Request, clientID string, operationID int64) {
-	req, apiErr := s.appObservability(r.Context(), clientID)
+	access, apiErr := s.appObservability(r.Context(), clientID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	rows, err := s.db.queries.GatewayGetAppOperations(r.Context(), gatewaydb.GatewayGetAppOperationsParams{
-		OrganizationID: req.organizationID,
-		WorkspaceID:    req.workspaceID,
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
 		ClientID:       clientID,
 		OperationIds:   []int64{operationID},
 	})
@@ -453,6 +444,21 @@ func (s *Service) GetAppOperation(w http.ResponseWriter, r *http.Request, client
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
+}
+
+// startedRange bounds a trace query, defaulting each open end to all time.
+func startedRange(after, before *time.Time) (time.Time, time.Time, *apiutil.APIError) {
+	from, to := time.Unix(0, 0).UTC(), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
+	if after != nil {
+		from = after.UTC()
+	}
+	if before != nil {
+		to = before.UTC()
+	}
+	if from.After(to) {
+		return time.Time{}, time.Time{}, apiutil.BadRequest("started_after must not exceed started_before", errBadRequest)
+	}
+	return from, to, nil
 }
 
 func appOperation(row gatewaydb.GatewayGetAppOperationsRow) (gatewayapi.AppOperationResponse, error) {
@@ -531,14 +537,14 @@ func appSpan(row gatewaydb.ObserverAppSpan) gatewayapi.AppSpan {
 // GetAppMCPGraph counts actual native tool executions within the selected Workspace.
 func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientID string, params gatewayapi.GetAppMCPGraphParams) {
 	// The metadata lookup below also verifies app availability.
-	req, apiErr := s.appObservability(r.Context(), "")
+	access, apiErr := s.appObservability(r.Context(), "")
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	appRow, err := s.db.queries.GatewayGetLensApp(r.Context(), gatewaydb.GatewayGetLensAppParams{
-		OrganizationID: req.organizationID,
-		WorkspaceID:    req.workspaceID,
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
 		ClientID:       clientID,
 	})
 	if err != nil {
@@ -549,14 +555,14 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 	if appRow.AgentKind != "" {
 		app.AgentKind = new(gatewayapi.LensAppAgentKind(appRow.AgentKind))
 	}
-	after, before := params.From.UTC(), params.To.Time.UTC().Add(24*time.Hour)
+	after, before := params.From.UTC(), params.To.UTC().Add(24*time.Hour)
 	if !after.Before(before) {
 		apiutil.WriteError(w, r, apiutil.BadRequest("from must not exceed to", errBadRequest))
 		return
 	}
 	rows, err := s.db.queries.GatewayGetAppMCPGraph(r.Context(), gatewaydb.GatewayGetAppMCPGraphParams{
-		OrganizationID:  req.organizationID,
-		WorkspaceID:     req.workspaceID,
+		OrganizationID:  access.organizationID,
+		WorkspaceID:     access.workspaceID,
 		ClientID:        clientID,
 		SessionID:       ptr.Deref(params.SessionId, ""),
 		UserID:          ptr.Deref(params.UserId, ""),
@@ -579,17 +585,11 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 		connectionID := "connection:" + row.ResourceUid
 		if !connections[connectionID] {
 			connection := gatewayapi.MCPGraphConnection{Id: connectionID, Name: row.ResourceName}
-			if copilotStudio {
-				switch row.ResourceName {
-				case "DynamicServerToolDefinition":
-					connection.Name = "MCP tools"
-				case "PrebuiltToolDefinition":
-					connection.Name = "Built-in tools"
-				}
-			}
-			if !copilotStudio {
+			switch {
+			case !copilotStudio:
 				object := &agentzv1alpha1.MCPConnection{}
-				err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: row.ResourceNamespace, Name: row.ResourceName}, object)
+				key := ctrlclient.ObjectKey{Namespace: row.ResourceNamespace, Name: row.ResourceName}
+				err := s.kube.client.Get(r.Context(), key, object)
 				if err != nil && !apierrors.IsNotFound(err) {
 					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 					return
@@ -597,6 +597,10 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 				if err == nil && string(object.UID) == row.ResourceUid {
 					connection.ServerUrl = &object.Spec.Endpoint.URL
 				}
+			case row.ResourceName == "DynamicServerToolDefinition":
+				connection.Name = "MCP tools"
+			case row.ResourceName == "PrebuiltToolDefinition":
+				connection.Name = "Built-in tools"
 			}
 			graph.Connections = append(graph.Connections, connection)
 			graph.Edges = append(graph.Edges, gatewayapi.MCPGraphEdge{

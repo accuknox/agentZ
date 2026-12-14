@@ -12,16 +12,10 @@ import { ChatFrame, ChatShell, ChatSkeleton } from "@/features/chat/chat-shell"
 import { resolveWorkspace } from "@/data/workspaces"
 import { RequestError } from "@/components/request-error"
 
-type ChatPageParams = Promise<{
-  agentName: string
-  orgSlug: string
-  sessionId: string
-  workspaceSlug: string
-}>
-
-type ChatPageProps = {
-  params: ChatPageParams
-}
+type ChatPageProps = Pick<
+  PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/sessions/[sessionId]">,
+  "params"
+>
 
 // Metadata shares the lookup. The gateway knows every conversation, so the
 // page renders without waking or calling the Agent.

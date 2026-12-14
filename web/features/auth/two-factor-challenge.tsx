@@ -117,10 +117,7 @@ export function TwoFactorChallenge({ returnTo, oauth }: TwoFactorChallengeProps)
         message: "Sign-in could not be completed. Try again.",
       })
     } finally {
-      if (redirected) {
-        return
-      }
-      setPending(false)
+      if (!redirected) setPending(false)
     }
   }
 

@@ -100,7 +100,7 @@ function isElasticsearchIndexNotFound(text: string): boolean {
   }
 }
 
-function buildSearchBody(query: string, from = 0, size = 20): Record<string, unknown> {
+function buildSearchBody(query: string) {
   const rawWords = query.toLowerCase().trim().split(/\s+/).filter(Boolean)
   const positiveWords = rawWords.filter((w) => !w.startsWith("-"))
   const negativeWords = rawWords.filter((w) => w.startsWith("-")).map((w) => w.slice(1))
@@ -128,8 +128,8 @@ function buildSearchBody(query: string, from = 0, size = 20): Record<string, unk
   ]
 
   return {
-    from,
-    size,
+    from: 0,
+    size: 30,
     query: {
       bool: {
         filter: [
@@ -195,7 +195,7 @@ export async function searchNixPackages(
       packages: undefined,
       error: { code: "PACKAGE_SEARCH_UNCONFIGURED", message: "Package search is not configured." },
     }
-  const body = buildSearchBody(query, 0, 30)
+  const body = buildSearchBody(query)
   const auth = Buffer.from(`${searchConfig.esUsername}:${searchConfig.esPassword}`).toString(
     "base64"
   )

@@ -185,7 +185,7 @@ export function BrowserControls({
                 {activeProfile.name}
               </span>
             ) : null}
-            {tab?.recording ? (
+            {tab.recording ? (
               <span className="flex items-center gap-1 text-destructive">
                 <Circle className="size-2 fill-current" /> Recording
               </span>
@@ -222,22 +222,22 @@ export function BrowserControls({
               <Camera />
             </BrowserAction>
             <BrowserAction
-              label={tab?.recording ? "Stop recording" : "Start recording"}
+              label={tab.recording ? "Stop recording" : "Start recording"}
               size="icon-sm"
               variant="ghost"
               disabled={!tabId || !control || busy}
               onClick={() =>
-                void action({ operation: tab?.recording ? "recordingStop" : "recordingStart" })
+                void action({ operation: tab.recording ? "recordingStop" : "recordingStart" })
               }
             >
-              {tab?.recording ? <Square className="text-destructive" /> : <Circle />}
+              {tab.recording ? <Square className="text-destructive" /> : <Circle />}
             </BrowserAction>
           </div>
           <BrowserAction
             label={control ? "Return control" : "Take control"}
             size="xs"
             variant={control ? "ghost" : "outline"}
-            disabled={!connected || (!control && tab?.owner === "human")}
+            disabled={!connected || (!control && tab.owner === "human")}
             onClick={() => {
               send({ type: control ? "releaseControl" : "takeControl" })
               canvas.current?.focus()

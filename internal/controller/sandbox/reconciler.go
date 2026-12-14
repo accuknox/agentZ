@@ -14,6 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// Package sandbox reconciles Sandboxes: their environments and the MCP and
+// inference gateways of their namespaces.
 package sandbox
 
 import (
@@ -102,12 +104,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
-	agentNames, err := r.referencingAgentNames(ctx, sandbox)
+	agents, err := r.referencingAgents(ctx, sandbox)
 	if err != nil {
 		return fmt.Errorf("find referencing agent: %w", err)
 	}
-	if len(agentNames) > 0 {
-		return fmt.Errorf("sandbox %q is referenced by agent %q", sandbox.Name, agentNames[0])
+	if len(agents) > 0 {
+		return fmt.Errorf("sandbox %q is referenced by agent %q", sandbox.Name, agents[0].Name)
 	}
 	if err := r.deleteStaleInferenceRuntime(ctx, sandbox, nil); err != nil {
 		return err
@@ -133,7 +135,8 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, sandbox *agentzv1alpha1.
 	// Build with the current defaults even when the spec predates them.
 	env, err := r.Environments.Ensure(ctx, DefaultPackagesForWebhook(sandbox.Spec.Packages))
 	if err != nil {
-		return ctrl.Result{}, errors.Join(fmt.Errorf("ensure environment: %w", err), r.updateStatus(ctx, sandbox, inferenceReady, nil))
+		err = fmt.Errorf("ensure environment: %w", err)
+		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, sandbox, inferenceReady, nil))
 	}
 	if err := r.updateStatus(ctx, sandbox, inferenceReady, &env); err != nil {
 		return ctrl.Result{}, err
@@ -168,21 +171,8 @@ func (r *Reconciler) reconcileMCP(ctx context.Context, sandbox *agentzv1alpha1.S
 	return r.reconcileRoute(ctx, sandbox)
 }
 
-// referencingAgentNames resolves explicit scope because Sandbox names are only
+// referencingAgents resolves explicit scope because Sandbox names are only
 // unique within their target namespace, while the Agent index is cluster-wide.
-func (r *Reconciler) referencingAgentNames(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) ([]string, error) {
-	agents, err := r.referencingAgents(ctx, sandbox)
-	if err != nil {
-		return nil, err
-	}
-	names := make([]string, 0, len(agents))
-	for i := range agents {
-		names = append(names, agents[i].Name)
-	}
-	slices.Sort(names)
-	return names, nil
-}
-
 func (r *Reconciler) referencingAgents(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) ([]agentzv1alpha1.Agent, error) {
 	agents := &agentzv1alpha1.AgentList{}
 	err := r.List(ctx, agents, client.MatchingFields{sandboxutil.AgentBySandboxIndex: sandbox.Name})
@@ -234,7 +224,13 @@ func (r *Reconciler) updateStatus(ctx context.Context, sandbox *agentzv1alpha1.S
 				Hash:  env.Hash,
 				Image: env.Image,
 			}
-			condition := ctrlutil.Condition(sandbox.Generation, agentzv1alpha1.SandboxConditionEnvironmentReady, metav1.ConditionFalse, agentzv1alpha1.SandboxReasonEnvironmentBuilding, "The environment build is queued or running.")
+			condition := ctrlutil.Condition(
+				sandbox.Generation,
+				agentzv1alpha1.SandboxConditionEnvironmentReady,
+				metav1.ConditionFalse,
+				agentzv1alpha1.SandboxReasonEnvironmentBuilding,
+				"The environment build is queued or running.",
+			)
 			switch {
 			case env.Image != "":
 				condition.Status = metav1.ConditionTrue
@@ -433,14 +429,10 @@ func (r *Reconciler) sandboxesForMCPConnection(ctx context.Context, obj client.O
 }
 
 func (r *Reconciler) sandboxesForGuardrailChange(ctx context.Context, _ client.Object) []reconcile.Request {
-	list := &agentzv1alpha1.SandboxList{}
-	if err := r.List(ctx, list); err != nil {
-		slog.ErrorContext(ctx, "list sandboxes for guardrail change", "err", err)
+	sandboxes := &agentzv1alpha1.SandboxList{}
+	if err := r.List(ctx, sandboxes); err != nil {
+		slog.ErrorContext(ctx, "list sandboxes for guardrail change", slog.Any("err", err))
 		return nil
 	}
-	requests := make([]reconcile.Request, 0, len(list.Items))
-	for _, item := range list.Items {
-		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&item)})
-	}
-	return requests
+	return sandboxRequests(sandboxes.Items)
 }

@@ -39,9 +39,9 @@ const (
 	ArgoInstanceID = "agentz"
 	// ArgoWorkflowLabel names the Workflow on each pod Argo runs for it.
 	ArgoWorkflowLabel = "workflows.argoproj.io/workflow"
-	// ArgoNodeIDAnnotation and ArgoNodeNameAnnotation name the Workflow
-	// node a pod runs.
-	ArgoNodeIDAnnotation   = "workflows.argoproj.io/node-id"
+	// ArgoNodeIDAnnotation names the ID of the Workflow node a pod runs.
+	ArgoNodeIDAnnotation = "workflows.argoproj.io/node-id"
+	// ArgoNodeNameAnnotation names the Workflow node a pod runs.
 	ArgoNodeNameAnnotation = "workflows.argoproj.io/node-name"
 
 	// StepTemplateSuffix names an Agent's WorkflowTemplate: <agent>-steps.
@@ -60,8 +60,12 @@ const (
 	// into a step's artifact plugin cannot act as the Agent. Agent names are
 	// DNS labels, so a dotted worker name is never any Agent's name.
 	StepWorkerSuffix = ".worker"
-	// Chat workers have their own network identity. Only saved workers may use MCP.
+	// ChatWorkerSuffix names the ServiceAccount and config of steps started
+	// from chat: <agent>.chat-worker. Chat workers have their own network
+	// identity. Only saved workers may use MCP.
 	ChatWorkerSuffix = ".chat-worker"
+	// StepConfigVolume mounts a sub-agent step's worker config. The gateway
+	// points it at the chat or saved worker's ConfigMap.
 	StepConfigVolume = "step-config"
 	// StepArtifactPlugin is the Argo artifact driver name the
 	// workflow-controller configuration registers for the AgentZ plugin.
@@ -70,9 +74,13 @@ const (
 	StepInputsDir = "/agentz/inputs"
 	// StepOutputsDir is where a step writes its declared outputs.
 	StepOutputsDir = "/agentz/outputs"
-	// Keep the full result in object storage and bound the Argo status parameter.
-	StepResultFile   = StepOutputsDir + "/result"
-	StepPreviewFile  = StepOutputsDir + "/result.json"
+	// StepResultFile is where a step writes its full result, which object
+	// storage keeps.
+	StepResultFile = StepOutputsDir + "/result"
+	// StepPreviewFile holds the bounded result preview that Argo reports as
+	// the step's status parameter.
+	StepPreviewFile = StepOutputsDir + "/result.json"
+	// StepPreviewBytes bounds StepPreviewFile.
 	StepPreviewBytes = 8 << 10
 	// StepTranscriptOutput is the output a sub-agent step stores its
 	// transcript as, at StepOutputsDir/transcript.

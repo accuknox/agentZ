@@ -40,10 +40,19 @@ func BenchmarkSelectedNamespace(b *testing.B) {
 	}
 	workspace.Spec.SelectedOrganizationResources.InferenceProviders = []string{"codex"}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: ns, Labels: map[string]string{api.WorkspaceNameLabel: ns, api.TenantOrganizationIDLabel: org},
+		Name: ns,
+		Labels: map[string]string{
+			api.WorkspaceNameLabel:        ns,
+			api.TenantOrganizationIDLabel: org,
+		},
 	}}
-	reader := &countingReader{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, workspace).Build()}
-	selection := Selection{Scope: api.ResourceScopeOrganisation, Kind: api.OrganizationResourceKindInferenceProvider, Name: "codex"}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, workspace).Build()
+	reader := &countingReader{Reader: kube}
+	selection := Selection{
+		Scope: api.ResourceScopeOrganisation,
+		Kind:  api.OrganizationResourceKindInferenceProvider,
+		Name:  "codex",
+	}
 	ctx := b.Context()
 	for b.Loop() {
 		got, err := SelectedNamespace(ctx, reader, ns, selection)

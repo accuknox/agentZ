@@ -46,7 +46,7 @@ export function RunNowForm({
     mode: "onBlur",
     defaultValues: { timeout_seconds: 3600 },
   })
-  const [state, action, pending] = React.useActionState<TriggerWorkflowRunActionState, FormData>(
+  const [, action, pending] = React.useActionState<TriggerWorkflowRunActionState, FormData>(
     async (previous, formData) => {
       const result = await startWorkflowRunAction(previous, formData).catch(
         (): TriggerWorkflowRunActionState => ({
@@ -62,32 +62,32 @@ export function RunNowForm({
         onStarted()
         router.push(result.href)
       }
+      if (!result.error) return result
+      const rest: GatewayFieldError[] = []
+      for (const err of setWorkflowInputErrors(
+        form.setError,
+        contract,
+        result.error.errors ?? []
+      )) {
+        if (err.field !== "timeout_seconds") {
+          rest.push(err)
+          continue
+        }
+        runForm.setError("timeout_seconds", { type: "server", message: err.message })
+      }
+      if (!result.error.errors?.length || rest.length) {
+        form.setError("root", {
+          type: "server",
+          message: [
+            result.error.message,
+            ...rest.map((err) => `${err.field}: ${err.message}`),
+          ].join("\n"),
+        })
+      }
       return result
     },
     { success: false }
   )
-  const { setError } = form
-  const { setError: setRunError } = runForm
-
-  React.useEffect(() => {
-    if (!state.error) return
-    const rest: GatewayFieldError[] = []
-    for (const err of setWorkflowInputErrors(setError, contract, state.error.errors ?? [])) {
-      if (err.field !== "timeout_seconds") {
-        rest.push(err)
-        continue
-      }
-      setRunError("timeout_seconds", { type: "server", message: err.message })
-    }
-    if (!state.error.errors?.length || rest.length) {
-      setError("root", {
-        type: "server",
-        message: [state.error.message, ...rest.map((err) => `${err.field}: ${err.message}`)].join(
-          "\n"
-        ),
-      })
-    }
-  }, [contract, setError, setRunError, state.error])
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()

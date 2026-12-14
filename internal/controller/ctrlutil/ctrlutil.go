@@ -214,14 +214,24 @@ func PatchStatus[T any](ctx context.Context, c client.StatusClient, obj client.O
 
 // Condition binds a controller observation to the reconciled spec.
 func Condition(generation int64, kind string, status metav1.ConditionStatus, reason, message string) metav1.Condition {
-	return metav1.Condition{ObservedGeneration: generation, Type: kind, Status: status, Reason: reason, Message: message}
+	return metav1.Condition{
+		ObservedGeneration: generation,
+		Type:               kind,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+	}
 }
 
 // GatewayTarget selects a local gateway, optionally restricted to one listener port.
 func GatewayTarget(name string, port *int32) []agw.LocalPolicyTargetReferenceWithSectionName {
 	return []agw.LocalPolicyTargetReferenceWithSectionName{{
-		LocalPolicyTargetReference: agw.LocalPolicyTargetReference{Group: gwv1.GroupName, Kind: "Gateway", Name: gwv1.ObjectName(name)},
-		Port:                       port,
+		LocalPolicyTargetReference: agw.LocalPolicyTargetReference{
+			Group: gwv1.GroupName,
+			Kind:  "Gateway",
+			Name:  gwv1.ObjectName(name),
+		},
+		Port: port,
 	}}
 }
 
@@ -231,7 +241,9 @@ func GatewayTarget(name string, port *int32) []agw.LocalPolicyTargetReferenceWit
 // routing to it, then drains within its 15 second shutdown.
 func CredentialProxy(account string, labels, selector map[string]string, replicas int32, placement agentzv1alpha1.Placement, container corev1.Container) appsv1.DeploymentSpec {
 	container.SecurityContext = RestrictedContainer(new(true), nil, nil)
-	container.Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 5}}}
+	container.Lifecycle = &corev1.Lifecycle{
+		PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 5}},
+	}
 	zero := intstr.FromInt32(0)
 	one := intstr.FromInt32(1)
 	return appsv1.DeploymentSpec{

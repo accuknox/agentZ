@@ -65,15 +65,14 @@ type Target struct {
 
 // ParseTarget resolves one MCPConnection into the runtime target shape.
 func ParseTarget(conn *agentzv1alpha1.MCPConnection) (Target, error) {
-	rawURL := strings.TrimSpace(conn.Spec.Endpoint.URL)
-	u, err := url.Parse(rawURL)
+	u, err := url.Parse(conn.Spec.Endpoint.URL)
 	if err != nil {
 		return Target{}, fmt.Errorf("parse endpoint url: %w", err)
 	}
 
-	host := strings.TrimSpace(u.Hostname())
+	host := u.Hostname()
 	if host == "" {
-		return Target{}, fmt.Errorf("endpoint url %q is missing host", rawURL)
+		return Target{}, fmt.Errorf("endpoint url %q is missing host", conn.Spec.Endpoint.URL)
 	}
 
 	port, err := parsePort(u)
@@ -83,19 +82,14 @@ func ParseTarget(conn *agentzv1alpha1.MCPConnection) (Target, error) {
 
 	var path *string
 	if u.Path != "" {
-		value := u.EscapedPath()
-		if value == "" {
-			value = u.Path
-		}
-		path = &value
+		path = new(u.EscapedPath())
 	}
 
-	protocol := inferProtocol(u.Path)
 	return Target{
 		Host:     host,
 		Port:     port,
 		Path:     path,
-		Protocol: protocol,
+		Protocol: inferProtocol(u.Path),
 		Secure:   strings.EqualFold(u.Scheme, "https"),
 	}, nil
 }
@@ -162,7 +156,12 @@ func Gateway(namespace string) *gwv1.Gateway {
 // IndexSandboxMCPConnections registers the sandbox MCP ref index.
 func IndexSandboxMCPConnections(ctx context.Context, idx client.FieldIndexer) error {
 	index := func(obj client.Object) []string {
-		return MCPConnectionRefNames(obj.(*agentzv1alpha1.Sandbox))
+		refs := obj.(*agentzv1alpha1.Sandbox).Spec.MCPConnectionRefs
+		names := make([]string, 0, len(refs))
+		for _, ref := range refs {
+			names = append(names, ref.Name)
+		}
+		return names
 	}
 	return idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByMCPConnectionIndex, index)
 }
@@ -185,19 +184,6 @@ func ConsentActions(refs []agentzv1alpha1.MCPConnectionRef) []string {
 	return actions
 }
 
-// MCPConnectionRefNames returns trimmed, non-empty MCP connection names.
-func MCPConnectionRefNames(env *agentzv1alpha1.Sandbox) []string {
-	names := make([]string, 0, len(env.Spec.MCPConnectionRefs))
-	for _, ref := range env.Spec.MCPConnectionRefs {
-		name := strings.TrimSpace(ref.Name)
-		if name == "" {
-			continue
-		}
-		names = append(names, name)
-	}
-	return names
-}
-
 // LoadConnections returns live MCPConnection objects referenced by env.
 //
 // Missing references are ignored so callers can converge runtime state from
@@ -205,26 +191,22 @@ func MCPConnectionRefNames(env *agentzv1alpha1.Sandbox) []string {
 func LoadConnections(ctx context.Context, c client.Reader, env *agentzv1alpha1.Sandbox) ([]agentzv1alpha1.MCPConnection, error) {
 	conns := make([]agentzv1alpha1.MCPConnection, 0, len(env.Spec.MCPConnectionRefs))
 	for _, ref := range env.Spec.MCPConnectionRefs {
-		name := strings.TrimSpace(ref.Name)
-		if name == "" {
-			continue
-		}
 		ns, err := scope.SelectedNamespace(ctx, c, env.Namespace, scope.Selection{
 			Scope: ref.Scope,
 			Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
 			Name:  ref.Name,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("resolve mcp connection %q scope: %w", name, err)
+			return nil, fmt.Errorf("resolve mcp connection %q scope: %w", ref.Name, err)
 		}
 		conn := &agentzv1alpha1.MCPConnection{}
-		key := types.NamespacedName{Namespace: ns, Name: name}
+		key := types.NamespacedName{Namespace: ns, Name: ref.Name}
 		err = c.Get(ctx, key, conn)
 		if apierrors.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("get mcp connection %q: %w", name, err)
+			return nil, fmt.Errorf("get mcp connection %q: %w", ref.Name, err)
 		}
 		conns = append(conns, *conn)
 	}
@@ -255,8 +237,8 @@ func inferProtocol(path string) *agentgatewayv1alpha1.MCPProtocol {
 	return &protocol
 }
 
-func dnsLabel(prefix string) string {
-	value := strings.ToLower(prefix)
+func dnsLabel(name string) string {
+	value := strings.ToLower(name)
 	value = strings.Map(func(r rune) rune {
 		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
 			return r

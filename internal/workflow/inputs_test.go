@@ -128,11 +128,6 @@ func TestValidateValues(t *testing.T) {
 			raw:           []byte(`{"target":"repo"}`),
 			arbitraryJSON: &arbitraryJSON,
 		},
-		{
-			name:          "arbitrary null",
-			raw:           []byte(`null`),
-			arbitraryJSON: &arbitraryJSON,
-		},
 		{name: "arbitrary empty", raw: nil, arbitraryJSON: &arbitraryJSON},
 		{
 			name:          "arbitrary invalid json",

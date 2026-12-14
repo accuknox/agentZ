@@ -11,11 +11,11 @@ import { AgentAvatar, AgentPresence } from "@/components/interior/agent-presence
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
-  SelectTrigger as ReasoningSelectTrigger,
   Select,
   SelectContent,
   SelectGroup,
   SelectItem,
+  SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
 import type { TimelineRow } from "@/features/transcript/timeline"
@@ -67,13 +67,13 @@ export function AgentPicker({
       onValueChange={onAgentChange}
       value={agentName}
     >
-      <ReasoningSelectTrigger
+      <SelectTrigger
         aria-label={sessionId ? "Agent locked for this chat" : "Choose agent"}
         className="h-7 max-w-64 min-w-0 border-0 bg-transparent px-1.5 text-xs shadow-none hover:bg-foreground/5"
         size="sm"
       >
         <SelectValue />
-      </ReasoningSelectTrigger>
+      </SelectTrigger>
       <SelectContent align="start" position="popper" side="top" sideOffset={6}>
         <SelectGroup>
           {agentNames.map((name) => (
@@ -97,16 +97,19 @@ export function ChatActivity({
   rows: TimelineRow[]
 }) {
   const waiting = Boolean(waitingReason)
+  if (activity?.responding) return null
+  const workShown =
+    showWork &&
+    !waiting &&
+    rows.some(
+      (row) =>
+        row.type === "assistant" &&
+        row.isStreaming &&
+        row.entries.some((entry) => entry.type === "work")
+    )
+  if (workShown) return null
   const presence = waiting ? "waiting" : activity?.thinking ? "thinking" : "working"
-  return !activity?.responding &&
-    (!showWork ||
-      waiting ||
-      !rows.some(
-        (row) =>
-          row.type === "assistant" &&
-          row.isStreaming &&
-          row.entries.some((entry) => entry.type === "work")
-      )) ? (
+  return (
     <div
       className={cn(styles.historyReady, "mb-3 flex min-h-12 items-center gap-2")}
       role="status"
@@ -119,7 +122,7 @@ export function ChatActivity({
         <WorkingShimmer text={showWork && activity?.thinking ? "Thinking" : activity?.text} />
       )}
     </div>
-  ) : null
+  )
 }
 
 export function ChatComposer({

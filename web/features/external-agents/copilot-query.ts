@@ -11,8 +11,8 @@ async function loadCopilotStudio(workspaceId: string, signal: AbortSignal, integ
   const [platform, integration, policies, settings] = await Promise.all([
     listCopilotStudioIntegrations({ ...call, query: { limit: 1 } }),
     integrationId ? getCopilotStudioIntegration({ ...call, path: { integrationId } }) : undefined,
-    listGuardrailPolicies({ ...call }),
-    getGuardrailSettings({ ...call }),
+    listGuardrailPolicies(call),
+    getGuardrailSettings(call),
   ])
   if (platform.error) throw new Error(platform.error.message)
   if (integration?.error) throw new Error(integration.error.message)

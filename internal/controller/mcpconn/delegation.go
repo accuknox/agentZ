@@ -4,11 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strconv"
-
-	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -23,6 +20,7 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/authorization"
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	sandboxcontroller "github.com/accuknox/agentz/internal/controller/sandbox"
 	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/inference"
@@ -55,7 +53,12 @@ var mcpError agw.CELExpression
 //go:embed delegation_filter.cel
 var delegationFilter agw.CELExpression
 
-const delegationParametersAnnotation = "agentz.accuknox.com/delegation-parameters"
+const (
+	delegationParametersAnnotation = "agentz.accuknox.com/delegation-parameters"
+	// batchSizeEnv sizes the proxy's trace export batches. Delegation exports
+	// full request content, so it sends one span per batch.
+	batchSizeEnv = "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
+)
 
 type delegationParameters struct {
 	Batch *corev1.EnvVar `json:"batch"`
@@ -78,16 +81,19 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 	backend := &agw.AgentgatewayBackend{
 		ObjectMeta: metav1.ObjectMeta{Name: "delegation-extauth", Namespace: ns},
 	}
-	if delegated {
+	switch {
+	case delegated:
 		_, err = controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
 			backend.OwnerReferences = ownerRefs
 			backend.Spec = agw.AgentgatewayBackendSpec{
-				Static: &agw.StaticBackend{Host: "extauth." + ns + ".svc.cluster.local", Port: 18084},
+				Static: &agw.StaticBackend{
+					Host: "extauth." + ns + ".svc.cluster.local",
+					Port: 18084,
+				},
 			}
 			return nil
 		})
-	}
-	if !delegated {
+	default:
 		err = client.IgnoreNotFound(r.Delete(ctx, backend))
 	}
 	if err != nil {
@@ -143,7 +149,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 			switch saved := parameters.Annotations[delegationParametersAnnotation]; saved {
 			case "":
 				index := slices.IndexFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
-					return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
+					return variable.Name == batchSizeEnv
 				})
 				if index >= 0 {
 					original.Batch = parameters.Spec.Env[index].DeepCopy()
@@ -171,9 +177,9 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 			parameters.Spec.Resources = r.ProxyResources.DeepCopy()
 			parameters.Spec.Deployment = proxyDeployment
 			parameters.Spec.Env = slices.DeleteFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
-				return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
+				return variable.Name == batchSizeEnv
 			})
-			parameters.Spec.Env = append(parameters.Spec.Env, corev1.EnvVar{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"})
+			parameters.Spec.Env = append(parameters.Spec.Env, corev1.EnvVar{Name: batchSizeEnv, Value: "1"})
 			return nil
 		})
 		if err != nil {
@@ -232,7 +238,7 @@ func (r *ExtAuthRuntimeReconciler) removeDelegation(ctx context.Context, namespa
 				return err
 			}
 			index := slices.IndexFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
-				return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE" && variable.Value == "1"
+				return variable.Name == batchSizeEnv && variable.Value == "1"
 			})
 			if index >= 0 {
 				parameters.Spec.Env = slices.Delete(parameters.Spec.Env, index, index+1)
@@ -275,7 +281,8 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 	if err := r.TraceBackend.Validate(); err != nil {
 		return err
 	}
-	if r.TraceBackend.Mode == sandboxcontroller.TraceBackendModeStatic {
+	switch r.TraceBackend.Mode {
+	case sandboxcontroller.TraceBackendModeStatic:
 		_, err := controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
 			backend.OwnerReferences = owners
 			backend.Spec = agw.AgentgatewayBackendSpec{
@@ -286,21 +293,31 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 		if err != nil {
 			return err
 		}
-	}
-	if r.TraceBackend.Mode == sandboxcontroller.TraceBackendModeService {
+	case sandboxcontroller.TraceBackendModeService:
 		if err := client.IgnoreNotFound(r.Delete(ctx, backend)); err != nil {
 			return err
 		}
 	}
-	attrs := []agw.AttributeAdd{}
 	fields := []string{
-		"client_id", "app_name", "grant_id", "api_key_id", "user_id", "organization_id", "workspace_id",
-		"resource_kind", "resource_namespace", "resource_name", "resource_uid", "target_id", "tenant_namespace",
+		"client_id",
+		"app_name",
+		"grant_id",
+		"api_key_id",
+		"user_id",
+		"organization_id",
+		"workspace_id",
+		"resource_kind",
+		"resource_namespace",
+		"resource_name",
+		"resource_uid",
+		"target_id",
+		"tenant_namespace",
 	}
+	attrs := make([]agw.AttributeAdd, 0, len(fields))
 	for _, field := range fields {
 		attrs = append(attrs, agw.AttributeAdd{
 			Name:       "agentz." + field,
-			Expression: agw.CELExpression(fmt.Sprintf(`metadata.agentz_observability.%s`, field)),
+			Expression: agw.CELExpression("metadata.agentz_observability." + field),
 		})
 	}
 	// Registration controls which native metadata is accepted as conversation identity.

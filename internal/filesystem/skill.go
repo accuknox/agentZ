@@ -56,7 +56,7 @@ func (s *service) listSkills(w http.ResponseWriter, r *http.Request) {
 
 	entries, err := fs.ReadDir(s.root.FS(), mutableSkillsRoot)
 	if errors.Is(err, fs.ErrNotExist) {
-		writeJSON(w, http.StatusOK, gatewayapi.ListMutableSkillsResponse{Skills: []gatewayapi.MutableSkillSummary{}})
+		writeJSON(w, r, http.StatusOK, gatewayapi.ListMutableSkillsResponse{Skills: []gatewayapi.MutableSkillSummary{}})
 		return
 	}
 	if err != nil {
@@ -146,7 +146,7 @@ func (s *service) listSkills(w http.ResponseWriter, r *http.Request) {
 	if end < len(items) {
 		next = base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(end)))
 	}
-	writeJSON(w, http.StatusOK, gatewayapi.ListMutableSkillsResponse{
+	writeJSON(w, r, http.StatusOK, gatewayapi.ListMutableSkillsResponse{
 		Skills:        items[start:end],
 		NextPageToken: next,
 	})
@@ -162,18 +162,17 @@ func (s *service) deleteSkills(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, badRequest("skill_names is invalid", err))
 		return
 	}
-	names := req.SkillNames
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, name := range names {
+	for _, name := range req.SkillNames {
 		info, err := s.root.Stat(path.Join(mutableSkillsRoot, name))
 		if err != nil || !info.IsDir() {
 			writeFailure(w, r, pathFailure(err))
 			return
 		}
 	}
-	for _, name := range names {
+	for _, name := range req.SkillNames {
 		if err := s.root.RemoveAll(path.Join(mutableSkillsRoot, name)); err != nil {
 			writeFailure(w, r, internalFailure("delete mutable skill", err))
 			return
@@ -193,7 +192,7 @@ func (s *service) exportSkills(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	files := make([]string, 0)
+	var files []string
 	for _, name := range req.SkillNames {
 		root := path.Join(mutableSkillsRoot, name)
 		info, err := s.root.Stat(root)

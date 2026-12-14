@@ -31,14 +31,7 @@ const mailIcon = <Mail className="size-5 shrink-0" />
 
 const signInMethods: Record<string, { label: string; icon: ReactNode }> = {
   credential: { label: "Email & Password", icon: mailIcon },
-  github: {
-    label: "GitHub",
-    icon: (
-      <>
-        <GitHubIcon className="size-5 shrink-0" />
-      </>
-    ),
-  },
+  github: { label: "GitHub", icon: <GitHubIcon className="size-5 shrink-0" /> },
   google: { label: "Google", icon: <GoogleIcon className="size-5 shrink-0" /> },
 }
 

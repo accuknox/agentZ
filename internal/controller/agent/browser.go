@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -23,7 +24,7 @@ func (r *Reconciler) reconcileBrowser(ctx context.Context, agt *agentzv1alpha1.A
 		return nil
 	}
 	if r.Config.BrowserImage == "" {
-		return fmt.Errorf("browser image is not configured")
+		return errors.New("browser image is not configured")
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -161,7 +162,11 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 			{Name: "browser-tmp", MountPath: "/tmp"},
 			{Name: "browser-shm", MountPath: "/dev/shm"},
 		},
-		ReadinessProbe: &corev1.Probe{ProbeHandler: health, PeriodSeconds: 10, TimeoutSeconds: 3},
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler:   health,
+			PeriodSeconds:  10,
+			TimeoutSeconds: 3,
+		},
 		StartupProbe: &corev1.Probe{
 			ProbeHandler:     health,
 			PeriodSeconds:    5,

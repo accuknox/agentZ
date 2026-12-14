@@ -302,11 +302,7 @@ func (s *Service) probeTransport(ctx context.Context, conn *agentzv1alpha1.MCPCo
 			if err != nil {
 				return nil, err
 			}
-			value := token
-			if prefix := strings.TrimSpace(authHeader.prefix); prefix != "" {
-				value = prefix + " " + token
-			}
-			header.Set(authHeader.name, value)
+			header.Set(authHeader.name, authHeader.value(token))
 		}
 		if location != nil && location.QueryParameter != nil {
 			query.Set(location.QueryParameter.Name, token)
@@ -324,7 +320,12 @@ func (s *Service) probeTransport(ctx context.Context, conn *agentzv1alpha1.MCPCo
 	base.TLSClientConfig = &tls.Config{InsecureSkipVerify: conn.Spec.Endpoint.InsecureSkipVerify}
 	// This pod may reach OpenBao, so a name that resolves inside the cluster
 	// must not turn the probe into a request to it.
-	base.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: dialPublicOnly}).DialContext
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   dialPublicOnly,
+	}
+	base.DialContext = dialer.DialContext
 
 	return &probeRoundTripper{
 		base:     base,
@@ -414,30 +415,20 @@ func (s *Service) writeMCPProbeStatus(ctx context.Context, probed *agentzv1alpha
 			Message:            outcome.message,
 			ObservedGeneration: conn.Generation,
 		})
-		setProbeErrorCondition(
-			conn,
-			internalmcp.ConditionConnectionUnreachable,
-			outcome.reason == internalmcp.ReasonConnectionUnreachable,
-			outcome,
-		)
-		setProbeErrorCondition(
-			conn,
-			internalmcp.ConditionCredentialsInvalid,
-			outcome.reason == internalmcp.ReasonCredentialsInvalid,
-			outcome,
-		)
-		setProbeErrorCondition(conn, internalmcp.ConditionProtocolError, outcome.reason == internalmcp.ReasonProtocolError, outcome)
-		setProbeErrorCondition(conn, internalmcp.ConditionInternalError, outcome.reason == internalmcp.ReasonInternalError, outcome)
+		setProbeErrorCondition(conn, internalmcp.ConditionConnectionUnreachable, internalmcp.ReasonConnectionUnreachable, outcome)
+		setProbeErrorCondition(conn, internalmcp.ConditionCredentialsInvalid, internalmcp.ReasonCredentialsInvalid, outcome)
+		setProbeErrorCondition(conn, internalmcp.ConditionProtocolError, internalmcp.ReasonProtocolError, outcome)
+		setProbeErrorCondition(conn, internalmcp.ConditionInternalError, internalmcp.ReasonInternalError, outcome)
 
 		return s.kube.Status().Update(ctx, conn)
 	})
 }
 
-func setProbeErrorCondition(conn *agentzv1alpha1.MCPConnection, typ string, active bool, outcome mcpProbeOutcome) {
+func setProbeErrorCondition(conn *agentzv1alpha1.MCPConnection, typ, errorReason string, outcome mcpProbeOutcome) {
 	status := metav1.ConditionFalse
 	reason := internalmcp.ReasonReady
 	message := "probe did not report this error"
-	if active {
+	if outcome.reason == errorReason {
 		status = metav1.ConditionTrue
 		reason = outcome.reason
 		message = outcome.message

@@ -9,7 +9,6 @@ import { listSkills } from "@/lib/gateway/client"
 import { listInferenceProvidersCachedQuery } from "@/data/inference-provider.queries"
 import { listInferencePoolsCachedQuery } from "@/data/inference-pool.queries"
 import { SandboxWizard, SandboxWizardSkeleton } from "./wizard"
-
 import { findSandbox } from "@/data/sandbox.queries"
 import { serverCall } from "@/data/gateway"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
@@ -23,7 +22,7 @@ async function SandboxEditorPage({
   params,
   ...props
 }: Props & { params: Promise<{ name?: string }> }) {
-  const name = (await params)?.name
+  const { name } = await params
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
       <AdministrationPageHeader title={name ? "Update sandbox" : "New sandbox"} />

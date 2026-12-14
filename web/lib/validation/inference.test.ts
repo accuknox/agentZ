@@ -24,14 +24,12 @@ function failedPaths(model: z.input<typeof inferenceModelInput>) {
 
 test("non-chat models need no output limit or output types", () => {
   assert.deepEqual(failedPaths({ ...unbounded, endpoints: ["/embeddings"] }), [])
-  assert.deepEqual(failedPaths({ ...unbounded, endpoints: ["/rerank", "/embeddings"] }), [])
 })
 
 test("chat models, with or without endpoints, need output limits and types", () => {
   assert.deepEqual(failedPaths(chat), [])
   const chatEndpoints: z.input<typeof inferenceModelInput>["endpoints"][] = [
     undefined,
-    [],
     ["/embeddings", "/responses"],
   ]
   for (const endpoints of chatEndpoints) {

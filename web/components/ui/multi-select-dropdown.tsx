@@ -76,7 +76,6 @@ function MultiSelectDropdown({
 }: {
   allowCustomValues?: boolean
   className?: string
-  /** Closes after a choice. Event trail filters use this compact interaction. */
   contentClassName?: string
   disabled?: boolean
   emptyMessage?: string
@@ -232,11 +231,9 @@ function MultiSelectDropdown({
                           <AvatarImage alt="" src={option.image ?? undefined} />
                           <AvatarFallback>{option.initials}</AvatarFallback>
                         </Avatar>
-                      ) : iconElement ? (
-                        iconElement
-                      ) : Icon ? (
-                        <Icon aria-hidden="true" />
-                      ) : null}
+                      ) : (
+                        (iconElement ?? (Icon ? <Icon aria-hidden="true" /> : null))
+                      )}
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <TruncatedText value={option.label} />
                         {option.description ? (

@@ -196,9 +196,7 @@ function WorkspaceBody({
   )
 
   React.useEffect(() => {
-    if (!dirty) {
-      return
-    }
+    if (!dirty) return
 
     const guardLink = (event: MouseEvent) => {
       if (
@@ -207,22 +205,13 @@ function WorkspaceBody({
         event.metaKey ||
         event.ctrlKey ||
         event.shiftKey ||
-        event.altKey
-      ) {
+        event.altKey ||
+        !(event.target instanceof Element)
+      )
         return
-      }
-      if (!(event.target instanceof Element)) {
-        return
-      }
       const link = event.target.closest("a")
-      if (
-        !link ||
-        link.download ||
-        link.target === "_blank" ||
-        link.href === window.location.href
-      ) {
+      if (!link || link.download || link.target === "_blank" || link.href === window.location.href)
         return
-      }
       event.preventDefault()
       event.stopImmediatePropagation()
       const href = link.href
@@ -245,6 +234,44 @@ function WorkspaceBody({
       window.removeEventListener("beforeunload", guardUnload)
     }
   }, [dirty])
+
+  let searchResults: React.ReactNode
+  if (results.isFetching || search.trim() !== searchQuery)
+    searchResults = (
+      <div role="status" className="flex items-center gap-2 p-3 text-xs text-muted-foreground">
+        <Spinner /> Searching files…
+      </div>
+    )
+  else if (results.error)
+    searchResults = (
+      <Alert variant="destructive" className="p-3">
+        <CircleAlert aria-hidden="true" />
+        <AlertDescription>Could not search files.</AlertDescription>
+        <Button variant="ghost" size="sm" onClick={() => void results.refetch()}>
+          Retry
+        </Button>
+      </Alert>
+    )
+  else if (results.data?.length === 0)
+    searchResults = <p className="p-3 text-xs text-muted-foreground">No matching files.</p>
+  else
+    searchResults = results.data?.map((path) => (
+      <button
+        key={path}
+        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
+        onClick={() =>
+          openFile({
+            name: path.slice(path.lastIndexOf("/") + 1),
+            path: rootPath === "." ? path : `${rootPath}/${path}`,
+          })
+        }
+      >
+        <FileTypeIcon name={path} />
+        <span className="truncate" title={path}>
+          {path}
+        </span>
+      </button>
+    ))
 
   return (
     <div className="relative flex h-full min-h-0">
@@ -359,42 +386,7 @@ function WorkspaceBody({
         <div className="min-h-0 flex-1 overflow-auto px-1 py-1">
           {search.trim() ? (
             <div aria-label="File search results">
-              {results.isFetching || search.trim() !== searchQuery ? (
-                <div
-                  role="status"
-                  className="flex items-center gap-2 p-3 text-xs text-muted-foreground"
-                >
-                  <Spinner /> Searching files…
-                </div>
-              ) : results.error ? (
-                <Alert variant="destructive" className="p-3">
-                  <CircleAlert aria-hidden="true" />
-                  <AlertDescription>Could not search files.</AlertDescription>
-                  <Button variant="ghost" size="sm" onClick={() => void results.refetch()}>
-                    Retry
-                  </Button>
-                </Alert>
-              ) : results.data?.length === 0 ? (
-                <p className="p-3 text-xs text-muted-foreground">No matching files.</p>
-              ) : (
-                results.data?.map((path) => (
-                  <button
-                    key={path}
-                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
-                    onClick={() =>
-                      openFile({
-                        name: path.slice(path.lastIndexOf("/") + 1),
-                        path: rootPath === "." ? path : `${rootPath}/${path}`,
-                      })
-                    }
-                  >
-                    <FileTypeIcon name={path} />
-                    <span className="truncate" title={path}>
-                      {path}
-                    </span>
-                  </button>
-                ))
-              )}
+              {searchResults}
               {results.data?.length === 100 ? (
                 <p className="p-3 text-xs text-muted-foreground">
                   First 100 matches. Refine your search to find more.

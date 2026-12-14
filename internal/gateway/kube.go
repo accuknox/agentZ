@@ -39,7 +39,8 @@ const activeChatIndex = "activeStepChats"
 func activeStepChats(obj ctrlclient.Object) []string {
 	run := obj.(*agentzv1alpha1.StepRun)
 	owner := metav1.GetControllerOf(run)
-	if !run.Status.Active || owner == nil || owner.Kind != "Agent" || !run.DeletionTimestamp.IsZero() {
+	chatStep := owner != nil && owner.Kind == "Agent"
+	if !run.Status.Active || !chatStep || !run.DeletionTimestamp.IsZero() {
 		return nil
 	}
 	return []string{"*", run.Spec.AgentName + "/" + run.Spec.SessionID}
@@ -105,7 +106,8 @@ func newKubeClients(ctx context.Context, target string) (kubeClients, ctrlcache.
 	if err != nil {
 		return kubeClients{}, nil, err
 	}
-	if err := kubeCache.IndexField(ctx, &agentzv1alpha1.StepRun{}, activeChatIndex, activeStepChats); err != nil {
+	err = kubeCache.IndexField(ctx, &agentzv1alpha1.StepRun{}, activeChatIndex, activeStepChats)
+	if err != nil {
 		return kubeClients{}, nil, fmt.Errorf("index active chat steps: %w", err)
 	}
 	if err := inference.IndexSandboxes(ctx, kubeCache); err != nil {
@@ -118,24 +120,27 @@ func newKubeClients(ctx context.Context, target string) (kubeClients, ctrlcache.
 	if err != nil {
 		return kubeClients{}, nil, fmt.Errorf("create live kubernetes reader: %w", err)
 	}
-	k8sClient, err := ctrlclient.New(kubeCfg, ctrlclient.Options{Scheme: scheme, Cache: &ctrlclient.CacheOptions{
-		Reader: kubeCache,
-		DisableFor: []ctrlclient.Object{
-			&corev1.Secret{}, &corev1.ConfigMap{}, &corev1.Pod{}, &wfv1.Workflow{}, &wfv1.WorkflowTemplate{},
-			&agentzv1alpha1.Secret{}, &agentzv1alpha1.StepRun{}, &agentzv1alpha1.WorkflowRun{}, &agentzv1alpha1.WorkflowSchedule{},
-			&kueue.LocalQueue{}, &kueue.ClusterQueue{}, &ciliumv2.CiliumNetworkPolicy{},
-			&esv1.ExternalSecret{}, &gwv1.Gateway{}, &agw.AgentgatewayParameters{},
-		},
-	}})
+	uncached := []ctrlclient.Object{
+		&corev1.Secret{}, &corev1.ConfigMap{}, &corev1.Pod{}, &wfv1.Workflow{}, &wfv1.WorkflowTemplate{},
+		&agentzv1alpha1.Secret{}, &agentzv1alpha1.StepRun{}, &agentzv1alpha1.WorkflowRun{}, &agentzv1alpha1.WorkflowSchedule{},
+		&kueue.LocalQueue{}, &kueue.ClusterQueue{}, &ciliumv2.CiliumNetworkPolicy{},
+		&esv1.ExternalSecret{}, &gwv1.Gateway{}, &agw.AgentgatewayParameters{},
+	}
+	k8sClient, err := ctrlclient.New(kubeCfg, ctrlclient.Options{
+		Scheme: scheme,
+		Cache:  &ctrlclient.CacheOptions{Reader: kubeCache, DisableFor: uncached},
+	})
 	if err != nil {
 		return kubeClients{}, nil, fmt.Errorf("create k8s client: %w", err)
 	}
-	for _, obj := range []ctrlclient.Object{&wfv1.Workflow{}, &corev1.Pod{}, &agentzv1alpha1.StepRun{},
+	watched := []ctrlclient.Object{
+		&wfv1.Workflow{}, &corev1.Pod{}, &agentzv1alpha1.StepRun{},
 		&corev1.Namespace{}, &agentzv1alpha1.Workspace{}, &agentzv1alpha1.Tenant{}, &agentzv1alpha1.Agent{},
 		&agentzv1alpha1.InferenceProvider{}, &agentzv1alpha1.MCPConnection{}, &agentzv1alpha1.Skill{},
 		&agentzv1alpha1.GuardrailPolicy{}, &agentzv1alpha1.GuardrailConnection{},
 		&gwv1.HTTPRoute{}, &agw.AgentgatewayBackend{}, &agw.AgentgatewayPolicy{},
-	} {
+	}
+	for _, obj := range watched {
 		if _, err := kubeCache.GetInformer(ctx, obj); err != nil {
 			return kubeClients{}, nil, fmt.Errorf("watch %T: %w", obj, err)
 		}

@@ -21,6 +21,7 @@ export async function GitHubConnection({
       github: z.enum(["failed", "disconnect_failed"]).optional().catch(undefined),
     })
     .parse(await searchParams)
+  const configured = Boolean(getEnv().CODING_GITHUB_CLIENT_ID)
   const actor = await githubActor()
   const [connection] = await getDB()
     .select({ login: schema.githubConnections.login })
@@ -50,10 +51,10 @@ export async function GitHubConnection({
         </div>
       ) : (
         <form action={connectGitHubAction}>
-          <GitHubConnectionButton disabled={!getEnv().CODING_GITHUB_CLIENT_ID} />
+          <GitHubConnectionButton disabled={!configured} />
         </form>
       )}
-      {!getEnv().CODING_GITHUB_CLIENT_ID ? (
+      {!configured ? (
         <p className="text-sm text-muted-foreground">
           GitHub connections are not available yet. Contact your administrator to enable them.
         </p>

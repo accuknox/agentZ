@@ -5,7 +5,7 @@ import "server-only"
 import { updateTag } from "next/cache"
 import { agentWorkflowsTag, workspaceWorkflowsTag, workflowTag } from "@/data/cache"
 import { setWorkflowLock, type SetWorkflowLockData } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 
 export async function setWorkflowLockAction(
   workspaceId: string,
@@ -13,8 +13,7 @@ export async function setWorkflowLockAction(
   body: SetWorkflowLockData["body"]
 ) {
   const result = await setWorkflowLock({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    ...serverCall(workspaceId),
     path,
     body,
   })

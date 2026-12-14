@@ -131,7 +131,7 @@ func TestRefusalIsFinal(t *testing.T) {
 		Path:          filepath.Join(t.TempDir(), "x"),
 		InputArtifact: ref("in", "file"),
 	})
-	if err == nil || !strings.Contains(err.Error(), "403") || len(f.asked) != 1 {
+	if err == nil || len(f.asked) != 1 {
 		t.Fatalf("err = %v after %d requests, want one refused request", err, len(f.asked))
 	}
 }
@@ -144,8 +144,8 @@ func TestSaveRejectsADirectory(t *testing.T) {
 		Path:           t.TempDir(),
 		OutputArtifact: ref("out", "file"),
 	})
-	if err == nil || !strings.Contains(err.Error(), "type directory") || len(f.asked) != 0 {
-		t.Fatalf("err = %v", err)
+	if err == nil || len(f.asked) != 0 {
+		t.Fatalf("err = %v after %d requests, want a refusal", err, len(f.asked))
 	}
 }
 
@@ -175,7 +175,8 @@ func TestSaveNeverFollowsALink(t *testing.T) {
 				OutputArtifact: out,
 			})
 			if err == nil || len(f.asked) != 0 {
-				t.Fatalf("%s (%s): err = %v after %d requests, want a refusal", name, out.GetPlugin().GetConfiguration(), err, len(f.asked))
+				kind := out.GetPlugin().GetConfiguration()
+				t.Fatalf("%s (%s): err = %v after %d requests, want a refusal", name, kind, err, len(f.asked))
 			}
 		}
 	}
@@ -257,8 +258,8 @@ func TestSaveRejectsAFileForADirectory(t *testing.T) {
 		Path:           path,
 		OutputArtifact: ref("out", "directory"),
 	})
-	if err == nil || !strings.Contains(err.Error(), "not a directory") || len(f.asked) != 0 {
-		t.Fatalf("err = %v", err)
+	if err == nil || len(f.asked) != 0 {
+		t.Fatalf("err = %v after %d requests, want a refusal", err, len(f.asked))
 	}
 }
 

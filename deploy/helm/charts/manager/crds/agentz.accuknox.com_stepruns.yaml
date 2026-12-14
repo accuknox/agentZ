@@ -46,6 +46,7 @@ spec:
           metadata:
             type: object
           spec:
+            description: StepRunSpec fixes the Agent session and environment a StepRun executes in.
             properties:
               agentName:
                 type: string
@@ -77,6 +78,7 @@ spec:
             - message: the execution scope and environment are immutable
               rule: self == oldSelf
           status:
+            description: StepRunStatus reports whether a StepRun still has batches running.
             properties:
               active:
                 type: boolean

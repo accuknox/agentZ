@@ -10,13 +10,11 @@ import { ProjectTableSkeleton } from "@/features/coding/project-table"
 import { Projects } from "@/features/coding/projects"
 import { Skeleton } from "@/components/ui/skeleton"
 import { RequestError } from "@/components/request-error"
+import { searchParamStringSchema } from "@/lib/search-params"
 
 export const metadata = { title: "Projects" }
 
-type Props = {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-  searchParams: Promise<{ project?: string; agent?: string }>
-}
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/projects">
 
 export default function ProjectsPage(props: Props) {
   return (
@@ -46,10 +44,12 @@ async function ProjectsContent({ params, searchParams }: Props) {
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type !== "coding") return missingRoute()
-  if (search.project)
-    redirect(
-      `/orgs/${orgSlug}/workspaces/${workspaceSlug}/sessions/new?${new URLSearchParams({ project: search.project, ...(search.agent ? { agent: search.agent } : {}) })}`
-    )
+  const project = searchParamStringSchema.parse(search.project)
+  if (project) {
+    const agent = searchParamStringSchema.parse(search.agent)
+    const query = new URLSearchParams({ project, ...(agent && { agent }) })
+    redirect(`/orgs/${orgSlug}/workspaces/${workspaceSlug}/sessions/new?${query}`)
+  }
   const client = getGatewayServerClient(scope.workspace.id)
   const [projects, agents] = await Promise.all([
     listCodingProjects({ client }),

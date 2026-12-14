@@ -1,6 +1,7 @@
 package observer
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -42,7 +43,7 @@ func kubeArmorEvent(item kubeArmorRecord, agentName, action, source string) (eve
 	ts := eventTime(item.GetUpdatedTime(), item.GetTimestamp())
 	switch item.GetOperation() {
 	case "Process":
-		process := processName(item.GetProcessName(), item.GetResource())
+		process := cmp.Or(item.GetProcessName(), firstToken(item.GetResource()))
 		if process == "" {
 			return event{}, false
 		}
@@ -110,13 +111,6 @@ func eventTime(updated string, unix int64) time.Time {
 		return time.Unix(unix, 0).UTC()
 	}
 	return time.Now().UTC()
-}
-
-func processName(processName, resource string) string {
-	if processName != "" {
-		return processName
-	}
-	return firstToken(resource)
 }
 
 func commandLine(primary, fallback string) string {

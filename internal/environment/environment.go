@@ -524,11 +524,12 @@ func (e *Environments) Start(ctx context.Context) error {
 	}
 }
 
-// sweep deletes the environments no Sandbox, Agent Deployment or unfinished
-// WorkflowRun or retained StepRun uses, and their queued builds. An environment with any other
-// build Job is young, so it is kept. Image age is unknown because nix2container
-// stamps images with a fixed creation time and registries record no push time.
-// Build Jobs live an hour after finishing, so they mark recent builds.
+// sweep deletes the environments no Sandbox, Agent Deployment, unfinished
+// WorkflowRun or retained StepRun uses, and their queued builds. An environment
+// with any other build Job is young, so it is kept. Image age is unknown because
+// nix2container stamps images with a fixed creation time and registries record
+// no push time. Build Jobs live an hour after finishing, so they mark recent
+// builds.
 func (e *Environments) sweep(ctx context.Context) error {
 	used := map[string]bool{}
 	sandboxes := &agentzv1alpha1.SandboxList{}
@@ -548,11 +549,11 @@ func (e *Environments) sweep(ctx context.Context) error {
 		}
 	}
 
-	var scopes agentzv1alpha1.StepRunList
-	if err := e.client.List(ctx, &scopes); err != nil {
+	stepRuns := &agentzv1alpha1.StepRunList{}
+	if err := e.client.List(ctx, stepRuns); err != nil {
 		return fmt.Errorf("list StepRuns: %w", err)
 	}
-	for _, run := range scopes.Items {
+	for _, run := range stepRuns.Items {
 		used[run.Spec.Environment.Hash] = true
 	}
 
@@ -663,13 +664,19 @@ type ecrAuth struct {
 	expiry time.Time
 }
 
-// Authorization implements authn.Authenticator, renewing the token an hour
-// before it expires.
+// Authorization implements authn.Authenticator. Registry requests use
+// AuthorizationContext instead.
 func (a *ecrAuth) Authorization() (*authn.AuthConfig, error) {
+	return a.AuthorizationContext(context.Background())
+}
+
+// AuthorizationContext implements authn.ContextAuthenticator, renewing the
+// token an hour before it expires.
+func (a *ecrAuth) AuthorizationContext(ctx context.Context) (*authn.AuthConfig, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if time.Until(a.expiry) < time.Hour {
-		out, err := a.client.GetAuthorizationToken(context.Background(), &ecr.GetAuthorizationTokenInput{})
+		out, err := a.client.GetAuthorizationToken(ctx, &ecr.GetAuthorizationTokenInput{})
 		if err != nil {
 			return nil, fmt.Errorf("get ECR authorization token: %w", err)
 		}

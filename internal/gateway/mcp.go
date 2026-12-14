@@ -60,17 +60,21 @@ func (s *Service) ListMCPConnections(w http.ResponseWriter, r *http.Request, par
 		return
 	}
 
-	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindMCPConnection, func(scope resourceAccess, selected map[string]struct{}) ([]gatewayapi.MCPConnectionSummary, error) {
-		return s.listMCPConnectionSummaries(r.Context(), scope, selected)
-	}, func(item *gatewayapi.MCPConnectionSummary) { item.CanDelete = false })
+	list := func(scope resourceAccess, selected map[string]struct{}) ([]gatewayapi.MCPConnectionSummary, error) {
+		connections, err := s.listMCPConnections(r.Context(), scope.namespace)
+		if err != nil {
+			return nil, err
+		}
+		return s.mcpConnectionSummaries(r.Context(), scope, connections, selected)
+	}
+	readOnly := func(item *gatewayapi.MCPConnectionSummary) { item.CanDelete = false }
+	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindMCPConnection, list, readOnly)
 	if err != nil {
 		writeMCPInternalError(w, r, err)
 		return
 	}
-	byCreatedAt := params.SortBy != nil &&
-		*params.SortBy == gatewayapi.ListMCPConnectionsParamsSortByResourceSortCreatedAt
-	descending := params.SortOrder != nil &&
-		*params.SortOrder == gatewayapi.ListMCPConnectionsParamsSortOrderDesc
+	byCreatedAt := ptr.Deref(params.SortBy, "") == gatewayapi.ListMCPConnectionsParamsSortByResourceSortCreatedAt
+	descending := ptr.Deref(params.SortOrder, "") == gatewayapi.ListMCPConnectionsParamsSortOrderDesc
 	slices.SortFunc(items, func(a, b gatewayapi.MCPConnectionSummary) int {
 		order := cmp.Compare(a.Name, b.Name)
 		if byCreatedAt {
@@ -86,7 +90,10 @@ func (s *Service) ListMCPConnections(w http.ResponseWriter, r *http.Request, par
 	})
 
 	page, next := offsetPage(items, offset, limit)
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListMCPConnectionsResponse{McpConnections: page, NextPageToken: next})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListMCPConnectionsResponse{
+		McpConnections: page,
+		NextPageToken:  next,
+	})
 }
 
 // WatchMCPConnections handles POST /api/mcp-connection/watch.
@@ -109,12 +116,14 @@ func (s *Service) WatchMCPConnections(w http.ResponseWriter, r *http.Request, pa
 			}
 			names[name] = struct{}{}
 		}
-		watched := func(name string) bool { _, ok := names[name]; return len(names) == 0 || ok }
-		connections := s.kube.resolver.mcpConnections.watch(r.Context(), access.namespace, func(conn *agentzv1alpha1.MCPConnection) bool {
-			return watched(conn.Name)
-		}, wake)
+		watched := func(name string) bool {
+			_, ok := names[name]
+			return len(names) == 0 || ok
+		}
+		match := func(conn *agentzv1alpha1.MCPConnection) bool { return watched(conn.Name) }
+		connections := s.kube.resolver.mcpConnections.watch(r.Context(), access.namespace, match, wake)
 		sent := sentItems[gatewayapi.MCPConnectionSummary]{}
-		return &stream{update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+		update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
 			var deleted []gatewayapi.MCPConnectionSummary
 			for _, c := range connections.take() {
 				if !c.deleted {
@@ -125,7 +134,8 @@ func (s *Service) WatchMCPConnections(w http.ResponseWriter, r *http.Request, pa
 				}
 			}
 			if len(deleted) > 0 {
-				if err := out.send("DELETE", gatewayapi.WatchMCPConnectionsEvent{McpConnections: deleted}); err != nil {
+				err := out.send("DELETE", gatewayapi.WatchMCPConnectionsEvent{McpConnections: deleted})
+				if err != nil {
 					return 0, err
 				}
 			}
@@ -153,7 +163,8 @@ func (s *Service) WatchMCPConnections(w http.ResponseWriter, r *http.Request, pa
 				return stale, err
 			}
 			return stale, out.send("", gatewayapi.WatchMCPConnectionsEvent{McpConnections: changed})
-		}}, nil
+		}
+		return &stream{update: update}, nil
 	})
 }
 
@@ -289,7 +300,7 @@ func (s *Service) ReauthenticateMCPConnection(w http.ResponseWriter, r *http.Req
 		return
 	}
 	oauth := req.Credentials.Oauth
-	if oauth != nil && (oauth.AccessToken == nil || strings.TrimSpace(*oauth.AccessToken) == "") {
+	if oauth != nil && strings.TrimSpace(ptr.Deref(oauth.AccessToken, "")) == "" {
 		apiutil.WriteError(w, r, apiutil.BadRequest("OAuth replacement requires an access token", nil))
 		return
 	}
@@ -342,18 +353,13 @@ func (s *Service) GetMCPConnection(w http.ResponseWriter, r *http.Request, name 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	resourceScope := agentzv1alpha1.ResourceScope(params.Scope)
 	ns, err := scope.SelectedNamespace(r.Context(), s.kube.client, access.namespace, scope.Selection{
-		Scope: resourceScope,
+		Scope: agentzv1alpha1.ResourceScope(params.Scope),
 		Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
 		Name:  name,
 	})
 	if err != nil {
-		apiutil.WriteError(w, r, &apiutil.APIError{
-			Status:  http.StatusNotFound,
-			Code:    "not_found",
-			Message: "mcp connection not found",
-		})
+		apiutil.WriteError(w, r, apiutil.NotFound("mcp connection not found", err))
 		return
 	}
 	conn, apiErr := s.getMCPConnection(r.Context(), ns, name)
@@ -416,14 +422,12 @@ func (s *Service) DeleteMCPConnection(w http.ResponseWriter, r *http.Request, na
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.Conflict(
-			"mcp connection is referenced by sandboxes: "+strings.Join(referrers, ", "),
-			errBadRequest,
-			gatewayapi.FieldError{
-				Field:   "name",
-				Message: "referenced by sandboxes: " + strings.Join(referrers, ", "),
-			},
-		))
+		sandboxes := strings.Join(referrers, ", ")
+		field := gatewayapi.FieldError{
+			Field:   "name",
+			Message: "referenced by sandboxes: " + sandboxes,
+		}
+		apiutil.WriteError(w, r, apiutil.Conflict("mcp connection is referenced by sandboxes: "+sandboxes, errBadRequest, field))
 		return
 	}
 
@@ -437,7 +441,7 @@ func (s *Service) DeleteMCPConnection(w http.ResponseWriter, r *http.Request, na
 		apiutil.WriteError(w, r, mcpAPIError(mapOpenBaoError(err)))
 		return
 	}
-	if err := s.waitForMCPConnectionDeletion(r.Context(), conn.Name); err != nil {
+	if err := s.waitForMCPConnectionDeletion(r.Context(), conn.Namespace, conn.Name); err != nil {
 		err = s.recordResourceFailure(r.Context(), access, name, err)
 		writeMCPInternalError(w, r, err)
 		return
@@ -473,15 +477,6 @@ func (s *Service) listMCPConnections(ctx context.Context, namespace string) ([]a
 		return nil, fmt.Errorf("list mcp connections: %w", err)
 	}
 	return list.Items, nil
-}
-
-func (s *Service) listMCPConnectionSummaries(ctx context.Context, access resourceAccess, names map[string]struct{}) ([]gatewayapi.MCPConnectionSummary, error) {
-	items, err := s.listMCPConnections(ctx, access.namespace)
-	if err != nil {
-		return nil, err
-	}
-
-	return s.mcpConnectionSummaries(ctx, access, items, names)
 }
 
 func (s *Service) mcpConnectionSummaries(ctx context.Context, access resourceAccess, items []agentzv1alpha1.MCPConnection, names map[string]struct{}) ([]gatewayapi.MCPConnectionSummary, error) {
@@ -573,8 +568,7 @@ func (s *Service) mcpConnectionDetail(access resourceAccess, scope gatewayapi.Re
 			auth.Oauth.Resource = &value
 		}
 		if len(conn.Spec.Auth.OAuth.Scopes) > 0 {
-			scopes := append([]string{}, conn.Spec.Auth.OAuth.Scopes...)
-			auth.Oauth.Scopes = &scopes
+			auth.Oauth.Scopes = new(slices.Clone(conn.Spec.Auth.OAuth.Scopes))
 		}
 	}
 
@@ -675,18 +669,13 @@ func statusConditionMessage(fallback string, conditions ...*metav1.Condition) st
 	return fallback
 }
 
-func (s *Service) waitForMCPConnectionDeletion(ctx context.Context, name string) error {
-	ns, err := tenantNamespace(ctx)
-	if err != nil {
-		return err
-	}
-
+func (s *Service) waitForMCPConnectionDeletion(ctx context.Context, namespace, name string) error {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
 		conn := &agentzv1alpha1.MCPConnection{}
-		key := ctrlclient.ObjectKey{Namespace: ns, Name: name}
+		key := ctrlclient.ObjectKey{Namespace: namespace, Name: name}
 		err := s.kube.client.Get(ctx, key, conn)
 		if apierrors.IsNotFound(err) {
 			return nil
@@ -738,21 +727,11 @@ func mcpConnectionSpecFromRequest(endpoint gatewayapi.MCPConnectionEndpoint, aut
 		spec.Auth.OAuth = &agentzv1alpha1.MCPConnectionOAuthAuth{
 			Location: authLocationFromRequest(auth.Oauth.Location),
 		}
-		if auth.Oauth.Issuer != nil {
-			spec.Auth.OAuth.Issuer = strings.TrimSpace(*auth.Oauth.Issuer)
-		}
-		if auth.Oauth.AuthorizationEndpoint != nil {
-			spec.Auth.OAuth.AuthorizationEndpoint = strings.TrimSpace(*auth.Oauth.AuthorizationEndpoint)
-		}
-		if auth.Oauth.TokenEndpoint != nil {
-			spec.Auth.OAuth.TokenEndpoint = strings.TrimSpace(*auth.Oauth.TokenEndpoint)
-		}
-		if auth.Oauth.RegistrationEndpoint != nil {
-			spec.Auth.OAuth.RegistrationEndpoint = strings.TrimSpace(*auth.Oauth.RegistrationEndpoint)
-		}
-		if auth.Oauth.Resource != nil {
-			spec.Auth.OAuth.Resource = strings.TrimSpace(*auth.Oauth.Resource)
-		}
+		spec.Auth.OAuth.Issuer = strings.TrimSpace(ptr.Deref(auth.Oauth.Issuer, ""))
+		spec.Auth.OAuth.AuthorizationEndpoint = strings.TrimSpace(ptr.Deref(auth.Oauth.AuthorizationEndpoint, ""))
+		spec.Auth.OAuth.TokenEndpoint = strings.TrimSpace(ptr.Deref(auth.Oauth.TokenEndpoint, ""))
+		spec.Auth.OAuth.RegistrationEndpoint = strings.TrimSpace(ptr.Deref(auth.Oauth.RegistrationEndpoint, ""))
+		spec.Auth.OAuth.Resource = strings.TrimSpace(ptr.Deref(auth.Oauth.Resource, ""))
 		if auth.Oauth.Scopes != nil {
 			spec.Auth.OAuth.Scopes = append([]string{}, (*auth.Oauth.Scopes)...)
 		}
@@ -868,14 +847,20 @@ func (s *Service) putMCPConnectionCredentials(ctx context.Context, spec agentzv1
 		if req.Bearer == nil && req.Oauth == nil {
 			return nil
 		}
-		return invalidRequest(gatewayapi.FieldError{Field: "credentials", Message: "credentials require an auth mode"})
+		return invalidRequest(gatewayapi.FieldError{
+			Field:   "credentials",
+			Message: "credentials require an auth mode",
+		})
 	}
 
 	now := time.Now().UTC()
 	switch {
 	case req.Bearer != nil && req.Oauth == nil:
 		if spec.Auth.Bearer == nil || spec.Auth.Bearer.SecretRef == nil {
-			return invalidRequest(gatewayapi.FieldError{Field: "credentials.bearer", Message: "bearer credentials do not match auth mode"})
+			return invalidRequest(gatewayapi.FieldError{
+				Field:   "credentials.bearer",
+				Message: "bearer credentials do not match auth mode",
+			})
 		}
 
 		token := strings.TrimSpace(req.Bearer.Token)
@@ -890,16 +875,15 @@ func (s *Service) putMCPConnectionCredentials(ctx context.Context, spec agentzv1
 		return nil
 	case req.Oauth != nil && req.Bearer == nil:
 		if spec.Auth.OAuth == nil || spec.Auth.OAuth.SecretRef == nil {
-			return invalidRequest(gatewayapi.FieldError{Field: "credentials.oauth", Message: "oauth credentials do not match auth mode"})
+			return invalidRequest(gatewayapi.FieldError{
+				Field:   "credentials.oauth",
+				Message: "oauth credentials do not match auth mode",
+			})
 		}
 
 		record := internalmcp.OAuthSecretRecord{Record: internaloauth.Record{UpdatedAt: now}}
-		if req.Oauth.ClientId != nil {
-			record.ClientID = strings.TrimSpace(*req.Oauth.ClientId)
-		}
-		if req.Oauth.ClientSecret != nil {
-			record.ClientSecret = *req.Oauth.ClientSecret
-		}
+		record.ClientID = strings.TrimSpace(ptr.Deref(req.Oauth.ClientId, ""))
+		record.ClientSecret = ptr.Deref(req.Oauth.ClientSecret, "")
 		if req.Oauth.Scopes != nil {
 			record.Scopes = append([]string{}, (*req.Oauth.Scopes)...)
 		}
@@ -916,15 +900,10 @@ func (s *Service) putMCPConnectionCredentials(ctx context.Context, spec agentzv1
 			}
 		}
 
-		token := oauth2.Token{}
-		if req.Oauth.AccessToken != nil {
-			token.AccessToken = *req.Oauth.AccessToken
-		}
-		if req.Oauth.TokenType != nil {
-			token.TokenType = strings.TrimSpace(*req.Oauth.TokenType)
-		}
-		if req.Oauth.RefreshToken != nil {
-			token.RefreshToken = *req.Oauth.RefreshToken
+		token := oauth2.Token{
+			AccessToken:  ptr.Deref(req.Oauth.AccessToken, ""),
+			TokenType:    strings.TrimSpace(ptr.Deref(req.Oauth.TokenType, "")),
+			RefreshToken: ptr.Deref(req.Oauth.RefreshToken, ""),
 		}
 		if req.Oauth.ExpiresAt != nil {
 			token.Expiry = req.Oauth.ExpiresAt.UTC()
@@ -940,7 +919,10 @@ func (s *Service) putMCPConnectionCredentials(ctx context.Context, spec agentzv1
 		}
 		return nil
 	default:
-		return invalidRequest(gatewayapi.FieldError{Field: "credentials", Message: "exactly one credential payload must be set"})
+		return invalidRequest(gatewayapi.FieldError{
+			Field:   "credentials",
+			Message: "exactly one credential payload must be set",
+		})
 	}
 }
 

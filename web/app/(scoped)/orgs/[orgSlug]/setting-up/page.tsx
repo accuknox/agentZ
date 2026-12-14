@@ -12,11 +12,9 @@ export const metadata: Metadata = {
   title: "Setting up",
 }
 
-export default function OrganizationProvisioningPage({
-  params,
-}: {
-  params: Promise<{ orgSlug: string }>
-}) {
+type Props = PageProps<"/orgs/[orgSlug]/setting-up">
+
+export default function OrganizationProvisioningPage({ params }: Props) {
   return (
     <FlowPage>
       <Suspense fallback={<Shimmer className="mt-10">Checking organization provisioning…</Shimmer>}>
@@ -26,7 +24,7 @@ export default function OrganizationProvisioningPage({
   )
 }
 
-async function OrganizationProvisioning({ params }: { params: Promise<{ orgSlug: string }> }) {
+async function OrganizationProvisioning({ params }: Pick<Props, "params">) {
   const { orgSlug } = await params
   const scope = await resolveOrganizationSlug(orgSlug)
   if (scope.kind === "unauthorized") {

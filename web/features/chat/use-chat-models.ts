@@ -238,11 +238,9 @@ export function useChatModels(
     }
   }
   const selectedReasoningLevel =
-    reasoningVariants.length === 0
-      ? DEFAULT_REASONING_LEVEL
-      : reasoningLevel !== DEFAULT_REASONING_LEVEL && reasoningVariants.includes(reasoningLevel)
-        ? reasoningLevel
-        : fallbackReasoningLevel
+    reasoningLevel !== DEFAULT_REASONING_LEVEL && reasoningVariants.includes(reasoningLevel)
+      ? reasoningLevel
+      : fallbackReasoningLevel
   const selectedReasoningVariant =
     selectedReasoningLevel === DEFAULT_REASONING_LEVEL ? undefined : selectedReasoningLevel
 

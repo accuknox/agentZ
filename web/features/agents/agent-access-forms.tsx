@@ -20,8 +20,7 @@ import {
   transferAgentOwnerFormAction,
   upsertAgentShareFormAction,
   type AgentActionScope,
-  type AgentOwnerFormState,
-  type AgentShareFormState,
+  type AgentAccessFormState,
 } from "@/features/agents/actions"
 import type { AgentShareRow, AgentShareTarget } from "@/data/agent.queries"
 import type { AgentShareCapability } from "@/lib/gateway/client"
@@ -99,7 +98,7 @@ export function AgentOwnerForm({
   ownerUserId: string
   users: AgentShareTarget[]
 }) {
-  const [state, formAction, pending] = useActionState<AgentOwnerFormState, FormData>(
+  const [state, formAction, pending] = useActionState<AgentAccessFormState, FormData>(
     async (state, formData) => {
       const result = await transferAgentOwnerFormAction(actionScope, agentName, state, formData)
       if (result.success) toast.success("Agent owner updated")
@@ -240,7 +239,7 @@ function AgentShareDialogForm({
   users: AgentShareTarget[]
 }) {
   const save = upsertAgentShareFormAction.bind(null, actionScope, agentName)
-  const [state, formAction, pending] = useActionState<AgentShareFormState, FormData>(
+  const [state, formAction, pending] = useActionState<AgentAccessFormState, FormData>(
     async (previousState, formData) => {
       const nextState = await save(previousState, formData)
       if (nextState.success) {
@@ -592,7 +591,7 @@ function AgentShareActions({
   teams: AgentShareTarget[]
   users: AgentShareTarget[]
 }) {
-  const [state, formAction, pending] = useActionState<AgentShareFormState, FormData>(
+  const [state, formAction, pending] = useActionState<AgentAccessFormState, FormData>(
     async (state, formData) => {
       const result = await deleteAgentShareFormAction(actionScope, agentName, state, formData)
       if (result.success) toast.success("Agent access removed")

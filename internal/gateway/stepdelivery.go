@@ -86,7 +86,8 @@ func (s *Service) runStepDelivery(ctx context.Context) {
 		case <-ticker.C:
 		}
 		var runs agentzv1alpha1.StepRunList
-		if err := s.kube.cache.List(ctx, &runs, ctrlclient.MatchingFields{activeChatIndex: "*"}); err != nil {
+		err := s.kube.cache.List(ctx, &runs, ctrlclient.MatchingFields{activeChatIndex: "*"})
+		if err != nil {
 			slog.ErrorContext(ctx, "list step runs", "error", err)
 			continue
 		}
@@ -262,7 +263,8 @@ func planHandOff(attempts []gatewayapi.RunStep, submitters []gatewaydb.GatewaySt
 			plan.continued = append(plan.continued, result)
 		}
 		result.steps = append(result.steps, step.Id)
-		if step.Status == gatewayapi.StepStatusFailed && (step.CompletedAt == nil || time.Since(*step.CompletedAt) > failureGrace) {
+		graceOver := step.CompletedAt == nil || time.Since(*step.CompletedAt) > failureGrace
+		if step.Status == gatewayapi.StepStatusFailed && graceOver {
 			result.urgent = true
 		}
 	}
@@ -323,6 +325,15 @@ type toolCall struct {
 	id      string
 }
 
+// toolCallReceipt is the completed state a wait or cancel tool records.
+type toolCallReceipt struct {
+	Metadata toolCallReceiptMetadata `json:"metadata"`
+}
+
+type toolCallReceiptMetadata struct {
+	ReceivedSteps []string `json:"receivedSteps"`
+}
+
 // A receipt can reclaim a queued delivery. Read claims under the admission
 // lock and keep that snapshot current as each tool call settles.
 func (s *Service) confirmReceipts(ctx context.Context, run *agentzv1alpha1.StepRun) (map[string]gatewaydb.ChatStepDeliveryState, error) {
@@ -376,11 +387,11 @@ func (s *Service) confirmReceipts(ctx context.Context, run *agentzv1alpha1.StepR
 			return nil, err
 		}
 		for _, id := range ids {
-			if slices.Contains(received, id) {
-				claims[id] = gatewaydb.ChatStepDeliveryStateReceived
-			} else {
+			if !slices.Contains(received, id) {
 				delete(claims, id)
+				continue
 			}
+			claims[id] = gatewaydb.ChatStepDeliveryStateReceived
 		}
 	}
 	return claims, nil
@@ -434,11 +445,7 @@ func toolReceipt(ctx context.Context, client gatewayapi.ClientWithResponsesInter
 			if err != nil {
 				return nil, false, err
 			}
-			var receipt struct {
-				Metadata struct {
-					ReceivedSteps []string `json:"receivedSteps"`
-				} `json:"metadata"`
-			}
+			var receipt toolCallReceipt
 			err = json.Unmarshal(raw, &receipt)
 			return receipt.Metadata.ReceivedSteps, err == nil, err
 		}
@@ -457,7 +464,9 @@ func (s *Service) stepResults(ctx context.Context, namespace string, input uuid.
 	if err != nil {
 		return nil, err
 	}
-	run := &agentzv1alpha1.StepRun{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, UID: types.UID(claim.RunUid)}}
+	run := &agentzv1alpha1.StepRun{
+		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, UID: types.UID(claim.RunUid)},
+	}
 	batches, pods, err := steps.List(ctx, s.kube.cache, run)
 	if err != nil {
 		return nil, err

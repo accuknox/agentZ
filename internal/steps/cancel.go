@@ -95,7 +95,11 @@ func RecordTimes(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, po
 		return nil
 	}
 	patch := ctrlclient.MergeFrom(wf.DeepCopy())
-	for annotation, times := range map[string]map[string]time.Time{startedAnnotation: starts, finishedAnnotation: finishes} {
+	recordedAt := map[string]map[string]time.Time{
+		startedAnnotation:  starts,
+		finishedAnnotation: finishes,
+	}
+	for annotation, times := range recordedAt {
 		raw, _ := json.Marshal(times)
 		metav1.SetMetaDataAnnotation(&wf.ObjectMeta, annotation, string(raw))
 	}
@@ -110,7 +114,8 @@ func StartsUnrecorded(wf *wfv1.Workflow) bool {
 		return true
 	}
 	for id, node := range wf.Status.Nodes {
-		if _, ok := starts[id]; !ok && node.Type == wfv1.NodeTypePod && node.Phase == wfv1.NodeRunning {
+		_, recorded := starts[id]
+		if !recorded && node.Type == wfv1.NodeTypePod && node.Phase == wfv1.NodeRunning {
 			return true
 		}
 	}

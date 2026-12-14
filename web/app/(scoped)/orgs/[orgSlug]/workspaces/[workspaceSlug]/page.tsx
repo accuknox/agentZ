@@ -10,7 +10,7 @@ import { resolveWorkspaceDestination } from "@/data/workspaces"
 
 export const metadata = { title: "Overview" }
 
-type Props = { params: Promise<{ orgSlug: string; workspaceSlug: string }> }
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]">
 
 export default function WorkspacePage(props: Props) {
   return (

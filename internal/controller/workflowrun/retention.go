@@ -11,24 +11,30 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// StepRunReconciler prunes a conversation's StepRun once it has been idle for
+// Retention. StepRuns of WorkflowRuns go with their run.
 type StepRunReconciler struct {
 	client.Client
 	Retention time.Duration
 }
 
+// SetupWithManager reconciles StepRuns as they change.
 func (r *StepRunReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).For(&agentzv1alpha1.StepRun{}).Complete(r)
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=stepruns,verbs=get;list;watch;delete
 
+// Reconcile deletes an idle conversation StepRun past its retention, or
+// requeues until it is due.
 func (r *StepRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	var run agentzv1alpha1.StepRun
 	if err := r.Get(ctx, req.NamespacedName, &run); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 	owner := metav1.GetControllerOf(&run)
-	if owner == nil || owner.Kind != "Agent" || run.Status.Active || r.Retention <= 0 || !run.DeletionTimestamp.IsZero() {
+	conversation := owner != nil && owner.Kind == "Agent"
+	if !conversation || run.Status.Active || r.Retention <= 0 || !run.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
 	idle := run.CreationTimestamp

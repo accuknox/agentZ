@@ -17,21 +17,20 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/accuknox/agentz/internal/inference"
-	"github.com/accuknox/agentz/internal/mcp"
-	"github.com/accuknox/agentz/internal/oauth"
+	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	baoapi "github.com/openbao/openbao/api/v2"
 	"golang.org/x/oauth2"
-	"k8s.io/apimachinery/pkg/types"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
-	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"google.golang.org/grpc/codes"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/oauth"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -64,10 +63,25 @@ func TestDelegationCredentialsRequireProjectedResourceRevision(t *testing.T) {
 		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, connection).Build(),
 	}
 	t.Run("stale cache cannot authorize a deleted provider", func(t *testing.T) {
-		server := &delegationServer{Service: &Service{namespace: service.namespace, kube: service.kube, liveReader: fake.NewClientBuilder().WithScheme(scheme).Build()}}
+		server := &delegationServer{Service: &Service{
+			namespace:  service.namespace,
+			kube:       service.kube,
+			liveReader: fake.NewClientBuilder().WithScheme(scheme).Build(),
+		}}
 		check := &authv3.CheckRequest{Attributes: &authv3.AttributeContext{
-			ContextExtensions: map[string]string{"agentz.operation": "inference", "agentz.namespace": "owner", "agentz.name": "selected", "agentz.uid": "original", "agentz.generation": "2", "agentz.target": "model"},
-			Request:           &authv3.AttributeContext_Request{Http: &authv3.AttributeContext_HttpRequest{Method: "POST", Path: "/v1/chat/completions", Headers: map[string]string{inference.DelegatedTargetHeader: "model"}}},
+			ContextExtensions: map[string]string{
+				"agentz.operation":  "inference",
+				"agentz.namespace":  "owner",
+				"agentz.name":       "selected",
+				"agentz.uid":        "original",
+				"agentz.generation": "2",
+				"agentz.target":     "model",
+			},
+			Request: &authv3.AttributeContext_Request{Http: &authv3.AttributeContext_HttpRequest{
+				Method:  "POST",
+				Path:    "/v1/chat/completions",
+				Headers: map[string]string{inference.DelegatedTargetHeader: "model"},
+			}},
 		}}
 		result, err := server.Check(t.Context(), check)
 		if err != nil || result.GetStatus().GetCode() != int32(codes.Unavailable) || result.GetOkResponse() != nil {
@@ -434,8 +448,17 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 	cases := []delegatedEndpointCase{
 		{method: "POST", path: "/v1/chat/completions"},
 		{method: "POST", path: "/delegations/grant/models/1/chat/completions"},
-		{method: "POST", path: "/delegations/grant/models/10/chat/completions", want: endpoint},
-		{method: "POST", path: "/private/models/model:countTokens", provider: "gemini", want: endpoint},
+		{
+			method: "POST",
+			path:   "/delegations/grant/models/10/chat/completions",
+			want:   endpoint,
+		},
+		{
+			method:   "POST",
+			path:     "/private/models/model:countTokens",
+			provider: "gemini",
+			want:     endpoint,
+		},
 		{method: "POST", path: "/v1/chat/completions", target: "other", want: target},
 		{method: "POST", path: "/v1/messages/count_tokens"},
 		{method: "POST", path: "/v1/fim/completions"},
@@ -449,17 +472,63 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		{method: "GET", path: "/v1/realtime?model=model", model: "upstream"},
 		{method: "GET", path: "/v1/realtime?model=other", want: target},
 		{method: "GET", path: "/v1/realtime?model=model&model=model", want: target},
-		{method: "GET", path: "/v1/realtime?model=model", want: unserved, provider: "anthropic"},
+		{
+			method:   "GET",
+			path:     "/v1/realtime?model=model",
+			want:     unserved,
+			provider: "anthropic",
+		},
 		{method: "POST", path: "/v1/audio/transcriptions"},
-		{method: "POST", path: "/v1/models/model:streamGenerateContent", provider: "gemini"},
-		{method: "POST", path: "/v1/models/mo%64el:countTokens", provider: "gemini"},
-		{method: "POST", path: "/v1/projects/p/locations/l/publishers/anthropic/models/model:rawPredict", provider: "vertex"},
-		{method: "POST", path: "/model/model/converse-stream", provider: "bedrock"},
-		{method: "POST", path: "/v1/models/other:generateContent", want: target, provider: "gemini"},
-		{method: "POST", path: "/model/model/converse", want: unserved, provider: "gemini"},
-		{method: "POST", path: "/v1/models/:generateContent", want: endpoint, provider: "gemini"},
-		{method: "POST", path: "/v1/models/model:embedContent", want: endpoint, provider: "gemini"},
-		{method: "GET", path: "/model/model/converse", want: endpoint, provider: "bedrock"},
+		{
+			method:   "POST",
+			path:     "/v1/models/model:streamGenerateContent",
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/mo%64el:countTokens",
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/projects/p/locations/l/publishers/anthropic/models/model:rawPredict",
+			provider: "vertex",
+		},
+		{
+			method:   "POST",
+			path:     "/model/model/converse-stream",
+			provider: "bedrock",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/other:generateContent",
+			want:     target,
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/model/model/converse",
+			want:     unserved,
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/:generateContent",
+			want:     endpoint,
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/model:embedContent",
+			want:     endpoint,
+			provider: "gemini",
+		},
+		{
+			method:   "GET",
+			path:     "/model/model/converse",
+			want:     endpoint,
+			provider: "bedrock",
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.provider+" "+test.method+" "+test.path, func(t *testing.T) {
@@ -522,18 +591,25 @@ func TestInferenceSelectionRevokedBeforeWatchUpdate(t *testing.T) {
 	}
 	org := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "org")
 	ns := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, "workspace")
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{
-		agentzv1alpha1.WorkspaceNameLabel:        ns,
-		agentzv1alpha1.TenantOrganizationIDLabel: org,
-	}}}
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: ns,
+		Labels: map[string]string{
+			agentzv1alpha1.WorkspaceNameLabel:        ns,
+			agentzv1alpha1.TenantOrganizationIDLabel: org,
+		},
+	}}
 	workspace := &agentzv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
 	workspace.Spec.OrganizationID = "org"
 	workspace.Spec.SelectedOrganizationResources.InferenceProviders = []string{"provider"}
-	sandbox := &agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "sandbox"}}
+	sandbox := &agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "sandbox"},
+	}
 	sandbox.Spec.Inference.Models = []agentzv1alpha1.InferenceModelRef{{
-		Provider: "provider", Scope: agentzv1alpha1.ResourceScopeOrganisation,
+		Provider: "provider",
+		Scope:    agentzv1alpha1.ResourceScopeOrganisation,
 	}}
-	service := Service{kube: fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, workspace, sandbox).Build()}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, workspace, sandbox).Build()
+	service := Service{kube: kube}
 	check := func() error {
 		return service.authorizeInferenceTarget(t.Context(), org, ns, sandbox.Name, "provider", "")
 	}

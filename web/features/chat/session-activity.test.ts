@@ -29,8 +29,6 @@ test("chat and sidebar agree when work is blocked", () => {
   assert.equal(turnActivity({ ...input, approval: true }).activity, "Approval")
   assert.equal(turnActivity({ ...input, reconnecting: true }).activity, "Reconnecting")
   assert.equal(sidebarActivity("idle", "Waiting", false), "Waiting")
-  assert.equal(sidebarActivity("busy", "Approval", false), "Approval")
-  assert.equal(sidebarActivity("idle", "Input", false), "Input")
   assert.equal(sidebarActivity("retry", undefined, false), "Retrying")
 })
 

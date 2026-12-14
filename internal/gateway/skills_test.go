@@ -189,8 +189,7 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 			})
 			statuses := []int{http.StatusConflict, http.StatusNoContent}
 			for _, status := range statuses {
-				req := httptest.NewRequest(http.MethodDelete, path,
-					strings.NewReader(`{"skill_names":["free","used"]}`))
+				req := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(`{"skill_names":["free","used"]}`))
 				req.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
 				req.Header.Set("Content-Type", "application/json")
 				res := httptest.NewRecorder()

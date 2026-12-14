@@ -28,46 +28,45 @@ func (s *Service) evaluateGuardrailRevision(ctx context.Context, attrs *authv3.A
 	if err == nil && !sandbox.DeletionTimestamp.IsZero() {
 		err = errors.New("sandbox is terminating")
 	}
+	var bundle *guardrails.Bundle
 	if err == nil {
-		var bundle *guardrails.Bundle
 		bundle, err = guardrails.Resolve(ctx, s.authorityReader(), namespace, sandbox.Spec.Guardrails)
-		if err == nil && bundle.Revision == extensions["agentz.guardrail_revision"] {
-			// Only form uploads are forwarded, with the target's models; the
-			// route's allowlist leaves their model to admission. See
-			// inference.RenderSandboxTarget.
-			if models, upload := extensions[inference.FormModelsExtension]; upload {
-				httpRequest := attrs.GetRequest().GetHttp()
-				body := httpRequest.GetRawBody()
-				if len(body) == 0 {
-					body = []byte(httpRequest.GetBody())
-				}
-				model, err := inference.FormModel(httpRequest.GetHeaders()["content-type"], body)
-				if err != nil {
-					return denyDecision(
-						codes.InvalidArgument, typev3.StatusCode_BadRequest, err.Error(), "invalid_form", slog.LevelWarn,
-					), request
-				}
-				var allowed []string
-				err = json.Unmarshal([]byte(models), &allowed)
-				if model != "" && (err != nil || !slices.Contains(allowed, model)) {
-					return denyDecision(
-						codes.PermissionDenied,
-						typev3.StatusCode_Forbidden,
-						"model is not allowed",
-						"model_not_allowed",
-						slog.LevelWarn,
-					), request
-				}
-			}
-			return allowDecision(injectedRequest{}), request
-		}
 	}
 	if err != nil {
 		slog.WarnContext(ctx, "guardrail admission unavailable", "namespace", namespace, "sandbox", sandboxName, "err", err)
 	}
-	return denyDecision(
-		codes.Unavailable, typev3.StatusCode_ServiceUnavailable,
-		"Safeguards are being updated or are temporarily unavailable. Retry shortly.",
-		"guardrail_rollout_pending", slog.LevelWarn,
-	), request
+	if err != nil || bundle.Revision != extensions["agentz.guardrail_revision"] {
+		return denyDecision(
+			codes.Unavailable, typev3.StatusCode_ServiceUnavailable,
+			"Safeguards are being updated or are temporarily unavailable. Retry shortly.",
+			"guardrail_rollout_pending", slog.LevelWarn,
+		), request
+	}
+	// Only form uploads are forwarded, with the target's models; the route's
+	// allowlist leaves their model to admission. See inference.RenderSandboxTarget.
+	models, upload := extensions[inference.FormModelsExtension]
+	if !upload {
+		return allowDecision(injectedRequest{}), request
+	}
+	httpRequest := attrs.GetRequest().GetHttp()
+	body := httpRequest.GetRawBody()
+	if len(body) == 0 {
+		body = []byte(httpRequest.GetBody())
+	}
+	model, err := inference.FormModel(httpRequest.GetHeaders()["content-type"], body)
+	if err != nil {
+		return denyDecision(codes.InvalidArgument, typev3.StatusCode_BadRequest, err.Error(), "invalid_form", slog.LevelWarn), request
+	}
+	var allowed []string
+	err = json.Unmarshal([]byte(models), &allowed)
+	if model != "" && (err != nil || !slices.Contains(allowed, model)) {
+		return denyDecision(
+			codes.PermissionDenied,
+			typev3.StatusCode_Forbidden,
+			"model is not allowed",
+			"model_not_allowed",
+			slog.LevelWarn,
+		), request
+	}
+	return allowDecision(injectedRequest{}), request
 }

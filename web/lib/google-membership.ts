@@ -9,15 +9,13 @@ import { socialOAuthStateSchema } from "@/lib/github-membership"
 
 const googleIssuerJWKS = createRemoteJWKSet(new URL("https://www.googleapis.com/oauth2/v3/certs"))
 
-const googleIDTokenClaimsSchema = z
-  .object({
-    sub: z.string().min(1),
-    name: z.string().optional(),
-    email: z.email(),
-    email_verified: z.boolean().optional().default(false),
-    picture: z.string().optional(),
-  })
-  .passthrough()
+const googleIDTokenClaimsSchema = z.looseObject({
+  sub: z.string().min(1),
+  name: z.string().optional(),
+  email: z.email(),
+  email_verified: z.boolean().optional().default(false),
+  picture: z.string().optional(),
+})
 
 // getGoogleUserInfo verifies Google's ID token before applying the local
 // allowlist gate. The verified email claim is the tenant admission signal.
@@ -53,10 +51,10 @@ export async function getGoogleUserInfo(token: OAuth2Tokens) {
     return null
   }
 
+  const domain = profile.email.slice(profile.email.lastIndexOf("@") + 1).toLowerCase()
   const state = socialOAuthStateSchema.safeParse(await getOAuthState())
   const socialAdmission = state.success && state.data.provider === "google"
   if (socialAdmission) {
-    const domain = profile.email.slice(profile.email.lastIndexOf("@") + 1).toLowerCase()
     const [rule] = await getDB()
       .select({ domain: schema.socialAdmissionGoogleDomains.domain })
       .from(schema.socialAdmissionGoogleDomains)
@@ -84,16 +82,11 @@ export async function getGoogleUserInfo(token: OAuth2Tokens) {
     }
   }
 
-  // An unset allowlist means unrestricted sign-up, so skip the domain gate. When
-  // set, only emails whose domain is in the (lowercased, deduped) list are
-  // permitted.
+  // An unset allowlist means unrestricted sign-up.
   const allowedDomains = env.GOOGLE_ALLOWED_EMAIL_DOMAINS
-  if (allowedDomains && !socialAdmission) {
-    const domain = (profile.email.split("@").pop() ?? "").toLowerCase()
-    if (!allowedDomains.includes(domain)) {
-      console.warn("google sign-in rejected: domain not allowed")
-      return null
-    }
+  if (allowedDomains && !socialAdmission && !allowedDomains.includes(domain)) {
+    console.warn("google sign-in rejected: domain not allowed")
+    return null
   }
 
   return {

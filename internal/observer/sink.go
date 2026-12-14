@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -142,10 +141,18 @@ func (s *sink) run(ctx context.Context) {
 			// cost the operation its identity and usage. Retry it once without.
 			if len(bad.apps) == 1 {
 				app := &bad.apps[0]
-				payloads := []*[]byte{&app.InputMessages, &app.OutputMessages, &app.ToolArguments, &app.ToolResult, &app.ToolError}
+				payloads := []*[]byte{
+					&app.InputMessages,
+					&app.OutputMessages,
+					&app.ToolArguments,
+					&app.ToolResult,
+					&app.ToolError,
+				}
 				stripped := false
 				for _, payload := range payloads {
-					stripped = stripped || hasPayloadValue(*payload)
+					if hasPayloadValue(*payload) {
+						stripped = true
+					}
 					*payload = []byte(null)
 				}
 				if stripped {

@@ -64,7 +64,6 @@ func (b *Bundle) ProjectConnections(ctx context.Context, c client.Client, namesp
 				if desired.ResourceVersion != "" && desired.Labels[ConnectionUIDLabel] != string(connection.UID) {
 					return fmt.Errorf("credential projection %s/%s belongs to another resource", namespace, name)
 				}
-				desired.Labels = maps.Clone(desired.Labels)
 				if desired.Labels == nil {
 					desired.Labels = map[string]string{}
 				}
@@ -142,7 +141,6 @@ func (b *Bundle) ProjectConnections(ctx context.Context, c client.Client, namesp
 				if backend.ResourceVersion != "" && backend.Labels[ConnectionUIDLabel] != string(connection.UID) {
 					return fmt.Errorf("detector backend %s/%s belongs to another resource", namespace, name)
 				}
-				backend.Labels = maps.Clone(backend.Labels)
 				if backend.Labels == nil {
 					backend.Labels = map[string]string{}
 				}

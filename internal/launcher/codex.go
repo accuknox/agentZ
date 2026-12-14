@@ -191,8 +191,9 @@ func (installed *installation) codex(ctx context.Context, command *cli.Command, 
 				return err
 			}
 		}
+		inline := strings.NewReplacer("\n", " ", "\t", " ")
 		for i := 0; i < len(flags); i += 2 {
-			value := strings.NewReplacer("\n", " ", "\t", " ").Replace(flags[i+1])
+			value := inline.Replace(flags[i+1])
 			update := make(map[string]any)
 			if err := toml.Unmarshal([]byte(value), &update); err != nil {
 				return err
@@ -334,7 +335,8 @@ func (installed *installation) codexModels(ctx context.Context, approved gateway
 	catalog := codexCatalog{Models: []json.RawMessage{}}
 	first := ""
 	for _, selected := range approved.Models {
-		if selected.ModelInfo == nil || !selected.ModelInfo.Capabilities.ToolCall || !supportsAPI(selected, gatewayapi.Responses, true) {
+		tools := selected.ModelInfo != nil && selected.ModelInfo.Capabilities.ToolCall
+		if !tools || !supportsAPI(selected, gatewayapi.Responses, true) {
 			continue
 		}
 		var entry json.RawMessage

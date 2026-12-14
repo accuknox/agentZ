@@ -100,7 +100,10 @@ function CreateAPIKeyDialogContent({
   const [state, action, pending] = React.useActionState(
     async (_: CreateAPIKeyFormState, values: CreateAPIKeyFormValues) => {
       const result = await createAPIKeyAction(values)
-      if (result.key) toast.success("API key created")
+      if (result.key) {
+        toast.success("API key created")
+        React.startTransition(() => router.refresh())
+      }
       return result
     },
     {}
@@ -117,11 +120,6 @@ function CreateAPIKeyDialogContent({
     },
   })
   const apiKeyType = useWatch({ control: form.control, name: "type" })
-
-  React.useEffect(() => {
-    if (!state.key) return
-    React.startTransition(() => router.refresh())
-  }, [router, state.key])
 
   const submit = form.handleSubmit((values) => React.startTransition(() => action(values)))
   const inWorkspace = workspaceName ? ` in ${workspaceName}` : ""

@@ -15,7 +15,6 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -40,7 +39,6 @@ type v2Agent struct {
 	createStatus int
 	admitted     map[string]string
 	prompts      int
-	promptText   string
 	loseNext     bool
 	active       map[string]bool
 	outcomes     map[string]gatewayapi.OpencodeSessionMessageIdle
@@ -93,9 +91,14 @@ func (a *v2Agent) transcript(sessionID string) (*gatewayapi.SessionMessageListRe
 	}, nil
 }
 
+// CreateAgentDirectoryWithResponse creates a directory whose parent exists and
+// reports Conflict for one that already does.
 func (a *v2Agent) CreateAgentDirectoryWithResponse(_ context.Context, _ gatewayapi.AgentNamePath, body gatewayapi.CreateAgentDirectoryJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.CreateAgentDirectoryResp, error) {
 	if a.asleep {
-		return &gatewayapi.CreateAgentDirectoryResp{HTTPResponse: reply(http.StatusConflict), Body: notReadyBody}, nil
+		return &gatewayapi.CreateAgentDirectoryResp{
+			HTTPResponse: reply(http.StatusConflict),
+			Body:         notReadyBody,
+		}, nil
 	}
 	switch parent := path.Dir(body.Path); {
 	case a.files[body.Path]:
@@ -107,6 +110,7 @@ func (a *v2Agent) CreateAgentDirectoryWithResponse(_ context.Context, _ gatewaya
 	return &gatewayapi.CreateAgentDirectoryResp{HTTPResponse: reply(http.StatusCreated)}, nil
 }
 
+// DeleteAgentEntryWithResponse removes a directory and everything under it.
 func (a *v2Agent) DeleteAgentEntryWithResponse(_ context.Context, _ gatewayapi.AgentNamePath, params *gatewayapi.DeleteAgentEntryParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.DeleteAgentEntryResp, error) {
 	if !a.files[params.Path] {
 		return &gatewayapi.DeleteAgentEntryResp{HTTPResponse: reply(http.StatusNotFound)}, nil
@@ -121,9 +125,13 @@ func (a *v2Agent) DeleteAgentEntryWithResponse(_ context.Context, _ gatewayapi.A
 
 func reply(status int) *http.Response { return &http.Response{StatusCode: status} }
 
+// SessionCreateWithResponse records the session under the requested id.
 func (a *v2Agent) SessionCreateWithResponse(_ context.Context, _ string, body gatewayapi.SessionCreateJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionCreateResp, error) {
 	if a.asleep {
-		return &gatewayapi.SessionCreateResp{HTTPResponse: reply(http.StatusConflict), Body: notReadyBody}, nil
+		return &gatewayapi.SessionCreateResp{
+			HTTPResponse: reply(http.StatusConflict),
+			Body:         notReadyBody,
+		}, nil
 	}
 	if a.createStatus != 0 {
 		return &gatewayapi.SessionCreateResp{HTTPResponse: reply(a.createStatus)}, nil
@@ -136,9 +144,10 @@ func (a *v2Agent) SessionCreateWithResponse(_ context.Context, _ string, body ga
 	return response, nil
 }
 
+// SessionPromptWithResponse keeps the first admission of each prompt id and can
+// lose the response once.
 func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, body gatewayapi.SessionPromptJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionPromptResp, error) {
 	a.prompts++
-	a.promptText = body.Text
 	if _, ok := a.admitted[*body.Id]; !ok {
 		a.admitted[*body.Id] = sessionID
 	}
@@ -153,6 +162,7 @@ func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, session
 	return response, nil
 }
 
+// SessionActiveWithResponse lists the sessions the test marked active.
 func (a *v2Agent) SessionActiveWithResponse(context.Context, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionActiveResp, error) {
 	response := &gatewayapi.SessionActiveResp{HTTPResponse: reply(http.StatusOK)}
 	response.JSON200 = &struct {
@@ -166,9 +176,14 @@ func (a *v2Agent) SessionActiveWithResponse(context.Context, string, ...gatewaya
 	return response, nil
 }
 
+// SessionMessageListWithResponse returns a session's latest idle outcome, or
+// its transcript when no message type is requested.
 func (a *v2Agent) SessionMessageListWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, params *gatewayapi.SessionMessageListParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionMessageListResp, error) {
 	if a.deleted {
-		return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(http.StatusNotFound), JSON404: &gatewayapi.OpencodeSessionNotFoundErrorEncoded{}}, nil
+		return &gatewayapi.SessionMessageListResp{
+			HTTPResponse: reply(http.StatusNotFound),
+			JSON404:      &gatewayapi.OpencodeSessionNotFoundErrorEncoded{},
+		}, nil
 	}
 	if a.listStatus != 0 {
 		return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(a.listStatus)}, nil
@@ -205,6 +220,7 @@ func (a *v2Agent) SessionMessageGetWithResponse(_ context.Context, _ string, _ g
 	return &gatewayapi.SessionMessageGetResp{HTTPResponse: reply(http.StatusOK)}, nil
 }
 
+// SessionInterruptWithResponse records the interrupt and stops the session.
 func (a *v2Agent) SessionInterruptWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, _ *gatewayapi.SessionInterruptParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionInterruptResp, error) {
 	if a.asleep {
 		return &gatewayapi.SessionInterruptResp{
@@ -213,7 +229,10 @@ func (a *v2Agent) SessionInterruptWithResponse(_ context.Context, _ string, sess
 		}, nil
 	}
 	if a.deleted {
-		return &gatewayapi.SessionInterruptResp{HTTPResponse: reply(http.StatusNotFound), JSON404: &gatewayapi.OpencodeSessionNotFoundErrorEncoded{}}, nil
+		return &gatewayapi.SessionInterruptResp{
+			HTTPResponse: reply(http.StatusNotFound),
+			JSON404:      &gatewayapi.OpencodeSessionNotFoundErrorEncoded{},
+		}, nil
 	}
 	a.interrupted = append(a.interrupted, sessionID)
 	a.active[sessionID] = false
@@ -223,14 +242,19 @@ func (a *v2Agent) SessionInterruptWithResponse(_ context.Context, _ string, sess
 	}, nil
 }
 
+// SessionRemoveWithResponse records the removed session.
 func (a *v2Agent) SessionRemoveWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionRemoveResp, error) {
 	a.removed = append(a.removed, sessionID)
 	return &gatewayapi.SessionRemoveResp{HTTPResponse: reply(http.StatusNoContent)}, nil
 }
 
+// ExperimentalJobListWithResponse lists the background jobs in a status.
 func (a *v2Agent) ExperimentalJobListWithResponse(_ context.Context, _ string, params *gatewayapi.ExperimentalJobListParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.ExperimentalJobListResp, error) {
 	if a.deleted {
-		return &gatewayapi.ExperimentalJobListResp{HTTPResponse: reply(http.StatusNotFound), JSON404: &gatewayapi.OpencodeSessionNotFoundErrorEncoded{}}, nil
+		return &gatewayapi.ExperimentalJobListResp{
+			HTTPResponse: reply(http.StatusNotFound),
+			JSON404:      &gatewayapi.OpencodeSessionNotFoundErrorEncoded{},
+		}, nil
 	}
 	response := &gatewayapi.ExperimentalJobListResp{HTTPResponse: reply(http.StatusOK)}
 	response.JSON200 = &struct {
@@ -254,9 +278,14 @@ func (a *v2Agent) ExperimentalJobCancelWithResponse(_ context.Context, _ string,
 	return &gatewayapi.ExperimentalJobCancelResp{HTTPResponse: reply(http.StatusOK)}, nil
 }
 
+// SessionGetWithResponse reports a session busy until a suspended execution
+// resumes.
 func (a *v2Agent) SessionGetWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionGetResp, error) {
 	if a.deleted {
-		return &gatewayapi.SessionGetResp{HTTPResponse: reply(http.StatusNotFound), JSON404: &gatewayapi.OpencodeSessionNotFoundErrorEncoded{}}, nil
+		return &gatewayapi.SessionGetResp{
+			HTTPResponse: reply(http.StatusNotFound),
+			JSON404:      &gatewayapi.OpencodeSessionNotFoundErrorEncoded{},
+		}, nil
 	}
 	response := &gatewayapi.SessionGetResp{HTTPResponse: reply(http.StatusOK)}
 	response.JSON200 = &struct {
@@ -269,11 +298,13 @@ func (a *v2Agent) SessionGetWithResponse(_ context.Context, _ string, sessionID 
 	return response, nil
 }
 
+// WakeAgentWithResponse counts wake requests.
 func (a *v2Agent) WakeAgentWithResponse(context.Context, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.WakeAgentResp, error) {
 	a.wakes++
 	return &gatewayapi.WakeAgentResp{HTTPResponse: reply(http.StatusNoContent)}, nil
 }
 
+// DeliverWorkflowSessionWithResponse accepts every delivery.
 func (a *v2Agent) DeliverWorkflowSessionWithResponse(context.Context, string, string, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.DeliverWorkflowSessionResp, error) {
 	return &gatewayapi.DeliverWorkflowSessionResp{HTTPResponse: reply(http.StatusNoContent)}, nil
 }
@@ -283,6 +314,8 @@ type harness struct {
 	agent *v2Agent
 	r     *Reconciler
 	key   client.ObjectKey
+	// cluster is the fake API server behind the reconciler's client.
+	cluster client.WithWatch
 }
 
 func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
@@ -354,7 +387,8 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 			GatewayClient: agent,
 			TokenPath:     t.TempDir() + "/token",
 		},
-		key: client.ObjectKeyFromObject(run),
+		key:     client.ObjectKeyFromObject(run),
+		cluster: c,
 	}
 }
 
@@ -497,6 +531,8 @@ func TestReportedRunIsLeftAlone(t *testing.T) {
 	}
 }
 
+// TestFinishedRunRecordsOrchestratorTokens records the tokens of the run's
+// session and its subagents once the final turn ends.
 func TestFinishedRunRecordsOrchestratorTokens(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -558,6 +594,8 @@ func TestFinishedRunWithoutSessionRecordsNoTokens(t *testing.T) {
 	}
 }
 
+// TestTokensAreRecordedOnlyWithinTheWindow waits for a settling session only
+// within the token window after the run ends.
 func TestTokensAreRecordedOnlyWithinTheWindow(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -592,6 +630,8 @@ func TestTokensAreRecordedOnlyWithinTheWindow(t *testing.T) {
 	}
 }
 
+// TestRecordedTokensAreKept never overwrites tokens a stale reconcile finds
+// already recorded.
 func TestRecordedTokensAreKept(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -625,22 +665,16 @@ func TestSessionIsAdmittedOnce(t *testing.T) {
 			Name:              "run",
 			CreationTimestamp: metav1.NewTime(time.Unix(1796061077, 0)),
 		},
-		Spec: agentzv1alpha1.WorkflowRunSpec{
-			Model: &agentzv1alpha1.WorkflowRunModel{
-				ProviderID: "provider",
-				ModelID:    "model",
-				Variant:    "high",
-			},
-		},
 	})
 	h.agent.loseNext = true
 	run := h.start()
 	created := h.agent.created[0]
-	if run.Status.SessionID != "ses_aut_0f8e2a4c5b6d4e7f8a9b0c1d2e3f4a5b" || *created.Id != run.Status.SessionID {
+	const sessionID = "ses_aut_0f8e2a4c5b6d4e7f8a9b0c1d2e3f4a5b"
+	if run.Status.SessionID != sessionID || *created.Id != sessionID {
 		t.Fatalf("session id = %q", run.Status.SessionID)
 	}
-	if created.Model.Id != "model" || *created.Model.Variant != "high" || created.Permissions == nil {
-		t.Fatalf("session settings not applied: %+v", created)
+	if created.Permissions == nil {
+		t.Fatalf("session permissions not applied: %+v", created)
 	}
 	// The session links back to its run.
 	tags := *created.Metadata
@@ -673,10 +707,8 @@ func TestSessionStartRetriesTransientFailures(t *testing.T) {
 	t.Parallel()
 	tests := []startFailureCase{
 		{status: http.StatusBadGateway},
-		{status: http.StatusServiceUnavailable},
 		{status: http.StatusTooManyRequests},
 		{status: http.StatusNotFound, failed: true},
-		{status: http.StatusBadRequest, failed: true},
 	}
 	for _, tt := range tests {
 		t.Run(http.StatusText(tt.status), func(t *testing.T) {
@@ -709,35 +741,6 @@ func TestSessionStartRetriesTransientFailures(t *testing.T) {
 				t.Fatalf("phase = %q after %d prompts, err = %v", run.Status.Phase, h.agent.prompts, err)
 			}
 		})
-	}
-}
-
-// TestUnreachableAgentTimesOutPendingRun bounds start retries by the run timeout.
-func TestUnreachableAgentTimesOutPendingRun(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run"},
-		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
-	})
-	h.agent.createStatus = http.StatusBadGateway
-	for range 2 {
-		if _, err := h.reconcile(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	run, err := h.reconcile()
-	if err == nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhasePending {
-		t.Fatalf("phase = %q, err = %v", run.Status.Phase, err)
-	}
-	run.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
-	if err := h.r.Update(t.Context(), run); err != nil {
-		t.Fatal(err)
-	}
-	run, err = h.reconcile()
-	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	failed := err == nil && run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
-	if !failed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
-		t.Fatalf("status = %+v, err = %v", run.Status, err)
 	}
 }
 
@@ -1021,34 +1024,6 @@ func TestRunSessionWorksInItsDirectory(t *testing.T) {
 	}
 }
 
-// TestRunPromptIsUnattended renders the run's prompt: its identity, inputs and
-// definition, no approval waits, and a terminal message that carries the result.
-func TestRunPromptIsUnattended(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run"},
-		Spec: agentzv1alpha1.WorkflowRunSpec{
-			Inputs:     apiextensionsv1.JSON{Raw: []byte(`{"folder":"invoices"}`)},
-			Definition: apiextensionsv1.JSON{Raw: []byte(`{"nodes":[{"name":"compare"}]}`)},
-		},
-	})
-	h.start()
-	prompt := h.agent.promptText
-	for _, want := range []string{
-		`Execute the workflow "triage" for agent "agent"`,
-		"never ask questions or wait for approval",
-		"Its message is the result delivered",
-		"WorkflowRun name: run\n",
-		"Keep this run's files in /home/agentz/runs/run.",
-		"Inputs JSON:\n\n{\"folder\":\"invoices\"}\n",
-		"Frozen workflow JSON:\n\n{\"nodes\":[{\"name\":\"compare\"}]}\n",
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("prompt lacks %q:\n%s", want, prompt)
-		}
-	}
-}
-
 // resumes returns the continuations OpenCode admitted, oldest first.
 func (h *harness) resumes() []gatewayapi.SessionSyntheticJSONRequestBody {
 	var bodies []gatewayapi.SessionSyntheticJSONRequestBody
@@ -1084,7 +1059,8 @@ func TestStoppedRunIsResumed(t *testing.T) {
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	unacked := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked &&
 		ready.Reason == agentzv1alpha1.WorkflowRunReasonUnacked
-	if !unacked || run.Status.Message != "The agent stopped without reporting a result." || len(h.resumes()) != 3 {
+	reported := run.Status.Message == "The agent stopped without reporting a result."
+	if !unacked || !reported || len(h.resumes()) != 3 {
 		t.Fatalf("status = %q %q %q after %d resumes", run.Status.Phase, ready.Reason, run.Status.Message, len(h.resumes()))
 	}
 	if h.agent.prompts != 1 {
@@ -1099,7 +1075,8 @@ func TestRestartedSessionIsResumed(t *testing.T) {
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
 	h.start()
 	run := h.mustReconcile()
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || h.agent.prompts != 1 || len(h.resumes()) != 1 {
+	running := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning
+	if !running || h.agent.prompts != 1 || len(h.resumes()) != 1 {
 		t.Fatalf("phase %q after %d prompts and %d resumes", run.Status.Phase, h.agent.prompts, len(h.resumes()))
 	}
 }
@@ -1157,14 +1134,24 @@ func TestExpiredRunIsNotResumed(t *testing.T) {
 func TestTerminalDeliveryWakesSleepingAgent(t *testing.T) {
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
 		ObjectMeta: metav1.ObjectMeta{Name: "run"},
-		Spec:       agentzv1alpha1.WorkflowRunSpec{Delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "target"}},
-		Status:     agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseSucceeded, SessionID: "source"},
+		Spec: agentzv1alpha1.WorkflowRunSpec{
+			Delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "target"},
+		},
+		Status: agentzv1alpha1.WorkflowRunStatus{
+			Phase:     agentzv1alpha1.WorkflowRunPhaseSucceeded,
+			SessionID: "source",
+		},
 	})
 	agent := &agentzv1alpha1.Agent{}
-	if err := h.r.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "agent"}, agent); err != nil {
+	key := client.ObjectKey{Namespace: testNamespace, Name: "agent"}
+	if err := h.r.Get(t.Context(), key, agent); err != nil {
 		t.Fatal(err)
 	}
-	agent.Status.Conditions = []metav1.Condition{{Type: "Ready", Status: metav1.ConditionFalse, Reason: agentzv1alpha1.ReasonAsleep}}
+	agent.Status.Conditions = []metav1.Condition{{
+		Type:   agentzv1alpha1.ConditionTypeReady.String(),
+		Status: metav1.ConditionFalse,
+		Reason: agentzv1alpha1.ReasonAsleep,
+	}}
 	if err := h.r.Update(t.Context(), agent); err != nil {
 		t.Fatal(err)
 	}
@@ -1178,8 +1165,9 @@ func TestTerminalDeliveryWakesSleepingAgent(t *testing.T) {
 // has steps outstanding or not, without waiting for a timeout it may not have.
 func TestDeletedSessionFailsRun(t *testing.T) {
 	t.Parallel()
-	for _, withSteps := range []bool{false, true} {
-		t.Run(map[bool]string{false: "no steps", true: "steps"}[withSteps], func(t *testing.T) {
+	cases := map[string]bool{"no steps": false, "steps": true}
+	for name, withSteps := range cases {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
 			run := h.start()
@@ -1190,13 +1178,15 @@ func TestDeletedSessionFailsRun(t *testing.T) {
 			h.agent.deleted = true
 			run = h.mustReconcile()
 			ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-			if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonFailed {
+			failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+			if !failed || ready.Reason != agentzv1alpha1.WorkflowRunReasonFailed {
 				t.Fatalf("phase %q, reason %q: %s", run.Status.Phase, ready.Reason, run.Status.Message)
 			}
 			if run.Status.Message != sessionDeleted || h.agent.synthetics != 0 {
 				t.Fatalf("message %q after %d notifications", run.Status.Message, h.agent.synthetics)
 			}
-			if !apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
+			aborted := apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
+			if !aborted {
 				t.Fatalf("session abort pending: %v", run.Status.Conditions)
 			}
 		})

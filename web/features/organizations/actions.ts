@@ -117,7 +117,7 @@ export async function updateOrganizationLogoAction(
   }
   const { organization, organizationSession } = editable
 
-  let logo: string | null
+  let logo: string | null = null
   if (parsed.data.kind === "replace") {
     try {
       logo = await publishOrganizationLogo(
@@ -141,8 +141,6 @@ export async function updateOrganizationLogoAction(
         })
       }
     }
-  } else {
-    logo = null
   }
 
   if (logo === organization.logo) {

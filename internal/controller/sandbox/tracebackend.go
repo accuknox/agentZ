@@ -6,9 +6,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/accuknox/agentz/internal/networkpolicy"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/accuknox/agentz/internal/networkpolicy"
 )
 
 const (
@@ -66,7 +67,7 @@ func (c TraceBackend) Validate() error {
 }
 
 // ParseTraceBackend builds trace backend config from explicit manager flags.
-func ParseTraceBackend(mode string, svcName string, svcNS string, svcPort int, host string, port int) (TraceBackend, error) {
+func ParseTraceBackend(mode, svcName, svcNS string, svcPort int, host string, port int) (TraceBackend, error) {
 	cfg := TraceBackend{
 		Mode:             TraceBackendMode(strings.TrimSpace(mode)),
 		ServiceName:      strings.TrimSpace(svcName),

@@ -150,23 +150,35 @@ func TestWatchWorkflowRunsAnswersWithoutRuns(t *testing.T) {
 	}
 }
 
+type retriedRunRoute struct {
+	path    string
+	key     string
+	timeout int32
+}
+
 // TestRetriedRunSkipsEditedInputContract retries starts whose response was
 // lost after the workflow's inputs changed. Each retry gets the run its first
 // attempt created without validating against the current definition, which
 // this gateway has no database to read.
 func TestRetriedRunSkipsEditedInputContract(t *testing.T) {
 	t.Parallel()
-	agent := &agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: testWorkspaceNS}}
-	g := newStepsGateway(t, helperUser, agent)
-	routes := []struct {
-		path, key string
-		timeout   int32
-	}{
-		{"run", "\nclick-1", defaultRunTimeoutSeconds},
-		{"webhook?timeout_seconds=120", helperUser.apiKeyID + "\nclick-1", 120},
+	agent := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: testWorkspaceNS},
 	}
+	g := newStepsGateway(t, helperUser, agent)
+	routes := []retriedRunRoute{
+		{path: "run", key: "\nclick-1", timeout: defaultRunTimeoutSeconds},
+		{
+			path:    "webhook?timeout_seconds=120",
+			key:     helperUser.apiKeyID + "\nclick-1",
+			timeout: 120,
+		},
+	}
+	inputs := []byte(`{"what":"wf"}`)
 	for _, route := range routes {
-		first, err := workflow.CreateDirectRun(t.Context(), g.k8s, testWorkspaceNS, "helper", "triage", []byte(`{"what":"wf"}`), route.timeout, "", route.key, nil)
+		first, err := workflow.CreateDirectRun(
+			t.Context(), g.k8s, testWorkspaceNS, "helper", "triage", inputs, route.timeout, "", route.key, nil,
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -180,7 +192,8 @@ func TestRetriedRunSkipsEditedInputContract(t *testing.T) {
 		res := httptest.NewRecorder()
 		g.router.ServeHTTP(res, req)
 		var got gatewayapi.WorkflowRunSummary
-		if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || res.Code != http.StatusAccepted || got.Name != first.Name {
+		err = json.Unmarshal(res.Body.Bytes(), &got)
+		if err != nil || res.Code != http.StatusAccepted || got.Name != first.Name {
 			t.Fatalf("%s retry = %d %s, want 202 %s", route.path, res.Code, res.Body, first.Name)
 		}
 	}

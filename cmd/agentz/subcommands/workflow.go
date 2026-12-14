@@ -55,7 +55,7 @@ var workflowRunScheduleCmd = &cli.Command{
 			Value:  "null",
 			Config: cli.StringConfig{TrimSpace: true},
 		},
-		&cli.IntFlag{
+		&cli.Int32Flag{
 			Name:     "timeout-seconds",
 			Usage:    "WorkflowRun execution timeout in seconds",
 			Required: true,
@@ -69,7 +69,7 @@ var workflowRunScheduleCmd = &cli.Command{
 			AgentName:      c.String("agent-name"),
 			WorkflowName:   c.String("workflow-name"),
 			InputsJSON:     c.String("inputs-json"),
-			TimeoutSeconds: int32(c.Int("timeout-seconds")),
+			TimeoutSeconds: c.Int32("timeout-seconds"),
 		})
 		if errors.Is(err, workflow.ErrRunUnsuccessful) {
 			return cli.Exit(err, workflow.RunUnsuccessfulExitCode)

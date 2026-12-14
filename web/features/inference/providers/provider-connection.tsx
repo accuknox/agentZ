@@ -31,6 +31,7 @@ import {
   useWatch,
   type Control,
   type FieldPath,
+  type FieldPathByValue,
 } from "react-hook-form"
 import { ProviderAdvanced, TextField } from "./provider-advanced"
 import { FormSection } from "./provider-form"
@@ -286,7 +287,7 @@ function ChoiceField({
   options,
   onChange,
 }: {
-  name: FieldPath<InferenceProviderWriteDiscriminatorWritable>
+  name: FieldPathByValue<InferenceProviderWriteDiscriminatorWritable, string>
   label: string
   defaultValue: string
   options: [value: string, icon: LucideIcon, label: string][]
@@ -306,7 +307,7 @@ function ChoiceField({
         defaultValue={defaultValue}
         render={({ field, fieldState }) => (
           <Select
-            value={field.value as string}
+            value={field.value}
             onValueChange={(value) => {
               field.onChange(value)
               onChange?.(value)

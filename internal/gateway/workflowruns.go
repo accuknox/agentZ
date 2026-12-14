@@ -108,7 +108,8 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		if len(unfinished) > 0 {
-			reason := fmt.Sprintf("node %q has unfinished steps %s. Wait for them before marking it Succeeded", nodeName, strings.Join(unfinished, ", "))
+			pending := strings.Join(unfinished, ", ")
+			reason := fmt.Sprintf("node %q has unfinished steps %s. Wait for them before marking it Succeeded", nodeName, pending)
 			apiutil.WriteError(w, r, apiutil.Conflict(reason, nil))
 			return
 		}
@@ -165,7 +166,8 @@ func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 	auth, _ := requestAuthState(r.Context())
-	s.startDirectRun(w, r, agentName, workflowName, req.Inputs, req.TimeoutSeconds, "", auth.actorID+"\n"+params.IdempotencyKey, req.Delivery)
+	key := auth.actorID + "\n" + params.IdempotencyKey
+	s.startDirectRun(w, r, agentName, workflowName, req.Inputs, req.TimeoutSeconds, "", key, req.Delivery)
 }
 
 func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID, key string, conversation *gatewayapi.WorkflowDelivery) {
@@ -213,7 +215,9 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 	defer release()
-	resp, err := workflow.CreateDirectRun(r.Context(), s.kube.client, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key, delivery)
+	resp, err := workflow.CreateDirectRun(
+		r.Context(), s.kube.client, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key, delivery,
+	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))
 		return
@@ -230,7 +234,7 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	limit := int(ptr.Deref(params.Limit, 50))
+	limit := pageLimit(params.Limit)
 
 	offset, apiErr := decodeOffsetPageToken(params.PageToken)
 	if apiErr != nil {
@@ -265,7 +269,7 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 
-	limit := int(ptr.Deref(params.Limit, 50))
+	limit := pageLimit(params.Limit)
 
 	offset, apiErr := decodeOffsetPageToken(params.PageToken)
 	if apiErr != nil {
@@ -278,13 +282,17 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agent
 		apiutil.WriteError(w, r, mapGatewayStoreError("list workflow destinations", err))
 		return
 	}
-	runs, nextOffset, err := workflow.ListRuns(r.Context(), s.kube.client, ns, agentName, workflowName, params, limit, offset, destinations)
+	runs, nextOffset, err := workflow.ListRuns(
+		r.Context(), s.kube.client, ns, agentName, workflowName, params, limit, offset, destinations,
+	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
 		return
 	}
 
-	resp := gatewayapi.ListWorkflowRunsResponse{WorkflowRuns: make([]gatewayapi.WorkflowRunSummary, len(runs))}
+	resp := gatewayapi.ListWorkflowRunsResponse{
+		WorkflowRuns: make([]gatewayapi.WorkflowRunSummary, len(runs)),
+	}
 	for i, run := range runs {
 		resp.WorkflowRuns[i] = workflow.RunSummary(run)
 	}
@@ -323,7 +331,8 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agen
 			// it is checked before it is sent.
 			var deleted []gatewayapi.WorkflowRunDetail
 			for _, c := range watched.take() {
-				if _, ok := sent[c.object.Name]; c.deleted && !ok {
+				_, wasSent := sent[c.object.Name]
+				if c.deleted && !wasSent {
 					continue
 				}
 				err := s.authorizeRunDelivery(ctx, agentName, c.object)
@@ -341,7 +350,8 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agen
 				deleted = append(deleted, item)
 			}
 			if len(deleted) > 0 {
-				if err := out.send("DELETE", gatewayapi.WatchWorkflowRunsEvent{WorkflowRuns: deleted}); err != nil {
+				err := out.send("DELETE", gatewayapi.WatchWorkflowRunsEvent{WorkflowRuns: deleted})
+				if err != nil {
 					return 0, err
 				}
 			}

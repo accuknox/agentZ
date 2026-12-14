@@ -35,7 +35,8 @@ type stepTarget struct {
 // behalf of the participant whose admitted input its root chat is answering.
 func (s *Service) readSteps(ctx context.Context, agent string, kind gatewayapi.StepScope, id string, session *string, input *gatewayapi.StepInputHeader) (stepTarget, *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
-	if auth.actorType != requestActorUser && (auth.actorType != requestActorSystem || auth.actorName != agent || session == nil) {
+	runAgent := auth.actorType == requestActorSystem && auth.actorName == agent && session != nil
+	if auth.actorType != requestActorUser && !runAgent {
 		return stepTarget{}, resourceForbidden(errors.New("caller is not the addressed Agent"))
 	}
 	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
@@ -65,7 +66,8 @@ func (s *Service) readSteps(ctx context.Context, agent string, kind gatewayapi.S
 func (s *Service) writeSteps(ctx context.Context, agent string, kind gatewayapi.StepScope, id, session string, input *gatewayapi.StepInputHeader, create bool) (stepTarget, func(), *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
 	if auth.actorType != requestActorSystem || auth.actorName != agent || session == "" {
-		return stepTarget{}, nil, apiutil.Forbidden("only the run's Agent can reach its steps", errors.New("expected Agent service account and runtime session"))
+		cause := errors.New("expected Agent service account and runtime session")
+		return stepTarget{}, nil, apiutil.Forbidden("only the run's Agent can reach its steps", cause)
 	}
 	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
@@ -103,14 +105,16 @@ func (s *Service) writeSteps(ctx context.Context, agent string, kind gatewayapi.
 
 func (s *Service) workflowSteps(ctx context.Context, access resourceAccess, agent, id, session string, create bool) (stepTarget, *apiutil.APIError) {
 	parent := &agentzv1alpha1.WorkflowRun{}
-	if err := s.kube.client.Get(ctx, client.ObjectKey{Namespace: access.namespace, Name: id}, parent); err != nil {
+	err := s.kube.client.Get(ctx, client.ObjectKey{Namespace: access.namespace, Name: id}, parent)
+	if err != nil {
 		return stepTarget{}, mapKubeHTTPError("workflow run", err)
 	}
 	if parent.Spec.AgentName != agent {
 		return stepTarget{}, apiutil.NotFound("workflow run not found", pgx.ErrNoRows)
 	}
 	if session != "" && parent.Status.SessionID != session {
-		return stepTarget{}, apiutil.Forbidden("only the run's own session can orchestrate its steps", errors.New("caller session is not the run session"))
+		cause := errors.New("caller session is not the run session")
+		return stepTarget{}, apiutil.Forbidden("only the run's own session can orchestrate its steps", cause)
 	}
 	if err := s.authorizeRunDelivery(ctx, agent, parent); err != nil {
 		return stepTarget{}, mapGatewayStoreError("access workflow run", err)
@@ -141,7 +145,12 @@ func (s *Service) chatStepMutation(ctx context.Context, access resourceAccess, a
 // stepInputAuthor restores the participant on whose authority an Agent acts:
 // the author of an admitted input of the Agent's live root chat.
 func (s *Service) stepInputAuthor(ctx context.Context, access resourceAccess, agent, session string, id uuid.UUID, mutate bool) (context.Context, resourceAccess, *apiutil.APIError) {
-	row, err := s.db.queries.GatewayStepInput(ctx, gatewaydb.GatewayStepInputParams{ID: id, WorkspaceID: access.workspaceID, AgentName: agent, SessionID: session})
+	row, err := s.db.queries.GatewayStepInput(ctx, gatewaydb.GatewayStepInputParams{
+		ID:          id,
+		WorkspaceID: access.workspaceID,
+		AgentName:   agent,
+		SessionID:   session,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, access, resourceForbidden(errors.New("this input cannot reach steps from this chat"))
 	}
@@ -187,7 +196,8 @@ func (s *Service) chatSteps(ctx context.Context, access resourceAccess, agent, s
 	key.Name = fmt.Sprintf("chat-%x", digest[:20])
 	run := &agentzv1alpha1.StepRun{}
 	err = s.kube.client.Get(ctx, key, run)
-	if apierrors.IsNotFound(err) {
+	switch {
+	case apierrors.IsNotFound(err):
 		if !create {
 			return stepTarget{}, nil
 		}
@@ -198,17 +208,32 @@ func (s *Service) chatSteps(ctx context.Context, access resourceAccess, agent, s
 		if sandbox.Status.Environment.Image == "" {
 			return stepTarget{}, apiutil.Conflict("the Agent environment is not ready", nil)
 		}
-		run.ObjectMeta = metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name, Labels: map[string]string{agentzv1alpha1.AgentLabel: agent}, OwnerReferences: []metav1.OwnerReference{{
-			APIVersion: agentzv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: agent, UID: agt.UID, Controller: new(true),
-		}}}
-		run.Spec = agentzv1alpha1.StepRunSpec{AgentName: agent, SessionID: session, Generation: root.Generation, Environment: sandbox.Status.Environment}
+		run.ObjectMeta = metav1.ObjectMeta{
+			Namespace: key.Namespace,
+			Name:      key.Name,
+			Labels:    map[string]string{agentzv1alpha1.AgentLabel: agent},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
+				Kind:       "Agent",
+				Name:       agent,
+				UID:        agt.UID,
+				Controller: new(true),
+			}},
+		}
+		run.Spec = agentzv1alpha1.StepRunSpec{
+			AgentName:   agent,
+			SessionID:   session,
+			Generation:  root.Generation,
+			Environment: sandbox.Status.Environment,
+		}
 		if err := s.kube.client.Create(ctx, run); err != nil {
 			return stepTarget{}, mapKubeHTTPError("create step run", err)
 		}
-	} else if err != nil {
+	case err != nil:
 		return stepTarget{}, mapKubeHTTPError("get step run", err)
 	}
-	if !metav1.IsControlledBy(run, agt) || run.Spec.AgentName != agent || run.Spec.SessionID != session || run.Spec.Generation != root.Generation || !run.DeletionTimestamp.IsZero() {
+	bound := run.Spec.AgentName == agent && run.Spec.SessionID == session && run.Spec.Generation == root.Generation
+	if !bound || !metav1.IsControlledBy(run, agt) || !run.DeletionTimestamp.IsZero() {
 		return stepTarget{}, resourceForbidden(errors.New("step run is no longer bound to this conversation"))
 	}
 	return stepTarget{run: run}, nil
@@ -217,7 +242,9 @@ func (s *Service) chatSteps(ctx context.Context, access resourceAccess, agent, s
 func (s *Service) agentSandbox(ctx context.Context, agt *agentzv1alpha1.Agent) (*agentzv1alpha1.Sandbox, error) {
 	ref := agt.Spec.SandboxRef
 	ns, err := scope.SelectedNamespace(ctx, s.kube.client, agt.Namespace, scope.Selection{
-		Scope: ref.Scope, Kind: agentzv1alpha1.OrganizationResourceKindSandbox, Name: ref.Name,
+		Scope: ref.Scope,
+		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+		Name:  ref.Name,
 	})
 	if err != nil {
 		return nil, err
@@ -229,7 +256,9 @@ func (s *Service) agentSandbox(ctx context.Context, agt *agentzv1alpha1.Agent) (
 
 func (s *Service) stopChatSteps(ctx context.Context, access resourceAccess, agent, session string, deleting bool) error {
 	var runs agentzv1alpha1.StepRunList
-	if err := s.kube.client.List(ctx, &runs, client.InNamespace(access.namespace), client.MatchingLabels{agentzv1alpha1.AgentLabel: agent}); err != nil {
+	labels := client.MatchingLabels{agentzv1alpha1.AgentLabel: agent}
+	err := s.kube.client.List(ctx, &runs, client.InNamespace(access.namespace), labels)
+	if err != nil {
 		return err
 	}
 	for i := range runs.Items {
@@ -239,7 +268,8 @@ func (s *Service) stopChatSteps(ctx context.Context, access resourceAccess, agen
 			continue
 		}
 		if deleting {
-			if err := s.kube.client.Delete(ctx, run, client.Preconditions{UID: &run.UID}); client.IgnoreNotFound(err) != nil {
+			err := s.kube.client.Delete(ctx, run, client.Preconditions{UID: &run.UID})
+			if client.IgnoreNotFound(err) != nil {
 				return err
 			}
 			continue
@@ -250,10 +280,11 @@ func (s *Service) stopChatSteps(ctx context.Context, access resourceAccess, agen
 		}
 		for j := range batches {
 			wf := &batches[j]
-			if !steps.Settled(wf) && !steps.Canceling(wf) {
-				if err := steps.Cancel(ctx, s.kube.client, wf); client.IgnoreNotFound(err) != nil {
-					return err
-				}
+			if steps.Settled(wf) || steps.Canceling(wf) {
+				continue
+			}
+			if err := steps.Cancel(ctx, s.kube.client, wf); client.IgnoreNotFound(err) != nil {
+				return err
 			}
 		}
 	}

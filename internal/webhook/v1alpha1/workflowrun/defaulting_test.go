@@ -36,8 +36,9 @@ func TestDefaultFreezesSavedWorkflowOnCreate(t *testing.T) {
 	var calls atomic.Int32
 	defaulter := testDefaulter(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
-		if r.URL.Path != "/api/workflow/agent/triage" || r.Header.Get("X-AgentZ-Tenant-Namespace") != "tenant" {
-			http.Error(w, r.URL.Path+" "+r.Header.Get("X-AgentZ-Tenant-Namespace"), http.StatusTeapot)
+		tenant := r.Header.Get("X-AgentZ-Tenant-Namespace")
+		if r.URL.Path != "/api/workflow/agent/triage" || tenant != "tenant" {
+			http.Error(w, r.URL.Path+" "+tenant, http.StatusTeapot)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

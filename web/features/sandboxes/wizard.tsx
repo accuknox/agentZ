@@ -198,17 +198,11 @@ export function SandboxWizard({
               currentStepId={currentStepId}
               direction={direction}
               canVisitStepAction={(step, index) => {
-                if (index <= currentIndex) {
-                  return true
-                }
-                if (!data.identity) {
-                  return false
-                }
+                if (index <= currentIndex) return true
+                if (!data.identity) return false
                 // The allowed-hosts step renders and submits the inference
                 // draft, so skipping ahead without one crashes the form.
-                if (step.id === "allowedHosts") {
-                  return Boolean(data.inference?.default_model)
-                }
+                if (step.id === "allowedHosts") return Boolean(data.inference?.default_model)
                 return true
               }}
               onStepSelectAction={(step, index) => {
@@ -228,7 +222,6 @@ export function SandboxWizard({
                     environment={environment}
                     installedPackages={initialPackages}
                     selectedPackages={data.packages}
-
                     onNext={(packages) => advance({ packages })}
                   />
                 ),
@@ -238,7 +231,6 @@ export function SandboxWizard({
                     initialNextPageToken={mcpConnectionsNextPageToken}
                     mcpConnections={mcpConnections}
                     workspaceId={scope.workspaceId}
-
                     onNext={(mcps) => advance({ mcps })}
                   />
                 ),
@@ -248,7 +240,6 @@ export function SandboxWizard({
                     initialNextPageToken={immutableSkillsNextPageToken}
                     initialSkills={data.skills}
                     workspaceId={scope.workspaceId}
-
                     onNext={(skills) => advance({ skills })}
                   />
                 ),
@@ -262,7 +253,6 @@ export function SandboxWizard({
                     onChangeAction={(inference) => {
                       setData((current) => ({ ...current, inference }))
                     }}
-
                     onNext={() => advance()}
                   />
                 ),

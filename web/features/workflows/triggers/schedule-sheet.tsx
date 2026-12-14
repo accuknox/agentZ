@@ -165,25 +165,42 @@ export function ScheduleSheet({
   )
   const schemaError = contractError?.message
   const inputsForm = useWorkflowInputsForm(contract ?? noInputs)
-  const {
-    clearErrors,
-    setError,
-    formState: { errors },
-  } = form
-  const [state, action, isPending] = React.useActionState<
-    FormState,
-    CreateWorkflowScheduleFormValues
-  >(async (_, values) => {
-    const result = await saveWorkflowScheduleAction(agentName, {
-      ...values,
-      suspend: scheduleItem?.suspend,
-    })
-    if (result.success) {
-      toast.success(isUpdate ? "Schedule updated" : "Schedule created")
-      onSheetOpenChange(false)
-    }
-    return result
-  }, {})
+  const { errors } = form.formState
+  const [, action, isPending] = React.useActionState<FormState, CreateWorkflowScheduleFormValues>(
+    async (_, values) => {
+      const result = await saveWorkflowScheduleAction(agentName, {
+        ...values,
+        suspend: scheduleItem?.suspend,
+      })
+      if (result.success) {
+        toast.success(isUpdate ? "Schedule updated" : "Schedule created")
+        onSheetOpenChange(false)
+      }
+      if (!result.error) return result
+      form.clearErrors("root")
+      const generalErrors: string[] = []
+      for (const err of setWorkflowInputErrors(
+        inputsForm.setError,
+        contract ?? noInputs,
+        result.error.errors ?? []
+      )) {
+        const scheduleField = scheduleServerFieldSchema.safeParse(err.field)
+        if (scheduleField.success) {
+          form.setError(scheduleField.data, { type: "server", message: err.message })
+          continue
+        }
+        generalErrors.push(`${err.field}: ${err.message}`)
+      }
+      if (!result.error.errors?.length || generalErrors.length) {
+        form.setError("root", {
+          type: "server",
+          message: [result.error.message, ...generalErrors].join("\n"),
+        })
+      }
+      return result
+    },
+    {}
+  )
   const { reset: resetInputs } = inputsForm
   React.useEffect(() => {
     if (!open || !contract) return
@@ -199,29 +216,6 @@ export function ScheduleSheet({
       arbitrary_json: contract.arbitrary_json ? current.arbitrary_json : "",
     })
   }, [open, contract, scheduleItem, resetInputs])
-  React.useEffect(() => {
-    if (!state.error) return
-    clearErrors("root")
-    const generalErrors: string[] = []
-    for (const err of setWorkflowInputErrors(
-      inputsForm.setError,
-      contract ?? noInputs,
-      state.error.errors ?? []
-    )) {
-      const scheduleField = scheduleServerFieldSchema.safeParse(err.field)
-      if (scheduleField.success) {
-        setError(scheduleField.data, { type: "server", message: err.message })
-        continue
-      }
-      generalErrors.push(`${err.field}: ${err.message}`)
-    }
-    if (!state.error.errors?.length || generalErrors.length) {
-      setError("root", {
-        type: "server",
-        message: [state.error.message, ...generalErrors].join("\n"),
-      })
-    }
-  }, [clearErrors, contract, inputsForm.setError, setError, state.error])
 
   const generalErrorMessage = schemaError ?? errors.root?.message
   const schemaPending = contract === undefined && !schemaError

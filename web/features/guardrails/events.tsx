@@ -1,24 +1,16 @@
 "use client"
 
 import { useSearchParams } from "next/navigation"
-import { queryOptions, useQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { createColumnHelper, useTable } from "@tanstack/react-table"
-import {
-  BrickWallShield,
-  MessagesSquare,
-  MessageSquareText,
-  Regex,
-  ScrollText,
-  Wrench,
-} from "lucide-react"
+import { BrickWallShield, Regex } from "lucide-react"
 import type {
   GuardrailEvent,
   GuardrailEventSources,
   ListGuardrailEventsResponse,
 } from "@/lib/gateway/client"
-import { getGuardrailEvent } from "@/lib/gateway/client"
 import { getGuardrailEventOptions } from "@/lib/gateway/client/@tanstack/react-query.gen"
-import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall } from "@/lib/gateway/call"
 import {
   AdminDataGrid,
   adminTableFeatures,
@@ -35,7 +27,7 @@ import { useLocalTime } from "@/features/preferences/use-local-time"
 import dynamic from "next/dynamic"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Separator } from "@/components/ui/separator"
-import { contentScopes, detectorProviders, detectors, verdicts } from "./event-shared"
+import { detectorProviders, detectors, inspectedContent, verdicts } from "./event-shared"
 import { GuardrailProviderIcon } from "./provider-shared"
 
 function GuardrailEventSkeleton() {
@@ -104,28 +96,13 @@ export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEvents
   const events = page?.data.events ?? []
   const searchParams = useSearchParams()
   const eventId = searchParams.get("event") ?? ""
-  const options = {
-    path: { eventId },
-    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-  }
-  const detail = useQuery(
-    queryOptions({
-      ...getGuardrailEventOptions(options),
-      enabled: page !== undefined && eventId !== "",
-      placeholderData: events.find((event) => event.id === eventId),
-      staleTime: Infinity,
-      retry: false,
-      queryFn: async ({ signal }) => {
-        const result = await getGuardrailEvent({
-          ...options,
-          signal,
-          baseUrl: await getGatewayBaseURL(),
-          throwOnError: true,
-        })
-        return result.data
-      },
-    })
-  )
+  const detail = useQuery({
+    ...getGuardrailEventOptions({ path: { eventId }, ...browserCall(workspaceId) }),
+    enabled: page !== undefined && eventId !== "",
+    placeholderData: events.find((event) => event.id === eventId),
+    staleTime: Infinity,
+    retry: false,
+  })
 
   function selectEvent(id?: string) {
     const url = new URL(window.location.href)
@@ -199,16 +176,7 @@ export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEvents
         id: "content",
         header: "Content",
         cell: ({ row }) => {
-          const { context, phase } = row.original.evaluation
-          const scope =
-            context?.matchedScope ?? (context?.scopes.length === 1 ? context.scopes[0] : undefined)
-          let Icon = phase === "response" ? MessageSquareText : MessagesSquare
-          let label = phase === "response" ? "Model response" : "Model request"
-          if (scope) label = contentScopes[scope]
-          if (scope === "instructions") Icon = ScrollText
-          if (scope === "toolArguments" || scope === "toolResults") Icon = Wrench
-          if (scope === "conversation")
-            label = phase === "response" ? "Assistant response" : "Chat messages"
+          const { icon: Icon, label } = inspectedContent(row.original.evaluation)
           return (
             <div className="flex min-w-0 items-center gap-2">
               <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />

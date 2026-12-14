@@ -52,6 +52,7 @@ import { SecretHostsField } from "./secret-hosts-field"
 type OAuthSecretFormInput = z.input<typeof oauthSecretFormInputSchema>
 type OAuthSecretFormValues = z.output<typeof oauthSecretFormInputSchema>
 
+const discoveryIcons = { idle: RefreshCw, loading: RefreshCw, success: Check, error: CircleAlert }
 const clientCredentialsAccordionItem = "client-credentials"
 const advancedAccordionItem = "advanced"
 const initialFormValues: OAuthSecretFormInput = {
@@ -94,8 +95,7 @@ function oauthSecretFormValues(item: OAuthSecretCatalogItem): OAuthSecretFormInp
   }
 }
 
-const oauthAdvancedFields = oauthMetadataFields
-type OAuthAdvancedFieldName = (typeof oauthAdvancedFields)[number]["name"]
+type OAuthAdvancedFieldName = (typeof oauthMetadataFields)[number]["name"]
 type OAuthRequiredFieldName = "client_id" | "client_secret" | OAuthAdvancedFieldName
 const serverErrorFields = [
   "key",
@@ -104,7 +104,7 @@ const serverErrorFields = [
   "provider",
   "client_id",
   "client_secret",
-  ...oauthAdvancedFields.map((field) => field.name),
+  ...oauthMetadataFields.map((field) => field.name),
 ] as const
 type ServerErrorField = (typeof serverErrorFields)[number]
 
@@ -214,6 +214,7 @@ export function OAuthSecretSheet({
   const submitError =
     clientSubmitError ?? (hasOnlyServerFieldErrors ? undefined : serverError?.message)
   const Icon = provider?.icon ?? Settings2
+  const DiscoveryIcon = discoveryIcons[discoveryIconState]
   const oauthClientCredentialsRequired =
     oauthClientID.trim().length > 0 ||
     oauthClientSecret.trim().length > 0 ||
@@ -241,7 +242,7 @@ export function OAuthSecretSheet({
   const hasOAuthAdvancedAttention =
     oauthAdvancedRequiredFields.length > 0 ||
     Boolean(discoveryWarningVisible) ||
-    oauthAdvancedFields.some((field) => Boolean(errors[field.name]))
+    oauthMetadataFields.some((field) => Boolean(errors[field.name]))
   const expandedAccordions = React.useMemo(
     () =>
       Array.from(
@@ -336,8 +337,6 @@ export function OAuthSecretSheet({
   }
 
   async function submitAction() {
-    setClientSubmitError(undefined)
-    setServerError(undefined)
     try {
       const result = await startOAuthAction(agentName, getValues())
       if (result.error) {
@@ -377,18 +376,13 @@ export function OAuthSecretSheet({
     }
   }
 
-  function invalidSubmitAction() {
-    setClientSubmitError(undefined)
-    setServerError(undefined)
-  }
-
   function onSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     event.stopPropagation()
     setClientSubmitError(undefined)
     setServerError(undefined)
     clearErrors()
-    void handleSubmit(submitAction, invalidSubmitAction)()
+    void handleSubmit(submitAction)()
   }
 
   return (
@@ -396,16 +390,10 @@ export function OAuthSecretSheet({
       <SheetContent
         size="half"
         onPointerDownOutside={(event) => {
-          if (!oauthPopupFlowId) {
-            return
-          }
-          event.preventDefault()
+          if (oauthPopupFlowId) event.preventDefault()
         }}
         onEscapeKeyDown={(event) => {
-          if (!oauthPopupFlowId) {
-            return
-          }
-          event.preventDefault()
+          if (oauthPopupFlowId) event.preventDefault()
         }}
       >
         <SheetHeader>
@@ -584,13 +572,7 @@ export function OAuthSecretSheet({
                     disabled={oauthQuery.fetchStatus === "fetching"}
                     aria-label="Discover OAuth metadata"
                   >
-                    {discoveryIconState === "success" ? (
-                      <Check />
-                    ) : discoveryIconState === "error" ? (
-                      <CircleAlert />
-                    ) : (
-                      <RefreshCw />
-                    )}
+                    <DiscoveryIcon />
                   </LoadingButton>
                 </div>
                 {errors.endpoint_url ? (
@@ -626,7 +608,7 @@ export function OAuthSecretSheet({
                     error: errors.client_secret,
                   }}
                   required={oauthClientCredentialsRequired}
-                  advanced={oauthAdvancedFields.map((field) => ({
+                  advanced={oauthMetadataFields.map((field) => ({
                     ...field,
                     registration: register(field.name),
                     error: errors[field.name],
@@ -647,13 +629,12 @@ export function OAuthSecretSheet({
           <SheetFooter>
             <LoadingButton
               pending={isSubmitting || oauthPopupFlowId !== undefined}
+              pendingLabel={oauthPopupFlowId ? "Waiting for OAuth" : "Connecting"}
               type="submit"
-              disabled={
-                isSubmitting || oauthPopupFlowId !== undefined || isDiscoveryPendingForCurrentURL
-              }
+              disabled={isDiscoveryPendingForCurrentURL}
             >
               <Cable data-icon="inline-start" />
-              {oauthPopupFlowId ? "Waiting for OAuth" : isSubmitting ? "Connecting" : "Connect"}
+              Connect
             </LoadingButton>
           </SheetFooter>
         </form>

@@ -12,6 +12,11 @@ export type EntryAction =
   | { kind: "rename"; entry: Entry }
   | { kind: "delete"; entry: Entry }
 
+export function parentDirectory(path: string) {
+  const slash = path.lastIndexOf("/")
+  return slash === -1 ? "." : path.slice(0, slash)
+}
+
 export async function downloadAgentFile(
   agentName: string,
   workspaceId: string,

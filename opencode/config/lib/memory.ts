@@ -117,11 +117,7 @@ class Memory {
 
   snapshot(sessionID: string): Promise<string> {
     return this.serial(async () => {
-      const path = join(
-        this.root,
-        "sessions",
-        `${createHash("sha256").update(sessionID).digest("hex")}.md`
-      )
+      const path = this.snapshotPath(sessionID)
       try {
         return await readFile(path, "utf8")
       } catch (error) {
@@ -176,10 +172,9 @@ class Memory {
   }
 
   removeSnapshot(sessionID: string): Promise<void> {
-    const name = createHash("sha256").update(sessionID).digest("hex")
     return this.serial(async () => {
       try {
-        await unlink(join(this.root, "sessions", `${name}.md`))
+        await unlink(this.snapshotPath(sessionID))
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
           throw error
@@ -282,6 +277,11 @@ class Memory {
         .sort((a, b) => b.score - a.score || b.timestamp.localeCompare(a.timestamp))
         .slice(0, limit)
     })
+  }
+
+  private snapshotPath(sessionID: string) {
+    const name = createHash("sha256").update(sessionID).digest("hex")
+    return join(this.root, "sessions", `${name}.md`)
   }
 
   private validateEntry(value: string, name: string): void {

@@ -1,7 +1,6 @@
 "use client"
 
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
-
 import { LoadingButton } from "@/components/interior/loading-button"
 import { Controller, useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
@@ -60,6 +59,7 @@ import { AdministrationPageHeader, AdministrationState } from "@/components/admi
 import { ProjectTable } from "./project-table"
 import { sessionDrafts } from "../chat/drafts"
 import type { CodingProject, CodingRepositoryItem } from "@/lib/gateway/client"
+import type { WorkspacePath } from "@/data/types"
 import {
   deleteCodingProject,
   getCodingProject,
@@ -87,7 +87,7 @@ export function ProjectPicker({
   onSelect,
 }: {
   projects: CodingProject[]
-  workspacePath: `/orgs/${string}/workspaces/${string}`
+  workspacePath: WorkspacePath
   onOpenChange?: (open: boolean) => void
   onSelect?: (project: CodingProject) => void
 }) {
@@ -155,7 +155,7 @@ export function Projects({
   projects: CodingProject[]
   agentNames: string[]
   workspaceId: string
-  workspacePath: `/orgs/${string}/workspaces/${string}`
+  workspacePath: WorkspacePath
   children?: (actions: ProjectActions) => ReactNode
 }) {
   const { data: actor } = authClient.useSession()
@@ -698,16 +698,26 @@ export function CheckoutPicker({
       .filter((tree) =>
         `${tree.branch} ${tree.directory}`.toLowerCase().includes(search.toLowerCase())
       )
-      .map((tree) => ({ kind: "worktree" as const, key: tree.directory, tree })),
-    ...branches.map((branch) => ({ kind: "branch" as const, key: branch.ref, branch })),
+      .map((tree) => {
+        let tag = "worktree"
+        if (tree.directory.endsWith("/repo")) tag = "main"
+        if (!tree.branch) tag = "detached"
+        if (!tree.available) tag = "unavailable"
+        return { kind: "worktree" as const, key: tree.directory, tree, tag }
+      }),
+    ...branches.map((branch) => {
+      let tag = ""
+      if (branch.default) tag = "default"
+      if (branch.remote) tag = "remote"
+      if (branch.current) tag = "current"
+      return { kind: "branch" as const, key: branch.ref, branch, tag }
+    }),
   ]
-  const selected = worktrees.find((tree) => tree.managed_id === checkout)
-  const label =
-    checkout === "new"
-      ? `New worktree · ${baseRef?.replace(/^refs\/(heads|remotes)\//, "") ?? project.default_branch}`
-      : checkout === "main"
-        ? "Main checkout"
-        : selected?.branch || "Detached worktree"
+  let label = worktrees.find((tree) => tree.managed_id === checkout)?.branch || "Detached worktree"
+  if (checkout === "main") label = "Main checkout"
+  if (checkout === "new") {
+    label = `New worktree · ${baseRef?.replace(/^refs\/(heads|remotes)\//, "") ?? project.default_branch}`
+  }
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -806,15 +816,7 @@ export function CheckoutPicker({
                     >
                       <GitBranch className="size-3.5 text-muted-foreground" />
                       <span className="min-w-0 flex-1 truncate">{item.branch.name}</span>
-                      <span className="text-[11px] text-muted-foreground">
-                        {item.branch.current
-                          ? "current"
-                          : item.branch.remote
-                            ? "remote"
-                            : item.branch.default
-                              ? "default"
-                              : ""}
-                      </span>
+                      <span className="text-[11px] text-muted-foreground">{item.tag}</span>
                     </CommandItem>
                   ) : (
                     <CommandItem
@@ -852,15 +854,7 @@ export function CheckoutPicker({
                         {item.tree.branch || item.tree.directory.split("/").at(-1)}
                       </span>
                       {item.tree.locked ? <Lock className="size-3 text-muted-foreground" /> : null}
-                      <span className="text-[11px] text-muted-foreground">
-                        {!item.tree.available
-                          ? "unavailable"
-                          : !item.tree.branch
-                            ? "detached"
-                            : item.tree.directory.endsWith("/repo")
-                              ? "main"
-                              : "worktree"}
-                      </span>
+                      <span className="text-[11px] text-muted-foreground">{item.tag}</span>
                     </CommandItem>
                   )}
                 </>

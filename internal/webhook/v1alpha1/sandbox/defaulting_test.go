@@ -2,7 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
-	"strings"
+	"slices"
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -35,10 +35,9 @@ func TestDefaulterDefaultParsesAndDeduplicatesHosts(t *testing.T) {
 		t.Fatalf("Default() error = %v", err)
 	}
 
-	got := "[" + strings.Join(sandbox.Spec.AllowedHosts, ",") + "]"
-	want := "[github.com,*.github.com,**.github.com,203.0.113.0/24]"
-	if got != want {
-		t.Fatalf("AllowedHosts = %s, want %s", got, want)
+	want := []string{"github.com", "*.github.com", "**.github.com", "203.0.113.0/24"}
+	if !slices.Equal(sandbox.Spec.AllowedHosts, want) {
+		t.Fatalf("AllowedHosts = %v, want %v", sandbox.Spec.AllowedHosts, want)
 	}
 }
 

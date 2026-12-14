@@ -30,7 +30,6 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gateway/workflow"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
-	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/steps"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -130,7 +129,8 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		Request:         request,
 		Result:          body,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		previous, getErr := q.RunEvaluationGet(r.Context(), workflowdb.RunEvaluationGetParams{
 			ID:              input.Id,
 			TenantNamespace: access.namespace,
@@ -159,8 +159,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
-	}
-	if err != nil {
+	case err != nil:
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
@@ -176,17 +175,7 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 	if err != nil {
 		return nil, err
 	}
-	ref := agt.Spec.SandboxRef
-	ns, err := scope.SelectedNamespace(ctx, s.kube.client, namespace, scope.Selection{
-		Scope: ref.Scope,
-		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-		Name:  ref.Name,
-	})
-	if err != nil {
-		return nil, err
-	}
-	var sandbox agentzv1alpha1.Sandbox
-	err = s.kube.client.Get(ctx, client.ObjectKey{Namespace: ns, Name: ref.Name}, &sandbox)
+	sandbox, err := s.agentSandbox(ctx, agt)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +344,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	if row.State != "completed" {
+	if row.State != string(gatewayapi.WorkflowEvaluationStateCompleted) {
 		apiutil.WriteError(w, r, apiutil.Conflict("Judge again after execution finishes", nil))
 		return
 	}
@@ -383,7 +372,8 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		ready = true
 	}
 	if !ready {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "no_evidence", "No complete transcripts are available to judge", nil))
+		missing := apiutil.NewError(http.StatusConflict, "no_evidence", "No complete transcripts are available to judge", nil)
+		apiutil.WriteError(w, r, missing)
 		return
 	}
 	result.Request.Judge = judge
@@ -699,14 +689,17 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 				model.Variant = *execution.Model.Variant
 			}
 			var agent agentzv1alpha1.Agent
-			if err := s.kube.client.Get(ctx, client.ObjectKey{Namespace: job.TenantNamespace, Name: job.AgentName}, &agent); err != nil {
+			agentKey := client.ObjectKey{Namespace: job.TenantNamespace, Name: job.AgentName}
+			if err := s.kube.client.Get(ctx, agentKey, &agent); err != nil {
 				return err
 			}
 			run = agentzv1alpha1.WorkflowRun{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      execution.RunName,
 					Namespace: job.TenantNamespace,
-					Labels:    map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: result.Id.String()},
+					Labels: map[string]string{
+						agentzv1alpha1.WorkflowRunLabelEvaluation: result.Id.String(),
+					},
 					OwnerReferences: []metav1.OwnerReference{
 						*metav1.NewControllerRef(&agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent")),
 					},
@@ -720,7 +713,8 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 					TimeoutSeconds: result.Request.TimeoutSeconds,
 				},
 			}
-			if err = s.kube.client.Create(ctx, &run); err != nil && !apierrors.IsAlreadyExists(err) {
+			err = s.kube.client.Create(ctx, &run)
+			if err != nil && !apierrors.IsAlreadyExists(err) {
 				return err
 			}
 			execution.State = gatewayapi.EvaluationExecutionStateRunning
@@ -1295,8 +1289,7 @@ func scoreEvaluation(evaluation *gatewayapi.WorkflowEvaluation) {
 		if execution.Judgment == nil || execution.RunStatus == nil {
 			continue
 		}
-		failed := *execution.RunStatus != gatewayapi.WorkflowRunStatusSucceeded ||
-			execution.Judgment.Correctness < 3
+		failed := *execution.RunStatus != gatewayapi.WorkflowRunStatusSucceeded || execution.Judgment.Correctness < 3
 		if failed {
 			execution.Score = new(0.0)
 			continue

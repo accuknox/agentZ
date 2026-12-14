@@ -208,7 +208,7 @@ async function UserAccess({ data, orgSlug }: TabProps) {
     return <AdministrationState kind={detail === undefined ? "forbidden" : "not-found"} />
   return (
     <div className="flex min-w-0 flex-col gap-8 pb-6">
-      {!options ? null : (
+      {options ? (
         <AssignmentForm
           kind="member"
           memberId={data.member.id}
@@ -219,7 +219,7 @@ async function UserAccess({ data, orgSlug }: TabProps) {
           teamIds={data.member.teamIds}
           teams={options.teams}
         />
-      )}
+      ) : null}
       <AccessDetailView detail={detail} />
     </div>
   )
@@ -354,17 +354,18 @@ const tabs = {
   },
 } satisfies Record<Tab, (props: TabProps) => ReactNode | Promise<ReactNode>>
 
+const cellSkeletons: Record<string, ReactNode> = {
+  ownership: <Skeleton className="ml-auto h-7 w-24" />,
+  status: <Skeleton className="h-5 w-16 rounded-full" />,
+}
+
 /** Loading rows for a table whose first column shows a second line while others are hidden. */
 function skeletonRows(columns: Record<string, string>) {
   return Array.from({ length: 3 }, (_, index) => (
     <TableRow aria-hidden key={index}>
       {Object.entries(columns).map(([column, className], columnIndex) => (
         <TableCell className={className} key={column}>
-          {column === "ownership" ? (
-            <Skeleton className="ml-auto h-7 w-24" />
-          ) : column === "status" ? (
-            <Skeleton className="h-5 w-16 rounded-full" />
-          ) : (
+          {cellSkeletons[column] ?? (
             <Skeleton className="inline-block h-4 w-3/4 max-w-40 align-middle" />
           )}
           {columnIndex === 0 ? <Skeleton className="mt-2 h-3 w-1/2 max-w-32 @lg:hidden" /> : null}

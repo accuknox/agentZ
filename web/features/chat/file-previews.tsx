@@ -42,6 +42,9 @@ export function BinaryPane({
   workspaceId: string
 }) {
   const tooLarge = size > maxPreviewBytes && (preview === "document" || preview === "spreadsheet")
+  let unavailable = `Download ${filename} to view it`
+  if (presentation) unavailable = "PowerPoint preview is not supported yet"
+  if (tooLarge) unavailable = "Preview is limited to files smaller than 8 MB"
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -75,11 +78,7 @@ export function BinaryPane({
         ) : (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
             {presentation ? <Presentation className="size-8" /> : <File className="size-8" />}
-            {tooLarge
-              ? "Preview is limited to files smaller than 8 MB"
-              : presentation
-                ? "PowerPoint preview is not supported yet"
-                : `Download ${filename} to view it`}
+            {unavailable}
           </div>
         )}
       </div>

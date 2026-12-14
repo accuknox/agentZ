@@ -1,6 +1,7 @@
 package observer
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -67,17 +68,10 @@ func (r *resolver) resolve(ctx context.Context, namespace string, labels map[str
 		return "", false
 	}
 
-	agentName := labels[labelAgentName]
-	if agentName == "" {
-		agentName = ownerName
-	}
-	if agentName == "" {
-		agentName = podName
-	}
+	agentName := cmp.Or(labels[labelAgentName], ownerName, podName)
 	if agentName == "" {
 		return "", false
 	}
-
 	return r.resolveAgent(ctx, namespace, agentName)
 }
 
@@ -90,10 +84,7 @@ func (r *resolver) resolveNetwork(ctx context.Context, namespace string, labels 
 
 	switch labels[labelAppName] {
 	case appNameAgent:
-		agentName = labels[labelAgentName]
-		if agentName == "" {
-			agentName = podName
-		}
+		agentName = cmp.Or(labels[labelAgentName], podName)
 	case appNameSinjector:
 		agentName = labels[labelSinjectorName]
 	default:
@@ -139,10 +130,6 @@ func (r *resolver) resolveServiceDomain(ctx context.Context, ip string) string {
 		return name
 	}
 	r.mu.RUnlock()
-
-	if r.client == nil {
-		return ""
-	}
 
 	names, err := r.loadServiceDomains(ctx)
 	if err != nil {
@@ -213,8 +200,6 @@ func serviceIPs(svc corev1.Service) []string {
 }
 
 func addPreferredDomain(names map[string]string, ip, name string) {
-	ip = strings.TrimSpace(ip)
-	name = strings.TrimSpace(name)
 	if ip == "" || name == "" {
 		return
 	}

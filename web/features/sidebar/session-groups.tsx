@@ -85,7 +85,7 @@ export function SessionShelf({
   )
   const label = shelf === "snoozed" ? "Snoozed" : "Archived"
   return count > 0 ? (
-    <div key={shelf} className="animate-in duration-150 ease-out fade-in-0">
+    <div className="animate-in duration-150 ease-out fade-in-0">
       <Collapsible open={open} onOpenChange={setOpen}>
         <CollapsibleTrigger className="flex h-9 w-full items-center gap-2 rounded-md px-(--sidebar-row-content-inset) text-left text-sm font-medium text-sidebar-muted-foreground outline-none hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset">
           <span className="flex-1">{label}</span>
@@ -112,7 +112,7 @@ export function SessionShelf({
               <AlertDescription>Could not load {label.toLowerCase()}</AlertDescription>
             </Alert>
           ) : null}
-          {count > 0 && !pages.isFetching && !pages.isError && sessions.length === 0 ? (
+          {!pages.isFetching && !pages.isError && sessions.length === 0 ? (
             <p className="px-2 py-3 text-xs text-sidebar-muted-foreground">
               No {label.toLowerCase()} chats
             </p>
@@ -184,7 +184,7 @@ export function SessionGroup({
   const router = useRouter()
   const hasVisibleChat = useHasVisibleChat()
   const expanded = open || search !== ""
-  const agentName = group.agent_name
+  const { agent_name: agentName, project } = group
   const pages = useInfiniteQuery(
     infiniteQueryOptions({
       queryKey: [
@@ -234,7 +234,7 @@ export function SessionGroup({
       getNextPageParam: (page) => (page.has_next_page ? page.next_page_token : undefined),
       enabled: expanded,
       initialData:
-        search !== "" && !group.project ? { pages: [group], pageParams: [undefined] } : undefined,
+        search !== "" && !project ? { pages: [group], pageParams: [undefined] } : undefined,
       staleTime: Infinity,
     })
   )
@@ -247,7 +247,7 @@ export function SessionGroup({
   return (
     <Collapsible className="group/chat-group" onOpenChange={onOpenChange} open={expanded}>
       <ContextMenu>
-        <ContextMenuTrigger asChild disabled={!group.project}>
+        <ContextMenuTrigger asChild disabled={!project}>
           <div className="relative flex h-8 items-center rounded-md transition-colors hover:bg-sidebar-accent">
             <CollapsibleTrigger asChild>
               <button
@@ -255,11 +255,7 @@ export function SessionGroup({
                 className="flex h-full min-w-0 flex-1 items-center gap-2 rounded-md px-(--sidebar-row-content-inset) text-sm font-medium text-sidebar-muted-foreground outline-none hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset"
                 type="button"
               >
-                {group.project ? (
-                  <>
-                    <GitHubIcon aria-hidden="true" className="size-4 shrink-0" />
-                  </>
-                ) : null}
+                {project ? <GitHubIcon aria-hidden="true" className="size-4 shrink-0" /> : null}
                 {group.group_by === "agent" && agentName ? (
                   <AgentBadge agent={agents.get(agentName)} />
                 ) : null}
@@ -285,21 +281,17 @@ export function SessionGroup({
                 />
               </button>
             </CollapsibleTrigger>
-            {group.project ? (
-              <>
-                <Button
-                  aria-label={`New chat in ${group.label}`}
-                  title={`New chat in ${group.label}`}
-                  variant="ghost"
-                  size="icon-sm"
-                  className="size-7 shrink-0"
-                  onClick={() => {
-                    if (group.project) void onNewChat(group.project)
-                  }}
-                >
-                  <Plus className="size-3.5" />
-                </Button>
-              </>
+            {project ? (
+              <Button
+                aria-label={`New chat in ${group.label}`}
+                title={`New chat in ${group.label}`}
+                variant="ghost"
+                size="icon-sm"
+                className="size-7 shrink-0"
+                onClick={() => void onNewChat(project)}
+              >
+                <Plus className="size-3.5" />
+              </Button>
             ) : null}
             {agentName ? (
               <Button
@@ -322,22 +314,16 @@ export function SessionGroup({
             ) : null}
           </div>
         </ContextMenuTrigger>
-        {group.project ? (
+        {project ? (
           <ContextMenuContent>
             <ContextMenuGroup>
-              <ContextMenuItem
-                onSelect={() => {
-                  if (group.project) projectActions?.manage(group.project, "rename")
-                }}
-              >
+              <ContextMenuItem onSelect={() => projectActions?.manage(project, "rename")}>
                 <Pencil />
                 Rename project
               </ContextMenuItem>
               <ContextMenuItem
                 variant="destructive"
-                onSelect={() => {
-                  if (group.project) projectActions?.manage(group.project, "delete")
-                }}
+                onSelect={() => projectActions?.manage(project, "delete")}
               >
                 <Trash2 />
                 Delete project
@@ -425,5 +411,3 @@ export function SessionGroup({
     </Collapsible>
   )
 }
-
-// Measure rows only on order changes and animate native transforms.

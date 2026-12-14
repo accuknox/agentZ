@@ -62,10 +62,15 @@ func (s *service) git(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	result, err := s.runGit(ctx, req)
 	if err != nil {
-		writeFailure(w, r, &failure{status: http.StatusConflict, code: "git_conflict", message: err.Error(), cause: err})
+		writeFailure(w, r, &failure{
+			status:  http.StatusConflict,
+			code:    "git_conflict",
+			message: err.Error(),
+			cause:   err,
+		})
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, r, http.StatusOK, result)
 }
 
 // deleteProject removes the whole root, including incomplete clones and Git
@@ -93,7 +98,7 @@ func (s *service) deleteProject(w http.ResponseWriter, r *http.Request, root str
 		writeFailure(w, r, internalFailure("delete project files", err))
 		return
 	}
-	writeJSON(w, http.StatusOK, gatewayapi.CodingGitResult{})
+	writeJSON(w, r, http.StatusOK, gatewayapi.CodingGitResult{})
 }
 
 var gitMutations = map[gatewayapi.CodingGitRequestOperation]func(*gitSession) error{
@@ -136,7 +141,8 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		result:     gatewayapi.CodingGitResult{Files: []gatewayapi.CodingGitFile{}},
 	}
 	for _, name := range []string{req.Root, req.Directory} {
-		if !filepath.IsLocal(name) || filepath.Clean(name) != name || !strings.HasPrefix(name, "Projects/") {
+		managed := filepath.IsLocal(name) && filepath.Clean(name) == name && strings.HasPrefix(name, "Projects/")
+		if !managed {
 			return g.result, errors.New("git directory must be a managed project path")
 		}
 	}
@@ -366,14 +372,16 @@ func (g *gitSession) discover() error {
 			continue
 		}
 		tree.Directory = "/home/agentz/" + filepath.ToSlash(filepath.Join(g.req.Root, rel))
-		resolved, err := filepath.EvalSymlinks(directory)
-		if err != nil {
+		resolved, resolveErr := filepath.EvalSymlinks(directory)
+		resolvedRel, relErr := filepath.Rel(g.root, resolved)
+		switch {
+		case resolveErr != nil:
 			tree.Available = false
 			tree.Reason = new("Checkout directory is missing")
-		} else if rel, err = filepath.Rel(g.root, resolved); err != nil || !filepath.IsLocal(rel) {
+		case relErr != nil || !filepath.IsLocal(resolvedRel):
 			tree.Available = false
 			tree.Reason = new("Checkout leaves the project directory")
-		} else if tree.Available {
+		case tree.Available:
 			if actual, err := g.commonDir(resolved); err != nil || actual != common {
 				tree.Available = false
 				tree.Reason = new("Checkout belongs to another repository")
@@ -477,7 +485,8 @@ func (g *gitSession) prepare() error {
 		}
 	}
 	if headErr != nil {
-		if _, err := g.run(repo, "", "checkout", "-B", branch, "refs/remotes/origin/"+branch); err != nil {
+		_, err := g.run(repo, "", "checkout", "-B", branch, "refs/remotes/origin/"+branch)
+		if err != nil {
 			return err
 		}
 	}
@@ -642,8 +651,11 @@ func (g *gitSession) readPatches() ([]gatewayapi.CodingGitPatch, error) {
 		if _, err := g.git("rev-parse", "--verify", *stash+"^3"); err != nil {
 			break
 		}
-		patch, err := g.git(append([]string{"--literal-pathspecs", "diff-tree", "--root", "--no-commit-id", "-r", "-p",
-			"--no-ext-diff", "--no-textconv", "--no-color", "--full-index", *stash + "^3", "--"}, g.paths...)...)
+		args := []string{
+			"--literal-pathspecs", "diff-tree", "--root", "--no-commit-id", "-r", "-p",
+			"--no-ext-diff", "--no-textconv", "--no-color", "--full-index", *stash + "^3", "--",
+		}
+		patch, err := g.git(append(args, g.paths...)...)
 		if err != nil {
 			return nil, err
 		}
@@ -680,7 +692,8 @@ func (g *gitSession) untrackedPatch() (string, error) {
 	defer os.RemoveAll(tmp)
 	index := filepath.Join(tmp, "index")
 	spec := filepath.Join(tmp, "paths")
-	if err := os.WriteFile(spec, []byte(strings.Join(untracked, "\x00")+"\x00"), 0o600); err != nil {
+	paths := strings.Join(untracked, "\x00") + "\x00"
+	if err := os.WriteFile(spec, []byte(paths), 0o600); err != nil {
 		return "", err
 	}
 	_, err = g.run(g.directory, index, "--literal-pathspecs", "add", "--intent-to-add",
@@ -951,11 +964,8 @@ func (g *gitSession) rename() error {
 	// Resolve local collisions under the mutation lock. Git still rejects
 	// a target created by an external process before the rename.
 	// --exists distinguishes missing refs from malformed ones.
-	branch := ref
-	for suffix := 0; ; suffix++ {
-		if suffix > 100 {
-			return fmt.Errorf("no available branch name for %q", ref)
-		}
+	for suffix := range 101 {
+		branch := ref
 		if suffix > 0 {
 			branch = ref + "-" + strconv.Itoa(suffix)
 		}
@@ -966,10 +976,10 @@ func (g *gitSession) rename() error {
 		if exitCode(err) != 2 {
 			return err
 		}
-		break
+		_, err = g.git("branch", "-m", "--", g.req.Branch, branch)
+		return err
 	}
-	_, err = g.git("branch", "-m", "--", g.req.Branch, branch)
-	return err
+	return fmt.Errorf("no available branch name for %q", ref)
 }
 
 func (g *gitSession) createBranch() error {

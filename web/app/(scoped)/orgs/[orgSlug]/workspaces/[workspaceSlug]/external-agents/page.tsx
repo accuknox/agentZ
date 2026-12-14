@@ -10,11 +10,9 @@ import {
 
 export const metadata = { title: "External agents" }
 
-export default function ExternalAgentsPage({
-  params,
-}: {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-}) {
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/external-agents">
+
+export default function ExternalAgentsPage({ params }: Props) {
   return (
     <Suspense
       fallback={
@@ -36,11 +34,7 @@ export default function ExternalAgentsPage({
   )
 }
 
-async function ExternalAgentsContent({
-  params,
-}: {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-}) {
+async function ExternalAgentsContent({ params }: Pick<Props, "params">) {
   const { orgSlug, workspaceSlug } = await params
   const result = await listExternalAgents(orgSlug, workspaceSlug)
   if (!result)

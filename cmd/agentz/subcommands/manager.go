@@ -146,13 +146,29 @@ type managerConfig struct {
 func newManagerCmd() *cli.Command {
 	var cfg managerConfig
 	textFlag := func(dest *string, name, value, usage string) cli.Flag {
-		return &cli.StringFlag{Name: name, Usage: usage, Value: value, Destination: dest, Config: cli.StringConfig{TrimSpace: true}}
+		return &cli.StringFlag{
+			Name:        name,
+			Usage:       usage,
+			Value:       value,
+			Destination: dest,
+			Config:      cli.StringConfig{TrimSpace: true},
+		}
 	}
 	quotaCount := func(dest *int32, name string, value int32, usage string) cli.Flag {
-		return &cli.Int32Flag{Name: "tenant-dashboard-quota-" + name, Usage: usage, Value: value, Destination: dest}
+		return &cli.Int32Flag{
+			Name:        "tenant-dashboard-quota-" + name,
+			Usage:       usage,
+			Value:       value,
+			Destination: dest,
+		}
 	}
 	quotaBytes := func(dest *string, name, value, usage string) cli.Flag {
-		return &cli.StringFlag{Name: "tenant-dashboard-quota-" + name, Usage: usage, Value: value, Destination: dest}
+		return &cli.StringFlag{
+			Name:        "tenant-dashboard-quota-" + name,
+			Usage:       usage,
+			Value:       value,
+			Destination: dest,
+		}
 	}
 	return &cli.Command{
 		Name:  "manager",
@@ -189,10 +205,14 @@ func newManagerCmd() *cli.Command {
 				Destination: &cfg.resourcesFile,
 			},
 			textFlag(&cfg.gatewayURL, "gateway-url", "http://localhost:8090", "Gateway base URL exposed to Agent workflow tools"),
-			textFlag(&cfg.inferenceMaxBufferSize, "inference-max-buffer-size", "32Mi", "Inference gateway body buffer size as a Kubernetes quantity"),
-			textFlag(&cfg.agentgatewayTraceMode, "agentgateway-trace-mode", string(sandboxcontroller.TraceBackendModeService), "OTLP/gRPC backend mode used by agentgateway for MCP traces: service or static"),
-			textFlag(&cfg.agentgatewayTraceServiceName, "agentgateway-trace-service-name", "observer", "Kubernetes Service name for the agentgateway MCP trace backend"),
-			textFlag(&cfg.agentgatewayTraceServiceNamespace, "agentgateway-trace-service-namespace", "agentz-system", "Kubernetes namespace for the agentgateway MCP trace Service backend"),
+			textFlag(&cfg.inferenceMaxBufferSize, "inference-max-buffer-size", "32Mi",
+				"Inference gateway body buffer size as a Kubernetes quantity"),
+			textFlag(&cfg.agentgatewayTraceMode, "agentgateway-trace-mode", string(sandboxcontroller.TraceBackendModeService),
+				"OTLP/gRPC backend mode used by agentgateway for MCP traces: service or static"),
+			textFlag(&cfg.agentgatewayTraceServiceName, "agentgateway-trace-service-name", "observer",
+				"Kubernetes Service name for the agentgateway MCP trace backend"),
+			textFlag(&cfg.agentgatewayTraceServiceNamespace, "agentgateway-trace-service-namespace", "agentz-system",
+				"Kubernetes namespace for the agentgateway MCP trace Service backend"),
 			&cli.IntFlag{
 				Name:        "agentgateway-trace-service-port",
 				Usage:       "Port for the agentgateway MCP trace Service backend",
@@ -212,7 +232,8 @@ func newManagerCmd() *cli.Command {
 				Value:       4317,
 				Destination: &cfg.agentgatewayTracePort,
 			},
-			textFlag(&cfg.nixCacheEndpoint, "nix-cache-endpoint", "https://cache.nixos.org", "Nix binary cache endpoint used by environment builds"),
+			textFlag(&cfg.nixCacheEndpoint, "nix-cache-endpoint", "https://cache.nixos.org",
+				"Nix binary cache endpoint used by environment builds"),
 			&cli.StringFlag{
 				Name:        "environment-repository",
 				Usage:       "OCI repository receiving environment images",
@@ -225,8 +246,10 @@ func newManagerCmd() *cli.Command {
 				Usage:       "Reach the environment registry over plain HTTP",
 				Destination: &cfg.environmentRegistryInsecure,
 			},
-			textFlag(&cfg.environmentRegistryAuthSecret, "environment-registry-auth-secret", "", "Docker-config Secret in the manager namespace that can push and delete environment images. If empty, the manager uses ECR workload identity"),
-			textFlag(&cfg.environmentRegistryPullSecret, "environment-registry-pull-secret", "", "Read-only docker-config Secret in the manager namespace. Workspace namespaces copy it to pull environment images. If empty, nodes pull with their own credentials"),
+			textFlag(&cfg.environmentRegistryAuthSecret, "environment-registry-auth-secret", "",
+				"Docker-config Secret in the manager namespace that can push and delete environment images. If empty, the manager uses ECR workload identity"),
+			textFlag(&cfg.environmentRegistryPullSecret, "environment-registry-pull-secret", "",
+				"Read-only docker-config Secret in the manager namespace. Workspace namespaces copy it to pull environment images. If empty, nodes pull with their own credentials"),
 			&cli.StringFlag{
 				Name:        "environment-builder-image",
 				Usage:       "Container image that builds environment images",
@@ -234,7 +257,8 @@ func newManagerCmd() *cli.Command {
 				Destination: &cfg.environmentBuilderImage,
 				Config:      cli.StringConfig{TrimSpace: true},
 			},
-			textFlag(&cfg.environmentBuilderServiceAccount, "environment-builder-service-account", "default", "ServiceAccount in the manager namespace that runs environment builds"),
+			textFlag(&cfg.environmentBuilderServiceAccount, "environment-builder-service-account", "default",
+				"ServiceAccount in the manager namespace that runs environment builds"),
 			&cli.StringFlag{
 				Name:        "skills-s3-endpoint",
 				Usage:       "S3-compatible endpoint for immutable skill storage",
@@ -264,29 +288,49 @@ func newManagerCmd() *cli.Command {
 			},
 			textFlag(&cfg.openBaoSecretMountPath, "openbao-secret-mount-path", "kv", "OpenBao KV v2 secret engine mount path"),
 			textFlag(&cfg.openBaoK8sAuthMountPath, "openbao-k8s-auth-mount-path", "kubernetes", "OpenBao Kubernetes auth mount path"),
-			textFlag(&cfg.managerOpenBaoK8sAuthRole, "manager-openbao-k8s-auth-role", "manager", "OpenBao Kubernetes auth role for controller-manager provisioning"),
-			textFlag(&cfg.managerOpenBaoK8sAuthTokenPath, "manager-openbao-k8s-auth-token-path", "/var/run/secrets/kubernetes.io/serviceaccount/token", "Kubernetes service account token path for manager OpenBao auth"),
-			textFlag(&cfg.managerGatewayTokenPath, "manager-gateway-token-path", "/var/run/secrets/agentz/gateway/token", "Projected Kubernetes service account token path for gateway auth"),
-			textFlag(&cfg.inferenceSecretStoreName, "inference-secret-store-name", "agentz-inference", "ClusterSecretStore used for inference provider credentials"),
+			textFlag(&cfg.managerOpenBaoK8sAuthRole, "manager-openbao-k8s-auth-role", "manager",
+				"OpenBao Kubernetes auth role for controller-manager provisioning"),
+			textFlag(
+				&cfg.managerOpenBaoK8sAuthTokenPath,
+				"manager-openbao-k8s-auth-token-path",
+				"/var/run/secrets/kubernetes.io/serviceaccount/token",
+				"Kubernetes service account token path for manager OpenBao auth",
+			),
+			textFlag(&cfg.managerGatewayTokenPath, "manager-gateway-token-path", "/var/run/secrets/agentz/gateway/token",
+				"Projected Kubernetes service account token path for gateway auth"),
+			textFlag(&cfg.inferenceSecretStoreName, "inference-secret-store-name", "agentz-inference",
+				"ClusterSecretStore used for inference provider credentials"),
 			&cli.DurationFlag{
 				Name:        "inference-secret-refresh-interval",
 				Usage:       "ExternalSecret refresh interval for inference credentials",
 				Value:       time.Minute,
 				Destination: &cfg.inferenceSecretRefreshInterval,
 			},
-			textFlag(&cfg.managerGatewayTokenAudience, "manager-gateway-token-audience", "agentz-gateway", "Audience for projected Kubernetes service account tokens used for gateway auth"),
-			textFlag(&cfg.managerServiceAccountName, "manager-service-account-name", "", "Manager ServiceAccount name granted tenant gateway access"),
-			textFlag(&cfg.managerServiceAccountNamespace, "manager-service-account-namespace", "", "Manager ServiceAccount namespace granted tenant gateway access"),
-			textFlag(&cfg.gatewayServiceAccountName, "gateway-service-account-name", "gateway", "Gateway ServiceAccount granted access in managed namespaces"),
-			textFlag(&cfg.gatewayServiceAccountNamespace, "gateway-service-account-namespace", "agentz-system", "Namespace containing the Gateway ServiceAccount"),
-			textFlag(&cfg.sinjectorCASecretName, "sinjector-ca-secret-name", "sinjector", "Tenant-scoped cert-manager Secret containing SIP CA cert/key/bundle"),
-			textFlag(&cfg.tenantSinjectorClusterIssuerName, "tenant-sinjector-clusterissuer-name", "", "Pre-created cert-manager ClusterIssuer used for tenant sinjector CA certificates"),
-			quotaCount(&cfg.tenantDashboardQuotaDashboardsPerAgent, "dashboards-per-agent", 25, "Default maximum dashboard count per Agent"),
-			quotaCount(&cfg.tenantDashboardQuotaWidgetsPerDashboard, "widgets-per-dashboard", 24, "Default maximum widget count per dashboard"),
+			textFlag(&cfg.managerGatewayTokenAudience, "manager-gateway-token-audience", "agentz-gateway",
+				"Audience for projected Kubernetes service account tokens used for gateway auth"),
+			textFlag(&cfg.managerServiceAccountName, "manager-service-account-name", "",
+				"Manager ServiceAccount name granted tenant gateway access"),
+			textFlag(&cfg.managerServiceAccountNamespace, "manager-service-account-namespace", "",
+				"Manager ServiceAccount namespace granted tenant gateway access"),
+			textFlag(&cfg.gatewayServiceAccountName, "gateway-service-account-name", "gateway",
+				"Gateway ServiceAccount granted access in managed namespaces"),
+			textFlag(&cfg.gatewayServiceAccountNamespace, "gateway-service-account-namespace", "agentz-system",
+				"Namespace containing the Gateway ServiceAccount"),
+			textFlag(&cfg.sinjectorCASecretName, "sinjector-ca-secret-name", "sinjector",
+				"Tenant-scoped cert-manager Secret containing SIP CA cert/key/bundle"),
+			textFlag(&cfg.tenantSinjectorClusterIssuerName, "tenant-sinjector-clusterissuer-name", "",
+				"Pre-created cert-manager ClusterIssuer used for tenant sinjector CA certificates"),
+			quotaCount(&cfg.tenantDashboardQuotaDashboardsPerAgent, "dashboards-per-agent", 25,
+				"Default maximum dashboard count per Agent"),
+			quotaCount(&cfg.tenantDashboardQuotaWidgetsPerDashboard, "widgets-per-dashboard", 24,
+				"Default maximum widget count per dashboard"),
 			quotaBytes(&cfg.tenantDashboardQuotaRequestBytes, "request-bytes", "256Ki", "Default maximum dashboard publish request size"),
-			quotaCount(&cfg.tenantDashboardQuotaRecordsPerRequest, "records-per-request", 100, "Default maximum records per dashboard publish"),
-			quotaCount(&cfg.tenantDashboardQuotaRequestsPerMinutePerAgent, "requests-per-minute-per-agent", 30, "Default dashboard publish attempts per minute per Agent"),
-			quotaBytes(&cfg.tenantDashboardQuotaAcceptedBytesPerDay, "accepted-bytes-per-day", "64Mi", "Default accepted dashboard bytes per day per Tenant"),
+			quotaCount(&cfg.tenantDashboardQuotaRecordsPerRequest, "records-per-request", 100,
+				"Default maximum records per dashboard publish"),
+			quotaCount(&cfg.tenantDashboardQuotaRequestsPerMinutePerAgent, "requests-per-minute-per-agent", 30,
+				"Default dashboard publish attempts per minute per Agent"),
+			quotaBytes(&cfg.tenantDashboardQuotaAcceptedBytesPerDay, "accepted-bytes-per-day", "64Mi",
+				"Default accepted dashboard bytes per day per Tenant"),
 			&cli.Int64Flag{
 				Name:        "tenant-dashboard-quota-temporal-records-per-day",
 				Usage:       "Default accepted temporal records per day per Tenant",
@@ -299,18 +343,24 @@ func newManagerCmd() *cli.Command {
 				Value:       1_500_000,
 				Destination: &cfg.tenantDashboardQuotaRetainedTemporalRecords,
 			},
-			quotaBytes(&cfg.tenantDashboardQuotaLatestBytesPerAgent, "latest-bytes-per-agent", "64Mi", "Default latest-widget bytes per Agent"),
-			quotaCount(&cfg.tenantDashboardQuotaRequestsPerMinutePerUser, "requests-per-minute-per-user", 30, "Default dashboard query attempts per minute per user"),
+			quotaBytes(&cfg.tenantDashboardQuotaLatestBytesPerAgent, "latest-bytes-per-agent", "64Mi",
+				"Default latest-widget bytes per Agent"),
+			quotaCount(&cfg.tenantDashboardQuotaRequestsPerMinutePerUser, "requests-per-minute-per-user", 30,
+				"Default dashboard query attempts per minute per user"),
 			&cli.Int64Flag{
 				Name:        "tenant-dashboard-quota-returned-cells-per-hour",
 				Usage:       "Default returned dashboard cells per hour per Tenant",
 				Value:       5_000_000,
 				Destination: &cfg.tenantDashboardQuotaReturnedCellsPerHour,
 			},
-			quotaCount(&cfg.tenantDashboardQuotaConcurrentRequests, "concurrent-requests", 4, "Default concurrent dashboard queries per Tenant"),
-			quotaCount(&cfg.tenantDashboardQuotaCellsPerRequest, "cells-per-request", 50_000, "Default maximum returned cells per dashboard query"),
-			quotaBytes(&cfg.tenantDashboardQuotaResponseBytes, "response-bytes", "2Mi", "Default maximum encoded dashboard query response size"),
-			quotaCount(&cfg.tenantDashboardQuotaPointsPerSeries, "points-per-series", 500, "Default maximum returned points per dashboard series"),
+			quotaCount(&cfg.tenantDashboardQuotaConcurrentRequests, "concurrent-requests", 4,
+				"Default concurrent dashboard queries per Tenant"),
+			quotaCount(&cfg.tenantDashboardQuotaCellsPerRequest, "cells-per-request", 50_000,
+				"Default maximum returned cells per dashboard query"),
+			quotaBytes(&cfg.tenantDashboardQuotaResponseBytes, "response-bytes", "2Mi",
+				"Default maximum encoded dashboard query response size"),
+			quotaCount(&cfg.tenantDashboardQuotaPointsPerSeries, "points-per-series", 500,
+				"Default maximum returned points per dashboard series"),
 			&cli.DurationFlag{
 				Name:        "tenant-dashboard-quota-timeout",
 				Usage:       "Default PostgreSQL timeout for one dashboard query",
@@ -337,8 +387,6 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	utilruntime.Must(externalsecretsv1.AddToScheme(scheme))
 	utilruntime.Must(gwv1.Install(scheme))
 	utilruntime.Must(agentgatewayv1alpha1.Install(scheme))
-	var tlsOpts []func(*tls.Config)
-
 	setupLog := slog.Default().With("logger", "setup")
 
 	resourcesConfig, err := resources.Load(cfg.resourcesFile)
@@ -354,28 +402,20 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		return fmt.Errorf("inference-max-buffer-size must be between 1 and %d bytes", math.MaxUint32)
 	}
 
-	// if the enable-http2 flag is false (the default), http/2 should be
-	// disabled due to its vulnerabilities. More specifically, disabling
-	// http/2 will prevent from being vulnerable to the HTTP/2 Stream
-	// Cancellation and Rapid Reset CVEs.
-	//
-	// For more information see:
+	// HTTP/2 stays disabled by default because of the HTTP/2 Stream
+	// Cancellation and Rapid Reset CVEs:
 	// - https://github.com/advisories/GHSA-qppj-fm5r-hxr3
 	// - https://github.com/advisories/GHSA-4374-p667-p6c8
-	disableHTTP2 := func(c *tls.Config) {
-		setupLog.InfoContext(ctx, "Disabling HTTP/2")
-		c.NextProtos = []string{"http/1.1"}
-	}
-
+	var tlsOpts []func(*tls.Config)
 	if !cfg.enableHTTP2 {
-		tlsOpts = append(tlsOpts, disableHTTP2)
+		tlsOpts = append(tlsOpts, func(c *tls.Config) {
+			setupLog.InfoContext(ctx, "Disabling HTTP/2")
+			c.NextProtos = []string{"http/1.1"}
+		})
 	}
 
-	// initial webhook TLS options
-	webhookTLSOpts := tlsOpts
-	webhookServerOptions := webhook.Options{TLSOpts: webhookTLSOpts}
-
-	if len(cfg.webhookCertPath) > 0 {
+	webhookServerOptions := webhook.Options{TLSOpts: tlsOpts}
+	if cfg.webhookCertPath != "" {
 		setupLog.InfoContext(ctx, "initializing webhook certificate watcher using provided certificates",
 			"webhook-cert-path", cfg.webhookCertPath,
 		)
@@ -403,7 +443,6 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
 	}
 
-	// configure manager options for namespace-scoped mode
 	mgrOptions := ctrl.Options{
 		Scheme:                        scheme,
 		Metrics:                       metricsServerOptions,
@@ -414,8 +453,7 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		LeaderElectionReleaseOnCancel: true,
 	}
 
-	// configure cache to watch namespace(s) specified by --watch-namespace
-	if strings.TrimSpace(cfg.watchNamespace) != "" {
+	if cfg.watchNamespace != "" {
 		defaultNamespaces := make(map[string]cache.Config)
 		for ns := range strings.SplitSeq(cfg.watchNamespace, ",") {
 			defaultNamespaces[strings.TrimSpace(ns)] = cache.Config{}
@@ -443,9 +481,14 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	if err != nil {
 		return fmt.Errorf("start manager: %w", err)
 	}
-	for _, index := range []func(context.Context, client.FieldIndexer) error{
-		mcp.IndexSandboxMCPConnections, sandboxutil.IndexAgentsBySandbox, inference.IndexSandboxes, inference.IndexPools, workflowschedulecontroller.IndexWorkflowRunsBySchedule,
-	} {
+	indexes := []func(context.Context, client.FieldIndexer) error{
+		mcp.IndexSandboxMCPConnections,
+		sandboxutil.IndexAgentsBySandbox,
+		inference.IndexSandboxes,
+		inference.IndexPools,
+		workflowschedulecontroller.IndexWorkflowRunsBySchedule,
+	}
+	for _, index := range indexes {
 		if err := index(ctx, mgr.GetFieldIndexer()); err != nil {
 			return fmt.Errorf("register field index: %w", err)
 		}
@@ -488,15 +531,16 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	if cfg.delegationTracePort < 1 || cfg.delegationTracePort > 65535 {
 		return fmt.Errorf("delegation trace port must be between 1 and 65535")
 	}
+	delegated := cfg.delegationNamespace != ""
 	appTraceBackend := traceBackend
 	switch appTraceBackend.Mode {
 	case sandboxcontroller.TraceBackendModeService:
-		if cfg.delegationNamespace != "" && cfg.delegationTracePort == cfg.agentgatewayTraceServicePort {
+		if delegated && cfg.delegationTracePort == cfg.agentgatewayTraceServicePort {
 			return fmt.Errorf("delegated app traces require a separate collector port")
 		}
 		appTraceBackend.ServicePort = gwv1.PortNumber(cfg.delegationTracePort)
 	case sandboxcontroller.TraceBackendModeStatic:
-		if cfg.delegationNamespace != "" && cfg.delegationTracePort == cfg.agentgatewayTracePort {
+		if delegated && cfg.delegationTracePort == cfg.agentgatewayTracePort {
 			return fmt.Errorf("delegated app traces require a separate collector port")
 		}
 		appTraceBackend.Port = gwv1.PortNumber(cfg.delegationTracePort)
@@ -602,19 +646,21 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		}
 	}
 
-	baoAddr := strings.TrimSpace(cfg.managerOpenBaoAddr)
+	baoAddr := cfg.managerOpenBaoAddr
 	if baoAddr == "" {
-		baoAddr = strings.TrimSpace(cfg.openBaoAddr)
+		baoAddr = cfg.openBaoAddr
 	}
-	if baoAddr == "" {
-		return fmt.Errorf("openbao addr is required")
-	}
-	baoRole := strings.TrimSpace(cfg.managerOpenBaoK8sAuthRole)
-	if baoRole == "" {
+	if cfg.managerOpenBaoK8sAuthRole == "" {
 		return fmt.Errorf("manager openbao k8s auth role is required")
 	}
 	// Controllers share one token kept fresh for the manager's lifetime.
-	baoClient, err := openbao.NewClient(ctx, baoAddr, baoRole, cfg.openBaoK8sAuthMountPath, cfg.managerOpenBaoK8sAuthTokenPath)
+	baoClient, err := openbao.NewClient(
+		ctx,
+		baoAddr,
+		cfg.managerOpenBaoK8sAuthRole,
+		cfg.openBaoK8sAuthMountPath,
+		cfg.managerOpenBaoK8sAuthTokenPath,
+	)
 	if err != nil {
 		return fmt.Errorf("create manager OpenBao client: %w", err)
 	}
@@ -685,28 +731,33 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		ProxyResources:         resourcesConfig.TenantPods.Proxy,
 		Tiers:                  resourcesConfig.Tiers,
 	}
-	for _, register := range []func(ctrl.Manager) error{
+	webhooks := []func(ctrl.Manager) error{
 		sandboxwebhook.RegisterWithManager, skillwebhook.RegisterWithManager,
 		inferenceproviderwebhook.RegisterWithManager, inferencepoolwebhook.RegisterWithManager,
 		workspacewebhook.RegisterWithManager, secretwebhook.RegisterWithManager,
-	} {
+	}
+	for _, register := range webhooks {
 		if err := register(mgr); err != nil {
 			return fmt.Errorf("register webhook: %w", err)
 		}
 	}
-	if err := agentwebhook.RegisterWithManager(mgr, agentwebhook.WebhookConfig{Tiers: resourcesConfig.Tiers, TenantPods: resourcesConfig.TenantPods}); err != nil {
+	agentWebhookConfig := agentwebhook.WebhookConfig{Tiers: resourcesConfig.Tiers, TenantPods: resourcesConfig.TenantPods}
+	if err := agentwebhook.RegisterWithManager(mgr, agentWebhookConfig); err != nil {
 		return fmt.Errorf("register Agent webhook: %w", err)
 	}
-	if err := workflowschedulewebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath); err != nil {
+	err = workflowschedulewebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath)
+	if err != nil {
 		return fmt.Errorf("register WorkflowSchedule webhook: %w", err)
 	}
-	if err := workflowrunwebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath); err != nil {
+	err = workflowrunwebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath)
+	if err != nil {
 		return fmt.Errorf("register WorkflowRun webhook: %w", err)
 	}
 	if err := mcpconnwebhook.RegisterWithManager(mgr, mgr.GetClient()); err != nil {
 		return fmt.Errorf("register MCPConnection webhook: %w", err)
 	}
-	if err := tenantwebhook.RegisterWithManager(mgr, tenantwebhook.WebhookConfig{DashboardQuota: defDashboardQuota, TenantPods: resourcesConfig.TenantPods}); err != nil {
+	tenantWebhookConfig := tenantwebhook.WebhookConfig{DashboardQuota: defDashboardQuota, TenantPods: resourcesConfig.TenantPods}
+	if err := tenantwebhook.RegisterWithManager(mgr, tenantWebhookConfig); err != nil {
 		return fmt.Errorf("register Tenant webhook: %w", err)
 	}
 
@@ -725,7 +776,10 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		OrphanRetention: cfg.workflowRunOrphanRetention,
 		TokenPath:       cfg.managerGatewayTokenPath,
 	}
-	stepRunReconciler := &workflowruncontroller.StepRunReconciler{Client: mgr.GetClient(), Retention: cfg.workflowRunOrphanRetention}
+	stepRunReconciler := &workflowruncontroller.StepRunReconciler{
+		Client:    mgr.GetClient(),
+		Retention: cfg.workflowRunOrphanRetention,
+	}
 	batchReconciler := &workflowruncontroller.BatchReconciler{
 		Client:    mgr.GetClient(),
 		APIReader: mgr.GetAPIReader(),
@@ -790,13 +844,14 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		Reader:      mgr.GetAPIReader(),
 		StoreConfig: skillStoreConfig,
 	}
-	for _, controller := range []interface{ SetupWithManager(ctrl.Manager) error }{
+	controllers := []interface{ SetupWithManager(ctrl.Manager) error }{
 		reconciler, guardrailConnectionReconciler, guardrailPolicyReconciler,
 		inferenceProviderReconciler, inferencePoolReconciler, sandboxReconciler,
 		workflowScheduleReconciler, workflowRunReconciler, stepRunReconciler, batchReconciler,
 		mcpConnReconciler, extAuthRuntimeReconciler, tenantReconciler,
 		workspaceReconciler, secretReconciler, skillReconciler,
-	} {
+	}
+	for _, controller := range controllers {
 		if err := controller.SetupWithManager(mgr); err != nil {
 			return fmt.Errorf("register %T: %w", controller, err)
 		}

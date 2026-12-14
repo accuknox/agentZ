@@ -22,8 +22,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/accuknox/agentz/internal/controller/ctrlutil"
-
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmclientset "github.com/cert-manager/cert-manager/pkg/client/clientset/versioned"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -48,6 +46,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/controller/gatewayrbac"
 	"github.com/accuknox/agentz/internal/controller/sinjectorca"
 	"github.com/accuknox/agentz/internal/networkpolicy"
@@ -118,7 +117,6 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, tenant *agentzv1alpha1.T
 
 func (r *Reconciler) reconcileInfrastructure(ctx context.Context, tenant *agentzv1alpha1.Tenant) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
-	nsName := tenant.Name
 	ready := apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionReady)
 	if !ready {
 		err := r.updateStatus(ctx, tenant.Name, func(current *agentzv1alpha1.Tenant) {
@@ -134,11 +132,15 @@ func (r *Reconciler) reconcileInfrastructure(ctx context.Context, tenant *agentz
 		}
 	}
 
-	err := ctrlutil.ReconcileNamespace(ctx, r.directClient(), r.Scheme, tenant, map[string]string{
+	namespaceLabels := map[string]string{
 		agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
 		agentzv1alpha1.TenantNameLabel:           tenant.Name,
 		agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
-	}, map[string]string{agentzv1alpha1.TenantOrganizationIDAnnotation: tenant.Spec.OrganizationID})
+	}
+	namespaceAnnotations := map[string]string{
+		agentzv1alpha1.TenantOrganizationIDAnnotation: tenant.Spec.OrganizationID,
+	}
+	err := ctrlutil.ReconcileNamespace(ctx, r.Direct, r.Scheme, tenant, namespaceLabels, namespaceAnnotations)
 	if err != nil {
 		log.Error(err, "tenant namespace reconcile failed", "tenant", tenant.Name)
 		if errors.Is(err, ctrlutil.ErrNamespaceConflict) {
@@ -153,7 +155,7 @@ func (r *Reconciler) reconcileInfrastructure(ctx context.Context, tenant *agentz
 	owner := *metav1.NewControllerRef(tenant, agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant"))
 	certReady, err := sinjectorca.Reconcile(ctx, r.CertClient, sinjectorca.Config{
 		Name:      r.SinjectorCASecretName,
-		Namespace: nsName,
+		Namespace: tenant.Name,
 		Issuer:    r.ClusterIssuerName,
 		Labels:    labels,
 		Owner:     owner,
@@ -168,7 +170,7 @@ func (r *Reconciler) reconcileInfrastructure(ctx context.Context, tenant *agentz
 	if !certReady {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
-	if err := r.reconcileIsolationPolicy(ctx, tenant, nsName); err != nil {
+	if err := r.reconcileIsolationPolicy(ctx, tenant); err != nil {
 		log.Error(err, "tenant isolation policy reconcile failed", "tenant", tenant.Name)
 		return r.failTenant(ctx, tenant, "Organisation network isolation could not be reconciled", err)
 	}
@@ -176,8 +178,8 @@ func (r *Reconciler) reconcileInfrastructure(ctx context.Context, tenant *agentz
 		log.Error(err, "tenant gateway access reconcile failed", "tenant", tenant.Name)
 		return r.failTenant(ctx, tenant, "Organisation scoped access could not be reconciled", err)
 	}
-	err = gatewayrbac.Reconcile(ctx, r.directClient(), gatewayrbac.Config{
-		Namespace:               nsName,
+	err = gatewayrbac.Reconcile(ctx, r.Direct, gatewayrbac.Config{
+		Namespace:               tenant.Name,
 		ServiceAccountName:      r.GatewayServiceAccountName,
 		ServiceAccountNamespace: r.GatewayServiceAccountNamespace,
 		Labels:                  labels,
@@ -195,7 +197,7 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, tenant *agentzv1alpha1
 	if err != nil {
 		return r.failTenant(ctx, tenant, "Organisation tier is invalid", err)
 	}
-	agents, err := scope.TenantAgents(ctx, r.directClient(), tenant.Name)
+	agents, err := scope.TenantAgents(ctx, r.Direct, tenant.Name)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("count Tenant Agents: %w", err)
 	}
@@ -214,13 +216,13 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, tenant *agentzv1alpha1
 		current.Status.DashboardQuota = &agentzv1alpha1.DashboardQuotaStatus{
 			Limits: *tenant.Spec.DashboardQuota.DeepCopy(),
 		}
-		quotaCondition := ctrlutil.Condition(current.Generation, agentzv1alpha1.TenantConditionQuotaSatisfied, metav1.ConditionTrue, agentzv1alpha1.TenantReasonWithinQuota, "Agent allocations are within Tenant quota")
+		quotaStatus, quotaReason := metav1.ConditionTrue, agentzv1alpha1.TenantReasonWithinQuota
+		quotaMessage := "Agent allocations are within Tenant quota"
 		if allocated > limit {
-			quotaCondition.Status = metav1.ConditionFalse
-			quotaCondition.Reason = agentzv1alpha1.TenantReasonAgentCountExceeded
-			quotaCondition.Message = "Agent count exceeds Tenant quota"
+			quotaStatus, quotaReason = metav1.ConditionFalse, agentzv1alpha1.TenantReasonAgentCountExceeded
+			quotaMessage = "Agent count exceeds Tenant quota"
 		}
-		current.Status.SetCondition(quotaCondition)
+		setCondition(current, agentzv1alpha1.TenantConditionQuotaSatisfied, quotaStatus, quotaReason, quotaMessage)
 		reason, message := agentzv1alpha1.TenantReasonNamespaceReady, "tenant namespace is ready"
 		setCondition(current, agentzv1alpha1.TenantConditionProgressing, metav1.ConditionFalse, reason, "tenant bootstrap completed")
 		setCondition(current, agentzv1alpha1.TenantConditionReady, metav1.ConditionTrue, reason, message)
@@ -264,7 +266,7 @@ func tenantForLocalQueue(_ context.Context, obj client.Object) []reconcile.Reque
 
 func (r *Reconciler) tenantForAgent(ctx context.Context, obj client.Object) []reconcile.Request {
 	var namespace corev1.Namespace
-	err := r.directClient().Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, &namespace)
+	err := r.Direct.Get(ctx, client.ObjectKey{Name: obj.GetNamespace()}, &namespace)
 	if err != nil {
 		return nil
 	}
@@ -285,31 +287,35 @@ func tenantChangePredicate() predicate.Predicate {
 	return predicate.Or(predicate.GenerationChangedPredicate{}, identityLabelChanged)
 }
 
-func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agentzv1alpha1.Tenant, nsName string) error {
+func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agentzv1alpha1.Tenant) error {
 	namespace := &corev1.Namespace{}
-	if err := r.directClient().Get(ctx, client.ObjectKey{Name: nsName}, namespace); err != nil {
+	if err := r.Direct.Get(ctx, client.ObjectKey{Name: tenant.Name}, namespace); err != nil {
 		return err
 	}
-	err := networkpolicy.ReconcileRuntimeIsolation(ctx, r.directClient(), namespace)
-	if err != nil {
+	if err := networkpolicy.ReconcileRuntimeIsolation(ctx, r.Direct, namespace); err != nil {
 		return err
 	}
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      agentzv1alpha1.TenantIsolationPolicyName,
-			Namespace: nsName,
+			Namespace: tenant.Name,
 		},
 	}
-	manager := ciliumpolicyapi.NewESFromLabels(ciliumlabels.NewLabel("io.kubernetes.pod.namespace", r.ManagerServiceAccountNamespace, ciliumlabels.LabelSourceK8s))
-	isolation := networkpolicy.Infrastructure("Restrict tenant traffic and isolate agents from each other.",
-		ciliumpolicyapi.IngressRule{IngressCommonRule: ciliumpolicyapi.IngressCommonRule{FromEndpoints: []ciliumpolicyapi.EndpointSelector{manager}}},
-		workflowScheduleRunnerLabelKey)
+	managerNamespace := ciliumlabels.NewLabel("io.kubernetes.pod.namespace", r.ManagerServiceAccountNamespace, ciliumlabels.LabelSourceK8s)
+	manager := ciliumpolicyapi.IngressRule{IngressCommonRule: ciliumpolicyapi.IngressCommonRule{
+		FromEndpoints: []ciliumpolicyapi.EndpointSelector{ciliumpolicyapi.NewESFromLabels(managerNamespace)},
+	}}
+	description := "Restrict tenant traffic and isolate agents from each other."
+	isolation := networkpolicy.Infrastructure(description, manager, workflowScheduleRunnerLabelKey)
 	agentRule := networkpolicy.AgentIngress(isolation, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)
 	// Install Agent ingress before the existing policy stops selecting Agents.
 	runtimePolicy := &ciliumv2.CiliumNetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{Name: networkpolicy.AgentRuntimePolicyName, Namespace: nsName},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      networkpolicy.AgentRuntimePolicyName,
+			Namespace: tenant.Name,
+		},
 	}
-	_, err = controllerutil.CreateOrPatch(ctx, r.directClient(), runtimePolicy, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Direct, runtimePolicy, func() error {
 		runtimePolicy.Spec = agentRule
 		runtimePolicy.Specs = nil
 		return controllerutil.SetControllerReference(tenant, runtimePolicy, r.Scheme)
@@ -317,7 +323,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agent
 	if err != nil {
 		return fmt.Errorf("reconcile agent ingress: %w", err)
 	}
-	_, err = controllerutil.CreateOrPatch(ctx, r.directClient(), policy, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Direct, policy, func() error {
 		if policy.Labels == nil {
 			policy.Labels = map[string]string{}
 		}
@@ -335,15 +341,15 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agent
 
 func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, tenant *agentzv1alpha1.Tenant) error {
 	if r.ManagerServiceAccountName == "" {
-		return fmt.Errorf("manager service account name is required")
+		return errors.New("manager service account name is required")
 	}
 	if r.ManagerServiceAccountNamespace == "" {
-		return fmt.Errorf("manager service account namespace is required")
+		return errors.New("manager service account namespace is required")
 	}
 
 	roleName := tenant.Name + "-gateway-use"
 	role := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: roleName}}
-	_, err := controllerutil.CreateOrPatch(ctx, r.directClient(), role, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Direct, role, func() error {
 		role.Labels = map[string]string{
 			agentzv1alpha1.TenantManagedByLabel: agentzv1alpha1.TenantManagedByValue,
 			agentzv1alpha1.TenantNameLabel:      tenant.Name,
@@ -364,7 +370,7 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, tenant *agentzv
 	}
 
 	binding := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: roleName}}
-	_, err = controllerutil.CreateOrPatch(ctx, r.directClient(), binding, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Direct, binding, func() error {
 		binding.Labels = map[string]string{
 			agentzv1alpha1.TenantManagedByLabel: agentzv1alpha1.TenantManagedByValue,
 			agentzv1alpha1.TenantNameLabel:      tenant.Name,
@@ -484,13 +490,6 @@ func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1al
 		}
 	}
 	return nil
-}
-
-func (r *Reconciler) directClient() client.Client {
-	if r.Direct != nil {
-		return r.Direct
-	}
-	return r.Client
 }
 
 func (r *Reconciler) failTenant(ctx context.Context, tenant *agentzv1alpha1.Tenant, message string, cause error) (ctrl.Result, error) {

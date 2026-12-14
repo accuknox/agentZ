@@ -271,7 +271,8 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 		Delivery:       string(input.Delivery),
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "input_conflict", "This request ID belongs to another message.", err))
+		conflict := apiutil.NewError(http.StatusConflict, "input_conflict", "This request ID belongs to another message.", err)
+		apiutil.WriteError(w, r, conflict)
 		return
 	}
 	if err != nil {
@@ -328,7 +329,8 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		editable = false
 	}
 	if row.Revision != input.Revision || row.MessageID != "" || !editable {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "input_changed", "This message changed or is already being sent.", nil))
+		changed := apiutil.NewError(http.StatusConflict, "input_changed", "This message changed or is already being sent.", nil)
+		apiutil.WriteError(w, r, changed)
 		return
 	}
 	switch input.Action {
@@ -598,12 +600,11 @@ func (s *Service) runChatInputs(ctx context.Context) {
 		}
 		for _, row := range rows {
 			cursor = row.WorkspaceID + "/" + row.AgentName + "/" + row.SessionID
-			state := gatewayapi.ChatInputState(row.State)
-			unsent := row.Origin == gatewaydb.ChatInputOriginUser && state == gatewayapi.ChatInputStateFailed && row.MessageID == ""
-			key := cursor
-			if unsent {
+			failed := gatewayapi.ChatInputState(row.State) == gatewayapi.ChatInputStateFailed
+			if row.Origin == gatewaydb.ChatInputOriginUser && failed && row.MessageID == "" {
 				continue
 			}
+			key := cursor
 			if _, busy := running.LoadOrStore(key, struct{}{}); busy {
 				continue
 			}
@@ -622,9 +623,9 @@ func (s *Service) runChatInputs(ctx context.Context) {
 		}
 		if len(rows) < 64 {
 			cursor = ""
-		} else {
-			nudge(s.chat.inputWake)
+			continue
 		}
+		nudge(s.chat.inputWake)
 	}
 }
 
@@ -728,11 +729,12 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 			return saveErr
 		}
 	}
-	finished := row.State == "delivered" || row.State == "failed" && row.MessageID == ""
+	state := gatewayapi.ChatInputState(row.State)
+	finished := state == gatewayapi.ChatInputStateDelivered || state == gatewayapi.ChatInputStateFailed && row.MessageID == ""
 	if row.Origin != gatewaydb.ChatInputOriginUser && finished {
 		return s.completeBackgroundInput(ctx, access, row)
 	}
-	switch gatewayapi.ChatInputState(row.State) {
+	switch state {
 	case gatewayapi.ChatInputStateQueued, gatewayapi.ChatInputStateSending:
 	case gatewayapi.ChatInputStateFailed:
 		if row.MessageID == "" {
@@ -794,8 +796,11 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		}
 		if content == nil {
 			_, err := s.db.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
-				ID:      row.ID,
-				Outcome: gatewaydb.NullChatBackgroundOutcome{ChatBackgroundOutcome: gatewaydb.ChatBackgroundOutcomeQuiet, Valid: true},
+				ID: row.ID,
+				Outcome: gatewaydb.NullChatBackgroundOutcome{
+					ChatBackgroundOutcome: gatewaydb.ChatBackgroundOutcomeQuiet,
+					Valid:                 true,
+				},
 			})
 			return err
 		}
@@ -927,7 +932,8 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 			Delivery: &delivery,
 			Resume:   resume,
 		}
-		if row.Origin == gatewaydb.ChatInputOriginStepResult {
+		switch row.Origin {
+		case gatewaydb.ChatInputOriginStepResult:
 			// A step continuation speaks for the participant who started the work.
 			description := fmt.Sprintf("%d steps finished", len(content.StepIDs))
 			if len(content.StepIDs) == 1 {
@@ -936,8 +942,12 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 			metadata := map[string]any{"agentz.dev/steps": content.StepIDs}
 			synthetic.Description = &description
 			synthetic.Metadata = attributeMessage(&metadata, author, row.ID.String())
-		} else {
-			system := requestAuth{actorType: requestActorSystem, actorID: string(row.Origin), actorName: "AgentZ"}
+		default:
+			system := requestAuth{
+				actorType: requestActorSystem,
+				actorID:   string(row.Origin),
+				actorName: "AgentZ",
+			}
 			synthetic.Text = strings.TrimSpace(workflowNotificationInstruction) + "\n\n" + strings.TrimSpace(content.Text)
 			synthetic.Metadata = attributeMessage(nil, system, row.ID.String())
 		}

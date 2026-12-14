@@ -15,7 +15,7 @@ import {
   type RunStep,
   type StepOutput,
 } from "@/lib/gateway/client"
-import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall } from "@/lib/gateway/call"
 
 // Every sub-agent step stores its exported session under this output.
 export const transcriptOutput = "transcript"
@@ -37,11 +37,9 @@ export type StepSource = { workspaceId: string; path: CreateRunFileDownloadData[
 // The gateway only signs the URL. The bytes come from the bucket.
 export async function fileURL(source: StepSource, ref: ArtifactRef, signal?: AbortSignal) {
   const { data, error } = await createRunFileDownload({
-    baseUrl: await getGatewayBaseURL(),
-    headers: { "X-AgentZ-Workspace-ID": source.workspaceId },
+    ...browserCall(source.workspaceId, signal),
     path: source.path,
     body: ref,
-    signal,
   })
   if (error) throw new FileError(error.message, error.code === "not_found")
   return data.url

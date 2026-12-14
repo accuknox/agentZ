@@ -29,7 +29,7 @@ const rows: { key: Preference; title: string; description: string }[] = [
   {
     key: "showTourButton",
     title: "Show tour button",
-    description: "Show the “Take a tour” button in the sidebar.",
+    description: 'Show the "Take a tour" button in the sidebar.',
   },
   {
     key: "showReasoningAndTools",

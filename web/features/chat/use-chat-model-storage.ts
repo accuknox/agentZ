@@ -14,39 +14,18 @@ const chatModelStoragePayloadSchema = z.object({
 })
 
 type StoredModelRef = z.infer<typeof storedModelRefSchema>
-
-type ChatModelStoragePayload = {
-  recent: StoredModelRef[]
-  variant: Record<string, string | undefined>
-}
-
-type UseChatModelStorageResult = {
-  clearInvalid: (isValid: (model: StoredModelRef) => boolean) => void
-  getVariant: (model: StoredModelRef) => string | undefined
-  pushRecent: (model: StoredModelRef) => void
-  ready: boolean
-  recent: StoredModelRef[]
-  setVariant: (model: StoredModelRef, variant: string | undefined) => void
-}
+type ChatModelStoragePayload = z.infer<typeof chatModelStoragePayloadSchema>
 
 const MAX_RECENT_MODELS = 10
+const emptyPayload: ChatModelStoragePayload = { recent: [], variant: {} }
 const storageListeners = new Map<string, Set<() => void>>()
 
-function parseStoragePayload(value: string | null): ChatModelStoragePayload {
-  if (!value) {
-    return {
-      recent: [],
-      variant: {},
-    }
-  }
-
+function parseStoragePayload(value: string | null | undefined): ChatModelStoragePayload {
+  if (!value) return emptyPayload
   try {
     return chatModelStoragePayloadSchema.parse(JSON.parse(value))
   } catch {
-    return {
-      recent: [],
-      variant: {},
-    }
+    return emptyPayload
   }
 }
 
@@ -59,7 +38,7 @@ function writeSnapshot(storageKey: string, payload: ChatModelStoragePayload) {
   storageListeners.get(storageKey)?.forEach((listener) => listener())
 }
 
-export function useChatModelStorage(agentName: string): UseChatModelStorageResult {
+export function useChatModelStorage(agentName: string) {
   const storageKey = `agentz:chat-model-state:${agentName}`
   const subscribe = useCallback(
     (onStoreChange: () => void) => {
@@ -85,12 +64,10 @@ export function useChatModelStorage(agentName: string): UseChatModelStorageResul
     () => window.localStorage.getItem(storageKey),
     () => undefined
   )
-  const snapshot = useMemo(() => parseStoragePayload(raw ?? null), [raw])
+  const snapshot = useMemo(() => parseStoragePayload(raw), [raw])
 
   const getVariant = useCallback(
-    (model: StoredModelRef) => {
-      return snapshot.variant[modelKey(model)]
-    },
+    (model: StoredModelRef) => snapshot.variant[modelKey(model)],
     [snapshot.variant]
   )
 
@@ -113,16 +90,9 @@ export function useChatModelStorage(agentName: string): UseChatModelStorageResul
       const key = modelKey(model)
       const nextVariant = { ...snapshot.variant }
 
-      if (!variant) {
-        delete nextVariant[key]
-      } else {
-        nextVariant[key] = variant
-      }
-
-      writeSnapshot(storageKey, {
-        recent: snapshot.recent,
-        variant: nextVariant,
-      })
+      if (variant) nextVariant[key] = variant
+      else delete nextVariant[key]
+      writeSnapshot(storageKey, { recent: snapshot.recent, variant: nextVariant })
     },
     [snapshot.recent, snapshot.variant, storageKey]
   )
@@ -134,25 +104,16 @@ export function useChatModelStorage(agentName: string): UseChatModelStorageResul
         Object.entries(snapshot.variant).filter(([key]) => {
           const [providerID, ...modelID] = key.split("/")
           if (!providerID || modelID.length === 0) return false
-
-          return isValid({
-            modelID: modelID.join("/"),
-            providerID,
-          })
+          return isValid({ modelID: modelID.join("/"), providerID })
         })
       )
 
       if (
         recent.length === snapshot.recent.length &&
         Object.keys(variant).length === Object.keys(snapshot.variant).length
-      ) {
+      )
         return
-      }
-
-      writeSnapshot(storageKey, {
-        recent,
-        variant,
-      })
+      writeSnapshot(storageKey, { recent, variant })
     },
     [snapshot.recent, snapshot.variant, storageKey]
   )

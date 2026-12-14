@@ -7,6 +7,12 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 )
 
+type apiKeyRevocationCase struct {
+	name        string
+	active      bool
+	wantRevoked int
+}
+
 type apiKeyQueries struct {
 	sandboxQueries
 	revoked int
@@ -29,25 +35,26 @@ func (q *apiKeyQueries) GatewayRevokeScopedAPIKey(context.Context, gatewaydb.Gat
 }
 
 func TestAPIKeyOfDisabledCreatorIsRejectedWithoutRevocation(t *testing.T) {
-	for _, test := range []struct {
-		name        string
-		active      bool
-		wantRevoked int
-	}{
+	tests := []apiKeyRevocationCase{
 		{name: "disabled Membership", active: false, wantRevoked: 0},
 		{name: "active Membership without access", active: true, wantRevoked: 1},
-	} {
+	}
+	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			queries := &apiKeyQueries{sandboxQueries: sandboxQueries{
-				permissions: []gatewaydb.GatewayResolvePermissionsRow{{Active: test.active}},
-			}}
+			queries := &apiKeyQueries{
+				sandboxQueries: sandboxQueries{
+					permissions: []gatewaydb.GatewayResolvePermissionsRow{{Active: test.active}},
+				},
+			}
 			service := sandboxTestService(t, queries)
-			scope := apiKeyScope{GatewayGetAPIKeyScopeByKeyRow: gatewaydb.GatewayGetAPIKeyScopeByKeyRow{
-				ApiKeyID:       "key-1",
-				CreatorUserID:  testUserID,
-				OrganizationID: testOrganizationID,
-				WorkspaceID:    testWorkspaceID,
-			}}
+			scope := apiKeyScope{
+				GatewayGetAPIKeyScopeByKeyRow: gatewaydb.GatewayGetAPIKeyScopeByKeyRow{
+					ApiKeyID:       "key-1",
+					CreatorUserID:  testUserID,
+					OrganizationID: testOrganizationID,
+					WorkspaceID:    testWorkspaceID,
+				},
+			}
 			targets := []gatewaydb.GatewayListAPIKeyTargetsRow{{
 				TargetType: gatewaydb.ApiKeyTargetTypeAgent,
 				AgentName:  "agent-1",

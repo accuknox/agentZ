@@ -100,10 +100,10 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	route, methodAllowed := matchOpenCodeRoute(r.Method, r.URL.Path)
 	if route == nil {
 		if methodAllowed {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil))
+			apiErr := apiutil.NewError(http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil)
+			apiutil.WriteError(w, r, apiErr)
 			return
 		}
-
 		apiutil.WriteError(w, r, apiutil.NotFound("route not found", nil))
 		return
 	}
@@ -136,7 +136,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	scopeAuth.tenantNamespace = access.namespace
 	r = r.WithContext(context.WithValue(r.Context(), authContextKey{}, scopeAuth))
 	if scopeAuth.actorType == requestActorAPIKey {
-		if err := s.awaitAgent(r.Context(), access.namespace, agentName, route.ID != "event.subscribe"); err != nil {
+		err := s.awaitAgent(r.Context(), access.namespace, agentName, route.ID != "event.subscribe")
+		if err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 			return
 		}
@@ -144,7 +145,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
 		if r.ContentLength > opencodeProxyBodyLimitBytes {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum allowed size", nil))
+			message := "request body exceeds the maximum allowed size"
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, nil))
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, opencodeProxyBodyLimitBytes)
@@ -285,14 +287,15 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				AgentName:   agentName,
 				SessionID:   sessionID,
 			})
-			if err != nil || stopping {
+			if err != nil {
 				release()
-				if err != nil {
-					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-					return
-				}
-				apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "session_stopping",
-					"The session is stopping. Retry Stop before sending another input", nil))
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+				return
+			}
+			if stopping {
+				release()
+				message := "The session is stopping. Retry Stop before sending another input"
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "session_stopping", message, nil))
 				return
 			}
 			identity := "session-execution/" + access.workspaceID + "/" + agentName + "/" + sessionID
@@ -326,7 +329,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	target, err := s.openCodeTarget(r.Context(), access.namespace, agentName)
 	if err != nil {
 		// A ready Agent whose credential is not yet readable is still starting.
-		if _, ok := errors.AsType[*apiutil.APIError](err); !ok && !errors.Is(err, errAgentNotFound) {
+		_, reported := errors.AsType[*apiutil.APIError](err)
+		if !reported && !errors.Is(err, errAgentNotFound) {
 			err = apiutil.NewError(http.StatusServiceUnavailable, "agent_unavailable", "The agent is starting. Retry shortly", err)
 		}
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
@@ -340,7 +344,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			slog.WarnContext(r.Context(), "rename chat on Agent", "session", route.Params["sessionID"], "error", err)
 		}
 		// Read and persist the same snapshot under the cross-replica metadata lock.
-		q, release, err := lockGatewayResource(r.Context(), s.db.control, sessionMetadataKey(access.workspaceID, agentName, sessionID), false)
+		metadataKey := sessionMetadataKey(access.workspaceID, agentName, sessionID)
+		q, release, err := lockGatewayResource(r.Context(), s.db.control, metadataKey, false)
 		if err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("lock session metadata", err))
 			return
@@ -420,22 +425,22 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		FlushInterval: -1,
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
 			if _, ok := errors.AsType[*http.MaxBytesError](proxyErr); ok {
-				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large",
-					"request body exceeds the maximum allowed size", proxyErr))
+				message := "request body exceeds the maximum allowed size"
+				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, proxyErr))
 				return
 			}
-
 			if apiErr, ok := errors.AsType[*apiutil.APIError](proxyErr); ok {
 				apiutil.WriteError(rw, req, apiErr)
 				return
 			}
-
 			if errors.Is(proxyErr, errOpenCodeRefused) {
-				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, "Agent refused the gateway's credential. Retry shortly", proxyErr))
+				message := "Agent refused the gateway's credential. Retry shortly"
+				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, message, proxyErr))
 				return
 			}
 			if dialErr, ok := errors.AsType[*net.OpError](proxyErr); ok && dialErr.Op == "dial" {
-				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, "Agent is not reachable", proxyErr))
+				message := "Agent is not reachable"
+				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, message, proxyErr))
 				return
 			}
 			apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, "proxy_error", "request failed", proxyErr))
@@ -450,6 +455,11 @@ type openCodeEvent struct {
 	Type     string                          `json:"type"`
 	Location *gatewayapi.OpencodeLocationRef `json:"location"`
 	Data     openCodeEventData               `json:"data"`
+}
+
+// openCodeSessionResponse is the native session.get response body.
+type openCodeSessionResponse struct {
+	Data gatewayapi.OpencodeSessionInfo `json:"data"`
 }
 
 // openCodeEventData holds the session an event belongs to, if any.
@@ -691,7 +701,11 @@ func (s *Service) syncOpenCodeStatuses(ctx context.Context, active map[string]ga
 	if directory.Valid && len(active) > 0 {
 		auth, _ := requestAuthState(ctx)
 		ids, err := s.db.queries.GatewayCodingSessionsInDirectory(ctx, gatewaydb.GatewayCodingSessionsInDirectoryParams{
-			WorkspaceID: workspaceID, AgentName: agentName, OwnerID: auth.userID, Directory: directory.String, SessionIds: slices.Collect(maps.Keys(active)),
+			WorkspaceID: workspaceID,
+			AgentName:   agentName,
+			OwnerID:     auth.userID,
+			Directory:   directory.String,
+			SessionIds:  slices.Collect(maps.Keys(active)),
 		})
 		if err != nil {
 			return err
@@ -903,15 +917,14 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 			return nil
 		}
 		var err error
-		if route.ID == "session.get" {
-			result, decodeErr := decodeOpenCodeResponse[struct {
-				Data gatewayapi.OpencodeSessionInfo `json:"data"`
-			}](resp)
-			err = decodeErr
+		switch route.ID {
+		case "session.get":
+			var result openCodeSessionResponse
+			result, err = decodeOpenCodeResponse[openCodeSessionResponse](resp)
 			if err == nil {
 				err = s.persistSession(ctx, workspaceID, agentName, sessionID, result.Data)
 			}
-		} else {
+		default:
 			err = s.refreshOpenCodeSession(ctx, &target, workspaceID, agentName, sessionID)
 		}
 		// Interrupting an already removed native session is successful. Do not
@@ -979,18 +992,25 @@ func (s *Service) refreshListedSessions(ctx context.Context, target *url.URL, wo
 	auth, _ := requestAuthState(ctx)
 	directory := codingDirectory(ctx, target)
 	rows, err := s.db.queries.GatewaySessionMetadata(ctx, gatewaydb.GatewaySessionMetadataParams{
-		WorkspaceID: workspace, AgentName: agent, SessionIds: slices.Collect(maps.Keys(pending)), OwnerID: auth.userID, Directory: directory.String,
+		WorkspaceID: workspace,
+		AgentName:   agent,
+		SessionIds:  slices.Collect(maps.Keys(pending)),
+		OwnerID:     auth.userID,
+		Directory:   directory.String,
 	})
 	if err != nil {
 		return err
 	}
 	for _, row := range rows {
 		session := pending[row.SessionID]
-		if directory.Valid && (directory.String == "" || session.Location.Directory != "/home/agentz/"+directory.String) {
+		elsewhere := directory.String == "" || session.Location.Directory != "/home/agentz/"+directory.String
+		if directory.Valid && elsewhere {
 			continue
 		}
 		params := sessionParams(workspace, agent, gatewaydb.ChatSessionKindChat, session)
-		if params.ParentSessionID == row.ParentSessionID && params.Title == row.Title && params.SourceCreatedAt.Time.Equal(row.SourceCreatedAt.Time) && !params.SourceUpdatedAt.Time.After(row.SourceUpdatedAt.Time) {
+		unchanged := params.ParentSessionID == row.ParentSessionID && params.Title == row.Title &&
+			params.SourceCreatedAt.Time.Equal(row.SourceCreatedAt.Time) && !params.SourceUpdatedAt.Time.After(row.SourceUpdatedAt.Time)
+		if unchanged {
 			delete(pending, row.SessionID)
 		}
 	}
@@ -1368,9 +1388,8 @@ func (s *Service) openCodeClient(target *url.URL, agentName string, httpClient *
 		req.URL.Path = strings.TrimPrefix(req.URL.Path, opencodePrefix+"/"+agentName)
 		return nil
 	}
-	return gatewayapi.NewClientWithResponses(
-		target.String(), gatewayapi.WithHTTPClient(&client), gatewayapi.WithRequestEditorFn(stripPrefix),
-	)
+	options := []gatewayapi.ClientOption{gatewayapi.WithHTTPClient(&client), gatewayapi.WithRequestEditorFn(stripPrefix)}
+	return gatewayapi.NewClientWithResponses(target.String(), options...)
 }
 
 // ptyWebsocketAuth carries a browser bearer in the WebSocket handshake rather

@@ -101,7 +101,7 @@ export function SessionCheckout({
           role="img"
         >
           <span className="text-success-foreground">+{diff.additions}</span>{" "}
-          <span className="text-destructive">−{diff.deletions}</span>
+          <span className="text-destructive">-{diff.deletions}</span>
         </span>
       ) : null}
     </div>

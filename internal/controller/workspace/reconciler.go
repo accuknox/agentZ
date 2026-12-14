@@ -25,8 +25,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/accuknox/agentz/internal/controller/ctrlutil"
-
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmclientset "github.com/cert-manager/cert-manager/pkg/client/clientset/versioned"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -49,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/controller/gatewayrbac"
 	"github.com/accuknox/agentz/internal/controller/sinjectorca"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -107,13 +106,16 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, workspace *agentzv1alpha
 	expected := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspace.Spec.WorkspaceID)
 	if workspace.Name != expected {
 		cause := fmt.Errorf("workspace name must equal deterministic namespace %q", expected)
-		return r.failWorkspace(ctx, workspace, attempt, agentzv1alpha1.WorkspaceReasonIdentityInvalid, "workspace identity is invalid", cause)
+		reason := agentzv1alpha1.WorkspaceReasonIdentityInvalid
+		return r.failWorkspace(ctx, workspace, attempt, reason, "workspace identity is invalid", cause)
 	}
 	state := workspace.Status.State
 	terminal := state == agentzv1alpha1.WorkspaceStateReady || state == agentzv1alpha1.WorkspaceStateFailed
 	if workspace.Status.ObservedAttempt != attempt || !terminal {
 		state = agentzv1alpha1.WorkspaceStateProvisioning
-		err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, state, agentzv1alpha1.WorkspaceReasonProvisioning, "workspace infrastructure provisioning is in progress")
+		reason := agentzv1alpha1.WorkspaceReasonProvisioning
+		message := "workspace infrastructure provisioning is in progress"
+		err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, state, reason, message)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("mark workspace provisioning: %w", err)
 		}
@@ -139,7 +141,9 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, workspace *agentzv1alpha
 		agentzv1alpha1.TenantOrganizationIDAnnotation: workspace.Spec.OrganizationID,
 	})
 	if errors.Is(err, ctrlutil.ErrNamespaceConflict) {
-		return r.failWorkspace(ctx, workspace, attempt, agentzv1alpha1.WorkspaceReasonNamespaceConflict, "workspace namespace identity conflicts with an existing resource", err)
+		reason := agentzv1alpha1.WorkspaceReasonNamespaceConflict
+		message := "workspace namespace identity conflicts with an existing resource"
+		return r.failWorkspace(ctx, workspace, attempt, reason, message, err)
 	}
 	if err != nil {
 		return pending(agentzv1alpha1.WorkspaceReasonProvisioning, "workspace namespace is not ready")
@@ -165,7 +169,8 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, workspace *agentzv1alpha
 	}
 	err = r.reconcileIsolationPolicy(ctx, workspace, tenant)
 	if errors.Is(err, errNetworkPolicyInvalid) {
-		return r.failWorkspace(ctx, workspace, attempt, agentzv1alpha1.WorkspaceReasonNetworkPolicyInvalid, "workspace network isolation policy is invalid", err)
+		reason := agentzv1alpha1.WorkspaceReasonNetworkPolicyInvalid
+		return r.failWorkspace(ctx, workspace, attempt, reason, "workspace network isolation policy is invalid", err)
 	}
 	if err != nil {
 		return pending(agentzv1alpha1.WorkspaceReasonNetworkPolicyPending, "workspace network isolation is not ready")
@@ -178,7 +183,8 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, workspace *agentzv1alpha
 		Owner:     owner,
 	})
 	if errors.Is(err, sinjectorca.ErrOwnershipConflict) {
-		return r.failWorkspace(ctx, workspace, attempt, agentzv1alpha1.WorkspaceReasonCertificateInvalid, "workspace certificate could not be reconciled safely", err)
+		reason := agentzv1alpha1.WorkspaceReasonCertificateInvalid
+		return r.failWorkspace(ctx, workspace, attempt, reason, "workspace certificate could not be reconciled safely", err)
 	}
 	if err != nil || !certReady {
 		return pending(agentzv1alpha1.WorkspaceReasonCertificatePending, "workspace certificate is not ready")
@@ -193,10 +199,12 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, workspace *agentzv1alp
 		return nil
 	}
 	attempt := workspace.Spec.ProvisioningAttempt
-	if err := r.reportLifecycleState(ctx, workspace, attempt, gatewayapi.UpdateWorkspaceLifecycleRequestStateReady, nil); err != nil {
+	err := r.reportLifecycleState(ctx, workspace, attempt, gatewayapi.UpdateWorkspaceLifecycleRequestStateReady, nil)
+	if err != nil {
 		return err
 	}
-	err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateReady, agentzv1alpha1.WorkspaceReasonInfrastructureReady, "workspace infrastructure is ready")
+	ready, reason := agentzv1alpha1.WorkspaceStateReady, agentzv1alpha1.WorkspaceReasonInfrastructureReady
+	err = r.updateLifecycleStatus(ctx, workspace.Name, attempt, ready, reason, "workspace infrastructure is ready")
 	if err != nil {
 		return fmt.Errorf("mark workspace ready: %w", err)
 	}
@@ -315,13 +323,13 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		EndpointSelector: skillsJobs,
 		Egress:           networkpolicy.ExternalEgress([]networkpolicy.Target{r.SkillsS3Target}),
 	}).WithEnableDefaultDeny(true, true)
+	gatewayIngress := networkpolicy.TCPIngress([]ciliumpolicyapi.EndpointSelector{gateway}, "4096", "4097")
 	isolation := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      agentzv1alpha1.WorkspaceIsolationPolicyName,
 			Namespace: workspace.Name,
 		},
-		Spec: networkpolicy.Infrastructure("Isolate Agents while allowing Workspace infrastructure and DNS.",
-			networkpolicy.TCPIngress([]ciliumpolicyapi.EndpointSelector{gateway}, "4096", "4097")),
+		Spec: networkpolicy.Infrastructure("Isolate Agents while allowing Workspace infrastructure and DNS.", gatewayIngress),
 	}
 	agentRule := networkpolicy.AgentIngress(isolation.Spec, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)
 	policies := []*ciliumv2.CiliumNetworkPolicy{

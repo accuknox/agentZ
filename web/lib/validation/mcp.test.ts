@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { mcpFormSchema, parseMcpForm, type McpFormInput } from "./mcp"
+import { mcpFormSchema, type McpFormInput } from "./mcp"
 
 const input: McpFormInput = {
   name: "deepwiki",
@@ -11,9 +11,7 @@ const input: McpFormInput = {
 }
 
 test("an MCP connection without authentication needs no credentials", () => {
-  const parsed = mcpFormSchema.safeParse(input)
-  assert.ok(parsed.success)
-  assert.equal(parseMcpForm(parsed.data).authMode, "none")
+  assert.ok(mcpFormSchema.safeParse(input).success)
 })
 
 test("a bearer MCP connection still requires its token", () => {

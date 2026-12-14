@@ -86,10 +86,8 @@ func (s *Service) ListEventTrailEvents(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if access.workspaceID.Valid && len(clause.workspaceIDs) > 0 {
-		apiutil.WriteError(w, r, apiutil.BadRequest(
-			"workspace_id cannot filter a Workspace-scoped request",
-			errors.New("workspace filter duplicates the authorized scope"),
-		))
+		cause := errors.New("workspace filter duplicates the authorized scope")
+		apiutil.WriteError(w, r, apiutil.BadRequest("workspace_id cannot filter a Workspace-scoped request", cause))
 		return
 	}
 
@@ -147,15 +145,11 @@ func (s *Service) ListEventTrailEvents(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.ListEventTrailEventsResponse{
-			Events:        events,
-			FilterOptions: filters,
-			NextPageToken: nextPageToken,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListEventTrailEventsResponse{
+		Events:        events,
+		FilterOptions: filters,
+		NextPageToken: nextPageToken,
+	})
 }
 
 // GetEventTrailEvent handles GET /api/event-trail-event/{eventId}.
@@ -167,23 +161,21 @@ func (s *Service) GetEventTrailEvent(w http.ResponseWriter, r *http.Request, eve
 		return
 	}
 
-	rows, err := s.db.queries.GatewayListEventTrailEvents(
-		r.Context(),
-		gatewaydb.GatewayListEventTrailEventsParams{
-			OrganizationID:   access.organizationID,
-			ScopeWorkspaceID: access.workspaceID,
-			RetainedAfter:    pgtype.Timestamptz{Time: time.Now().Add(-eventTrailRetention), Valid: true},
-			EventID:          pgtype.Text{String: eventID, Valid: true},
-			PageSize:         1,
-		},
-	)
+	rows, err := s.db.queries.GatewayListEventTrailEvents(r.Context(), gatewaydb.GatewayListEventTrailEventsParams{
+		OrganizationID:   access.organizationID,
+		ScopeWorkspaceID: access.workspaceID,
+		RetainedAfter:    pgtype.Timestamptz{Time: time.Now().Add(-eventTrailRetention), Valid: true},
+		EventID:          pgtype.Text{String: eventID, Valid: true},
+		PageSize:         1,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get event trail event: %w", err)))
 		return
 	}
 	if len(rows) == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "event_trail_event_not_found",
-			"event trail event was not found", fmt.Errorf("event trail event %q was not found", eventID)))
+		cause := fmt.Errorf("event trail event %q was not found", eventID)
+		apiErr := apiutil.NewError(http.StatusNotFound, "event_trail_event_not_found", "event trail event was not found", cause)
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -220,7 +212,8 @@ func compileEventTrailFilters(filters []gatewayapi.EventTrailFilter) (eventTrail
 			}
 		}
 
-		if filter.Field == gatewayapi.CreatedAt {
+		switch filter.Field {
+		case gatewayapi.CreatedAt:
 			if len(values) != 2 {
 				return eventTrailClause{}, errors.New("created_at requires exactly two timestamps")
 			}
@@ -228,8 +221,8 @@ func compileEventTrailFilters(filters []gatewayapi.EventTrailFilter) (eventTrail
 			if err != nil {
 				return eventTrailClause{}, errors.New("event trail timestamps must use RFC 3339")
 			}
-			to, parseErr := time.Parse(time.RFC3339, values[1])
-			if parseErr != nil {
+			to, err := time.Parse(time.RFC3339, values[1])
+			if err != nil {
 				return eventTrailClause{}, errors.New("event trail timestamps must use RFC 3339")
 			}
 			if from.After(to) {
@@ -237,14 +230,9 @@ func compileEventTrailFilters(filters []gatewayapi.EventTrailFilter) (eventTrail
 			}
 			clause.createdAfter = pgtype.Timestamptz{Time: from, Valid: true}
 			clause.createdBefore = pgtype.Timestamptz{Time: to, Valid: true}
-			continue
-		}
-
-		switch filter.Field {
 		case gatewayapi.ActorType:
 			for _, value := range values {
-				actorType := gatewayapi.EventTrailActorType(value)
-				switch actorType {
+				switch gatewayapi.EventTrailActorType(value) {
 				case gatewayapi.EventTrailActorTypeUser,
 					gatewayapi.EventTrailActorTypeApiKey,
 					gatewayapi.EventTrailActorTypeSystem:
@@ -261,8 +249,7 @@ func compileEventTrailFilters(filters []gatewayapi.EventTrailFilter) (eventTrail
 			clause.workspaceIDs = values
 		case gatewayapi.TargetType:
 			for _, value := range values {
-				targetType := gatewayapi.EventTrailTargetType(value)
-				switch targetType {
+				switch gatewayapi.EventTrailTargetType(value) {
 				case gatewayapi.EventTrailTargetWorkflow, gatewayapi.EventTrailTargetOrganization,
 					gatewayapi.EventTrailTargetOrganizationMembership,
 					gatewayapi.EventTrailTargetTeam,
@@ -281,8 +268,7 @@ func compileEventTrailFilters(filters []gatewayapi.EventTrailFilter) (eventTrail
 			clause.targetTypes = values
 		case gatewayapi.Result:
 			for _, value := range values {
-				result := gatewayapi.EventTrailResult(value)
-				switch result {
+				switch gatewayapi.EventTrailResult(value) {
 				case gatewayapi.EventTrailResultSucceeded,
 					gatewayapi.EventTrailResultDenied,
 					gatewayapi.EventTrailResultFailed:
@@ -307,13 +293,10 @@ func (s *Service) authorizeEventTrailRead(ctx context.Context, workspaceID strin
 		return eventTrailAccess{}, resourceForbidden(errors.New("selected Workspace does not match bearer claims"))
 	}
 
-	effective, err := authorization.New(s.db.queries).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		return eventTrailAccess{}, apiutil.Internal("unexpected server error", fmt.Errorf("authorize event trail read: %w", err))
 	}
@@ -328,13 +311,10 @@ func (s *Service) authorizeEventTrailRead(ctx context.Context, workspaceID strin
 		)
 	}
 	if workspaceID != "" {
-		workspace, err := s.db.queries.GatewayGetWorkspace(
-			ctx,
-			gatewaydb.GatewayGetWorkspaceParams{
-				ID:             workspaceID,
-				OrganizationID: claims.OrganizationID,
-			},
-		)
+		workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+			ID:             workspaceID,
+			OrganizationID: claims.OrganizationID,
+		})
 		if errors.Is(err, pgx.ErrNoRows) || (err == nil && workspace.DeletedAt.Valid) {
 			return eventTrailAccess{}, resourceForbidden(errors.New("selected Workspace is not active"))
 		}
@@ -343,56 +323,43 @@ func (s *Service) authorizeEventTrailRead(ctx context.Context, workspaceID strin
 		}
 	}
 
-	access := eventTrailAccess{organizationID: claims.OrganizationID}
-	if workspaceID != "" {
-		access.workspaceID = pgtype.Text{String: workspaceID, Valid: true}
-	}
-	return access, nil
+	return eventTrailAccess{
+		organizationID: claims.OrganizationID,
+		workspaceID:    pgtype.Text{String: workspaceID, Valid: workspaceID != ""},
+	}, nil
 }
 
 func (s *Service) eventTrailFilters(ctx context.Context, organizationID string, workspaceID pgtype.Text, retainedAfter time.Time) (gatewayapi.EventTrailFilters, error) {
 	retention := pgtype.Timestamptz{Time: retainedAfter, Valid: true}
-	actors, err := s.db.queries.GatewayListEventTrailActors(
-		ctx,
-		gatewaydb.GatewayListEventTrailActorsParams{
-			OrganizationID: organizationID,
-			RetainedAfter:  retention,
-			WorkspaceID:    workspaceID,
-		},
-	)
+	actors, err := s.db.queries.GatewayListEventTrailActors(ctx, gatewaydb.GatewayListEventTrailActorsParams{
+		OrganizationID: organizationID,
+		RetainedAfter:  retention,
+		WorkspaceID:    workspaceID,
+	})
 	if err != nil {
 		return gatewayapi.EventTrailFilters{}, fmt.Errorf("list event trail actors: %w", err)
 	}
-	categories, err := s.db.queries.GatewayListEventTrailCategories(
-		ctx,
-		gatewaydb.GatewayListEventTrailCategoriesParams{
-			OrganizationID: organizationID,
-			RetainedAfter:  retention,
-			WorkspaceID:    workspaceID,
-		},
-	)
+	categories, err := s.db.queries.GatewayListEventTrailCategories(ctx, gatewaydb.GatewayListEventTrailCategoriesParams{
+		OrganizationID: organizationID,
+		RetainedAfter:  retention,
+		WorkspaceID:    workspaceID,
+	})
 	if err != nil {
 		return gatewayapi.EventTrailFilters{}, fmt.Errorf("list event trail categories: %w", err)
 	}
-	workspaces, err := s.db.queries.GatewayListEventTrailWorkspaces(
-		ctx,
-		gatewaydb.GatewayListEventTrailWorkspacesParams{
-			OrganizationID: organizationID,
-			RetainedAfter:  retention,
-			WorkspaceID:    workspaceID,
-		},
-	)
+	workspaces, err := s.db.queries.GatewayListEventTrailWorkspaces(ctx, gatewaydb.GatewayListEventTrailWorkspacesParams{
+		OrganizationID: organizationID,
+		RetainedAfter:  retention,
+		WorkspaceID:    workspaceID,
+	})
 	if err != nil {
 		return gatewayapi.EventTrailFilters{}, fmt.Errorf("list event trail workspaces: %w", err)
 	}
-	targetTypes, err := s.db.queries.GatewayListEventTrailTargetTypes(
-		ctx,
-		gatewaydb.GatewayListEventTrailTargetTypesParams{
-			OrganizationID: organizationID,
-			RetainedAfter:  retention,
-			WorkspaceID:    workspaceID,
-		},
-	)
+	targetTypes, err := s.db.queries.GatewayListEventTrailTargetTypes(ctx, gatewaydb.GatewayListEventTrailTargetTypesParams{
+		OrganizationID: organizationID,
+		RetainedAfter:  retention,
+		WorkspaceID:    workspaceID,
+	})
 	if err != nil {
 		return gatewayapi.EventTrailFilters{}, fmt.Errorf("list event trail target types: %w", err)
 	}
@@ -512,14 +479,12 @@ func (s *Service) runEventTrailRetention(ctx context.Context) {
 	defer ticker.Stop()
 
 	for {
-		deleted, err := s.db.queries.GatewayDeleteExpiredEventTrailEvents(
-			ctx,
-			pgtype.Timestamptz{Time: time.Now().Add(-eventTrailRetention), Valid: true},
-		)
-		if err != nil {
+		cutoff := pgtype.Timestamptz{Time: time.Now().Add(-eventTrailRetention), Valid: true}
+		deleted, err := s.db.queries.GatewayDeleteExpiredEventTrailEvents(ctx, cutoff)
+		switch {
+		case err != nil:
 			slog.ErrorContext(ctx, "delete expired event trail events", slog.Any("err", err))
-		}
-		if err == nil && deleted > 0 {
+		case deleted > 0:
 			slog.InfoContext(ctx, "deleted expired event trail events", slog.Int64("count", deleted))
 		}
 

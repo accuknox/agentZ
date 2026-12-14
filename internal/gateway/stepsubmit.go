@@ -24,6 +24,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// SubmitSteps handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/batches.
 func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, params gatewayapi.SubmitStepsParams) {
 	var req gatewayapi.SubmitStepsRequest
 	if err := apiutil.DecodeJSONBody(r, &req, false); err != nil {
@@ -100,11 +101,13 @@ func (s *Service) submitSteps(ctx context.Context, target stepTarget, req gatewa
 		}
 		// Creation may have committed before the connection failed.
 		var existing wfv1.Workflow
-		if s.kube.client.Get(ctx, client.ObjectKeyFromObject(wf), &existing) == nil && metav1.IsControlledBy(&existing, run) && steps.SameSubmission(&existing, wf) {
-			pending[i].Existing = &existing
-			continue
+		if s.kube.client.Get(ctx, client.ObjectKeyFromObject(wf), &existing) != nil {
+			break
 		}
-		break
+		if !metav1.IsControlledBy(&existing, run) || !steps.SameSubmission(&existing, wf) {
+			break
+		}
+		pending[i].Existing = &existing
 	}
 	var remaining []string
 	reuseOnly := true
@@ -127,7 +130,10 @@ func (s *Service) submitSteps(ctx context.Context, target stepTarget, req gatewa
 	}
 	if reuseOnly && saved == "" {
 		_, err := s.storage.files.PutObject(ctx, &s3.PutObjectInput{
-			Bucket: &s.cfg.SkillStore.Bucket, Key: &key, Body: strings.NewReader(components[0].FrozenPlan), IfNoneMatch: new("*"),
+			Bucket:      &s.cfg.SkillStore.Bucket,
+			Key:         &key,
+			Body:        strings.NewReader(components[0].FrozenPlan),
+			IfNoneMatch: new("*"),
 		})
 		if err != nil {
 			return receipt, apiutil.RequestFailed(err)
@@ -162,7 +168,8 @@ func (s *Service) compileSteps(ctx context.Context, target stepTarget, parts []*
 	var nodes []string
 	if parent := target.workflow; parent != nil {
 		if parent.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-			return nil, apiutil.Conflict(fmt.Sprintf("workflow run is %s. Steps can only be submitted while it is Running", parent.Status.Phase), nil)
+			message := fmt.Sprintf("workflow run is %s. Steps can only be submitted while it is Running", parent.Status.Phase)
+			return nil, apiutil.Conflict(message, nil)
 		}
 		definition, err := workflow.RunDefinition(parent)
 		if err != nil {
@@ -174,7 +181,10 @@ func (s *Service) compileSteps(ctx context.Context, target stepTarget, parts []*
 	}
 	key := client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}
 	template := &wfv1.WorkflowTemplate{}
-	templateKey := client.ObjectKey{Namespace: run.Namespace, Name: key.Name + agentzv1alpha1.StepTemplateSuffix}
+	templateKey := client.ObjectKey{
+		Namespace: run.Namespace,
+		Name:      key.Name + agentzv1alpha1.StepTemplateSuffix,
+	}
 	if err := s.kube.client.Get(ctx, templateKey, template); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, apiutil.Conflict("the Agent is not ready to run steps yet. Retry shortly", err)
@@ -213,7 +223,8 @@ func (s *Service) compileSteps(ctx context.Context, target stepTarget, parts []*
 		if target.workflow == nil {
 			wf.Annotations[stepInputAnnotation] = target.input.String()
 		}
-		if err := s.stageSkills(ctx, steps.RunPrefix(tenant, run.Namespace, run.UID), wf); err != nil {
+		err := s.stageSkills(ctx, steps.RunPrefix(tenant, run.Namespace, run.UID), wf)
+		if err != nil {
 			return nil, apiutil.RequestFailed(err)
 		}
 		fresh = append(fresh, wf)

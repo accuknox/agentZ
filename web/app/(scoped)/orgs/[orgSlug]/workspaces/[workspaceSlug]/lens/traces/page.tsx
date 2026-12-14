@@ -14,7 +14,7 @@ import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
 import { lensDateRange, type LensDateRange } from "@/features/lens/search-params"
 import { TracesTable } from "@/features/lens/traces/traces-table"
 import { TracesTableSkeleton } from "@/features/lens/traces/traces-grid"
-import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
+import { searchParamStringSchema } from "@/lib/search-params"
 import type { LensSubject, TraceSubject } from "@/data/types"
 import { resolveWorkspace } from "@/data/workspaces"
 import { zTraceId, zSpanId } from "@/lib/gateway/client/zod.gen"
@@ -46,25 +46,9 @@ const tracesSearchParamsSchema = z.object({
   ),
 })
 
-type TracesSearchParams = {
-  agent_name?: SearchParamStringInput
-  app_client_id?: SearchParamStringInput
-  user_id?: SearchParamStringInput
-  session_id?: SearchParamStringInput
-  from?: SearchParamStringInput
-  to?: SearchParamStringInput
-  page_token?: SearchParamStringInput
-  limit?: SearchParamStringInput
-  trace_id?: SearchParamStringInput
-  span_id?: SearchParamStringInput
-  operation_id?: SearchParamStringInput
-  section?: SearchParamStringInput
-}
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/traces">
 
-export default function TracesPage(props: {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-  searchParams: Promise<TracesSearchParams>
-}) {
+export default function TracesPage(props: Props) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="Traces" />
@@ -83,13 +67,7 @@ export default function TracesPage(props: {
   )
 }
 
-async function Content({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-  searchParams: Promise<TracesSearchParams>
-}) {
+async function Content({ params, searchParams }: Props) {
   const { orgSlug, workspaceSlug } = await params
   const workspace = await resolveWorkspace(orgSlug, workspaceSlug)
   if (workspace.kind === "error")
@@ -287,11 +265,7 @@ async function Traces({
 
   return (
     <TracesTable
-      key={
-        subject.kind !== "agent"
-          ? `app:${subject.clientID}:${subject.kind === "external-agent" ? (subject.sessionId ?? "") : (subject.userID ?? "")}`
-          : `agent:${subject.name}:${subject.sessionId}`
-      }
+      key={traceTableKey(subject)}
       data={result.data}
       subject={subject}
       error={result.error}
@@ -313,7 +287,7 @@ type ResolvedTracesSearchParams = {
   traceID?: string
 }
 
-async function resolveTracesSearchParams(searchParams: Promise<TracesSearchParams>) {
+async function resolveTracesSearchParams(searchParams: Props["searchParams"]) {
   const parsed = tracesSearchParamsSchema.safeParse(await searchParams)
   const params = parsed.success ? parsed.data : tracesSearchParamsSchema.parse({})
 
@@ -349,6 +323,17 @@ async function TracesSkeleton({ subject }: { subject: Promise<LensSubject | unde
       }
     />
   )
+}
+
+function traceTableKey(subject: TraceSubject) {
+  switch (subject.kind) {
+    case "agent":
+      return `agent:${subject.name}:${subject.sessionId}`
+    case "app":
+      return `app:${subject.clientID}:${subject.userID ?? ""}`
+    case "external-agent":
+      return `app:${subject.clientID}:${subject.sessionId ?? ""}`
+  }
 }
 
 function selectedTraceSubject(scope: ResolvedPageSelection): TraceSubject | undefined {

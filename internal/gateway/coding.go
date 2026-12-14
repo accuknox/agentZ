@@ -40,6 +40,8 @@ var gatewayPromptFiles embed.FS
 
 var gatewayPrompts = template.Must(template.ParseFS(gatewayPromptFiles, "prompts/*.tmpl"))
 
+var codingBranchName = regexp.MustCompile(`^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)/[a-z0-9]+(-[a-z0-9]+)*$`)
+
 type gatewayLockKey struct{}
 
 type codingPromptData struct {
@@ -60,6 +62,11 @@ func codingWorktree(tree gatewaydb.CodingWorktree) gatewayapi.CodingWorktree {
 		Ready:     tree.Ready && !tree.Deleting,
 		Shared:    tree.Shared,
 	}
+}
+
+// codingProjectRoot is the project's directory relative to an Agent's home.
+func codingProjectRoot(project gatewaydb.CodingProject) string {
+	return path.Join("Projects", base64.RawURLEncoding.EncodeToString([]byte(project.OwnerID)), "github", project.ID)
 }
 
 // codingAccess requires a human in a Coding workspace. Administrator privileges
@@ -153,7 +160,8 @@ func (s *Service) CreateCodingProject(w http.ResponseWriter, r *http.Request) {
 	}
 	repo, err := identity.repository(r.Context(), req.RepositoryId)
 	if err != nil {
-		if !errors.As(err, &apiErr) {
+		apiErr, ok := errors.AsType[*apiutil.APIError](err)
+		if !ok {
 			apiErr = apiutil.NewError(http.StatusBadGateway, "github_failed", err.Error(), err)
 		}
 		apiutil.WriteError(w, r, apiErr)
@@ -410,7 +418,10 @@ func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess
 // which of them no longer exist. Only the API server and database together
 // prove deletion; a missing informer entry may just reflect a watch delay.
 func (s *Service) codingProjectAgentNames(ctx context.Context, namespace, projectID string) (names, deleted []string, err error) {
-	rows, err := s.db.queries.GatewayCodingProjectAgents(ctx, gatewaydb.GatewayCodingProjectAgentsParams{ProjectID: projectID, TenantNamespace: namespace})
+	rows, err := s.db.queries.GatewayCodingProjectAgents(ctx, gatewaydb.GatewayCodingProjectAgentsParams{
+		ProjectID:       projectID,
+		TenantNamespace: namespace,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -643,7 +654,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "deleting", "Project deletion has started", nil))
 		return
 	}
-	root := path.Join("Projects", base64.RawURLEncoding.EncodeToString([]byte(project.OwnerID)), "github", project.ID)
+	root := codingProjectRoot(project)
 	trees, err := q.GatewayListCodingWorktrees(r.Context(), gatewaydb.GatewayListCodingWorktreesParams{
 		ProjectID:   project.ID,
 		WorkspaceID: access.workspaceID,
@@ -761,7 +772,10 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 	if !tree.Ready {
 		// A ready checkout must have its actual branch and main checkout recorded
 		// so retries can skip preparation without losing either binding.
-		err = q.GatewayReadyCodingWorktree(r.Context(), gatewaydb.GatewayReadyCodingWorktreeParams{ID: tree.ID, Branch: tree.Branch})
+		err = q.GatewayReadyCodingWorktree(r.Context(), gatewaydb.GatewayReadyCodingWorktreeParams{
+			ID:     tree.ID,
+			Branch: tree.Branch,
+		})
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -836,13 +850,15 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 	switch input.Purpose {
 	case gatewayapi.CodingTextBranch:
 		if input.Text == nil || strings.TrimSpace(*input.Text) == "" {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "missing_prompt", "A task is required to name the branch", nil)
+			message := "A task is required to name the branch"
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "missing_prompt", message, nil)
 		}
 		name = "branch.tmpl"
 		data.Text = *input.Text
 	case gatewayapi.CodingTextPR:
 		if input.Text == nil || strings.TrimSpace(*input.Text) == "" {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "missing_diff", "A branch diff is required", nil)
+			message := "A branch diff is required"
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "missing_diff", message, nil)
 		}
 		name = "pr.tmpl"
 		data.Text = *input.Text
@@ -855,7 +871,8 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusConflict, "git_conflict", err.Error(), err)
 		}
 		if input.ExpectedTree == nil || status.Tree == nil || *input.ExpectedTree != *status.Tree {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusConflict, "stale_diff", "Staged changes changed. Refresh before generating a message", nil)
+			message := "Staged changes changed. Refresh before generating a message"
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusConflict, "stale_diff", message, nil)
 		}
 		var files strings.Builder
 		for _, file := range status.Files {
@@ -864,7 +881,8 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 			}
 		}
 		if files.Len() == 0 {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "nothing_staged", "Stage changes before generating a commit message", nil)
+			message := "Stage changes before generating a commit message"
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "nothing_staged", message, nil)
 		}
 		var patch strings.Builder
 		if status.Patches != nil {
@@ -880,7 +898,8 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		data.Files = files.String()[:min(files.Len(), 6000)]
 		data.Patch = patch.String()
 	default:
-		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "invalid_purpose", "Unknown suggestion purpose", nil)
+		message := "Unknown suggestion purpose"
+		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadRequest, "invalid_purpose", message, nil)
 	}
 	var prompt strings.Builder
 	if err := gatewayPrompts.ExecuteTemplate(&prompt, name, data); err != nil {
@@ -930,14 +949,16 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 	if body.Model == nil {
 		parent, err := client.SessionGetWithResponse(ctx, agentName, sessionID)
 		if err != nil || parent.JSON200 == nil {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", "Could not load the thread's model", err)
+			message := "Could not load the thread's model"
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", message, err)
 		}
 		body.Model = parent.JSON200.Data.Model
 	}
 	// A fresh child keeps the thread's history and tools out of the draft.
 	session, err := client.SessionCreateWithResponse(ctx, agentName, body)
 	if err != nil || session.JSON200 == nil {
-		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", "Could not start source-control generation", err)
+		message := "Could not start source-control generation"
+		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", message, err)
 	}
 	draft := session.JSON200.Data.Id
 	defer func() {
@@ -952,16 +973,17 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		Prompt: prompt.String(),
 	})
 	if err != nil || reply.JSON200 == nil {
-		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", "Could not generate source-control text", err)
+		message := "Could not generate source-control text"
+		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "generation_failed", message, err)
 	}
 	suggestion := strings.TrimSpace(reply.JSON200.Data.Text)
 	valid := len(suggestion) > 0 && len(suggestion) <= 20000
 	if input.Purpose == gatewayapi.CodingTextBranch {
-		valid, _ = regexp.MatchString(`^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)/[a-z0-9]+(-[a-z0-9]+)*$`, suggestion)
-		valid = valid && len(suggestion) <= 60
+		valid = codingBranchName.MatchString(suggestion) && len(suggestion) <= 60
 	}
 	if !valid {
-		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "invalid_suggestion", "The model returned an invalid suggestion. Try again", nil)
+		message := "The model returned an invalid suggestion. Try again"
+		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "invalid_suggestion", message, nil)
 	}
 	result := gatewayapi.CodingTextSuggestion{Text: suggestion}
 	if input.Purpose == gatewayapi.CodingTextPR {
@@ -970,7 +992,8 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		validTitle := strings.TrimSpace(pr.Title) != "" && len(pr.Title) <= 256
 		validBody := strings.TrimSpace(pr.Body) != "" && len(pr.Body) <= 20000
 		if err != nil || !validTitle || !validBody {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "invalid_suggestion", "The model returned invalid PR content. Try again", err)
+			message := "The model returned invalid PR content. Try again"
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusBadGateway, "invalid_suggestion", message, err)
 		}
 		result.PullRequest = &pr
 	}
@@ -1072,7 +1095,8 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 			return
 		}
 		if bound {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conversation_started", "Branch selection is fixed once a conversation starts", nil))
+			message := "Branch selection is fixed once a conversation starts"
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conversation_started", message, nil))
 			return
 		}
 	}
@@ -1087,7 +1111,10 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "cleanup_blocked", err.Error(), err))
 			return
 		}
-		err = q.GatewayDeletingCodingWorktree(r.Context(), gatewaydb.GatewayDeletingCodingWorktreeParams{ID: worktreeId, Deleting: true})
+		err = q.GatewayDeletingCodingWorktree(r.Context(), gatewaydb.GatewayDeletingCodingWorktreeParams{
+			ID:       worktreeId,
+			Deleting: true,
+		})
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -1098,7 +1125,10 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 		if req.Operation == gatewayapi.CodingGitRemove {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 			defer cancel()
-			resetErr := q.GatewayDeletingCodingWorktree(ctx, gatewaydb.GatewayDeletingCodingWorktreeParams{ID: worktreeId, Deleting: false})
+			resetErr := q.GatewayDeletingCodingWorktree(ctx, gatewaydb.GatewayDeletingCodingWorktreeParams{
+				ID:       worktreeId,
+				Deleting: false,
+			})
 			if resetErr != nil {
 				apiutil.WriteError(w, r, apiutil.RequestFailed(resetErr))
 				return
@@ -1119,7 +1149,10 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 		}
 	}
 	if req.Operation != gatewayapi.CodingGitRemove && result.Branch != row.CodingWorktree.Branch {
-		err = q.GatewayUpdateCodingBranch(r.Context(), gatewaydb.GatewayUpdateCodingBranchParams{ID: worktreeId, Branch: result.Branch})
+		err = q.GatewayUpdateCodingBranch(r.Context(), gatewaydb.GatewayUpdateCodingBranchParams{
+			ID:     worktreeId,
+			Branch: result.Branch,
+		})
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -1141,13 +1174,8 @@ func (s *Service) codingFilesystem(ctx context.Context, namespace string, tree g
 	if err != nil {
 		return result, err
 	}
-	target, err := s.filesystemTarget(resolved)
-	if err != nil {
-		return result, err
-	}
-	root := path.Join("Projects", base64.RawURLEncoding.EncodeToString([]byte(project.OwnerID)), "github", project.ID)
 	body, err := json.Marshal(filesystem.GitRequest{
-		Root:       root,
+		Root:       codingProjectRoot(project),
 		Directory:  tree.Directory,
 		Branch:     tree.Branch,
 		BaseBranch: project.DefaultBranch,
@@ -1160,6 +1188,10 @@ func (s *Service) codingFilesystem(ctx context.Context, namespace string, tree g
 	method, endpoint := http.MethodPost, "git"
 	if project.Deleting && git.Operation == gatewayapi.CodingGitRemove {
 		method, endpoint = http.MethodDelete, "project"
+	}
+	target, err := s.filesystemTarget(resolved)
+	if err != nil {
+		return result, err
 	}
 	request, err := http.NewRequestWithContext(ctx, method, target.JoinPath(endpoint).String(), bytes.NewReader(body))
 	if err != nil {
@@ -1241,8 +1273,8 @@ func (s *Service) resolveCodingSession(ctx context.Context, access resourceAcces
 				return row, pgx.ErrNoRows
 			}
 		}
-		for i := len(children) - 1; i >= 0; i-- {
-			err = s.storeOpenCodeSession(ctx, access.workspaceID, agentName, gatewaydb.ChatSessionKindChat, children[i])
+		for _, child := range slices.Backward(children) {
+			err = s.storeOpenCodeSession(ctx, access.workspaceID, agentName, gatewaydb.ChatSessionKindChat, child)
 			if err != nil {
 				return row, err
 			}
@@ -1378,11 +1410,12 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 		tree = current.CodingWorktree
 	}
 	if tree.Deleting || !tree.Ready {
-		return r, release, apiutil.NewError(http.StatusConflict, "checkout_unavailable", "This checkout is being prepared or removed", nil)
+		message := "This checkout is being prepared or removed"
+		return r, release, apiutil.NewError(http.StatusConflict, "checkout_unavailable", message, nil)
 	}
 	if strings.Contains(route.Path, "/revert") && tree.Shared {
-		return r, release, apiutil.NewError(http.StatusConflict, "shared_worktree",
-			"Filesystem revert is unavailable after multiple threads have used this worktree", nil)
+		message := "Filesystem revert is unavailable after multiple threads have used this worktree"
+		return r, release, apiutil.NewError(http.StatusConflict, "shared_worktree", message, nil)
 	}
 	checkout := "/home/agentz/" + tree.Directory
 	if create != nil {
@@ -1414,7 +1447,8 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 			var directory string
 			err = json.Unmarshal(fields["directory"], &directory)
 			if err != nil || directory != checkout {
-				return r, release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Session cursor belongs to another checkout", err)
+				message := "Session cursor belongs to another checkout"
+				return r, release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", message, err)
 			}
 		}
 		query.Set("directory", checkout)

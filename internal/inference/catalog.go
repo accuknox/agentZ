@@ -209,45 +209,9 @@ func (c *Catalog) loadSuggestions(ctx context.Context, providerID string, provid
 	if lastModified != "" {
 		req.Header.Set("If-Modified-Since", lastModified)
 	}
-	resp, err := c.client.Do(req)
+	providers, provenance, err := c.fetch(req)
 	if err == nil {
-		defer resp.Body.Close()
-		switch resp.StatusCode {
-		case http.StatusNotModified:
-			c.mu.Lock()
-			if c.providers != nil {
-				c.fetchedAt = time.Now()
-				models := modelsFromCatalog(c.providers[providerID], providerID, providerKind)
-				c.mu.Unlock()
-				return models, CatalogProvenanceCache, nil
-			}
-			c.mu.Unlock()
-			err = errors.New("models.dev returned not modified without a cached catalog")
-		case http.StatusOK:
-			body, readErr := io.ReadAll(io.LimitReader(resp.Body, modelsDevMaxBytes+1))
-			switch {
-			case readErr != nil:
-				err = fmt.Errorf("read models.dev response: %w", readErr)
-			case len(body) > modelsDevMaxBytes:
-				err = fmt.Errorf("models.dev response exceeds %d bytes", modelsDevMaxBytes)
-			default:
-				providers := map[string]catalogProvider{}
-				decodeErr := json.Unmarshal(body, &providers)
-				if decodeErr != nil {
-					err = fmt.Errorf("decode models.dev response: %w", decodeErr)
-					break
-				}
-				c.mu.Lock()
-				c.providers = providers
-				c.fetchedAt = time.Now()
-				c.etag = resp.Header.Get("ETag")
-				c.lastModified = resp.Header.Get("Last-Modified")
-				c.mu.Unlock()
-				return modelsFromCatalog(providers[providerID], providerID, providerKind), CatalogProvenanceLive, nil
-			}
-		default:
-			err = fmt.Errorf("models.dev returned %s", resp.Status)
-		}
+		return modelsFromCatalog(providers[providerID], providerID, providerKind), provenance, nil
 	}
 	c.mu.Lock()
 	if c.providers != nil && time.Since(c.fetchedAt) < catalogLifetime {
@@ -266,22 +230,56 @@ func (c *Catalog) loadSuggestions(ctx context.Context, providerID string, provid
 	return models, CatalogProvenanceSnapshot, err
 }
 
+// fetch sends a conditional Models.dev request and returns the providers the
+// catalog holds afterwards. The retained map is replaced, never mutated.
+func (c *Catalog) fetch(req *http.Request) (map[string]catalogProvider, CatalogProvenance, error) {
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotModified:
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.providers == nil {
+			return nil, "", errors.New("models.dev returned not modified without a cached catalog")
+		}
+		c.fetchedAt = time.Now()
+		return c.providers, CatalogProvenanceCache, nil
+	case http.StatusOK:
+	default:
+		return nil, "", fmt.Errorf("models.dev returned %s", resp.Status)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, modelsDevMaxBytes+1))
+	if err != nil {
+		return nil, "", fmt.Errorf("read models.dev response: %w", err)
+	}
+	if len(body) > modelsDevMaxBytes {
+		return nil, "", fmt.Errorf("models.dev response exceeds %d bytes", modelsDevMaxBytes)
+	}
+	providers := map[string]catalogProvider{}
+	if err := json.Unmarshal(body, &providers); err != nil {
+		return nil, "", fmt.Errorf("decode models.dev response: %w", err)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.providers = providers
+	c.fetchedAt = time.Now()
+	c.etag = resp.Header.Get("ETag")
+	c.lastModified = resp.Header.Get("Last-Modified")
+	return providers, CatalogProvenanceLive, nil
+}
+
 // SubscriptionModels verifies credentials and returns provider model metadata.
 // Codex supplies an entitlement list. Claude uses Anthropic catalog metadata,
 // the same approach CLIProxyAPI takes.
 func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRecord) ([]agentzv1alpha1.InferenceModel, CatalogProvenance, error) {
 	if record.Token == nil || strings.TrimSpace(record.Token.AccessToken) == "" {
-		return nil, "", fmt.Errorf("subscription access token is unavailable")
+		return nil, "", errors.New("subscription access token is unavailable")
 	}
 	if record.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		payload, err := claudeOAuthRequest(
-			ctx,
-			c.client,
-			http.MethodGet,
-			"https://api.anthropic.com/api/oauth/profile",
-			record.Token.AccessToken,
-			nil,
-		)
+		payload, err := claudeOAuthRequest(ctx, c.client, http.MethodGet, claudeProfileEndpoint, record.Token.AccessToken, nil)
 		if err != nil {
 			return nil, "", fmt.Errorf("verify Claude subscription: %w", err)
 		}
@@ -292,14 +290,7 @@ func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRec
 		if profile.Account.UUID == "" {
 			return nil, "", errors.New("claude subscription profile has no account UUID")
 		}
-		_, err = claudeOAuthRequest(
-			ctx,
-			c.client,
-			http.MethodGet,
-			"https://api.anthropic.com/api/oauth/claude_cli/roles",
-			record.Token.AccessToken,
-			nil,
-		)
+		_, err = claudeOAuthRequest(ctx, c.client, http.MethodGet, claudeRolesEndpoint, record.Token.AccessToken, nil)
 		if err != nil {
 			return nil, "", fmt.Errorf("verify Claude subscription roles: %w", err)
 		}
@@ -309,7 +300,7 @@ func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRec
 		return nil, "", fmt.Errorf("provider kind %q is not subscription-backed", record.Kind)
 	}
 	if strings.TrimSpace(record.AccountID) == "" {
-		return nil, "", fmt.Errorf("openai codex account id is unavailable")
+		return nil, "", errors.New("openai codex account id is unavailable")
 	}
 	baseline, provenance, catalogErr := c.Suggestions(ctx, "openai", agentzv1alpha1.InferenceProviderKindOpenAICodex)
 	endpoint := OpenAICodexModelsEndpoint + "?client_version=" + openAICodexVersion
@@ -360,12 +351,7 @@ func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRec
 		if contextLimit == nil || *contextLimit < 1 || model.Limits.Output > *contextLimit {
 			continue
 		}
-		input := make([]agentzv1alpha1.InferenceModelModality, 0, len(model.Modalities.Input))
-		for _, modality := range model.Modalities.Input {
-			if slices.Contains(remote.InputModalities, modality) {
-				input = append(input, modality)
-			}
-		}
+		input := modalityIntersection(model.Modalities.Input, remote.InputModalities)
 		if len(input) == 0 {
 			continue
 		}
@@ -376,25 +362,21 @@ func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRec
 		models = append(models, model)
 	}
 	if len(models) == 0 {
-		return nil, "", fmt.Errorf("openai codex returned no eligible models")
+		return nil, "", errors.New("openai codex returned no eligible models")
 	}
 	return models, provenance, catalogErr
 }
 
 func modelsFromCatalog(provider catalogProvider, providerID string, providerKind agentzv1alpha1.InferenceProviderKind) []agentzv1alpha1.InferenceModel {
 	models := make([]agentzv1alpha1.InferenceModel, 0, len(provider.Models))
+	providerModelKind := cmp.Or(catalogProviderKinds[providerID], catalogNPMKinds[provider.NPM])
+	codex := providerID == "openai" && providerKind == agentzv1alpha1.InferenceProviderKindOpenAICodex
 	for key, model := range provider.Models {
-		modelKind := catalogNPMKinds[provider.NPM]
-		if catalogProviderKinds[providerID] != "" {
-			modelKind = catalogProviderKinds[providerID]
-		}
+		modelKind := providerModelKind
 		if model.Provider != nil && model.Provider.NPM != "" {
 			modelKind = catalogNPMKinds[model.Provider.NPM]
 		}
-		if providerID == "openai" && providerKind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
-			modelKind = providerKind
-		}
-		if modelKind != providerKind {
+		if !codex && modelKind != providerKind {
 			continue
 		}
 		id := strings.TrimSpace(model.ID)
@@ -408,8 +390,7 @@ func modelsFromCatalog(provider catalogProvider, providerID string, providerKind
 			model.Limit.Output = 0
 		}
 		missingIdentity := id == "" || strings.TrimSpace(model.Name) == ""
-		missingModalities := len(model.Modalities.Input) == 0 ||
-			chat && len(model.Modalities.Output) == 0
+		missingModalities := len(model.Modalities.Input) == 0 || chat && len(model.Modalities.Output) == 0
 		invalidLimits := model.Limit.Context < 1 || chat && model.Limit.Output < 1
 		if !known || missingIdentity || missingModalities || invalidLimits {
 			continue
@@ -432,8 +413,7 @@ func modelsFromCatalog(provider catalogProvider, providerID string, providerKind
 			Catalog:   &agentzv1alpha1.InferenceModelCatalog{Provider: providerID},
 		}
 		if providerKind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
-			api := agentzv1alpha1.InferenceModelAPIResponses
-			value.API = &api
+			value.API = new(agentzv1alpha1.InferenceModelAPIResponses)
 		}
 		models = append(models, value)
 	}
@@ -469,9 +449,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			ToolCall:    true,
 		},
 		Modalities: agentzv1alpha1.InferenceModelModalities{
-			Input: []agentzv1alpha1.InferenceModelModality{
-				"text", "image", "pdf",
-			},
+			Input:  []agentzv1alpha1.InferenceModelModality{"text", "image", "pdf"},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
 		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 1000000, Output: 64000},
@@ -487,9 +465,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			ToolCall:    true,
 		},
 		Modalities: agentzv1alpha1.InferenceModelModalities{
-			Input: []agentzv1alpha1.InferenceModelModality{
-				"text", "image", "audio", "video", "pdf",
-			},
+			Input:  []agentzv1alpha1.InferenceModelModality{"text", "image", "audio", "video", "pdf"},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
 		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 1048576, Output: 65536},
@@ -505,9 +481,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			ToolCall:    true,
 		},
 		Modalities: agentzv1alpha1.InferenceModelModalities{
-			Input: []agentzv1alpha1.InferenceModelModality{
-				"text", "image", "audio", "video", "pdf",
-			},
+			Input:  []agentzv1alpha1.InferenceModelModality{"text", "image", "audio", "video", "pdf"},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
 		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 1048576, Output: 65536},
@@ -523,9 +497,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			ToolCall:    true,
 		},
 		Modalities: agentzv1alpha1.InferenceModelModalities{
-			Input: []agentzv1alpha1.InferenceModelModality{
-				"text", "image", "pdf",
-			},
+			Input:  []agentzv1alpha1.InferenceModelModality{"text", "image", "pdf"},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
 		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 200000, Output: 64000},

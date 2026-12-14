@@ -100,16 +100,19 @@ func (r *Reconciler) resume(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	}
 	// The claim only extends what was read, on a run still running, so a
 	// stale reconcile or a status reported meanwhile cannot add another.
-	id := workflow.MessageID(time.Now(), fmt.Sprintf("%s%d", strings.ReplaceAll(string(run.UID), "-", ""), resumed+1))
+	seed := fmt.Sprintf("%s%d", strings.ReplaceAll(string(run.UID), "-", ""), resumed+1)
+	id := workflow.MessageID(time.Now(), seed)
 	err = r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
-		if status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning && len(status.Resumes) == resumed {
+		running := status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning
+		if running && len(status.Resumes) == resumed {
 			status.Resumes = append(status.Resumes, id)
 		}
 	})
 	if err != nil {
 		return fmt.Errorf("claim workflow session resume: %w", err)
 	}
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || len(run.Status.Resumes) != resumed+1 {
+	claimed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning && len(run.Status.Resumes) == resumed+1
+	if !claimed {
 		return nil
 	}
 	return r.sendResume(ctx, run, run.Status.Resumes[resumed])
@@ -117,10 +120,8 @@ func (r *Reconciler) resume(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 
 // admitted reports whether the run's session holds the message.
 func (r *Reconciler) admitted(ctx context.Context, run *agentzv1alpha1.WorkflowRun, id string) (bool, error) {
-	resp, err := r.GatewayClient.SessionMessageGetWithResponse(
-		ctx, run.Spec.AgentName, run.Status.SessionID, id,
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	resp, err := r.GatewayClient.SessionMessageGetWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, id, editor)
 	if err != nil {
 		return false, fmt.Errorf("get session message: %w", err)
 	}
@@ -136,16 +137,14 @@ func (r *Reconciler) admitted(ctx context.Context, run *agentzv1alpha1.WorkflowR
 // sendResume asks the agent to continue the run. OpenCode keeps the first
 // admission of a message id, so a lost response is resent safely.
 func (r *Reconciler) sendResume(ctx context.Context, run *agentzv1alpha1.WorkflowRun, id string) error {
-	resp, err := r.GatewayClient.SessionSyntheticWithResponse(
-		ctx, run.Spec.AgentName, run.Status.SessionID,
-		gatewayapi.SessionSyntheticJSONRequestBody{
-			Id:          &id,
-			Text:        resumeText,
-			Description: new("Resuming the workflow run"),
-			Delivery:    new(gatewayapi.OpencodeSessionInboxDeliveryQueue),
-		},
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	body := gatewayapi.SessionSyntheticJSONRequestBody{
+		Id:          &id,
+		Text:        resumeText,
+		Description: new("Resuming the workflow run"),
+		Delivery:    new(gatewayapi.OpencodeSessionInboxDeliveryQueue),
+	}
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	resp, err := r.GatewayClient.SessionSyntheticWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, body, editor)
 	if err != nil {
 		return fmt.Errorf("resume workflow session: %w", err)
 	}
@@ -185,12 +184,8 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if err := r.createRunDirectory(ctx, run); err != nil {
 		return err
 	}
-	createResp, err := r.GatewayClient.SessionCreateWithResponse(
-		ctx,
-		run.Spec.AgentName,
-		sessionRequest(run, sandbox),
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	createResp, err := r.GatewayClient.SessionCreateWithResponse(ctx, run.Spec.AgentName, sessionRequest(run, sandbox), editor)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
@@ -226,10 +221,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return nil
 	})
 	if err != nil {
-		_, cleanupErr := r.GatewayClient.SessionRemoveWithResponse(
-			ctx, run.Spec.AgentName, sessionID,
-			gwreq.RequestEditor(r.TokenPath, run.Namespace),
-		)
+		_, cleanupErr := r.GatewayClient.SessionRemoveWithResponse(ctx, run.Spec.AgentName, sessionID, editor)
 		if cleanupErr != nil {
 			slog.WarnContext(ctx, "delete unadmitted workflow session", "sessionID", sessionID, "error", cleanupErr)
 		}
@@ -333,11 +325,10 @@ func (r *Reconciler) pinEnvironment(ctx context.Context, run *agentzv1alpha1.Wor
 // createRunDirectory makes the run's directory, keeping one an earlier
 // attempt made.
 func (r *Reconciler) createRunDirectory(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
 	for _, name := range []string{runsDirectory, runDirectory(run)} {
-		resp, err := r.GatewayClient.CreateAgentDirectoryWithResponse(
-			ctx, run.Spec.AgentName, gatewayapi.CreateAgentDirectoryJSONRequestBody{Path: name},
-			gwreq.RequestEditor(r.TokenPath, run.Namespace),
-		)
+		body := gatewayapi.CreateAgentDirectoryJSONRequestBody{Path: name}
+		resp, err := r.GatewayClient.CreateAgentDirectoryWithResponse(ctx, run.Spec.AgentName, body, editor)
 		if err != nil {
 			return fmt.Errorf("create run directory: %w", err)
 		}
@@ -355,10 +346,8 @@ func (r *Reconciler) promptRun(ctx context.Context, run *agentzv1alpha1.Workflow
 	if err != nil {
 		return err
 	}
-	resp, err := r.GatewayClient.SessionPromptWithResponse(
-		ctx, run.Spec.AgentName, run.Status.SessionID, prompt,
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	resp, err := r.GatewayClient.SessionPromptWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, prompt, editor)
 	if err != nil {
 		// The running reconciler sends it again while the session has not run.
 		slog.WarnContext(ctx, "workflow prompt admission uncertain", "run", run.Name, "error", err)
@@ -385,7 +374,8 @@ func rejection(request string, status int, body []byte) error {
 	if failure.Message != "" {
 		err = fmt.Errorf("%s returned status %d: %s", request, status, failure.Message)
 	}
-	if status/100 == 4 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+	retryable := status/100 != 4 || status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
+	if !retryable {
 		return reconcile.TerminalError(err)
 	}
 	return err
@@ -457,10 +447,8 @@ func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.Wor
 	if run.Status.SessionID == "" {
 		return false, nil
 	}
-	return workflow.SessionSettled(
-		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	return workflow.SessionSettled(ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID, editor)
 }
 
 // providerFailures say what a person can do about a provider error. The

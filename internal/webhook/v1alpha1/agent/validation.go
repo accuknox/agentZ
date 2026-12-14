@@ -161,7 +161,7 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 	if strings.TrimSpace(agt.Spec.SandboxRef.Name) == "" {
 		allErrs = append(allErrs, field.Required(sandboxPath.Child("name"), "field is required"))
 	}
-	if v.reader != nil && agt.Spec.SandboxRef.Name != "" {
+	if agt.Spec.SandboxRef.Name != "" {
 		namespace, err := scope.SelectedNamespace(ctx, v.reader, agt.Namespace, scope.Selection{
 			Scope: agt.Spec.SandboxRef.Scope,
 			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
@@ -188,8 +188,5 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 		message := "instruction must be at most 32000 characters"
 		allErrs = append(allErrs, field.Invalid(specPath.Child("instruction"), agt.Spec.Instruction, message))
 	}
-	if v.reader != nil {
-		allErrs = append(allErrs, skill.ValidateReferences(ctx, v.reader, agt.Namespace, agt.Spec.Skills)...)
-	}
-	return allErrs
+	return append(allErrs, skill.ValidateReferences(ctx, v.reader, agt.Namespace, agt.Spec.Skills)...)
 }

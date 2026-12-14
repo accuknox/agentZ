@@ -33,7 +33,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -111,7 +110,8 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, agt *agentzv1alpha1.Ag
 }
 
 func (r *Reconciler) degraded(ctx context.Context, agt *agentzv1alpha1.Agent, step string, err error) error {
-	if updateErr := r.setDegradedStatus(ctx, client.ObjectKeyFromObject(agt), agt.Generation, err); updateErr != nil {
+	updateErr := r.setDegradedStatus(ctx, client.ObjectKeyFromObject(agt), agt.Generation, err)
+	if updateErr != nil {
 		return fmt.Errorf("set degraded status: %w", updateErr)
 	}
 	return fmt.Errorf("%s: %w", step, err)
@@ -137,7 +137,12 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, agt *agentzv1alpha1.Agen
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "render opencode config", err)
 	}
-	cfg := deploymentInputs{sandbox: envCfg, tier: tier, opencode: opencodeCfg, instructions: instructionFiles}
+	cfg := deploymentInputs{
+		sandbox:      envCfg,
+		tier:         tier,
+		opencode:     opencodeCfg,
+		instructions: instructionFiles,
+	}
 	if err := r.reconcileResources(ctx, agt, &cfg); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -149,7 +154,8 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, agt *agentzv1alpha1.Agen
 }
 
 func (r *Reconciler) reconcileResources(ctx context.Context, agt *agentzv1alpha1.Agent, cfg *deploymentInputs) error {
-	if err := r.reconcileConfigMap(ctx, agt, string(cfg.opencode), cfg.instructions, cfg.sandbox.Skills); err != nil {
+	err := r.reconcileConfigMap(ctx, agt, string(cfg.opencode), cfg.instructions, cfg.sandbox.Skills)
+	if err != nil {
 		return r.degraded(ctx, agt, "reconcile configmap", err)
 	}
 	if err := r.reconcileImmutableSkillsBucketSecret(ctx, agt); err != nil {
@@ -193,7 +199,8 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 		}
 	}
 
-	if err := r.reconcileSinjector(ctx, agt, cfg.tier, replicas, cfg.sandbox.AllowedHosts); err != nil {
+	err = r.reconcileSinjector(ctx, agt, cfg.tier, replicas, cfg.sandbox.AllowedHosts)
+	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile sinjector", err)
 	}
 	if replicas > 0 {
@@ -202,7 +209,8 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 			return ctrl.Result{}, r.degraded(ctx, agt, "check sinjector readiness", err)
 		}
 		if !ready {
-			if _, err := r.updateAgentStatus(ctx, client.ObjectKeyFromObject(agt), nil, awake); err != nil {
+			_, err := r.updateAgentStatus(ctx, client.ObjectKeyFromObject(agt), nil, awake)
+			if err != nil {
 				return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 			}
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
@@ -255,7 +263,10 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 }
 
 func environmentBlocker(ready *metav1.Condition) *blocker {
-	blocked := &blocker{reason: agentzv1alpha1.ReasonEnvironmentNotReady, message: "Waiting for the Sandbox environment"}
+	blocked := &blocker{
+		reason:  agentzv1alpha1.ReasonEnvironmentNotReady,
+		message: "Waiting for the Sandbox environment",
+	}
 	if ready != nil {
 		blocked.message = ready.Message
 		blocked.failed = ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
@@ -276,11 +287,13 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, agt *agentzv1alpha1.Ag
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	err := mgr.GetFieldIndexer().IndexField(context.Background(), &agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent)
+	indexer := mgr.GetFieldIndexer()
+	err := indexer.IndexField(context.Background(), &agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent)
 	if err != nil {
 		return fmt.Errorf("index running workflow runs: %w", err)
 	}
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &agentzv1alpha1.StepRun{}, activeStepsAgentIndex, activeStepsAgent); err != nil {
+	err = indexer.IndexField(context.Background(), &agentzv1alpha1.StepRun{}, activeStepsAgentIndex, activeStepsAgent)
+	if err != nil {
 		return fmt.Errorf("index active step runs: %w", err)
 	}
 	return ctrl.NewControllerManagedBy(mgr).
@@ -311,18 +324,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *Reconciler) agentsForSandbox(ctx context.Context, obj client.Object) []reconcile.Request {
-	sandbox, ok := obj.(*agentzv1alpha1.Sandbox)
-	if !ok {
-		return []reconcile.Request{}
-	}
-
+	sandbox := obj.(*agentzv1alpha1.Sandbox)
 	agents := &agentzv1alpha1.AgentList{}
 	err := r.List(ctx, agents, client.MatchingFields{sandboxutil.AgentBySandboxIndex: sandbox.Name})
 	if err != nil {
-		return []reconcile.Request{}
+		return nil
 	}
 
-	requests := []reconcile.Request{}
+	var requests []reconcile.Request
 	for i := range agents.Items {
 		agt := &agents.Items[i]
 		namespace, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
@@ -333,12 +342,7 @@ func (r *Reconciler) agentsForSandbox(ctx context.Context, obj client.Object) []
 		if err != nil || namespace != sandbox.Namespace {
 			continue
 		}
-		requests = append(requests, reconcile.Request{
-			NamespacedName: types.NamespacedName{
-				Name:      agt.Name,
-				Namespace: agt.Namespace,
-			},
-		})
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(agt)})
 	}
 	return requests
 }
@@ -448,5 +452,5 @@ func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agen
 }
 
 func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {
-	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", sinjectorName(agt), agt.Namespace, 4096)
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:4096", sinjectorName(agt), agt.Namespace)
 }

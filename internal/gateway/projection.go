@@ -60,7 +60,8 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 	if err := s.kube.client.Get(ctx, key, route); err != nil {
 		return err
 	}
-	if !route.DeletionTimestamp.IsZero() || route.Annotations["agentz.accuknox.com/selection"] != selection {
+	currentRoute := route.Annotations["agentz.accuknox.com/selection"] == selection
+	if !route.DeletionTimestamp.IsZero() || !currentRoute {
 		return errors.New("route selection is not current")
 	}
 	ready := false
@@ -70,8 +71,8 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 		if foreignParent {
 			continue
 		}
-		ready = conditionsReady(parent.Conditions, route.Generation,
-			string(gwv1.RouteConditionAccepted), string(gwv1.RouteConditionResolvedRefs))
+		accepted, resolved := string(gwv1.RouteConditionAccepted), string(gwv1.RouteConditionResolvedRefs)
+		ready = conditionsReady(parent.Conditions, route.Generation, accepted, resolved)
 		if ready {
 			break
 		}
@@ -111,11 +112,14 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 		if gateway == inference.GatewayName && policyName != tracingPolicy {
 			backend := policy.Spec.Backend
 			guarded := backend != nil && backend.AI != nil && backend.AI.PromptGuard != nil
-			if guarded != (guardrailRevision != "") || policy.Annotations["agentz.accuknox.com/guardrail-revision"] != guardrailRevision {
+			pending := guarded != (guardrailRevision != "")
+			pending = pending || policy.Annotations["agentz.accuknox.com/guardrail-revision"] != guardrailRevision
+			if pending {
 				return errors.New("guardrail rollout is pending")
 			}
 		}
-		if !policy.DeletionTimestamp.IsZero() || policyName != tracingPolicy && policy.Annotations["agentz.accuknox.com/selection"] != selection {
+		staleSelection := policyName != tracingPolicy && policy.Annotations["agentz.accuknox.com/selection"] != selection
+		if !policy.DeletionTimestamp.IsZero() || staleSelection {
 			return errors.New("delegated policy selection is not current")
 		}
 		ready = false
@@ -151,7 +155,11 @@ type projectedKey struct {
 }
 
 func projectedKeyOf(object ctrlclient.Object) projectedKey {
-	return projectedKey{reflect.TypeOf(object), object.GetNamespace(), object.GetName()}
+	return projectedKey{
+		kind:      reflect.TypeOf(object),
+		namespace: object.GetNamespace(),
+		name:      object.GetName(),
+	}
 }
 
 // wakeDelegations reprojects as soon as a projected input changes. Grant
@@ -161,17 +169,19 @@ func (s *Service) wakeDelegations(ctx context.Context, informers ctrlcache.Infor
 		AddFunc: func(any) { nudge(s.delegation.wake) },
 		UpdateFunc: func(oldObj, newObj any) {
 			old, next := oldObj.(ctrlclient.Object), newObj.(ctrlclient.Object)
-			if old.GetUID() != next.GetUID() || old.GetGeneration() != next.GetGeneration() || !old.GetDeletionTimestamp().Equal(next.GetDeletionTimestamp()) {
+			same := old.GetUID() == next.GetUID() && old.GetGeneration() == next.GetGeneration()
+			if !same || !old.GetDeletionTimestamp().Equal(next.GetDeletionTimestamp()) {
 				nudge(s.delegation.wake)
 			}
 		},
 		DeleteFunc: func(any) { nudge(s.delegation.wake) },
 	}
-	for _, object := range []ctrlclient.Object{
+	inputs := []ctrlclient.Object{
 		&agentzv1alpha1.Tenant{}, &agentzv1alpha1.Workspace{},
 		&agentzv1alpha1.InferenceProvider{}, &agentzv1alpha1.MCPConnection{},
 		&agentzv1alpha1.GuardrailPolicy{}, &agentzv1alpha1.GuardrailConnection{},
-	} {
+	}
+	for _, object := range inputs {
 		informer, err := informers.GetInformer(ctx, object)
 		if err != nil {
 			return err
@@ -368,13 +378,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 				},
 			},
 		}
-		route := delegationRoute(
-			selected.Namespace,
-			inference.GatewayName,
-			name,
-			prefix,
-			gwv1.PathMatchPathPrefix,
-		)
+		route := delegationRoute(selected.Namespace, inference.GatewayName, name, prefix, gwv1.PathMatchPathPrefix)
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindBedrock {
 			// Bedrock runtime paths have no API version.
 			native := *route.Spec.Rules[0].DeepCopy()
@@ -382,10 +386,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			native.Filters[0].URLRewrite.Path.ReplacePrefixMatch = new("/model")
 			route.Spec.Rules = append(route.Spec.Rules, native)
 		}
-		telemetry := delegationTelemetry(
-			projected, route, selected.WorkspaceId,
-			"inference", selected.Provider, selected.Uid, selected.Id,
-		)
+		telemetry := delegationTelemetry(projected, route, selected.WorkspaceId, "inference", selected.Provider, selected.Uid, selected.Id)
 		bundle.Apply(telemetry)
 		objects = append(objects, backend, route, telemetry)
 	}
@@ -483,10 +484,8 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			}
 			path := "/delegations/" + grant.ID + "/mcp/" + selected.Id
 			route := delegationRoute(selected.Namespace, mcp.GatewayName, innerName, path, gwv1.PathMatchExact)
-			objects = append(objects, inner, policy, route, delegationTelemetry(
-				projected, route, selected.WorkspaceId,
-				"mcp", selected.Connection, selected.Uid, selected.Id,
-			))
+			telemetry := delegationTelemetry(projected, route, selected.WorkspaceId, "mcp", selected.Connection, selected.Uid, selected.Id)
+			objects = append(objects, inner, policy, route, telemetry)
 			host := mcp.GatewayName + "." + selected.Namespace + ".svc.cluster.local"
 			outer.Spec.MCP.Targets = append(outer.Spec.MCP.Targets, agw.McpTargetSelector{
 				Name: section,
@@ -498,11 +497,8 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 				},
 			})
 		}
-		objects = append(
-			objects,
-			outer,
-			delegationRoute(s.cfg.DelegationNamespace, "delegations", name, "/delegations/"+grant.ID+"/mcp", gwv1.PathMatchExact),
-		)
+		route := delegationRoute(s.cfg.DelegationNamespace, "delegations", name, "/delegations/"+grant.ID+"/mcp", gwv1.PathMatchExact)
+		objects = append(objects, outer, route)
 	}
 	if len(aggregationEgress) > 0 {
 		objects = append(objects, &ciliumv2.CiliumNetworkPolicy{
@@ -567,7 +563,8 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			object.SetResourceVersion(existing.GetResourceVersion())
 		}
 		applied := fmt.Sprintf("%d-%x", generation, sha256.Sum256(data))
-		if existing != nil && existing.GetAnnotations()[appliedAnnotation] == applied && annotationsMatch(existing, annotations) {
+		unchanged := existing != nil && existing.GetAnnotations()[appliedAnnotation] == applied
+		if unchanged && annotationsMatch(existing, annotations) {
 			continue
 		}
 		annotations[appliedAnnotation] = applied
@@ -575,8 +572,8 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 		if data, err = json.Marshal(object); err != nil {
 			return err
 		}
-		err = s.kube.client.Patch(ctx, object, ctrlclient.RawPatch(types.ApplyPatchType, data),
-			ctrlclient.FieldOwner("agentz-delegation"), ctrlclient.ForceOwnership)
+		patch := ctrlclient.RawPatch(types.ApplyPatchType, data)
+		err = s.kube.client.Patch(ctx, object, patch, ctrlclient.FieldOwner("agentz-delegation"), ctrlclient.ForceOwnership)
 		if err != nil {
 			return err
 		}
@@ -620,18 +617,16 @@ func delegationMCPExpressions(selected gatewayapi.DelegationMCP) ([]agw.CELExpre
 				return nil, errors.New("MCP capability exceeds the native authorization expression limit")
 			}
 			if size+len(encoded)+1 > limit {
-				expressions = append(expressions, agw.CELExpression(fmt.Sprintf(
-					delegationMCPAllowlist, kind, selected.Id, strings.Join(chunk, ","),
-				)))
+				allowlist := fmt.Sprintf(delegationMCPAllowlist, kind, selected.Id, strings.Join(chunk, ","))
+				expressions = append(expressions, agw.CELExpression(allowlist))
 				chunk = nil
 				size = 0
 			}
 			chunk = append(chunk, encoded)
 			size += len(encoded) + 1
 		}
-		expressions = append(expressions, agw.CELExpression(fmt.Sprintf(
-			delegationMCPAllowlist, kind, selected.Id, strings.Join(chunk, ","),
-		)))
+		allowlist := fmt.Sprintf(delegationMCPAllowlist, kind, selected.Id, strings.Join(chunk, ","))
+		expressions = append(expressions, agw.CELExpression(allowlist))
 	}
 	return expressions, nil
 }
@@ -681,7 +676,9 @@ func delegationRoute(namespace, gateway, name, path string, matchType gwv1.PathM
 				}},
 			},
 			Rules: []gwv1.HTTPRouteRule{{
-				Matches: []gwv1.HTTPRouteMatch{{Path: &gwv1.HTTPPathMatch{Type: &matchType, Value: &path}}},
+				Matches: []gwv1.HTTPRouteMatch{{
+					Path: &gwv1.HTTPPathMatch{Type: &matchType, Value: &path},
+				}},
 				Filters: filters,
 				BackendRefs: []gwv1.HTTPBackendRef{{
 					BackendRef: gwv1.BackendRef{
@@ -787,7 +784,8 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 			messages[subject.ID] = ""
 		}
 		namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, subject.WorkspaceID)
-		bundle, resolveErr := guardrails.Resolve(ctx, s.kube.client, namespace, agentzv1alpha1.GuardrailAssignment{Policies: subject.Policies})
+		assignment := agentzv1alpha1.GuardrailAssignment{Policies: subject.Policies}
+		bundle, resolveErr := guardrails.Resolve(ctx, s.kube.client, namespace, assignment)
 		if resolveErr == nil {
 			resolveErr = copilotStudioPolicyCompatibility(bundle)
 		}
@@ -908,12 +906,13 @@ func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardr
 	policy.Spec.Traffic.Transformation.Response = &agw.Transform{
 		Body: new(agw.CELExpression(guardrailEvaluationResponse)),
 	}
+	egress := append(networkpolicy.TenantEgress(targets), networkpolicy.ExternalEgress([]networkpolicy.Target{target})...)
 	network := &ciliumv2.CiliumNetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "cilium.io/v2", Kind: "CiliumNetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: &ciliumapi.Rule{
 			EndpointSelector: networkpolicy.GatewayPods("delegations"),
-			Egress:           append(networkpolicy.TenantEgress(targets), networkpolicy.ExternalEgress([]networkpolicy.Target{target})...),
+			Egress:           egress,
 			EgressDeny:       networkpolicy.MetadataEgressDeny(),
 		},
 	}
@@ -924,9 +923,8 @@ func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardr
 		if marshalErr != nil {
 			return marshalErr
 		}
-		err = s.kube.client.Patch(ctx, object, ctrlclient.RawPatch(types.ApplyPatchType, data),
-			ctrlclient.FieldOwner("agentz-guardrails"), ctrlclient.ForceOwnership,
-		)
+		patch := ctrlclient.RawPatch(types.ApplyPatchType, data)
+		err = s.kube.client.Patch(ctx, object, patch, ctrlclient.FieldOwner("agentz-guardrails"), ctrlclient.ForceOwnership)
 		if err != nil {
 			return err
 		}

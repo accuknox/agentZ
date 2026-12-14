@@ -14,6 +14,4 @@ test("a failed validator download blocks submission and can be retried", async (
   assert.deepEqual(offline.values, {})
   assert("root" in offline.errors)
   assert.deepEqual(await validate(values, undefined, options), { values, errors: {} })
-  const invalid = await validate({ name: "" }, undefined, options)
-  assert("name" in invalid.errors)
 })

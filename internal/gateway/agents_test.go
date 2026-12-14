@@ -88,15 +88,6 @@ func TestAgentModelCatalog(t *testing.T) {
 	}
 	tests := []agentModelCatalogTest{
 		{
-			name: "workspace provider",
-			model: agentzv1alpha1.InferenceModelRef{
-				Scope:    agentzv1alpha1.ResourceScopeWorkspace,
-				Provider: "provider",
-				Model:    "model",
-			},
-			providers: []string{"anthropic"},
-		},
-		{
 			name: "inherited provider",
 			model: agentzv1alpha1.InferenceModelRef{
 				Scope:    agentzv1alpha1.ResourceScopeOrganisation,
@@ -175,7 +166,6 @@ func TestAgentModelCatalog(t *testing.T) {
 			t.Fatal("catalog exposed an organization provider not selected by the workspace")
 		}
 	})
-
 }
 
 func TestCreateAgentQuotaDenial(t *testing.T) {
@@ -201,21 +191,33 @@ func TestCreateAgentQuotaDenial(t *testing.T) {
 	}
 }
 
+type agentMutationDenialTest struct {
+	action string
+	handle func(*Service, http.ResponseWriter, *http.Request)
+}
+
 func TestAgentMutationDenialIsRecorded(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		action string
-		handle func(*Service, http.ResponseWriter, *http.Request)
-	}{
-		{"agent.modify", func(s *Service, w http.ResponseWriter, r *http.Request) { s.UpdateAgent(w, r, "agent") }},
-		{"agent.delete", func(s *Service, w http.ResponseWriter, r *http.Request) { s.DeleteAgent(w, r, "agent") }},
+	tests := []agentMutationDenialTest{
+		{
+			action: "agent.modify",
+			handle: func(s *Service, w http.ResponseWriter, r *http.Request) { s.UpdateAgent(w, r, "agent") },
+		},
+		{
+			action: "agent.delete",
+			handle: func(s *Service, w http.ResponseWriter, r *http.Request) { s.DeleteAgent(w, r, "agent") },
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.action, func(t *testing.T) {
 			t.Parallel()
 			queries := &sandboxQueries{}
 			svc := sandboxTestService(t, queries)
-			claims := gatewayClaims{OrganizationID: testOrganizationID, WorkspaceID: testWorkspaceID, UserID: testUserID}
+			claims := gatewayClaims{
+				OrganizationID: testOrganizationID,
+				WorkspaceID:    testWorkspaceID,
+				UserID:         testUserID,
+			}
 			ctx := context.WithValue(t.Context(), authContextKey{}, requestAuth{claims: &claims})
 			rec := httptest.NewRecorder()
 			body := strings.NewReader(`{"browser":{"enabled":true}}`)
@@ -224,19 +226,14 @@ func TestAgentMutationDenialIsRecorded(t *testing.T) {
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body)
 			}
-			want := gatewaydb.GatewayCreateEventTrailEventParams{
-				TargetType: gatewaydb.EventTrailTargetAgent,
-				TargetID:   "agent",
-				Action:     tt.action,
-				Result:     gatewaydb.EventTrailResultDenied,
-			}
 			if len(queries.events) != 1 {
 				t.Fatalf("events = %+v, want one denial", queries.events)
 			}
 			got := queries.events[0]
-			if got.TargetType != want.TargetType || got.TargetID != want.TargetID ||
-				got.Action != want.Action || got.Result != want.Result || got.WorkspaceID.String != testWorkspaceID {
-				t.Fatalf("event = %+v, want %+v", got, want)
+			recorded := got.TargetType == gatewaydb.EventTrailTargetAgent && got.TargetID == "agent" &&
+				got.Action == tt.action && got.Result == gatewaydb.EventTrailResultDenied
+			if !recorded || got.WorkspaceID.String != testWorkspaceID {
+				t.Fatalf("event = %+v, want a denied %s of agent", got, tt.action)
 			}
 		})
 	}

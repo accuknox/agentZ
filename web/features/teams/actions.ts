@@ -10,7 +10,7 @@ import { teamFormSchema } from "@/lib/validation/organization"
 import { organizationSessionTag, agentsTag } from "@/data/cache"
 import { getDestructiveImpact } from "@/data/operations"
 import { deleteTeam, saveTeam, saveTeamRoles } from "@/data/teams"
-import { type AssignmentFormState } from "@/features/members/actions"
+import type { AssignmentFormState } from "@/features/members/actions"
 
 export type TeamFormState = {
   error?: string

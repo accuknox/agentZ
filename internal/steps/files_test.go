@@ -28,12 +28,13 @@ func TestPermits(t *testing.T) {
 	gather.Key = "gather"
 	earlier := compile(gather)
 	x := earlier.Name + ".x"
-	b, errs := resolve(t, request(
-		withFiles(script("a", "collect"),
-			[]gatewayapi.StepInput{{Name: "in", From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")}}},
-			gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
-		script("b", "collect", "a"),
-	), []string{"collect"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
+	report := gatewayapi.StepInput{
+		Name: "in",
+		From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")},
+	}
+	summary := gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}
+	req := request(withFiles(script("a", "collect"), []gatewayapi.StepInput{report}, summary), script("b", "collect", "a"))
+	b, errs := resolve(t, req, []string{"collect"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}
@@ -87,7 +88,10 @@ func TestResolveSiblingInputs(t *testing.T) {
 			Name: "notes",
 			From: gatewayapi.ArtifactRef{Step: new("s"), Output: new("transcript")},
 		},
-		{Name: "answer", From: gatewayapi.ArtifactRef{Step: new("s"), Output: new("result")}},
+		{
+			Name: "answer",
+			From: gatewayapi.ArtifactRef{Step: new("s"), Output: new("result")},
+		},
 	})
 	b := batch(consumer, producer, subagent("s", "summarise", nil))
 	wf := compile(b)
@@ -114,7 +118,8 @@ func TestResolveSiblingInputs(t *testing.T) {
 		t.Fatal("a may not save its own output")
 	}
 	tmpl := wf.GetTemplateByName("step-b")
-	if in := tmpl.Inputs.Artifacts[0]; in.Name != "input-0" || in.Path != "/agentz/inputs/data.csv" {
+	in := tmpl.Inputs.Artifacts[0]
+	if in.Name != "input-0" || in.Path != "/agentz/inputs/data.csv" {
 		t.Fatalf("dotted input = %s at %s, want an Argo-safe alias at its own name", in.Name, in.Path)
 	}
 
@@ -157,21 +162,31 @@ func TestResolveRejectsSiblingInputs(t *testing.T) {
 	a := withFiles(script("a", "collect"), nil, gatewayapi.StepOutput{Name: "out", Type: gatewayapi.StepOutputTypeFile})
 	tests := []siblingRejection{
 		{
-			name:  "undeclared output",
-			steps: []gatewayapi.StepDefinition{a, sibling("b", gatewayapi.ArtifactRef{Step: new("a"), Output: new("other")})},
+			name: "undeclared output",
+			steps: []gatewayapi.StepDefinition{
+				a,
+				sibling("b", gatewayapi.ArtifactRef{Step: new("a"), Output: new("other")}),
+			},
 			want: []gatewayapi.FieldError{{
 				Field:   "steps.1.inputs.0.from.step",
 				Message: `step a declares no output "other"`,
 			}},
 		},
 		{
-			name:  "unknown step",
-			steps: []gatewayapi.StepDefinition{sibling("b", gatewayapi.ArtifactRef{Step: new("z"), Log: new(true)})},
-			want:  []gatewayapi.FieldError{{Field: "steps.0.inputs.0.from", Message: `no step named "z" in this run`}},
+			name: "unknown step",
+			steps: []gatewayapi.StepDefinition{
+				sibling("b", gatewayapi.ArtifactRef{Step: new("z"), Log: new(true)}),
+			},
+			want: []gatewayapi.FieldError{{
+				Field:   "steps.0.inputs.0.from",
+				Message: `no step named "z" in this run`,
+			}},
 		},
 		{
-			name:  "own file",
-			steps: []gatewayapi.StepDefinition{sibling("b", gatewayapi.ArtifactRef{Step: new("b"), Log: new(true)})},
+			name: "own file",
+			steps: []gatewayapi.StepDefinition{
+				sibling("b", gatewayapi.ArtifactRef{Step: new("b"), Log: new(true)}),
+			},
 			want: []gatewayapi.FieldError{{
 				Field:   "steps.0.inputs.0.from.step",
 				Message: "a step cannot read its own files",
@@ -188,7 +203,10 @@ func TestResolveRejectsSiblingInputs(t *testing.T) {
 				sibling("x", gatewayapi.ArtifactRef{Step: new("y"), Log: new(true)}),
 				sibling("y", gatewayapi.ArtifactRef{Step: new("x"), Log: new(true)}),
 			},
-			want: []gatewayapi.FieldError{{Field: "steps.0.depends_on", Message: "dependencies form a cycle through x"}},
+			want: []gatewayapi.FieldError{{
+				Field:   "steps.0.depends_on",
+				Message: "dependencies form a cycle through x",
+			}},
 		},
 	}
 	for _, tt := range tests {
@@ -220,7 +238,10 @@ func TestResolveRunningNode(t *testing.T) {
 		{name: "an explicit node", running: nil, given: new("collect"), want: "collect"},
 		{
 			name: "no Running node",
-			errs: []gatewayapi.FieldError{{Field: "steps.0.node_name", Message: "no node of the run is Running. " + mark}},
+			errs: []gatewayapi.FieldError{{
+				Field:   "steps.0.node_name",
+				Message: "no node of the run is Running. " + mark,
+			}},
 		},
 		{
 			name:    "two Running nodes",
@@ -257,7 +278,8 @@ func TestResolveRunningNode(t *testing.T) {
 
 func TestResultArtifactIsBoundToItsAttempt(t *testing.T) {
 	wf := compile(batch(script("a", "collect"), script("b", "collect")))
-	file, err := Locate(gatewayapi.ArtifactRef{StepId: new(wf.Name + ".a"), Output: new("result")}, []wfv1.Workflow{*wf})
+	result := gatewayapi.ArtifactRef{StepId: new(wf.Name + ".a"), Output: new("result")}
+	file, err := Locate(result, []wfv1.Workflow{*wf})
 	if err != nil {
 		t.Fatal(err)
 	}

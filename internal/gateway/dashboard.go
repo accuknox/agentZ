@@ -11,6 +11,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -569,10 +570,10 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 			WidgetRevision:  widget.Revision,
 			Records:         storedJSON,
 		})
-		if err != nil || inserted != int64(len(stored)) {
-			if err == nil {
-				err = fmt.Errorf("inserted %d of %d records", inserted, len(stored))
-			}
+		if err == nil && inserted != int64(len(stored)) {
+			err = fmt.Errorf("inserted %d of %d records", inserted, len(stored))
+		}
+		if err != nil {
 			apiutil.WriteError(w, r, mapDashboardStoreError("append dashboard data", err))
 			return
 		}
@@ -644,7 +645,7 @@ func writeDashboardQuotaError(w http.ResponseWriter, r *http.Request, limit *das
 	}
 	if limit.retryAfter > 0 {
 		seconds := max(int64(limit.retryAfter.Round(time.Second)/time.Second), 1)
-		w.Header().Set("Retry-After", fmt.Sprintf("%d", seconds))
+		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
 	}
 	apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_quota_exceeded",
 		limit.message, limit,
@@ -652,8 +653,7 @@ func writeDashboardQuotaError(w http.ResponseWriter, r *http.Request, limit *das
 }
 
 func writeDashboardQueryReservationError(w http.ResponseWriter, r *http.Request, err error) {
-	var limit *dashboardQuotaLimitError
-	if errors.As(err, &limit) {
+	if limit, ok := errors.AsType[*dashboardQuotaLimitError](err); ok {
 		writeDashboardQuotaError(w, r, limit)
 		return
 	}
@@ -667,8 +667,7 @@ func mapDashboardStoreError(action string, err error) *apiutil.APIError {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return apiutil.NewError(http.StatusGatewayTimeout, "dashboard_query_timeout", "dashboard query timed out", err)
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "57014" {
+	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok && pgErr.Code == "57014" {
 		return apiutil.NewError(http.StatusGatewayTimeout, "dashboard_query_timeout", "dashboard query timed out", err)
 	}
 	return mapGatewayStoreError(action, err)
@@ -691,7 +690,7 @@ func (s *Service) runDashboardRetention(ctx context.Context) {
 			cancel()
 			if err != nil {
 				if ctx.Err() == nil {
-					slog.ErrorContext(ctx, "delete expired dashboard records", slog.Any("err", err))
+					slog.ErrorContext(ctx, "delete expired dashboard records", "error", err)
 				}
 				break
 			}
@@ -702,20 +701,15 @@ func (s *Service) runDashboardRetention(ctx context.Context) {
 			}
 		}
 		if deletedRecords > 0 {
-			slog.InfoContext(
-				ctx,
-				"deleted expired dashboard records",
-				slog.Int64("records", deletedRecords),
-				slog.Int64("bytes", deletedBytes),
-			)
+			slog.InfoContext(ctx, "deleted expired dashboard records", "records", deletedRecords, "bytes", deletedBytes)
 		}
 		err := s.db.dashboards.DashboardDeleteExpiredAccounting(ctx, now.Add(-dashboardRetention))
 		if err != nil && ctx.Err() == nil {
-			slog.ErrorContext(ctx, "delete expired dashboard idempotency records", slog.Any("err", err))
+			slog.ErrorContext(ctx, "delete expired dashboard idempotency records", "error", err)
 		}
 		err = s.db.dashboards.DashboardDeleteExpiredWindows(ctx, now.Add(-48*time.Hour))
 		if err != nil && ctx.Err() == nil {
-			slog.ErrorContext(ctx, "delete expired dashboard quota windows", slog.Any("err", err))
+			slog.ErrorContext(ctx, "delete expired dashboard quota windows", "error", err)
 		}
 
 		select {
@@ -778,11 +772,12 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		widgets = slices.DeleteFunc(slices.Clone(allWidgets), func(widget dashboarddb.DashboardWidget) bool {
 			return !slices.Contains(wanted, widget.Name)
 		})
-	}
-	if req.Widgets != nil && len(widgets) != len(*req.Widgets) {
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusNotFound, "widget_not_found",
-			"one or more requested widgets do not exist", errBadRequest, "widgets", "must contain only widget names from this dashboard"))
-		return
+		if len(widgets) != len(wanted) {
+			apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusNotFound, "widget_not_found",
+				"one or more requested widgets do not exist", errBadRequest,
+				"widgets", "must contain only widget names from this dashboard"))
+			return
+		}
 	}
 
 	lease, err := s.reserveDashboardQuery(r.Context(), auth, quota)
@@ -822,7 +817,9 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 }
 
 func (s *Service) writeDashboardResponse(w http.ResponseWriter, r *http.Request, auth requestAuth, quota agentzv1alpha1.DashboardQuota, response any, returnedCells int64) {
-	byteMessage, cellMessage, field := "query response exceeds the byte limit. Request fewer widgets or points", "query returned too many cells. Request fewer widgets or points", "max_points"
+	byteMessage := "query response exceeds the byte limit. Request fewer widgets or points"
+	cellMessage := "query returned too many cells. Request fewer widgets or points"
+	field := "max_points"
 	if _, table := response.(gatewayapi.DashboardTablePage); table {
 		byteMessage = "table response exceeds the byte limit. Narrow the selected time range"
 		cellMessage = "table page returned too many cells. Narrow the selected time range"
@@ -834,9 +831,9 @@ func (s *Service) writeDashboardResponse(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if int64(len(raw)) > quota.Query.ResponseBytes.Value() {
+		detail := fmt.Sprintf("response is %d bytes. The configured maximum is %d", len(raw), quota.Query.ResponseBytes.Value())
 		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusTooManyRequests, "dashboard_response_limit_exceeded",
-			byteMessage, errBadRequest,
-			"spec.dashboardQuota.query.responseBytes", fmt.Sprintf("response is %d bytes. The configured maximum is %d", len(raw), quota.Query.ResponseBytes.Value())))
+			byteMessage, errBadRequest, "spec.dashboardQuota.query.responseBytes", detail))
 		return
 	}
 	if returnedCells > int64(quota.Query.CellsPerRequest) {
@@ -1018,7 +1015,6 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		NextPageToken: next,
 	}
 	s.writeDashboardResponse(w, r, auth, quota, response, int64(len(result)*len(definition.Columns)))
-
 }
 
 func (s *Service) reserveDashboardQuery(ctx context.Context, auth requestAuth, quota agentzv1alpha1.DashboardQuota) (uuid.UUID, error) {
@@ -1126,10 +1122,7 @@ func dashboardDataError(count int64) *gatewayapi.DashboardWidgetError {
 
 func dashboardBucketSeconds(period time.Duration, maxPoints int32) int32 {
 	required := int64(math.Ceil(period.Seconds() / float64(maxPoints)))
-	intervals := [...]int64{
-		1, 5, 10, 30, 60, 300, 900,
-		1800, 3600, 10800, 21600, 43200, 86400,
-	}
+	intervals := [...]int64{1, 5, 10, 30, 60, 300, 900, 1800, 3600, 10800, 21600, 43200, 86400}
 	for _, interval := range intervals {
 		if required <= interval {
 			return int32(interval)
@@ -1292,18 +1285,11 @@ func validateDashboardWidget(widget gatewayapi.DashboardWidgetDefinition) error 
 		if widget.Axes == nil || seriesCount == 0 || seriesCount > 5 || columnCount != 0 {
 			return errors.New("scatter plots require axes, 1-5 series, and no columns")
 		}
-		for _, axis := range []struct {
-			name, label string
-			unit        *string
-		}{{"x", widget.Axes.X.Label, widget.Axes.X.Unit}, {"y", widget.Axes.Y.Label, widget.Axes.Y.Unit}} {
-			if n := utf8.RuneCountInString(axis.label); n < 1 || n > 80 {
-				return fmt.Errorf("axes.%s.label must contain 1-80 characters", axis.name)
-			}
-			if axis.unit != nil {
-				if n := utf8.RuneCountInString(*axis.unit); n < 1 || n > 32 {
-					return fmt.Errorf("axes.%s.unit must contain 1-32 characters", axis.name)
-				}
-			}
+		if err := validateDashboardAxis("x", widget.Axes.X); err != nil {
+			return err
+		}
+		if err := validateDashboardAxis("y", widget.Axes.Y); err != nil {
+			return err
 		}
 	case gatewayapi.Table:
 		if columnCount == 0 || columnCount > 12 || seriesCount != 0 {
@@ -1319,6 +1305,19 @@ func validateDashboardWidget(widget gatewayapi.DashboardWidgetDefinition) error 
 	}
 	if widget.Kind != gatewayapi.Scatter && widget.Axes != nil {
 		return errors.New("only scatter plots may declare axes")
+	}
+	return nil
+}
+
+func validateDashboardAxis(name string, axis gatewayapi.DashboardScatterAxis) error {
+	if n := utf8.RuneCountInString(axis.Label); n < 1 || n > 80 {
+		return fmt.Errorf("axes.%s.label must contain 1-80 characters", name)
+	}
+	if axis.Unit == nil {
+		return nil
+	}
+	if n := utf8.RuneCountInString(*axis.Unit); n < 1 || n > 32 {
+		return fmt.Errorf("axes.%s.unit must contain 1-32 characters", name)
 	}
 	return nil
 }
@@ -1443,7 +1442,11 @@ func validateDashboardRecord(widget gatewayapi.DashboardWidgetDefinition, record
 		}
 		return nil
 	case gatewayapi.Sankey:
-		flow := gatewayapi.DashboardDataRecord{Source: record.Source, Target: record.Target, Value: record.Value}
+		flow := gatewayapi.DashboardDataRecord{
+			Source: record.Source,
+			Target: record.Target,
+			Value:  record.Value,
+		}
 		if shape != flow || record.Source == nil || record.Target == nil || record.Value == nil {
 			return errors.New("expected source, target, and value only")
 		}
@@ -1466,7 +1469,12 @@ func validateDashboardRecord(widget gatewayapi.DashboardWidgetDefinition, record
 		seriesMatches := record.Series != nil &&
 			*record.Series >= 0 &&
 			int(*record.Series) < len(widget.Series)
-		point := gatewayapi.DashboardDataRecord{Series: record.Series, X: record.X, Y: record.Y, Label: record.Label}
+		point := gatewayapi.DashboardDataRecord{
+			Series: record.Series,
+			X:      record.X,
+			Y:      record.Y,
+			Label:  record.Label,
+		}
 		if shape != point || record.X == nil || record.Y == nil || !seriesMatches {
 			if widget.Mode == gatewayapi.Temporal {
 				return errors.New("expected recorded_at, series, x, y, and optional label only")
@@ -1482,7 +1490,8 @@ func validateDashboardRecord(widget gatewayapi.DashboardWidgetDefinition, record
 		}
 		return nil
 	case gatewayapi.Table:
-		if shape != (gatewayapi.DashboardDataRecord{Cells: record.Cells}) || record.Cells == nil || len(*record.Cells) != len(widget.Columns) {
+		cellsMatch := record.Cells != nil && len(*record.Cells) == len(widget.Columns)
+		if shape != (gatewayapi.DashboardDataRecord{Cells: record.Cells}) || !cellsMatch {
 			fields := "cells only"
 			if widget.Mode == gatewayapi.Temporal {
 				fields = "recorded_at and cells only"
@@ -1533,14 +1542,23 @@ func queryDashboardWidgets(ctx context.Context, queries dashboarddb.Querier, aut
 		}
 		revisions = append(revisions, widget.Revision)
 		results = append(results, gatewayapi.DashboardWidgetQueryResult{
-			WidgetName: widget.Name, DataRevision: widget.Revision, Kind: kind, Status: gatewayapi.Empty,
-			Points: []gatewayapi.DashboardTimePoint{}, Categories: []gatewayapi.DashboardCategory{},
-			Scatter: []gatewayapi.DashboardScatterPoint{}, SankeyNodes: []gatewayapi.DashboardSankeyNode{}, SankeyLinks: []gatewayapi.DashboardSankeyLink{},
+			WidgetName:   widget.Name,
+			DataRevision: widget.Revision,
+			Kind:         kind,
+			Status:       gatewayapi.Empty,
+			Points:       []gatewayapi.DashboardTimePoint{},
+			Categories:   []gatewayapi.DashboardCategory{},
+			Scatter:      []gatewayapi.DashboardScatterPoint{},
+			SankeyNodes:  []gatewayapi.DashboardSankeyNode{},
+			SankeyLinks:  []gatewayapi.DashboardSankeyLink{},
 		})
 		byID[widget.Revision] = &results[len(results)-1]
 	}
 	counts, err := queries.DashboardCountInvalidRecords(ctx, dashboarddb.DashboardCountInvalidRecordsParams{
-		TenantNamespace: ns, WidgetRevisions: revisions, FromTime: req.From, ToTime: req.To,
+		TenantNamespace: ns,
+		WidgetRevisions: revisions,
+		FromTime:        req.From,
+		ToTime:          req.To,
 	})
 	if err != nil {
 		return nil, 0, mapDashboardStoreError("validate dashboard records", err)
@@ -1570,7 +1588,11 @@ func queryDashboardWidgets(ctx context.Context, queries dashboarddb.Querier, aut
 	var cells int64
 	if len(series) > 0 {
 		rows, err := queries.DashboardBucketTimeSeries(ctx, dashboarddb.DashboardBucketTimeSeriesParams{
-			TenantNamespace: ns, WidgetRevisions: series, FromTime: req.From, ToTime: req.To, BucketSeconds: bucket,
+			TenantNamespace: ns,
+			WidgetRevisions: series,
+			FromTime:        req.From,
+			ToTime:          req.To,
+			BucketSeconds:   bucket,
 		})
 		if err != nil {
 			return nil, 0, mapDashboardStoreError("query time series", err)
@@ -1593,7 +1615,10 @@ func queryDashboardWidgets(ctx context.Context, queries dashboarddb.Querier, aut
 	}
 	if len(categories) > 0 {
 		rows, err := queries.DashboardAggregateCategories(ctx, dashboarddb.DashboardAggregateCategoriesParams{
-			TenantNamespace: ns, WidgetRevisions: categories, FromTime: req.From, ToTime: req.To,
+			TenantNamespace: ns,
+			WidgetRevisions: categories,
+			FromTime:        req.From,
+			ToTime:          req.To,
 		})
 		if err != nil {
 			return nil, 0, mapDashboardStoreError("query categories", err)
@@ -1601,13 +1626,18 @@ func queryDashboardWidgets(ctx context.Context, queries dashboarddb.Querier, aut
 		for _, row := range rows {
 			result := byID[row.Revision]
 			result.Status = gatewayapi.Ok
-			result.Categories = append(result.Categories, gatewayapi.DashboardCategory{Label: row.Label, Values: row.Values})
+			category := gatewayapi.DashboardCategory{Label: row.Label, Values: row.Values}
+			result.Categories = append(result.Categories, category)
 			cells += int64(len(row.Values) + 1)
 		}
 	}
 	if len(scatter) > 0 {
 		rows, err := queries.DashboardSampleScatter(ctx, dashboarddb.DashboardSampleScatterParams{
-			TenantNamespace: ns, WidgetRevisions: scatter, FromTime: req.From, ToTime: req.To, MaxPoints: maxPoints,
+			TenantNamespace: ns,
+			WidgetRevisions: scatter,
+			FromTime:        req.From,
+			ToTime:          req.To,
+			MaxPoints:       maxPoints,
 		})
 		if err != nil {
 			return nil, 0, mapDashboardStoreError("query scatter", err)
@@ -1627,7 +1657,10 @@ func queryDashboardWidgets(ctx context.Context, queries dashboarddb.Querier, aut
 		}
 	}
 	if len(latest) > 0 {
-		rows, err := queries.DashboardReadRecords(ctx, dashboarddb.DashboardReadRecordsParams{TenantNamespace: ns, WidgetRevisions: latest})
+		rows, err := queries.DashboardReadRecords(ctx, dashboarddb.DashboardReadRecordsParams{
+			TenantNamespace: ns,
+			WidgetRevisions: latest,
+		})
 		if err != nil {
 			return nil, 0, mapDashboardStoreError("query latest records", err)
 		}
@@ -1659,10 +1692,16 @@ func queryDashboardWidgets(ctx context.Context, queries dashboarddb.Querier, aut
 					cells++
 					return i
 				}
-				result.SankeyLinks = append(result.SankeyLinks, gatewayapi.DashboardSankeyLink{Source: index(*record.Source), Target: index(*record.Target), Value: *record.Value})
+				link := gatewayapi.DashboardSankeyLink{
+					Source: index(*record.Source),
+					Target: index(*record.Target),
+					Value:  *record.Value,
+				}
+				result.SankeyLinks = append(result.SankeyLinks, link)
 				cells += 3
 			default:
-				result.Categories = append(result.Categories, gatewayapi.DashboardCategory{Label: *record.Category, Values: *record.Values})
+				category := gatewayapi.DashboardCategory{Label: *record.Category, Values: *record.Values}
+				result.Categories = append(result.Categories, category)
 				cells += int64(len(*record.Values) + 1)
 			}
 		}

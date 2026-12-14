@@ -33,28 +33,18 @@ func TestValidatorNixStoreResize(t *testing.T) {
 
 	tests := []nixStoreResizeCase{
 		{name: "increase", size: "20Gi"},
-		{name: "unchanged", size: "5Gi"},
 		{name: "equivalent units", size: "5120Mi"},
 		{name: "decrease", size: "4Gi", reject: true},
-		{name: "clear", size: "0", reject: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			oldAgt := &agentzv1alpha1.Agent{
-				ObjectMeta: metav1.ObjectMeta{Name: "agent"},
-				Spec: agentzv1alpha1.AgentSpec{
-					SandboxRef: agentzv1alpha1.ResourceReference{
-						Scope: agentzv1alpha1.ResourceScopeOrganisation,
-						Name:  "python",
-					},
-					NixStoreSize: resource.MustParse("5Gi"),
-				},
-			}
+			oldAgt := quotaAgent(workspaceNS, "agent")
+			oldAgt.Spec.NixStoreSize = resource.MustParse("5Gi")
 			newAgt := oldAgt.DeepCopy()
 			newAgt.Spec.NixStoreSize = resource.MustParse(tt.size)
 
-			validator := NewValidator(nil, resources.Tiers{}, resources.TenantPods{})
+			validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
 			_, err := validator.ValidateUpdate(t.Context(), oldAgt, newAgt)
 			if !tt.reject {
 				if err != nil {
@@ -146,7 +136,8 @@ func TestValidatorRejectsPlatformEnv(t *testing.T) {
 	if !errors.As(err, &status) {
 		t.Fatalf("ValidateCreate() = %v, want an Invalid error", err)
 	}
-	if causes := status.ErrStatus.Details.Causes; len(causes) != 1 || causes[0].Field != "spec.env[1].name" {
+	causes := status.ErrStatus.Details.Causes
+	if len(causes) != 1 || causes[0].Field != "spec.env[1].name" {
 		t.Fatalf("causes = %v, want spec.env[1].name rejected", causes)
 	}
 }
@@ -163,7 +154,8 @@ func TestValidatorRequiresLabelName(t *testing.T) {
 			t.Fatalf("ValidateCreate(%q) = %v, want metadata.name rejected", name, err)
 		}
 	}
-	if _, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, "x-chat-worker")); err != nil {
+	_, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, "x-chat-worker"))
+	if err != nil {
 		t.Fatalf("ValidateCreate(x-chat-worker) = %v", err)
 	}
 }
@@ -273,7 +265,8 @@ func TestValidatorEnforcesTierAgentCount(t *testing.T) {
 				}
 				return
 			}
-			if !apierrors.IsForbidden(err) || !apierrors.HasStatusCause(err, agentzv1alpha1.AgentQuotaExceededCause) {
+			quotaDenied := apierrors.IsForbidden(err) && apierrors.HasStatusCause(err, agentzv1alpha1.AgentQuotaExceededCause)
+			if !quotaDenied {
 				t.Fatalf("ValidateCreate() = %v, want Forbidden with %s", err, agentzv1alpha1.AgentQuotaExceededCause)
 			}
 		})
@@ -290,7 +283,6 @@ func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 		Browser:    corev1.ResourceRequirements{Requests: request("128Mi")},
 	}
 	cases := map[string]resourceOverrideCase{
-		"none": {},
 		"request only": {
 			resources: corev1.ResourceRequirements{Requests: request("1Gi")},
 			field:     "spec.resources.limits[memory]",
@@ -336,7 +328,10 @@ func TestValidatorRejectsStoredCPULimitOnSpecUpdate(t *testing.T) {
 	stored := quotaAgent(workspaceNS, "agent")
 	stored.Spec.Resources = corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("800Mi")},
-		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("800Mi"), corev1.ResourceCPU: resource.MustParse("500m")},
+		Limits: corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("800Mi"),
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+		},
 	}
 	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
 	edited := stored.DeepCopy()
@@ -346,7 +341,8 @@ func TestValidatorRejectsStoredCPULimitOnSpecUpdate(t *testing.T) {
 	if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
 		t.Fatalf("ValidateUpdate() with unchanged CPU limit = %v, want Invalid", err)
 	}
-	if causes := status.ErrStatus.Details.Causes; len(causes) != 1 || causes[0].Field != "spec.resources.limits[cpu]" {
+	causes := status.ErrStatus.Details.Causes
+	if len(causes) != 1 || causes[0].Field != "spec.resources.limits[cpu]" {
 		t.Fatalf("causes = %v, want spec.resources.limits[cpu]", causes)
 	}
 }

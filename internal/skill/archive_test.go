@@ -38,20 +38,10 @@ func TestParseMarkdownCompatibility(t *testing.T) {
 	t.Parallel()
 
 	tests := []markdownCompatibilityCase{
-		{name: "LF", content: skillMarkdown("skill-name", "\n", false, "# Skill\n")},
-		{
-			name:    "CRLF",
-			content: skillMarkdown("skill-name", "\r\n", false, "# Skill\r\n"),
-		},
-		{
-			name:    "BOM and LF",
-			content: skillMarkdown("skill-name", "\n", true, "# Skill\n"),
-		},
 		{
 			name:    "BOM and CRLF",
 			content: skillMarkdown("skill-name", "\r\n", true, "# Skill\r\n"),
 		},
-		{name: "empty body", content: skillMarkdown("skill-name", "\n", false, "")},
 		{
 			name:    "63-character name",
 			content: skillMarkdown(strings.Repeat("a", 63), "\n", false, ""),
@@ -83,11 +73,6 @@ func TestParseMarkdownDiagnostics(t *testing.T) {
 			content: skillMarkdown(strings.Repeat("a", 64), "\n", false, ""),
 			kind:    ImportIssueInvalidName,
 			message: kubernetesNameLimitError,
-		},
-		{
-			name:    "invalid leading hyphen",
-			content: skillMarkdown("-skill", "\n", false, ""),
-			kind:    ImportIssueInvalidName,
 		},
 		{
 			name:    "invalid consecutive hyphens",

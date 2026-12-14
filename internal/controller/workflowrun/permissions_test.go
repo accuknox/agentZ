@@ -18,6 +18,12 @@ func effect(rules gatewayapi.OpencodePermissionRuleset, action string) gatewayap
 	return ""
 }
 
+type sessionPermissionCase struct {
+	name   string
+	action string
+	want   gatewayapi.OpencodePermissionEffect
+}
+
 // TestSessionPermissions checks what a workflow run session may do on top of the Agent's rules.
 func TestSessionPermissions(t *testing.T) {
 	t.Parallel()
@@ -29,11 +35,7 @@ func TestSessionPermissions(t *testing.T) {
 		},
 	}}
 	allow, deny := gatewayapi.Allow, gatewayapi.Deny
-	tests := []struct {
-		name   string
-		action string
-		want   gatewayapi.OpencodePermissionEffect
-	}{
+	tests := []sessionPermissionCase{
 		{"no questions", "question", deny},
 		{"reports its own outcome", "set_workflowrun_status", allow},
 		{"no runs started from a run", "start_workflow_run", deny},

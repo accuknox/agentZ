@@ -5,9 +5,9 @@ import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
 import { Spinner } from "@/components/ui/spinner"
 import { formatCompactNumber } from "@/lib/format"
 import { browserCall, unwrap } from "@/lib/gateway/call"
-import type { InferenceModelSuggestion } from "@/lib/gateway/client"
 import {
   type InferenceModel,
+  type InferenceModelSuggestion,
   type InferenceProvider,
   type InferenceProviderKind,
   type InferenceProviderWriteDiscriminatorWritable,

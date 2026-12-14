@@ -58,7 +58,7 @@ export function DestructiveConfirmationForm({
     }
     return result
   }, {})
-  const impact = Object.entries(Object.groupBy(state.items ?? items, ({ group }) => group))
+  const impact = [...Map.groupBy(state.items ?? items, ({ group }) => group)]
 
   return (
     <form
@@ -82,7 +82,7 @@ export function DestructiveConfirmationForm({
       ) : null}
       {impact.length ? (
         <div className="max-h-72 space-y-3 overflow-y-auto rounded-md border p-3 text-sm">
-          {impact.map(([group, groupItems = []]) => (
+          {impact.map(([group, groupItems]) => (
             <section key={group} aria-label={group}>
               <h3 className="text-xs font-medium text-muted-foreground">
                 {group} · {groupItems.length}

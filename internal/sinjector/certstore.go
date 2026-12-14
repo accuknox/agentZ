@@ -57,9 +57,6 @@ func (s *certStore) Get(hostname string, gen func() (*tls.Certificate, error)) (
 		s.items[hostname] = elem
 		for s.limit > 0 && s.order.Len() > s.limit {
 			back := s.order.Back()
-			if back == nil {
-				break
-			}
 			entry := back.Value.(certEntry)
 			delete(s.items, entry.host)
 			s.order.Remove(back)

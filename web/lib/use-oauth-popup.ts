@@ -122,7 +122,7 @@ export function useOAuthPopup(windowNamePrefix: string) {
 
       if (typeof BroadcastChannel !== "undefined") {
         const channel = new BroadcastChannel(oauthBroadcastChannelName)
-        channel.onmessage = (event: MessageEvent<OAuthPopupMessage>) => {
+        channel.onmessage = (event: MessageEvent<unknown>) => {
           handlePopupMessage(event.data)
         }
         broadcastChannelRef.current = channel

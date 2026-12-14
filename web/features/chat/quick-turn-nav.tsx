@@ -3,6 +3,8 @@ import { type TimelineRow } from "@/features/transcript/timeline"
 import { cn } from "@/lib/utils"
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react"
 
+const markWidths = ["w-6 bg-muted-foreground/75", "w-4", "w-2.5"]
+
 export function QuickTurnNav({
   listRef,
   rows,
@@ -138,13 +140,7 @@ export function QuickTurnNav({
             aria-hidden="true"
             className={cn(
               "absolute left-0 h-0.5 -translate-y-1/2 rounded-full bg-muted-foreground/35 transition-[background-color,width] duration-150",
-              active === index
-                ? "w-6 bg-muted-foreground/75"
-                : active !== undefined && Math.abs(active - index) === 1
-                  ? "w-4"
-                  : active !== undefined && Math.abs(active - index) === 2
-                    ? "w-2.5"
-                    : "w-2"
+              active === undefined ? "w-2" : (markWidths[Math.abs(active - index)] ?? "w-2")
             )}
             key={turn.key}
             style={{ top: `${(index / (turns.length - 1)) * 100}%` }}

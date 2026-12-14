@@ -1,7 +1,7 @@
 "use client"
 
 import { LegendList, type LegendListRef } from "@legendapp/list/react"
-import { queryOptions, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import { useMemo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import {
   BotIcon,
@@ -128,8 +128,8 @@ export function WorkGroup({
     queryClient.setQueryData(key, !expanded)
     // The same entry can acquire siblings while its details are open.
     if (single?.type === "tool") {
-      const entry = queryOptions({ queryKey: ["chatActivityEntry", scope, single.key] })
-      queryClient.setQueryData(entry.queryKey, !expanded)
+      const entryKey = ["chatActivityEntry", scope, single.key]
+      queryClient.setQueryData(entryKey, !expanded)
     }
   }
   const work = { active, scope, onAgentFileOpen }

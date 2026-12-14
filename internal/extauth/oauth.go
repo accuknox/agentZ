@@ -16,14 +16,10 @@ import (
 
 func (s *Service) resolveOAuthRequest(ctx context.Context, conn *agentzv1alpha1.MCPConnection, attrs *requestAttrs) (injectedRequest, error) {
 	token, location, refreshAttempted, err := s.resolveOAuthAccessToken(ctx, conn)
-	if refreshAttempted {
-		attrs.refreshAttempted = true
-	}
+	attrs.refreshAttempted = refreshAttempted
+	attrs.refreshSucceeded = refreshAttempted && err == nil
 	if err != nil {
 		return injectedRequest{}, err
-	}
-	if refreshAttempted {
-		attrs.refreshSucceeded = true
 	}
 	return injectionForLocation(location, token)
 }
@@ -56,7 +52,8 @@ func (s *Service) resolveOAuthAccessToken(ctx context.Context, conn *agentzv1alp
 		return "", nil, true, ctx.Err()
 	case result := <-refresh:
 		if result.Err != nil {
-			if latest, err := s.readOAuthRecord(ctx, *auth.SecretRef); err == nil && oauth.TokenUsable(latest.Token, time.Now().UTC()) {
+			latest, err := s.readOAuthRecord(ctx, *auth.SecretRef)
+			if err == nil && oauth.TokenUsable(latest.Token, time.Now().UTC()) {
 				return latest.Token.AccessToken, auth.Location, true, nil
 			}
 			return "", nil, true, result.Err
@@ -121,7 +118,6 @@ func (s *Service) refreshOAuthToken(ctx context.Context, conn *agentzv1alpha1.MC
 }
 
 func (s *Service) readBearerRecord(ctx context.Context, ref agentzv1alpha1.MCPConnectionSecretRef) (mcp.BearerSecretRecord, error) {
-	var record mcp.BearerSecretRecord
 	secretCtx, cancel := context.WithTimeout(ctx, kubeRequestTimeout)
 	defer cancel()
 

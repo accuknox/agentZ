@@ -92,12 +92,10 @@ func (s *Service) ListCopilotStudioIntegrations(w http.ResponseWriter, r *http.R
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	items, next := cursorPage(
-		rows, limit, s.copilotStudioIntegrationView,
-		func(row gatewaydb.CopilotStudioIntegration) copilotStudioPageCursor {
-			return copilotStudioPageCursor{Scope: pageScope, ID: row.ID}
-		},
-	)
+	pageCursor := func(row gatewaydb.CopilotStudioIntegration) copilotStudioPageCursor {
+		return copilotStudioPageCursor{Scope: pageScope, ID: row.ID}
+	}
+	items, next := cursorPage(rows, limit, s.copilotStudioIntegrationView, pageCursor)
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListCopilotStudioIntegrationsResponse{
 		Enabled:       s.cfg.CopilotStudioAudience != "",
 		Integrations:  items,
@@ -189,9 +187,10 @@ func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request
 		}
 		return item
 	}
-	items, next := cursorPage(rows, limit, summary, func(row gatewaydb.GatewayListCopilotStudioAgentsRow) copilotStudioPageCursor {
+	pageCursor := func(row gatewaydb.GatewayListCopilotStudioAgentsRow) copilotStudioPageCursor {
 		return copilotStudioPageCursor{Scope: pageScope, ID: row.AgentID}
-	})
+	}
+	items, next := cursorPage(rows, limit, summary, pageCursor)
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListCopilotStudioAgentsResponse{
 		Agents:        items,
 		NextPageToken: next,
@@ -261,7 +260,8 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if s.cfg.CopilotStudioAudience == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(503, "unavailable", "Copilot Studio is not configured on this installation.", nil))
+		message := "Copilot Studio is not configured on this installation."
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "unavailable", message, nil))
 		return
 	}
 	var input gatewayapi.CopilotStudioIntegrationInput
@@ -364,13 +364,9 @@ func copilotStudioPolicyCompatibility(bundle *guardrails.Bundle) error {
 		if check.Action == "mask" && check.Mode == "enforce" {
 			return fmt.Errorf("%w: check %q masks content, but the webhook accepts only allow or block", errCopilotStudioPolicy, check.Name)
 		}
-		available := false
-		for _, scope := range check.Scopes {
-			if scope != "instructions" {
-				available = true
-				break
-			}
-		}
+		available := slices.ContainsFunc(check.Scopes, func(scope string) bool {
+			return scope != "instructions"
+		})
 		if !available {
 			return fmt.Errorf("%w: check %q requires unavailable system instructions", errCopilotStudioPolicy, check.Name)
 		}
@@ -441,8 +437,7 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		err = s.openAPI.Components.Schemas["CopilotStudioEvaluationRequest"].Value.VisitJSON(document)
 	}
 	if err != nil {
-		var schemaError *openapi3.SchemaError
-		if errors.As(err, &schemaError) {
+		if schemaError, ok := errors.AsType[*openapi3.SchemaError](err); ok {
 			slog.WarnContext(
 				ctx,
 				"Invalid Copilot Studio webhook contract",

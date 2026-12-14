@@ -127,6 +127,12 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
     () => new Map(availableAgents.map((agent) => [agent.name, agent])),
     [availableAgents]
   )
+  const closeSearch = () => {
+    setSearchOpen(false)
+    setSearchText("")
+    setSearch("")
+    searchTrigger.current?.focus({ preventScroll: true })
+  }
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SessionToolbar {...toolbar} />
@@ -143,11 +149,7 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
               className="h-8 border-sidebar-border bg-sidebar-control-surface pr-8 pl-8"
               onChange={(event) => setSearchText(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key !== "Escape") return
-                setSearchOpen(false)
-                setSearchText("")
-                setSearch("")
-                searchTrigger.current?.focus({ preventScroll: true })
+                if (event.key === "Escape") closeSearch()
               }}
               placeholder="Search chats"
               ref={searchInput}
@@ -156,12 +158,7 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
             <Button
               aria-label="Clear search"
               className="absolute top-0 right-(--sidebar-content-inset) size-8 text-sidebar-muted-foreground hover:text-sidebar-accent-foreground"
-              onClick={() => {
-                setSearchOpen(false)
-                setSearchText("")
-                setSearch("")
-                searchTrigger.current?.focus({ preventScroll: true })
-              }}
+              onClick={closeSearch}
               size="icon-sm"
               variant="ghost"
             >
@@ -174,78 +171,82 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
             aria-label="Unsent drafts"
             className="mx-(--sidebar-content-inset) mb-2 flex shrink-0 flex-col gap-0.5 border-b border-sidebar-border pb-2"
           >
-            {drafts.map((draft) => (
-              <ContextMenu key={draft.id}>
-                <ContextMenuTrigger asChild>
-                  <li
-                    className={cn(
-                      "group/draft relative list-none rounded-lg py-0.5 transition-colors",
-                      query.get("draft") === draft.id
-                        ? "bg-sidebar-accent"
-                        : "bg-primary/5 focus-within:bg-primary/10 hover:bg-primary/10 data-[state=open]:bg-primary/10"
-                    )}
-                  >
-                    <Link
-                      prefetch={false}
-                      aria-label={`Open unsent draft: ${draft.message.text.trim().split("\n", 1)[0] || `${draft.message.files.length} attachment${draft.message.files.length === 1 ? "" : "s"}`}`}
-                      aria-current={query.get("draft") === draft.id ? "page" : undefined}
-                      className="block h-20 min-w-0 rounded-[inherit] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset) pr-8 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset"
-                      onClick={(event) => {
-                        if (
-                          event.button ||
-                          event.metaKey ||
-                          event.ctrlKey ||
-                          event.shiftKey ||
-                          event.altKey
-                        )
-                          return
-                        if (!hasVisibleChat()) return
-                        event.preventDefault()
-                        setOpenMobile(false)
-                        window.history.pushState(null, "", event.currentTarget.href)
-                      }}
-                      href={
-                        `${workspacePath}/sessions/new?${new URLSearchParams({ agent: draft.agentName, draft: draft.id, ...(draft.projectId ? { project: draft.projectId } : {}) })}` as Route
-                      }
+            {drafts.map((draft) => {
+              const label =
+                draft.message.text.trim().split("\n", 1)[0] ||
+                `${draft.message.files.length} attachment${draft.message.files.length === 1 ? "" : "s"}`
+              return (
+                <ContextMenu key={draft.id}>
+                  <ContextMenuTrigger asChild>
+                    <li
+                      className={cn(
+                        "group/draft relative list-none rounded-lg py-0.5 transition-colors",
+                        query.get("draft") === draft.id
+                          ? "bg-sidebar-accent"
+                          : "bg-primary/5 focus-within:bg-primary/10 hover:bg-primary/10 data-[state=open]:bg-primary/10"
+                      )}
                     >
-                      <span className="flex h-5 items-center gap-1.5 text-xs text-sidebar-muted-foreground">
-                        <SquarePen aria-hidden className="size-3.5 shrink-0 text-primary" />
-                        {draft.agentName ? (
-                          <SessionAgentIcon agent={agents.get(draft.agentName)} />
-                        ) : null}
-                        <span className="truncate font-medium">
-                          {projects.data?.find((project) => project.id === draft.projectId)?.name ??
-                            draft.agentName}
+                      <Link
+                        prefetch={false}
+                        aria-label={`Open unsent draft: ${label}`}
+                        aria-current={query.get("draft") === draft.id ? "page" : undefined}
+                        className="block h-20 min-w-0 rounded-[inherit] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset) pr-8 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset"
+                        onClick={(event) => {
+                          if (
+                            event.button ||
+                            event.metaKey ||
+                            event.ctrlKey ||
+                            event.shiftKey ||
+                            event.altKey
+                          )
+                            return
+                          if (!hasVisibleChat()) return
+                          event.preventDefault()
+                          setOpenMobile(false)
+                          window.history.pushState(null, "", event.currentTarget.href)
+                        }}
+                        href={
+                          `${workspacePath}/sessions/new?${new URLSearchParams({ agent: draft.agentName, draft: draft.id, ...(draft.projectId ? { project: draft.projectId } : {}) })}` as Route
+                        }
+                      >
+                        <span className="flex h-5 items-center gap-1.5 text-xs text-sidebar-muted-foreground">
+                          <SquarePen aria-hidden className="size-3.5 shrink-0 text-primary" />
+                          {draft.agentName ? (
+                            <SessionAgentIcon agent={agents.get(draft.agentName)} />
+                          ) : null}
+                          <span className="truncate font-medium">
+                            {projects.data?.find((project) => project.id === draft.projectId)
+                              ?.name ?? draft.agentName}
+                          </span>
                         </span>
-                      </span>
-                      <span className="mt-0.5 block truncate text-sm leading-6 font-medium text-sidebar-foreground">
-                        {draft.message.text.trim().split("\n", 1)[0] ||
-                          `${draft.message.files.length} attachment${draft.message.files.length === 1 ? "" : "s"}`}
-                      </span>
-                    </Link>
-                    <Button
-                      size="icon-sm"
-                      variant="ghost"
-                      className="absolute top-1 right-1 opacity-0 group-focus-within/draft:opacity-100 group-hover/draft:opacity-100 [@media(hover:none)]:opacity-100"
-                      aria-label="Discard draft"
+                        <span className="mt-0.5 block truncate text-sm leading-6 font-medium text-sidebar-foreground">
+                          {label}
+                        </span>
+                      </Link>
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        className="absolute top-1 right-1 opacity-0 group-focus-within/draft:opacity-100 group-hover/draft:opacity-100 [@media(hover:none)]:opacity-100"
+                        aria-label="Discard draft"
+                        disabled={Boolean(draft.submission)}
+                        onClick={() => discardDraft(draft)}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    </li>
+                  </ContextMenuTrigger>
+                  <ContextMenuContent>
+                    <ContextMenuItem
+                      variant="destructive"
                       disabled={Boolean(draft.submission)}
-                      onClick={() => discardDraft(draft)}
+                      onSelect={() => discardDraft(draft)}
                     >
-                      <X className="size-3.5" />
-                    </Button>
-                  </li>
-                </ContextMenuTrigger>
-                <ContextMenuContent>
-                  <ContextMenuItem
-                    variant="destructive"
-                    disabled={Boolean(draft.submission)}
-                    onSelect={() => discardDraft(draft)}
-                  >
-                    <Trash2 /> Discard draft
-                  </ContextMenuItem>
-                </ContextMenuContent>
-              </ContextMenu>
-            ))}
+                      <Trash2 /> Discard draft
+                    </ContextMenuItem>
+                  </ContextMenuContent>
+                </ContextMenu>
+              )
+            })}
           </ul>
         ) : null}
         {pinnedSessions.length > 0 || pinned.isError ? (
@@ -365,7 +366,6 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
                 <SessionGroup
                   onNewChat={newProjectChat}
                   projectActions={projectActions}
-
                   activeAgentName={activeAgentName}
                   activeSessionId={activeSessionId}
                   agents={agents}

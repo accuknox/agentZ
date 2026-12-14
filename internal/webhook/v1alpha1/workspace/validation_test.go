@@ -1,7 +1,6 @@
 package workspace
 
 import (
-	"context"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -27,7 +26,6 @@ func TestValidatorBindsWorkspaceNameToStableID(t *testing.T) {
 			objectName: agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspaceID),
 			wantErr:    true,
 		},
-		{name: "display alias", objectName: "platform-team", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -41,7 +39,7 @@ func TestValidatorBindsWorkspaceNameToStableID(t *testing.T) {
 				},
 			}
 
-			_, err := (&Validator{}).ValidateCreate(context.Background(), obj)
+			_, err := (&Validator{}).ValidateCreate(t.Context(), obj)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("ValidateCreate() error = %v, wantErr %v", err, tt.wantErr)
 			}

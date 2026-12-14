@@ -43,7 +43,9 @@ import (
 )
 
 func (r *Reconciler) reconcileConfigMap(ctx context.Context, agt *agentzv1alpha1.Agent, opencodeCfg string, instructionFiles []opencodeInstructionFile, skills []skill.ManifestSkill) error {
-	current := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: agt.Name, Namespace: agt.Namespace}}
+	current := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: agt.Name, Namespace: agt.Namespace},
+	}
 	return r.apply(ctx, agt, current, resourceLabels(agt), func() error {
 		current.Data = map[string]string{opencodeConfigKey: opencodeCfg}
 		for _, item := range instructionFiles {
@@ -89,23 +91,36 @@ func (r *Reconciler) apply(ctx context.Context, agt *agentzv1alpha1.Agent, obj c
 }
 
 func (r *Reconciler) reconcileService(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	desired := r.buildService(agt)
-	current := &corev1.Service{}
-	current.Name = desired.Name
-	current.Namespace = desired.Namespace
-
-	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
-		current.Labels = desired.Labels
-		current.Annotations = desired.Annotations
-		current.Spec.Ports = desired.Spec.Ports
-		current.Spec.Selector = desired.Spec.Selector
-		current.Spec.Type = desired.Spec.Type
-		return ctrl.SetControllerReference(agt, current, r.Scheme)
-	})
-	if err != nil {
-		return fmt.Errorf("create or patch service: %w", err)
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: agt.Name, Namespace: agt.Namespace},
 	}
-	return nil
+	return r.apply(ctx, agt, service, resourceLabels(agt), func() error {
+		service.Spec.Type = corev1.ServiceTypeClusterIP
+		service.Spec.Selector = selectorLabels(agt)
+		service.Spec.Ports = []corev1.ServicePort{
+			{
+				Name:       "http",
+				Port:       4096,
+				TargetPort: intstr.FromInt32(4096),
+				Protocol:   corev1.ProtocolTCP,
+			},
+			{
+				Name:       filesystemContainerName,
+				Port:       filesystemPort,
+				TargetPort: intstr.FromInt32(filesystemPort),
+				Protocol:   corev1.ProtocolTCP,
+			},
+		}
+		if agt.Spec.Browser.Enabled {
+			service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{
+				Name:       "browser",
+				Port:       agentzv1alpha1.BrowserPort,
+				TargetPort: intstr.FromInt32(agentzv1alpha1.BrowserPort),
+				Protocol:   corev1.ProtocolTCP,
+			})
+		}
+		return nil
+	})
 }
 
 func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, agt *agentzv1alpha1.Agent) error {
@@ -193,7 +208,9 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 // applyDeployment moves the Agent's Deployment named by desired to its spec,
 // keeping the labels and annotations others set.
 func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, desired *appsv1.Deployment) (*appsv1.Deployment, error) {
-	current := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
+	current := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace},
+	}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
 		templateAnnotations := maps.Clone(current.Spec.Template.Annotations)
 		current.Spec = desired.Spec
@@ -217,49 +234,10 @@ func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Ag
 	return current, err
 }
 
-func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
-	service := &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        agt.Name,
-			Namespace:   agt.Namespace,
-			Labels:      resourceLabels(agt),
-			Annotations: agt.Annotations,
-		},
-		Spec: corev1.ServiceSpec{
-			Type:     corev1.ServiceTypeClusterIP,
-			Selector: selectorLabels(agt),
-			Ports: []corev1.ServicePort{
-				{
-					Name:       "http",
-					Port:       4096,
-					TargetPort: intstr.FromInt32(4096),
-					Protocol:   corev1.ProtocolTCP,
-				},
-				{
-					Name:       filesystemContainerName,
-					Port:       filesystemPort,
-					TargetPort: intstr.FromInt32(filesystemPort),
-					Protocol:   corev1.ProtocolTCP,
-				},
-			},
-		},
-	}
-	if agt.Spec.Browser.Enabled {
-		service.Spec.Ports = append(service.Spec.Ports, corev1.ServicePort{
-			Name:       "browser",
-			Port:       agentzv1alpha1.BrowserPort,
-			TargetPort: intstr.FromInt32(agentzv1alpha1.BrowserPort),
-			Protocol:   corev1.ProtocolTCP,
-		})
-	}
-	return service
-}
-
 func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hash string, envCfg sandboxConfig, environment string) *appsv1.Deployment {
 	image := cmp.Or(agt.Spec.Image, r.Config.AgentDefaultImage)
 	labels := resourceLabels(agt)
-	podLabels := make(map[string]string, len(labels))
-	maps.Copy(podLabels, labels)
+	podLabels := maps.Clone(labels)
 
 	podAnnotations := make(map[string]string, len(agt.Annotations)+1)
 	maps.Copy(podAnnotations, agt.Annotations)
@@ -599,9 +577,8 @@ func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig)
 		corev1.EnvVar{Name: "OPENCODE_OTLP_ENDPOINT", Value: telemetryURL},
 		corev1.EnvVar{Name: "OPENCODE_DISABLE_LOGS", Value: "true"},
 		corev1.EnvVar{
-			Name: "OPENCODE_DISABLE_METRICS",
-			Value: "session.count,subtask.count,retry.count,session.duration,session.token.total,session.cost.total," +
-				"message.count,model.usage,token.usage,cost.usage,cache.count,commit.count,tool.duration",
+			Name:  "OPENCODE_DISABLE_METRICS",
+			Value: "session.count,subtask.count,retry.count,session.duration,session.token.total,session.cost.total,message.count,model.usage,token.usage,cost.usage,cache.count,commit.count,tool.duration",
 		},
 	)
 }
@@ -663,13 +640,21 @@ func (r *Reconciler) egressEnv(agt *agentzv1alpha1.Agent, workspace agentzv1alph
 }
 
 func agentClaim(agent string) corev1.Volume {
-	return corev1.Volume{Name: agentClaimVolume, VolumeSource: corev1.VolumeSource{
-		PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: agent + "-nix"},
-	}}
+	return corev1.Volume{
+		Name: agentClaimVolume,
+		VolumeSource: corev1.VolumeSource{
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: agent + "-nix"},
+		},
+	}
 }
 
 func agentConfig(agent string) corev1.Volume {
-	return corev1.Volume{Name: configVolume, VolumeSource: corev1.VolumeSource{
-		ConfigMap: &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: agent}},
-	}}
+	return corev1.Volume{
+		Name: configVolume,
+		VolumeSource: corev1.VolumeSource{
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: agent},
+			},
+		},
+	}
 }

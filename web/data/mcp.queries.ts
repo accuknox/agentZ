@@ -1,6 +1,5 @@
 import "server-only"
 import { cacheLife, cacheTag } from "next/cache"
-
 import { privateCall, gatewayPage } from "./gateway"
 import type { Page } from "@/data/types"
 import {
@@ -8,7 +7,6 @@ import {
   type ListMcpConnectionsData,
   type McpConnectionSummary,
 } from "@/lib/gateway/client"
-
 import { mcpsTag } from "@/data/cache"
 
 type ListMcpConnectionsQueryResponse = Page<"mcpConnections", McpConnectionSummary>

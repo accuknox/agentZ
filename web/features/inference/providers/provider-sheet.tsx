@@ -228,16 +228,12 @@ export function ProviderSheet({
         setSubmitError(result.error.message)
         return
       }
-      const pools = result.data?.pools ?? []
+      const { pools, sandboxes } = result.data
       if (pools.length === 0) {
         save(values)
         return
       }
-      setImpact({
-        values,
-        pools,
-        sandboxes: result.data?.sandboxes ?? [],
-      })
+      setImpact({ values, pools, sandboxes })
     })
   }
 

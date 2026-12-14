@@ -12,12 +12,13 @@ func TestCheckCIDR(t *testing.T) {
 			t.Errorf("CheckCIDR(%s) = %v, want nil", raw, err)
 		}
 	}
-	for _, raw := range []string{
+	reserved := []string{
 		"0.0.0.0/0", "::/0", "128.0.0.0/1", "169.254.169.254/32", "169.254.0.0/16", "127.0.0.1/32",
 		"0.0.0.0/32", "224.0.0.1/32", "255.255.255.255/32", "100.100.100.200/32", "fe80::1/128",
 		"fd00:ec2::254/128", "::1/128", "::ffff:169.254.169.254/128", "ff02::1/128", "168.63.129.16/32",
 		"192.0.0.192/32", "::a9fe:a9fe/128", "64:ff9b::a9fe:a9fe/128", "64:ff9b::/96", "64:ff9b:1::/48",
-	} {
+	}
+	for _, raw := range reserved {
 		if err := CheckCIDR(netip.MustParsePrefix(raw)); err == nil {
 			t.Errorf("CheckCIDR(%s) = nil, want an error", raw)
 		}
@@ -26,21 +27,23 @@ func TestCheckCIDR(t *testing.T) {
 
 func TestCheckHost(t *testing.T) {
 	t.Parallel()
-	for _, host := range []string{
+	allowed := []string{
 		"api.example.com", "10.0.0.5", "llm.corp.internal", "[2001:db8::1]", "svc.example.com", "a.svc.example.com",
 		"kubernetes.default", "xn--bcher-kva.example",
-	} {
+	}
+	for _, host := range allowed {
 		if err := CheckHost(host); err != nil {
 			t.Errorf("CheckHost(%q) = %v, want nil", host, err)
 		}
 	}
-	for _, host := range []string{
+	refused := []string{
 		"169.254.169.254", "[fe80::1%eth0]", "fd00:ec2::254", "127.0.0.1", "0.0.0.0", "::", "localhost",
 		"api.localhost", "kubernetes", "openbao", "openbao.openbao.svc", "openbao.openbao.svc.cluster.local",
 		"OpenBao.OpenBao.SVC.Cluster.Local.", "cluster.local", "a.b.svc.corp.example", "127.1", "0x7f.0x1",
 		"10-42-0-5.default.pod", "openbao.openbao.ｓｖｃ", "１６９.２５４.１６９.２５４", "bücher.example", "a..example.com",
 		"168.63.129.16", "::a9fe:a9fe", "64:ff9b::a9fe:a9fe", "",
-	} {
+	}
+	for _, host := range refused {
 		if err := CheckHost(host); err == nil {
 			t.Errorf("CheckHost(%q) = nil, want an error", host)
 		}
@@ -49,12 +52,26 @@ func TestCheckHost(t *testing.T) {
 
 func TestIsPrivateHost(t *testing.T) {
 	t.Parallel()
-	for host, want := range map[string]bool{
-		"api.example.com": false, "203.0.113.7": false, "10.1.2.3": true, "192.168.1.1": true,
-		"100.64.0.1": true, "fd12::1": true, "llm.local": true, "llm.corp.internal": true, "kubernetes.default": true,
-		"openbao.openbao": true, "agentz-rw.cnpg-system": true, "metadata.google.internal": true, "llm.corp": true,
-		"pages.github.io": false, "127.0.0.1.nip.io": false, "API.Example.CO.UK.": false, "": true,
-	} {
+	private := map[string]bool{
+		"api.example.com":          false,
+		"203.0.113.7":              false,
+		"10.1.2.3":                 true,
+		"192.168.1.1":              true,
+		"100.64.0.1":               true,
+		"fd12::1":                  true,
+		"llm.local":                true,
+		"llm.corp.internal":        true,
+		"kubernetes.default":       true,
+		"openbao.openbao":          true,
+		"agentz-rw.cnpg-system":    true,
+		"metadata.google.internal": true,
+		"llm.corp":                 true,
+		"pages.github.io":          false,
+		"127.0.0.1.nip.io":         false,
+		"API.Example.CO.UK.":       false,
+		"":                         true,
+	}
+	for host, want := range private {
 		if got := IsPrivateHost(host); got != want {
 			t.Errorf("IsPrivateHost(%q) = %v, want %v", host, got, want)
 		}
@@ -63,10 +80,16 @@ func TestIsPrivateHost(t *testing.T) {
 
 func TestIsPublicSuffix(t *testing.T) {
 	t.Parallel()
-	for name, want := range map[string]bool{
-		"com": true, "co.uk": true, "CO.UK.": true, "example.com": false, "github.io": false, "nip.io": false,
-		"internal": false,
-	} {
+	suffixes := map[string]bool{
+		"com":         true,
+		"co.uk":       true,
+		"CO.UK.":      true,
+		"example.com": false,
+		"github.io":   false,
+		"nip.io":      false,
+		"internal":    false,
+	}
+	for name, want := range suffixes {
 		if got := IsPublicSuffix(name); got != want {
 			t.Errorf("IsPublicSuffix(%q) = %v, want %v", name, got, want)
 		}
@@ -75,10 +98,18 @@ func TestIsPublicSuffix(t *testing.T) {
 
 func TestIsPublicAddr(t *testing.T) {
 	t.Parallel()
-	for raw, want := range map[string]bool{
-		"203.0.113.7": true, "2001:db8::1": true, "10.43.0.1": false, "169.254.169.254": false,
-		"127.0.0.1": false, "::1": false, "::ffff:10.0.0.1": false, "::a9fe:a9fe": false, "64:ff9b::808:808": false,
-	} {
+	public := map[string]bool{
+		"203.0.113.7":      true,
+		"2001:db8::1":      true,
+		"10.43.0.1":        false,
+		"169.254.169.254":  false,
+		"127.0.0.1":        false,
+		"::1":              false,
+		"::ffff:10.0.0.1":  false,
+		"::a9fe:a9fe":      false,
+		"64:ff9b::808:808": false,
+	}
+	for raw, want := range public {
 		if got := IsPublicAddr(netip.MustParseAddr(raw)); got != want {
 			t.Errorf("IsPublicAddr(%s) = %v, want %v", raw, got, want)
 		}

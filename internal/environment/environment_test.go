@@ -244,11 +244,13 @@ func TestBuildFailure(t *testing.T) {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{Name: "env-bad-amd64", Namespace: "agentz-system"},
-		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
-			Type:    batchv1.JobFailed,
-			Status:  corev1.ConditionTrue,
-			Message: "Job has reached the specified backoff limit",
-		}}},
+		Status: batchv1.JobStatus{
+			Conditions: []batchv1.JobCondition{{
+				Type:    batchv1.JobFailed,
+				Status:  corev1.ConditionTrue,
+				Message: "Job has reached the specified backoff limit",
+			}},
+		},
 	}
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -256,11 +258,15 @@ func TestBuildFailure(t *testing.T) {
 			Namespace: "agentz-system",
 			Labels:    map[string]string{batchv1.JobNameLabel: job.Name},
 		},
-		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
-			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
-				Message: "unknown nix packages: thispackagedoesnotexist123\n",
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{{
+				State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{
+						Message: "unknown nix packages: thispackagedoesnotexist123\n",
+					},
+				},
 			}},
-		}}},
+		},
 	}
 	cached := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job, pod).Build()

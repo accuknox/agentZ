@@ -76,12 +76,7 @@ export type AgentActionScope = {
   workspacePath: WorkspacePath
 }
 
-export type AgentOwnerFormState = {
-  error?: string
-  success?: boolean
-}
-
-export type AgentShareFormState = {
+export type AgentAccessFormState = {
   error?: string
   success?: boolean
 }
@@ -168,9 +163,9 @@ export async function deleteAgentFormAction(
 export async function transferAgentOwnerFormAction(
   scope: AgentActionScope,
   agentName: string,
-  _: AgentOwnerFormState,
+  _: AgentAccessFormState,
   formData: FormData
-): Promise<AgentOwnerFormState> {
+): Promise<AgentAccessFormState> {
   const parsed = transferAgentOwnerFormSchema.safeParse(Object.fromEntries(formData))
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid owner" }
@@ -192,9 +187,9 @@ export async function transferAgentOwnerFormAction(
 export async function upsertAgentShareFormAction(
   scope: AgentActionScope,
   agentName: string,
-  _: AgentShareFormState,
+  _: AgentAccessFormState,
   formData: FormData
-): Promise<AgentShareFormState> {
+): Promise<AgentAccessFormState> {
   const parsed = upsertAgentShareFormSchema.safeParse({
     ...Object.fromEntries(formData),
     capabilities: formData.getAll("capabilities"),
@@ -224,9 +219,9 @@ export async function upsertAgentShareFormAction(
 export async function deleteAgentShareFormAction(
   scope: AgentActionScope,
   agentName: string,
-  _: AgentShareFormState,
+  _: AgentAccessFormState,
   formData: FormData
-): Promise<AgentShareFormState> {
+): Promise<AgentAccessFormState> {
   const parsed = deleteAgentShareFormSchema.safeParse(Object.fromEntries(formData))
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Invalid share" }

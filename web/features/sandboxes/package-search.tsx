@@ -44,6 +44,12 @@ const packageName = zSandbox.shape.packages.element
 
 type PackageFilter = "all" | "installed" | "not-installed" | "selected"
 
+const emptyFilterMessages = {
+  installed: "No packages installed.",
+  "not-installed": "No packages selected that are not already installed.",
+  selected: "No packages selected.",
+} satisfies Record<Exclude<PackageFilter, "all">, string>
+
 type PackageRow = {
   attrName: string
   pkg?: NixPackage
@@ -149,8 +155,7 @@ function PackageResult({
   onToggle: (attrName: string) => void
   row: PackageRow
 }) {
-  const pkg = row.pkg
-  const attrName = row.attrName
+  const { pkg, attrName } = row
   const label = pkg?.package_attr_name ?? attrName
   const pname = pkg?.package_pname && pkg.package_pname !== label ? pkg.package_pname : ""
   const maintainer = pkg ? maintainerLabel(pkg) : ""
@@ -187,17 +192,16 @@ function PackageResult({
               </span>
             ) : null}
           </div>
-          {pkg ? (
-            pkg.package_description ? (
-              <p className="line-clamp-1 text-sm font-normal text-foreground">
-                {pkg.package_description}
-              </p>
-            ) : null
-          ) : (
+          {pkg?.package_description ? (
+            <p className="line-clamp-1 text-sm font-normal text-foreground">
+              {pkg.package_description}
+            </p>
+          ) : null}
+          {!pkg ? (
             <p className="line-clamp-1 text-sm font-normal text-foreground">
               We have not loaded package details.
             </p>
-          )}
+          ) : null}
           <div className="flex min-w-0 flex-wrap gap-x-4 gap-y-1">
             {maintainer ? <PackageMeta icon={User}>{maintainer}</PackageMeta> : null}
             {pname ? (
@@ -439,13 +443,9 @@ export function PackageSearch({
           No packages found.
         </div>
       ) : null}
-      {!searchDependent && rows.length === 0 ? (
+      {filter !== "all" && rows.length === 0 ? (
         <div className="rounded border py-10 text-center text-sm text-muted-foreground">
-          {filter === "installed"
-            ? "No packages installed."
-            : filter === "not-installed"
-              ? "No packages selected that are not already installed."
-              : "No packages selected."}
+          {emptyFilterMessages[filter]}
         </div>
       ) : null}
 

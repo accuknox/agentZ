@@ -83,7 +83,7 @@ export function NewSecretButton({
           <SecretSheet
             agentName={agentName}
             putSecretAction={putSecretAction}
-            open={staticOpen}
+            open
             onOpenChangeAction={setStaticOpen}
           />
         </React.Suspense>
@@ -92,7 +92,7 @@ export function NewSecretButton({
         <React.Suspense fallback={<SecretSheetSkeleton oauth onOpenChange={setOAuthOpen} />}>
           <OAuthSecretSheet
             agentName={agentName}
-            open={oauthOpen}
+            open
             onOpenChangeAction={setOAuthOpen}
             startOAuthAction={startOAuthAction}
           />
@@ -101,6 +101,8 @@ export function NewSecretButton({
     </>
   )
 }
+
+const skeletonHeights: Record<string, string> = { Value: "h-32", Hosts: "h-9" }
 
 function SecretSheetSkeleton({
   oauth,
@@ -134,12 +136,7 @@ function SecretSheetSkeleton({
                 <Field key={label}>
                   <FieldLabel required={label !== "Catalog"}>{label}</FieldLabel>
                   {label === "Hosts" ? <Skeleton className="h-10 w-full" /> : null}
-                  <Skeleton
-                    className={cn(
-                      "w-full rounded-lg",
-                      label === "Value" ? "h-32" : label === "Hosts" ? "h-9" : "h-8"
-                    )}
-                  />
+                  <Skeleton className={cn("w-full rounded-lg", skeletonHeights[label] ?? "h-8")} />
                 </Field>
               ))}
               {oauth ? (

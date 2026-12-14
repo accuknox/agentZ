@@ -268,8 +268,8 @@ export async function getEffectiveAccessDetail(orgSlug: string, memberId: string
         source: "Ownership",
       })
   }
-  for (const row of [...directShares, ...teamShares]) {
-    const { agent, workspaceId, capability } = row
+  const shares = [...directShares.map((row) => ({ ...row, team: null })), ...teamShares]
+  for (const { id, agent, workspaceId, capability, team } of shares) {
     const scope = workspaceNames.get(workspaceId)
     if (!scope || !accessibleWorkspaces.has(workspaceId)) continue
     if (
@@ -280,14 +280,9 @@ export async function getEffectiveAccessDetail(orgSlug: string, memberId: string
       continue
     const share = { agent, scope, workspaceId, capability }
     agentSources.push(
-      "team" in row && typeof row.team === "string"
-        ? {
-            ...share,
-            id: `share:team:${row.id}:${capability}`,
-            source: "Team Share",
-            team: row.team,
-          }
-        : { ...share, id: `share:user:${row.id}:${capability}`, source: "Direct Share" }
+      team === null
+        ? { ...share, id: `share:user:${id}:${capability}`, source: "Direct Share" }
+        : { ...share, id: `share:team:${id}:${capability}`, source: "Team Share", team }
     )
   }
   const status = member.disabledAt

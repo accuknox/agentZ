@@ -1,6 +1,5 @@
 import "server-only"
 import { assignmentMember, assignmentRole, exactPattern } from "./role-queries"
-import { organizationActor } from "./organizations"
 import { desc, exists, ilike, and, asc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm"
 
 import { createHash, randomUUID } from "node:crypto"
@@ -13,6 +12,7 @@ import { getDB, schema } from "@/db"
 import {
   assertActiveSuperadmin,
   isActiveSuperadmin,
+  organizationActor,
   preserveActiveSuperadmin,
 } from "@/data/organizations"
 import {
@@ -313,6 +313,39 @@ function editorCatalog() {
     organisationDependencies: dependencies(null),
     workspaceDependencies: dependencies("workspace"),
   }
+}
+
+type RoleCascade = {
+  agents: CascadingAgent[]
+  keys: AffectedAPIKey[]
+  losses: WorkspaceAccessLoss[]
+  memberIds: string[]
+}
+
+/** roleFingerprint binds a save to the reduction effects its preview showed. */
+function roleFingerprint(
+  roleId: string,
+  updatedAt: string | undefined,
+  name: string,
+  grants: RoleGrant[],
+  cascade: RoleCascade
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        roleId,
+        updatedAt,
+        name,
+        grants,
+        cascade: {
+          agents: cascade.agents.map(({ agentName, workspaceId }) => ({ agentName, workspaceId })),
+          keys: cascade.keys.map(({ id }) => id),
+          losses: cascade.losses.map(({ userId, workspaceId }) => ({ userId, workspaceId })),
+          memberIds: cascade.memberIds,
+        },
+      })
+    )
+    .digest("hex")
 }
 
 function roleEventTrail(
@@ -819,17 +852,15 @@ async function previewRole(
   }))
 
   if (!scope.workspace && removed.length) {
-    const [assignments] = await getDB()
-      .select({
-        ...roleAssignments(getDB()),
-      })
+    const [assignments = { users: 0, teams: 0 }] = await getDB()
+      .select(roleAssignments(getDB()))
       .from(schema.roleScopes)
       .where(and(roleScope(scope), eq(schema.roleScopes.roleId, roleId)))
       .limit(1)
-    if ((assignments?.users ?? 0) || (assignments?.teams ?? 0)) {
+    if (assignments.users || assignments.teams) {
       items.unshift({
         id: "assignments",
-        label: `${assignments?.users ?? 0} user and ${assignments?.teams ?? 0} team assignments may lose access`,
+        label: `${assignments.users} user and ${assignments.teams} team assignments may lose access`,
         detail: "Effective access remains the allow-only union of every other direct Role.",
       })
     }
@@ -883,25 +914,7 @@ async function previewRole(
   )
 
   return {
-    fingerprint: createHash("sha256")
-      .update(
-        JSON.stringify({
-          roleId,
-          updatedAt,
-          name,
-          grants,
-          cascade: {
-            agents: effects.agents.map(({ agentName, workspaceId }) => ({
-              agentName,
-              workspaceId,
-            })),
-            keys: effects.keys.map(({ id }) => id),
-            losses: effects.losses.map(({ userId, workspaceId }) => ({ userId, workspaceId })),
-            memberIds: effects.memberIds,
-          },
-        })
-      )
-      .digest("hex"),
+    fingerprint: roleFingerprint(roleId, updatedAt, name, grants, effects),
     grants,
     items,
     reduction: removed.length > 0,
@@ -993,14 +1006,7 @@ async function saveRole(
     let before: { name: string; updatedAt: Date } | undefined
     let oldGrants: RoleGrantInput[] = []
     let reduction = false
-    let cascade:
-      | {
-          agents: CascadingAgent[]
-          keys: AffectedAPIKey[]
-          losses: WorkspaceAccessLoss[]
-          memberIds: string[]
-        }
-      | undefined
+    let cascade: RoleCascade | undefined
     if (id) {
       ;[before] = await tx
         .select({ name: schema.roleScopes.displayName, updatedAt: schema.roleScopes.updatedAt })
@@ -1021,18 +1027,9 @@ async function saveRole(
           .where(and(roleScope(scope), eq(schema.roleScopes.roleId, id)))
           .limit(1)
         if (!immutable) return { error: "not-found" as const }
-        await tx.insert(schema.eventTrailEvents).values({
-          actorId: actor.userId,
-          actorType: "user",
-          action,
-          category: "role",
-          id: `event-trail-${randomUUID()}`,
-          organizationId: actor.organization.id,
-          result: "denied",
-          targetId: id,
-          targetType: "role",
-          workspaceId: workspace?.id,
-        })
+        await tx
+          .insert(schema.eventTrailEvents)
+          .values(roleEventTrail(actor, action, id, "denied", workspace?.id))
         return { error: "immutable" as const }
       }
       if (dayjs(before.updatedAt).toISOString() !== input.updatedAt) {
@@ -1101,25 +1098,7 @@ async function saveRole(
         id,
         removedWorkspaceIds
       )
-      const fingerprint = createHash("sha256")
-        .update(
-          JSON.stringify({
-            roleId: id,
-            updatedAt: input.updatedAt,
-            name: input.name,
-            grants,
-            cascade: {
-              agents: cascade.agents.map(({ agentName, workspaceId }) => ({
-                agentName,
-                workspaceId,
-              })),
-              keys: cascade.keys.map(({ id: keyId }) => keyId),
-              losses: cascade.losses.map(({ userId, workspaceId }) => ({ userId, workspaceId })),
-              memberIds: cascade.memberIds,
-            },
-          })
-        )
-        .digest("hex")
+      const fingerprint = roleFingerprint(id, input.updatedAt, input.name, grants, cascade)
       if (reduction && fingerprint !== input.previewFingerprint) {
         return { error: "preview-required" as const }
       }
@@ -1221,9 +1200,7 @@ async function saveRole(
       })
     }
     await tx.insert(schema.eventTrailEvents).values({
-      actorId: actor.userId,
-      actorType: "user",
-      action,
+      ...roleEventTrail(actor, action, id, "succeeded", workspace?.id),
       after: [
         { field: "name", value: input.name },
         { field: "state", value: `${grants.length} Permission Grants` },
@@ -1234,13 +1211,6 @@ async function saveRole(
             { field: "state", value: `${oldGrants.length} Permission Grants` },
           ]
         : null,
-      category: "role",
-      id: `event-trail-${randomUUID()}`,
-      organizationId: actor.organization.id,
-      result: "succeeded",
-      targetId: id,
-      targetType: "role",
-      workspaceId: workspace?.id,
     })
     return workspace
       ? { cleanupId, roleId: id, organizationId: actor.organization.id, workspaceId: workspace.id }
@@ -1296,6 +1266,7 @@ async function readRoleUsers(scope: RoleManagement, roleId: string) {
 
 async function assignRoleUsers(scope: RoleManagement, roleId: string, memberIds: string[]) {
   const { actor, workspace } = scope
+  const action = workspace ? "workspace_role.assign" : "role.assign"
   const selected = [...new Set(memberIds)]
   return preserveActiveSuperadmin(() =>
     getDB().transaction(async (tx) => {
@@ -1320,15 +1291,7 @@ async function assignRoleUsers(scope: RoleManagement, roleId: string, memberIds:
       ) {
         await tx
           .insert(schema.eventTrailEvents)
-          .values(
-            roleEventTrail(
-              actor,
-              workspace ? "workspace_role.assign" : "role.assign",
-              roleId,
-              "denied",
-              workspace?.id
-            )
-          )
+          .values(roleEventTrail(actor, action, roleId, "denied", workspace?.id))
         return { error: "forbidden" as const }
       }
 
@@ -1389,18 +1352,9 @@ async function assignRoleUsers(scope: RoleManagement, roleId: string, memberIds:
       await projectMemberRoleTransports(tx, actor.organization.id, affected)
 
       await tx.insert(schema.eventTrailEvents).values({
-        actorId: actor.userId,
-        actorType: "user",
-        action: workspace ? "workspace_role.assign" : "role.assign",
+        ...roleEventTrail(actor, action, roleId, "succeeded", workspace?.id),
         after: selected.map((memberId) => ({ field: "member_id" as const, value: memberId })),
         before: current.map(({ memberId }) => ({ field: "member_id" as const, value: memberId })),
-        category: "role",
-        id: `event-trail-${randomUUID()}`,
-        organizationId: actor.organization.id,
-        result: "succeeded",
-        targetId: roleId,
-        targetType: "role",
-        workspaceId: workspace?.id,
       })
       return workspace
         ? { organizationId: actor.organization.id, workspaceId: workspace.id }
@@ -1411,6 +1365,7 @@ async function assignRoleUsers(scope: RoleManagement, roleId: string, memberIds:
 
 async function removeRole(scope: RoleManagement, roleId: string) {
   const { actor, workspace } = scope
+  const action = workspace ? "workspace_role.delete" : "role.delete"
   return getDB().transaction(async (tx) => {
     await tx
       .select({ id: schema.organizations.id })
@@ -1428,15 +1383,7 @@ async function removeRole(scope: RoleManagement, roleId: string) {
     if (role.immutable) {
       await tx
         .insert(schema.eventTrailEvents)
-        .values(
-          roleEventTrail(
-            actor,
-            workspace ? "workspace_role.delete" : "role.delete",
-            roleId,
-            "denied",
-            workspace?.id
-          )
-        )
+        .values(roleEventTrail(actor, action, roleId, "denied", workspace?.id))
       return { error: "immutable" as const }
     }
 
@@ -1487,15 +1434,7 @@ async function removeRole(scope: RoleManagement, roleId: string) {
     if (!authorized) {
       await tx
         .insert(schema.eventTrailEvents)
-        .values(
-          roleEventTrail(
-            actor,
-            workspace ? "workspace_role.delete" : "role.delete",
-            roleId,
-            "denied",
-            workspace?.id
-          )
-        )
+        .values(roleEventTrail(actor, action, roleId, "denied", workspace?.id))
       return { error: "forbidden" as const }
     }
 
@@ -1519,17 +1458,8 @@ async function removeRole(scope: RoleManagement, roleId: string) {
         )
       )
     await tx.insert(schema.eventTrailEvents).values({
-      actorId: actor.userId,
-      actorType: "user",
-      action: workspace ? "workspace_role.delete" : "role.delete",
+      ...roleEventTrail(actor, action, roleId, "succeeded", workspace?.id),
       before: [{ field: "name", value: role.name }],
-      category: "role",
-      id: `event-trail-${randomUUID()}`,
-      organizationId: actor.organization.id,
-      result: "succeeded",
-      targetId: roleId,
-      targetType: "role",
-      workspaceId: workspace?.id,
     })
     return workspace
       ? { organizationId: actor.organization.id, workspaceId: workspace.id }

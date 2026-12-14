@@ -14,6 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// Package mcpconn reconciles MCPConnections and the ext-auth runtime each
+// tenant namespace shares.
 package mcpconn
 
 import (
@@ -46,12 +48,6 @@ import (
 )
 
 const (
-	conditionAccepted        = mcp.ConditionAccepted
-	conditionReady           = mcp.ConditionReady
-	conditionDegraded        = mcp.ConditionDegraded
-	reasonAccepted           = mcp.ReasonAccepted
-	reasonReady              = mcp.ReasonReady
-	reasonDegraded           = mcp.ReasonReconcileFailed
 	connectionNameLabel      = "agentz.accuknox.com/mcp-connection"
 	connectionNamespaceLabel = "agentz.accuknox.com/mcp-connection-namespace"
 )
@@ -97,14 +93,9 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, fmt.Errorf("list referencing sandboxes: %w", err)
 	}
 
-	ready, err := r.extAuthReady(ctx, conn.Namespace)
+	extAuthReady, err := r.extAuthReady(ctx, conn.Namespace)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("read ext auth runtime status: %w", err)
-	}
-	extAuth := &extAuthStatus{
-		serviceRef:    mcp.ManagedRef(conn.Namespace, mcp.ExtAuthServiceName),
-		deploymentRef: mcp.ManagedRef(conn.Namespace, mcp.ExtAuthServiceName),
-		ready:         ready,
 	}
 
 	if len(refs) == 0 {
@@ -113,9 +104,9 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 			return ctrl.Result{}, err
 		}
 		err = r.updateStatus(ctx, mcpConnectionStatusUpdate{
-			connection: conn,
-			state:      agentzv1alpha1.MCPConnectionStateAccepted,
-			extAuth:    extAuth,
+			connection:   conn,
+			state:        agentzv1alpha1.MCPConnectionStateAccepted,
+			extAuthReady: extAuthReady,
 		})
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("update accepted status: %w", err)
@@ -123,15 +114,13 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return ctrl.Result{}, nil
 	}
 
-	requiresExtAuth := conn.Spec.Auth != nil
-	if requiresExtAuth && !extAuth.ready {
+	if conn.Spec.Auth != nil && !extAuthReady {
 		err = errors.New("ext auth runtime is not ready")
 		statusErr := r.updateStatus(ctx, mcpConnectionStatusUpdate{
-			connection:  conn,
-			state:       agentzv1alpha1.MCPConnectionStateDegraded,
-			extAuth:     extAuth,
-			requireAuth: requiresExtAuth,
-			err:         err,
+			connection:   conn,
+			state:        agentzv1alpha1.MCPConnectionStateDegraded,
+			extAuthReady: extAuthReady,
+			err:          err,
 		})
 		if statusErr != nil {
 			return ctrl.Result{}, fmt.Errorf("update degraded status: %w", statusErr)
@@ -142,11 +131,10 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	policy, err := r.reconcileConnectionPolicies(ctx, conn, refs)
 	if err != nil {
 		statusErr := r.updateStatus(ctx, mcpConnectionStatusUpdate{
-			connection:  conn,
-			state:       agentzv1alpha1.MCPConnectionStateDegraded,
-			extAuth:     extAuth,
-			requireAuth: requiresExtAuth,
-			err:         err,
+			connection:   conn,
+			state:        agentzv1alpha1.MCPConnectionStateDegraded,
+			extAuthReady: extAuthReady,
+			err:          err,
 		})
 		if statusErr != nil {
 			return ctrl.Result{}, fmt.Errorf("update degraded status: %w", statusErr)
@@ -155,11 +143,10 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	err = r.updateStatus(ctx, mcpConnectionStatusUpdate{
-		connection:  conn,
-		state:       agentzv1alpha1.MCPConnectionStateReady,
-		authRef:     policy,
-		extAuth:     extAuth,
-		requireAuth: requiresExtAuth,
+		connection:   conn,
+		state:        agentzv1alpha1.MCPConnectionStateReady,
+		authRef:      policy,
+		extAuthReady: extAuthReady,
 	})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update ready status: %w", err)
@@ -303,12 +290,11 @@ func (r *MCPConnectionReconciler) reconcileConnectionPolicies(ctx context.Contex
 }
 
 type mcpConnectionStatusUpdate struct {
-	connection  *agentzv1alpha1.MCPConnection
-	state       agentzv1alpha1.MCPConnectionState
-	authRef     *agentzv1alpha1.MCPConnectionManagedResourceRef
-	extAuth     *extAuthStatus
-	requireAuth bool
-	err         error
+	connection   *agentzv1alpha1.MCPConnection
+	state        agentzv1alpha1.MCPConnectionState
+	authRef      *agentzv1alpha1.MCPConnectionManagedResourceRef
+	extAuthReady bool
+	err          error
 }
 
 func (r *MCPConnectionReconciler) updateStatus(ctx context.Context, update mcpConnectionStatusUpdate) error {
@@ -323,51 +309,41 @@ func (r *MCPConnectionReconciler) updateStatus(ctx context.Context, update mcpCo
 		status.State = update.state
 		status.AuthMode = resolveAuthMode(current.Spec.Auth)
 		status.AuthPolicyRef = update.authRef
-		status.ExtAuthServiceRef = nil
-		status.ExtAuthDeploymentRef = nil
-		if update.extAuth != nil {
-			status.ExtAuthServiceRef = update.extAuth.serviceRef
-			status.ExtAuthDeploymentRef = update.extAuth.deploymentRef
-		}
+		status.ExtAuthServiceRef = mcp.ManagedRef(current.Namespace, mcp.ExtAuthServiceName)
+		status.ExtAuthDeploymentRef = mcp.ManagedRef(current.Namespace, mcp.ExtAuthServiceName)
 
 		ready := metav1.ConditionFalse
 		degraded := metav1.ConditionFalse
-		readyReason := reasonAccepted
+		readyReason := mcp.ReasonAccepted
 		readyMessage := "MCP runtime is accepted"
-		degradedReason := reasonAccepted
+		degradedReason := mcp.ReasonAccepted
 		degradedMessage := "No MCP runtime failure detected"
 		if update.state == agentzv1alpha1.MCPConnectionStateReady {
 			ready = metav1.ConditionTrue
-			readyReason = reasonReady
+			readyReason = mcp.ReasonReady
 			readyMessage = "MCP runtime is ready"
 		}
 		if update.err != nil || update.state == agentzv1alpha1.MCPConnectionStateDegraded {
 			degraded = metav1.ConditionTrue
-			degradedReason = reasonDegraded
+			degradedReason = mcp.ReasonReconcileFailed
 			degradedMessage = "MCP runtime reconcile failed"
 			if update.err != nil {
 				degradedMessage = update.err.Error()
 			}
 		}
 
-		status.SetCondition(ctrlutil.Condition(current.Generation, conditionAccepted, metav1.ConditionTrue, reasonAccepted, "MCPConnection spec accepted"))
-		status.SetCondition(ctrlutil.Condition(current.Generation, conditionReady, ready, readyReason, readyMessage))
-		status.SetCondition(ctrlutil.Condition(current.Generation, conditionDegraded, degraded, degradedReason, degradedMessage))
-		extAuthCondition := ctrlutil.Condition(current.Generation, extAuthConditionType, metav1.ConditionFalse, reasonAccepted, "Ext auth runtime is not required")
-		if update.extAuth != nil && update.extAuth.ready {
-			extAuthCondition.Status = metav1.ConditionTrue
-			extAuthCondition.Reason = reasonReady
-			extAuthCondition.Message = "Ext auth runtime is ready"
+		generation := current.Generation
+		accepted := ctrlutil.Condition(generation, mcp.ConditionAccepted, metav1.ConditionTrue, mcp.ReasonAccepted, "MCPConnection spec accepted")
+		status.SetCondition(accepted)
+		status.SetCondition(ctrlutil.Condition(generation, mcp.ConditionReady, ready, readyReason, readyMessage))
+		status.SetCondition(ctrlutil.Condition(generation, mcp.ConditionDegraded, degraded, degradedReason, degradedMessage))
+		extAuth := ctrlutil.Condition(generation, mcp.ConditionExtAuthReady, metav1.ConditionTrue, mcp.ReasonReady, "Ext auth runtime is ready")
+		if !update.extAuthReady {
+			extAuth.Status = metav1.ConditionFalse
+			extAuth.Reason = "DeploymentNotReady"
+			extAuth.Message = "Ext auth runtime is not ready"
 		}
-		if update.extAuth != nil && !update.extAuth.ready {
-			extAuthCondition.Reason = "DeploymentNotReady"
-			extAuthCondition.Message = "Ext auth runtime is not ready"
-		}
-		if update.requireAuth && update.extAuth == nil {
-			extAuthCondition.Reason = reasonDegraded
-			extAuthCondition.Message = "Ext auth runtime is unavailable"
-		}
-		status.SetCondition(extAuthCondition)
+		status.SetCondition(extAuth)
 		if reflect.DeepEqual(current.Status, *status) {
 			return nil
 		}

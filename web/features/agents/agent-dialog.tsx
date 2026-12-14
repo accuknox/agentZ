@@ -3,8 +3,6 @@
 import { useState } from "react"
 import { Plus } from "lucide-react"
 import dynamic from "next/dynamic"
-// The closed dialog keeps the editor unmounted. Only its code loads here.
-// A lazy fallback would resize the dialog when the editor becomes ready.
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"

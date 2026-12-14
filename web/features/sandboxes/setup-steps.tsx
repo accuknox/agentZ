@@ -42,7 +42,7 @@ export function IdentityForm({
 
   return (
     <form
-      id="sandbox-form-identity"
+      id={formIdByStep.identity}
       onSubmit={form.handleSubmit(onNext)}
       className="flex min-h-full w-full min-w-0 flex-col gap-5"
       noValidate

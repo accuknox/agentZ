@@ -36,7 +36,8 @@ func TestVersionDescription(t *testing.T) {
 	if err != nil || description != "Revision 1." {
 		t.Fatalf("VersionDescription(v1) = %q, %v, want %q", description, err, "Revision 1.")
 	}
-	if _, err := c.VersionDescription(t.Context(), "ws", "demo", 2); !errors.Is(err, fs.ErrNotExist) {
+	_, err = c.VersionDescription(t.Context(), "ws", "demo", 2)
+	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("VersionDescription(v2) error = %v, want fs.ErrNotExist", err)
 	}
 }

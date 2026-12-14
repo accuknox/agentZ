@@ -1,4 +1,5 @@
 import type { Route } from "next"
+import * as z from "zod"
 
 export const selectionCookie = "agentz-selection-v1"
 
@@ -26,20 +27,19 @@ type SelectionField = (typeof selectionFields)[number]
 export type PageSelection = Partial<Record<SelectionField, string>>
 export type SelectionHistory = [scope: string, page: SelectionPage, selection: PageSelection][]
 
-function parseEntry(entry: unknown): SelectionHistory[number] | undefined {
-  if (!Array.isArray(entry) || entry.length !== 3) return
-  const [scope, page, saved] = entry as unknown[]
-  if (typeof scope !== "string" || !selectionPages.includes(page as SelectionPage)) return
-  if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return
-  const selection: PageSelection = {}
-  for (const field of selectionFields) {
-    const value = (saved as Record<string, unknown>)[field]
-    if (value === undefined) continue
-    if (typeof value !== "string") return
-    selection[field] = value
-  }
-  return [scope, page as SelectionPage, selection]
-}
+const selectionHistorySchema = z.array(
+  z.tuple([
+    z.string(),
+    z.enum(selectionPages),
+    z.object({
+      agent_name: z.string().optional(),
+      app_client_id: z.string().optional(),
+      user_id: z.string().optional(),
+      type: z.string().optional(),
+      session_id: z.string().optional(),
+    } satisfies Record<SelectionField, z.ZodType>),
+  ])
+)
 
 /** Remove a missing resource and its descendants without losing other parents. */
 export function invalidateSelections(
@@ -65,10 +65,7 @@ export function invalidateSelections(
 export function readSelectionHistory(value: string | undefined): SelectionHistory {
   if (!value || value.length + selectionCookie.length > 3500) return []
   try {
-    const entries: unknown = JSON.parse(decodeURIComponent(value))
-    if (!Array.isArray(entries)) return []
-    const history = entries.map(parseEntry)
-    return history.every((entry) => entry !== undefined) ? history : []
+    return selectionHistorySchema.safeParse(JSON.parse(decodeURIComponent(value))).data ?? []
   } catch {
     return []
   }

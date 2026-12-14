@@ -17,7 +17,7 @@ import {
   type RoleImpact,
 } from "@/data/roles"
 import { schema } from "@/db"
-import { type AssignmentFormState } from "@/features/members/actions"
+import type { AssignmentFormState } from "@/features/members/actions"
 
 const roleGrantSchema = z.object({
   workspaceId: z.string().min(1).nullable(),
@@ -152,14 +152,13 @@ export async function assignRoleUsersAction(
   }
   const result = await assignScopedRoleUsers(location, roleId, parsed.data)
   if ("error" in result) {
-    return {
-      error:
-        result.error === "final-superadmin"
-          ? "At least one active Superadmin is required."
-          : result.error === "assignment-required"
-            ? `${result.members.join(", ")} must keep at least one direct Role or Team.`
-            : "The Role assignments could not be saved.",
+    if (result.error === "final-superadmin") {
+      return { error: "At least one active Superadmin is required." }
     }
+    if (result.error === "assignment-required") {
+      return { error: `${result.members.join(", ")} must keep at least one direct Role or Team.` }
+    }
+    return { error: "The Role assignments could not be saved." }
   }
 
   refreshRoles(location, result, roleId)
@@ -174,18 +173,19 @@ export async function deleteRoleAction(
 ): Promise<DeleteRoleFormState> {
   const result = await deleteScopedRole(location, roleId)
   if ("error" in result) {
-    return {
-      error:
-        result.error === "referenced"
-          ? "Remove every Role reference before deleting it."
-          : result.error === "immutable"
-            ? "Built-in Roles cannot be deleted."
-            : "The Role could not be deleted.",
-      references: result.error === "referenced" ? result.references : undefined,
+    if (result.error === "referenced") {
+      return {
+        error: "Remove every Role reference before deleting it.",
+        references: result.references,
+      }
     }
+    if (result.error === "immutable") {
+      return { error: "Built-in Roles cannot be deleted." }
+    }
+    return { error: "The Role could not be deleted." }
   }
 
   await invalidateRoute(`${roleRoot(location)}/${encodeURIComponent(roleId)}`)
   refreshRoles(location, result)
-  return { href: `${roleRoot(location)}` as Route }
+  return { href: roleRoot(location) as Route }
 }

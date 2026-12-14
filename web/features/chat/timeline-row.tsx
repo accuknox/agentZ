@@ -182,6 +182,7 @@ export function TimelineRowView({
       />
     )
 
+  const status = row.progress || (asleep ? `Sends when ${agentName} is awake` : undefined)
   return (
     <ChatMessage
       from="user"
@@ -189,11 +190,7 @@ export function TimelineRowView({
       avatar={avatar}
       footer={
         <div className="flex h-6 w-full max-w-[80%] items-center justify-end pe-11 text-xs text-muted-foreground">
-          {row.progress ? (
-            <span role="status">{row.progress}</span>
-          ) : asleep ? (
-            <span role="status">Sends when {agentName} is awake</span>
-          ) : null}
+          {status ? <span role="status">{status}</span> : null}
         </div>
       }
     >

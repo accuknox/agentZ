@@ -119,7 +119,7 @@ export const getWorkspaceScope = cache(async (orgSlug: string, workspaceSlug: st
   if (directoryResult.error) {
     return { kind: "error" as const, scope: directoryResult.scope, error: directoryResult.error }
   }
-  if (!directoryResult.directory || !("kind" in result)) return { scope: directoryResult.scope }
+  if (!directoryResult.directory || !result.kind) return { scope: directoryResult.scope }
   return { ...result, directory: directoryResult.directory }
 })
 
@@ -239,11 +239,7 @@ export async function getWorkspaceInheritedResources(
   sortOrder: InheritedResourceSortOrderQuery
 ) {
   const scope = await resolveWorkspace(orgSlug, workspaceSlug)
-  if (
-    scope.scope.kind !== "ready" ||
-    !scope.scope.organization.superadmin ||
-    scope.kind !== "ready"
-  ) {
+  if (scope.kind !== "ready" || !scope.scope.organization.superadmin) {
     return
   }
   const result = await listWorkspaceInheritedResources({
@@ -264,11 +260,7 @@ export async function replaceWorkspaceInheritedResourceSelection(
   names: string[]
 ) {
   const scope = await resolveWorkspace(orgSlug, workspaceSlug)
-  if (
-    scope.scope.kind !== "ready" ||
-    !scope.scope.organization.superadmin ||
-    scope.kind !== "ready"
-  ) {
+  if (scope.kind !== "ready" || !scope.scope.organization.superadmin) {
     return
   }
   return replaceWorkspaceInheritedResources({

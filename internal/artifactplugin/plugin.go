@@ -84,7 +84,7 @@ func (p *Plugin) Save(ctx context.Context, req *artifact.SaveArtifactRequest) (*
 	if err != nil {
 		return nil, fmt.Errorf("save %s: %w", key, err)
 	}
-	defer func() { _ = file.Close() }()
+	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
 		return nil, fmt.Errorf("save %s: %w", key, err)
@@ -109,7 +109,7 @@ func open(path string, directory bool) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
+	defer root.Close()
 	name := filepath.Base(path)
 	info, err := root.Lstat(name)
 	switch {
@@ -214,7 +214,7 @@ func (p *Plugin) presign(ctx context.Context, req steps.ArtifactRequest) (*url.U
 	if err != nil {
 		return nil, fmt.Errorf("ask the gateway: %w", err)
 	}
-	defer func() { _ = res.Body.Close() }()
+	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		detail, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		err := fmt.Errorf("gateway answered %s: %s", res.Status, detail)
@@ -239,7 +239,7 @@ func download(ctx context.Context, client *http.Client, target *url.URL, key, pa
 	if err != nil {
 		return fmt.Errorf("download from %s: %w", target.Host, err)
 	}
-	defer func() { _ = res.Body.Close() }()
+	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("download from %s: %s", target.Host, res.Status)
 	}
@@ -273,7 +273,7 @@ func upload(ctx context.Context, client *http.Client, target *url.URL, key strin
 	if err != nil {
 		return fmt.Errorf("upload to %s: %w", target.Host, err)
 	}
-	defer func() { _ = res.Body.Close() }()
+	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		detail, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
 		return fmt.Errorf("upload to %s: %s %s", target.Host, res.Status, detail)

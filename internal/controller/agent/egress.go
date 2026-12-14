@@ -18,16 +18,15 @@ package agent
 
 import (
 	"context"
-	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
-	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/accuknox/agentz/internal/networkpolicy"
@@ -36,22 +35,13 @@ import (
 )
 
 func (r *Reconciler) reconcileEgressPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) error {
-	name := agt.Name + egressPolicySuffix
 	spec, err := r.buildEgressPolicySpec(agt, envCfg)
 	if err != nil {
 		return err
 	}
-	if len(spec.Egress) == 0 {
-		policy := &ciliumv2.CiliumNetworkPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace},
-		}
-		if err := r.Delete(ctx, policy); err != nil && !apierr.IsNotFound(err) {
-			return fmt.Errorf("delete egress policy: %w", err)
-		}
-		return nil
+	policy := &ciliumv2.CiliumNetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: agt.Name + egressPolicySuffix, Namespace: agt.Namespace},
 	}
-
-	policy := &ciliumv2.CiliumNetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
 	return r.apply(ctx, agt, policy, resourceLabels(agt), func() error {
 		policy.Spec = spec
 		return nil
@@ -63,17 +53,16 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 	if err != nil {
 		return nil, err
 	}
-	egressHosts := append([]sandboxutil.Host{}, hosts...)
-	dnsHosts := append([]sandboxutil.Host{}, hosts...)
 	traceEndpoint := r.traceEndpoint(agt)
-	egressHosts = append(egressHosts, egressHostForEndpoint(traceEndpoint)...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(traceEndpoint)...)
-	endpointHosts := egressHostForEndpoint(r.Config.GatewayURL)
-	egressHosts = append(egressHosts, endpointHosts...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.Config.GatewayURL)...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.proxyAddress(agt))...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.MCPURL)...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.InferenceURL)...)
+	egressHosts := slices.Concat(hosts, egressHostForEndpoint(traceEndpoint), egressHostForEndpoint(r.Config.GatewayURL))
+	dnsHosts := slices.Concat(
+		hosts,
+		dnsHostForEndpoint(traceEndpoint),
+		dnsHostForEndpoint(r.Config.GatewayURL),
+		dnsHostForEndpoint(r.proxyAddress(agt)),
+		dnsHostForEndpoint(envCfg.MCPURL),
+		dnsHostForEndpoint(envCfg.InferenceURL),
+	)
 	services := []string{r.Config.GatewayURL, traceEndpoint}
 	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
 		// The policy selects the Agent and its step pods. Both move
@@ -86,9 +75,7 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 
 	egress := buildHostEgressRules(uniqueHosts(egressHosts), uniqueHosts(dnsHosts))
 	egress = append(egress, serviceEgressRules(services...)...)
-	if envCfg.MCPURL != "" {
-		egress = append(egress, serviceEgressRules(envCfg.MCPURL)...)
-	}
+	egress = append(egress, serviceEgressRules(envCfg.MCPURL)...)
 	egress = append(egress, serviceEgressRules(envCfg.InferenceURL)...)
 	egress = append(egress, sinjectorEgressRule(agt))
 
@@ -184,7 +171,7 @@ func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
 			ToEndpoints: []ciliumapi.EndpointSelector{
 				ciliumapi.NewESFromLabels(
 					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", agt.Namespace, ciliumlabels.LabelSourceK8s),
-					ciliumlabels.NewLabel("agentz.accuknox.com/sinjector", agt.Name, ciliumlabels.LabelSourceK8s),
+					ciliumlabels.NewLabel(sinjectorLabel, agt.Name, ciliumlabels.LabelSourceK8s),
 				),
 			},
 		},
@@ -263,7 +250,6 @@ func endpointHost(endpoint string) string {
 		return ""
 	}
 	host := parsed.Hostname()
-	host = strings.Trim(host, "[]")
 	if host == "" || host == "localhost" {
 		return ""
 	}
@@ -329,7 +315,7 @@ func parseServiceEgressTarget(endpoint string) (serviceEgressTarget, bool) {
 		return serviceEgressTarget{}, false
 	}
 
-	host := strings.ToLower(strings.Trim(parsed.Hostname(), "[]"))
+	host := strings.ToLower(parsed.Hostname())
 	parts := strings.Split(host, ".")
 	if len(parts) != 5 {
 		return serviceEgressTarget{}, false
@@ -343,11 +329,9 @@ func parseServiceEgressTarget(endpoint string) (serviceEgressTarget, bool) {
 
 	port := parsed.Port()
 	if port == "" {
-		switch strings.ToLower(parsed.Scheme) {
-		case "https":
+		port = "80"
+		if parsed.Scheme == "https" {
 			port = "443"
-		default:
-			port = "80"
 		}
 	}
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {

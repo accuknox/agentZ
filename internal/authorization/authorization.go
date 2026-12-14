@@ -100,7 +100,6 @@ const (
 	OperationCreateMCPConnection Operation = "createMCPConnection"
 	// OperationReauthenticateMCPConnection replaces MCP credentials.
 	OperationReauthenticateMCPConnection Operation = "reauthenticateMCPConnection"
-
 	// OperationDeleteMCPConnection deletes an MCP Connection resource.
 	OperationDeleteMCPConnection Operation = "deleteMCPConnection"
 	// OperationListInferenceProviders lists Inference Provider resources.
@@ -124,7 +123,6 @@ const (
 	// OperationReauthenticateInferenceProviderOAuthTicket authorizes
 	// subscription replacement sign-in.
 	OperationReauthenticateInferenceProviderOAuthTicket Operation = "reauthenticateInferenceProviderOAuthTicket"
-
 	// OperationUpdateInferenceProvider modifies an Inference Provider resource.
 	OperationUpdateInferenceProvider Operation = "updateInferenceProvider"
 	// OperationDeleteInferenceProvider deletes an Inference Provider resource.
@@ -478,11 +476,12 @@ func (e Effective) CanDelegate(scope Scope, resource gatewaydb.PermissionResourc
 	if e.CanAdminister(scope) {
 		return true
 	}
-	_, allowed := e.grants[grantKey{
+	key := grantKey{
 		workspaceID: scope.WorkspaceID,
 		resource:    resource,
 		action:      gatewaydb.PermissionActionDelegate,
-	}]
+	}
+	_, allowed := e.grants[key]
 	return allowed
 }
 
@@ -520,8 +519,8 @@ func (e Effective) HasAccess(scope Scope) bool {
 }
 
 // Permission returns the resource and action required by this operation.
-func (operation Operation) Permission() (gatewaydb.PermissionResource, gatewaydb.PermissionAction, bool) {
-	switch operation {
+func (o Operation) Permission() (gatewaydb.PermissionResource, gatewaydb.PermissionAction, bool) {
+	switch o {
 	case OperationListGuardrailEvents, OperationGetGuardrailEvent:
 		return gatewaydb.PermissionResourceGuardrailEvent, gatewaydb.PermissionActionRead, true
 	case OperationListGuardrailConnections,

@@ -27,9 +27,7 @@ type BrowserFileAttachmentData = FileAttachmentBase & {
   url: string
 }
 
-type FileAttachmentData = AgentFileAttachmentData | BrowserFileAttachmentData
-
-type AttachmentData = FileAttachmentData
+type AttachmentData = AgentFileAttachmentData | BrowserFileAttachmentData
 
 type AttachmentMediaCategory = "image" | "video" | "audio" | "document" | "unknown"
 
@@ -99,6 +97,12 @@ type FilePresentation = {
   logo: "document" | "image" | "spreadsheet"
 }
 
+const fileTypeCategories: Record<FilePresentation["logo"], string> = {
+  document: "Document",
+  image: "Image",
+  spreadsheet: "Spreadsheet",
+}
+
 function getFilePresentation(data: AttachmentData): FilePresentation {
   const extension = getFileExtension(data.filename)
   const mediaType = inferAttachmentMediaType(data.filename, data.mediaType)
@@ -126,13 +130,7 @@ function getFilePresentation(data: AttachmentData): FilePresentation {
 
 function getFileTypeLabel(data: AttachmentData) {
   const extension = getFileExtension(data.filename).toUpperCase()
-  const presentation = getFilePresentation(data)
-  const category =
-    presentation.logo === "spreadsheet"
-      ? "Spreadsheet"
-      : presentation.logo === "image"
-        ? "Image"
-        : "Document"
+  const category = fileTypeCategories[getFilePresentation(data).logo]
 
   return extension ? `${category} · ${extension}` : category
 }
@@ -340,6 +338,7 @@ export const Attachment = ({
 
 export const AttachmentPreview = ({ className, ...props }: HTMLAttributes<HTMLElement>) => {
   const { data, mediaCategory, variant } = useAttachmentContext()
+  const presentation = getFilePresentation(data)
 
   const renderContent = () => {
     if (mediaCategory === "image" && data.url) {
@@ -351,7 +350,6 @@ export const AttachmentPreview = ({ className, ...props }: HTMLAttributes<HTMLEl
     }
 
     if (variant === "composer" || variant === "wide") {
-      const presentation = getFilePresentation(data)
       return <FileTypeLogo type={presentation.logo} />
     }
 
@@ -359,7 +357,6 @@ export const AttachmentPreview = ({ className, ...props }: HTMLAttributes<HTMLEl
     return <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
   }
 
-  const presentation = getFilePresentation(data)
   const Root = variant === "wide" ? "span" : "div"
 
   return (

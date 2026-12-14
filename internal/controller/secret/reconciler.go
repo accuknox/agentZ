@@ -22,7 +22,6 @@ import (
 	"fmt"
 
 	baoapi "github.com/openbao/openbao/api/v2"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -97,16 +96,14 @@ func (r *SecretReconciler) reconcileActive(ctx context.Context, secret *agentzv1
 		status.LastRefreshFailureReason = ""
 		status.LastRefreshFailureMessage = ""
 		status.LastRefreshFailureTime = nil
-		secretstore.SetCondition(&status, ctrlutil.Condition(current.Generation, agentzv1alpha1.SecretConditionAccepted, metav1.ConditionTrue, agentzv1alpha1.SecretReasonAccepted, "Secret runtime is pending"))
-
-		oldStatus := current.Status
-		oldStatus.LastRuntimeUpdateTime = nil
-		newStatus := status
-		newStatus.LastRuntimeUpdateTime = nil
-		if apiequality.Semantic.DeepEqual(oldStatus, newStatus) {
-			return nil
-		}
-
+		accepted := ctrlutil.Condition(
+			current.Generation,
+			agentzv1alpha1.SecretConditionAccepted,
+			metav1.ConditionTrue,
+			agentzv1alpha1.SecretReasonAccepted,
+			"Secret runtime is pending",
+		)
+		secretstore.SetCondition(&status, accepted)
 		current.Status = status
 		return r.Status().Update(ctx, current)
 	})

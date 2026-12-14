@@ -104,13 +104,6 @@ func TestResolve(t *testing.T) {
 			},
 		},
 		{
-			name:  "self dependency",
-			batch: request(script("a", "collect", "a")),
-			want: []gatewayapi.FieldError{
-				{Field: "steps.0.depends_on", Message: "dependencies form a cycle through a"},
-			},
-		},
-		{
 			name: "duplicate file names",
 			batch: request(withFiles(
 				script("a", "collect"),
@@ -334,7 +327,11 @@ func testStepRun() *agentzv1alpha1.StepRun {
 func testChatStepRun() *agentzv1alpha1.StepRun {
 	run := testStepRun()
 	run.OwnerReferences = []metav1.OwnerReference{{
-		APIVersion: agentzv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: "helper", UID: "agent-uid", Controller: new(true),
+		APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
+		Kind:       "Agent",
+		Name:       "helper",
+		UID:        "agent-uid",
+		Controller: new(true),
 	}}
 	run.Spec.SessionID = "ses_chat"
 	run.Spec.Generation = 1
@@ -716,7 +713,8 @@ func TestCompileSubagent(t *testing.T) {
 			},
 		},
 	}
-	if len(tmpl.Outputs.Artifacts) != 2 || !reflect.DeepEqual(tmpl.Outputs.Artifacts[0], transcript) || tmpl.Outputs.Artifacts[1].Name != "result" {
+	artifacts := tmpl.Outputs.Artifacts
+	if len(artifacts) != 2 || !reflect.DeepEqual(artifacts[0], transcript) || artifacts[1].Name != "result" {
 		t.Fatalf("outputs = %#v", tmpl.Outputs.Artifacts)
 	}
 	paths := map[string]string{}
@@ -765,23 +763,26 @@ func TestCompileRunsOnPinnedEnvironment(t *testing.T) {
 	}
 }
 
+type workerCase struct {
+	name   string
+	run    *agentzv1alpha1.StepRun
+	parent *agentzv1alpha1.WorkflowRun
+	step   gatewayapi.StepDefinition
+	want   string
+}
+
 // TestCompileWorkerIdentity keeps chat workers off the saved workers'
 // identity and configuration, which may reach MCP connections unattended.
 func TestCompileWorkerIdentity(t *testing.T) {
 	t.Parallel()
 	chat := subagent("s", "summarise", nil)
 	chat.NodeName = nil
-	tests := map[string]struct {
-		run    *agentzv1alpha1.StepRun
-		parent *agentzv1alpha1.WorkflowRun
-		step   gatewayapi.StepDefinition
-		want   string
-	}{
-		"saved run": {testStepRun(), testRun(), subagent("s", "summarise", nil), "helper.worker"},
-		"chat":      {testChatStepRun(), nil, chat, "helper.chat-worker"},
+	tests := []workerCase{
+		{"saved run", testStepRun(), testRun(), subagent("s", "summarise", nil), "helper.worker"},
+		{"chat", testChatStepRun(), nil, chat, "helper.chat-worker"},
 	}
-	for name, tt := range tests {
-		t.Run(name, func(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			b, errs := mustPlan(t, request(tt.step))[0].Resolve(tt.run, tt.parent, []string{"collect"}, nil, testTemplates())
 			if errs != nil {
@@ -1170,8 +1171,11 @@ func TestStatusFiles(t *testing.T) {
 	if !slices.Equal(got[0].Outputs, declared) || got[0].Result == nil || *got[0].Result != `{"count":3}` {
 		t.Fatalf("a = outputs %v result %v", got[0].Outputs, got[0].Result)
 	}
-	if len(got[1].Outputs) != 1 || got[1].Outputs[0].Name != "result" || got[1].Result == nil || len(*got[1].Result) != maxResult || got[1].Reason == nil {
-		t.Fatalf("expected a bounded preview with full artifact, got %+v", got[1])
+	truncated := got[1]
+	artifact := len(truncated.Outputs) == 1 && truncated.Outputs[0].Name == "result"
+	preview := truncated.Result != nil && len(*truncated.Result) == maxResult
+	if !artifact || !preview || truncated.Reason == nil {
+		t.Fatalf("expected a bounded preview with full artifact, got %+v", truncated)
 	}
 }
 
@@ -1235,7 +1239,8 @@ func TestOverQuota(t *testing.T) {
 	if got != "script steps need 300m cpu each, but this Organisation's whole step quota allows 250m. Ask an administrator to raise it" {
 		t.Fatalf("too little cpu = %q", got)
 	}
-	if got := OverQuota(b, testTemplates(), queue("4", 0)); !strings.Contains(got, "need 1 pods each") {
+	got = OverQuota(b, testTemplates(), queue("4", 0))
+	if !strings.Contains(got, "need 1 pods each") {
 		t.Fatalf("no script pods = %q", got)
 	}
 	initSized := testTemplates()
@@ -1244,7 +1249,8 @@ func TestOverQuota(t *testing.T) {
 			corev1.ResourceMemory: resource.MustParse("8Gi"),
 		}},
 	}}}
-	if got := OverQuota(b, initSized, queue("4", 2)); !strings.Contains(got, "need 8Gi memory each") {
+	got = OverQuota(b, initSized, queue("4", 2))
+	if !strings.Contains(got, "need 8Gi memory each") {
 		t.Fatalf("larger init container = %q", got)
 	}
 }

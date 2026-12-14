@@ -34,14 +34,9 @@ export type RetryOptions = {
 }
 
 function errorCode(error: unknown): string | undefined {
-  if (typeof error !== "object" || error === null) {
-    return undefined
-  }
-  const direct = (error as { code?: unknown }).code
-  if (typeof direct === "string" && direct) {
-    return direct
-  }
-  return errorCode((error as { cause?: unknown }).cause)
+  if (typeof error !== "object" || error === null) return undefined
+  if ("code" in error && typeof error.code === "string" && error.code) return error.code
+  return "cause" in error ? errorCode(error.cause) : undefined
 }
 
 function isAbortError(error: unknown): boolean {
@@ -91,7 +86,7 @@ export function createGatewayFetch(
   const now = options.now ?? Date.now
   const sleep = options.sleep ?? sleepWithSignal
 
-  return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase()
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
     const deadline = now() + budgetMs
@@ -99,39 +94,31 @@ export function createGatewayFetch(
 
     for (;;) {
       const attempt = input instanceof Request ? input.clone() : input
-      let response: Response | undefined
-      let caught: unknown
-      let failed = false
-
+      let response: Response
       try {
         response = await baseFetch(attempt, init)
       } catch (error) {
-        failed = true
-        caught = error
-      }
-
-      if (!failed && response) {
-        if (!retryableStatuses.has(response.status) || !idempotentMethods.has(method)) {
-          return response
-        }
         const remaining = deadline - now()
-        if (signal?.aborted || remaining <= 0) {
-          return response
+        if (signal?.aborted || remaining <= 0 || !shouldRetryError(method, error)) {
+          throw error
         }
-        await response.body?.cancel().catch(() => {})
         await sleep(Math.min(delayMs, remaining), signal)
         delayMs = Math.min(delayMs * 2, maxDelayMs)
         continue
       }
 
-      const remaining = deadline - now()
-      if (signal?.aborted || remaining <= 0 || !shouldRetryError(method, caught)) {
-        throw caught
+      if (!retryableStatuses.has(response.status) || !idempotentMethods.has(method)) {
+        return response
       }
+      const remaining = deadline - now()
+      if (signal?.aborted || remaining <= 0) {
+        return response
+      }
+      await response.body?.cancel().catch(() => {})
       await sleep(Math.min(delayMs, remaining), signal)
       delayMs = Math.min(delayMs * 2, maxDelayMs)
     }
-  }) as typeof fetch
+  }
 }
 
 client.setConfig({

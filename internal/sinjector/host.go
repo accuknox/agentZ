@@ -1,6 +1,7 @@
 package sinjector
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -41,7 +42,7 @@ type requestTarget struct {
 // ParseSecretHosts validates secret hosts and returns stable values.
 func ParseSecretHosts(hosts []string) ([]string, error) {
 	if len(hosts) == 0 {
-		return nil, fmt.Errorf("at least one host is required")
+		return nil, errors.New("at least one host is required")
 	}
 	if len(hosts) > maxSecretHosts {
 		return nil, fmt.Errorf("must contain at most %d hosts", maxSecretHosts)
@@ -100,7 +101,7 @@ func parseRequestTarget(host string) (requestTarget, error) {
 	host = stripPort(strings.TrimSpace(host))
 	host = strings.Trim(host, "[]")
 	if host == "" {
-		return requestTarget{}, fmt.Errorf("host is required")
+		return requestTarget{}, errors.New("host is required")
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return requestTarget{raw: addr.String(), addr: addr}, nil
@@ -116,7 +117,7 @@ func parseRequestTarget(host string) (requestTarget, error) {
 func parseSecretHost(target string) (secretHost, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return secretHost{}, fmt.Errorf("host is required")
+		return secretHost{}, errors.New("host is required")
 	}
 
 	if prefix, err := netip.ParsePrefix(target); err == nil {
@@ -176,12 +177,12 @@ func (t secretHost) matches(req requestTarget) bool {
 }
 
 func validateHostname(host string) error {
-	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
+	host = strings.TrimSuffix(host, ".")
 	if host == "" {
-		return fmt.Errorf("hostname is required")
+		return errors.New("hostname is required")
 	}
 	if net.ParseIP(host) != nil {
-		return fmt.Errorf("IP hosts must be valid IP literals")
+		return errors.New("IP hosts must be valid IP literals")
 	}
 	if errs := validation.IsDNS1123Subdomain(host); len(errs) > 0 {
 		return fmt.Errorf("hostname is invalid: %s", strings.Join(errs, "; "))

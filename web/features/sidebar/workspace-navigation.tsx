@@ -146,14 +146,10 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
     (item) => pathname === item.href || pathname.startsWith(`${item.href}/`)
   )
   const destination = destinations.find((item) => item.visible)?.href
-  const back =
-    workspace.type === "coding"
-      ? (`${root}/projects` as const)
-      : showAgents
-        ? (`${root}/agents` as const)
-        : workspace.capabilities.observability.read
-          ? (`${root}/lens/traces` as const)
-          : root
+  let back: `${WorkspacePath}${"" | "/projects" | "/agents" | "/lens/traces"}` = root
+  if (workspace.capabilities.observability.read) back = `${root}/lens/traces`
+  if (showAgents) back = `${root}/agents`
+  if (workspace.type === "coding") back = `${root}/projects`
 
   return (
     <>

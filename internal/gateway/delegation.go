@@ -32,6 +32,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	kjson "sigs.k8s.io/json"
 
@@ -180,10 +181,9 @@ func (s *Service) GetDelegationCatalog(w http.ResponseWriter, r *http.Request, p
 		apiutil.WriteError(w, r, apiutil.Forbidden("Select a workspace.", nil))
 		return
 	}
-	catalog, err := s.delegationCatalog(
-		r.Context(), auth.claims.UserID, auth.claims.OrganizationID, auth.claims.WorkspaceID,
-		params.IncludeUnavailable != nil && *params.IncludeUnavailable,
-	)
+	claims := auth.claims
+	includeUnavailable := ptr.Deref(params.IncludeUnavailable, false)
+	catalog, err := s.delegationCatalog(r.Context(), claims.UserID, claims.OrganizationID, claims.WorkspaceID, includeUnavailable)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -355,8 +355,9 @@ func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.Delegat
 	if registered {
 		workspaces[agent.WorkspaceID] = true
 	}
-	return s.resolveSelection(ctx, grant, selection, agent, registered, func(workspaceID string, resource gatewaydb.PermissionResource) (bool, error) {
-		if !effective.CanDelegate(authorization.Scope{OrganizationID: organizationID, WorkspaceID: workspaceID}, resource) {
+	allowed := func(workspaceID string, resource gatewaydb.PermissionResource) (bool, error) {
+		scope := authorization.Scope{OrganizationID: organizationID, WorkspaceID: workspaceID}
+		if !effective.CanDelegate(scope, resource) {
 			return false, nil
 		}
 		if !workspaces[workspaceID] {
@@ -376,7 +377,8 @@ func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.Delegat
 			workspaces[workspaceID] = true
 		}
 		return true, nil
-	})
+	}
+	return s.resolveSelection(ctx, grant, selection, agent, registered, allowed)
 }
 
 func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.DelegationGrant, selection gatewayapi.DelegationCatalog, agent gatewaydb.GatewayGetDelegationAgentRow, registered bool, allowed func(string, gatewaydb.PermissionResource) (bool, error)) (*delegationResources, error) {
@@ -644,12 +646,14 @@ type delegatedBody struct {
 	release func()
 }
 
+// Read reads the retained body while Close may concurrently release it.
 func (b *delegatedBody) Read(buf []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.reader.Read(buf)
 }
 
+// Close drops the retained body and returns its reservation once.
 func (b *delegatedBody) Close() error {
 	b.mu.Lock()
 	b.reader.Reset(nil)
@@ -718,12 +722,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		if unavailable || delegationUnavailable(err) {
 			status, code, message = http.StatusServiceUnavailable, "service_unavailable", "Authorization is temporarily unavailable."
 		}
-		slog.WarnContext(
-			r.Context(),
-			"delegated request denied",
-			slog.String("grant", claims.GrantID),
-			slog.Any("error", err),
-		)
+		slog.WarnContext(r.Context(), "delegated request denied", "grant", claims.GrantID, "error", err)
 		s.delegationError(w, r, status, code, message)
 	}
 	// The prefix tells API keys apart from OAuth access tokens, which are JWTs.
@@ -787,21 +786,11 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		claims.Subject, claims.ClientID, claims.GrantID = grant.UserID, grant.ClientID, grant.ID
 		claims.Scope = strings.Join(grant.Scopes, " ")
 	case err == nil:
-		claims, err = authorization.VerifyDelegationToken(
-			bearer,
-			s.cfg.ExternalJWTIssuer,
-			audience,
-			s.externalJWTKeyfunc(r.Context()),
-		)
+		claims, err = authorization.VerifyDelegationToken(bearer, s.cfg.ExternalJWTIssuer, audience, s.externalJWTKeyfunc(r.Context()))
 	}
 	invalidToken := func() {
-		w.Header().Set(
-			"WWW-Authenticate",
-			fmt.Sprintf(
-				`Bearer resource_metadata=%q`,
-				strings.TrimRight(s.cfg.ExternalJWTIssuer, "/")+"/.well-known/oauth-protected-resource"+resourcePath,
-			),
-		)
+		metadata := strings.TrimRight(s.cfg.ExternalJWTIssuer, "/") + "/.well-known/oauth-protected-resource" + resourcePath
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer resource_metadata=%q`, metadata))
 		message := "A valid AgentZ access token is required."
 		if apiKey {
 			message = "The API key is invalid, expired or revoked."
@@ -848,8 +837,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			s.delegation.bodies.Release(weight)
 			status := http.StatusBadRequest
 			message := "The request body cannot be read."
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 				status = http.StatusRequestEntityTooLarge
 				message = "The request body exceeds the gateway limit."
 			}
@@ -858,7 +846,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		}
 		actual := int64(len(body))
 		s.delegation.bodies.Release(weight - actual)
-		reserved = &delegatedBody{reader: bytes.NewReader(body), release: sync.OnceFunc(func() { s.delegation.bodies.Release(actual) })}
+		reserved = &delegatedBody{
+			reader:  bytes.NewReader(body),
+			release: sync.OnceFunc(func() { s.delegation.bodies.Release(actual) }),
+		}
 		defer reserved.Close()
 		r.Body = reserved
 		if compressed {
@@ -873,11 +864,12 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		sessionID = ""
 	}
 	row, err := s.db.queries.GatewayGetDelegationGrant(r.Context(), gatewaydb.GatewayGetDelegationGrantParams{
-		SessionID: sessionID, KeyHash: keyHash,
-		ID:       claims.GrantID,
-		ClientID: claims.ClientID,
-		UserID:   claims.Subject,
-		Origin:   r.Header.Get("Origin"),
+		SessionID: sessionID,
+		KeyHash:   keyHash,
+		ID:        claims.GrantID,
+		ClientID:  claims.ClientID,
+		UserID:    claims.Subject,
+		Origin:    r.Header.Get("Origin"),
 	})
 	if err != nil {
 		deny(err, !errors.Is(err, pgx.ErrNoRows))
@@ -892,11 +884,14 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	grant := row.DelegationGrant
+	agent := gatewaydb.GatewayGetDelegationAgentRow{
+		OrganizationID: row.AgentOrganizationID.String,
+		WorkspaceID:    row.WorkspaceID.String,
+		UserID:         row.AgentUserID.String,
+		Kind:           row.Kind.ExternalAgentKind,
+		WorkspaceReady: row.WorkspaceReady,
+	}
 	resolve := func(selection gatewayapi.DelegationCatalog) (*delegationResources, error) {
-		agent := gatewaydb.GatewayGetDelegationAgentRow{
-			OrganizationID: row.AgentOrganizationID.String, WorkspaceID: row.WorkspaceID.String,
-			UserID: row.AgentUserID.String, Kind: row.Kind.ExternalAgentKind, WorkspaceReady: row.WorkspaceReady,
-		}
 		return s.resolveSelection(r.Context(), grant, selection, agent, row.WorkspaceID.Valid, func(id string, resource gatewaydb.PermissionResource) (bool, error) {
 			switch resource {
 			case gatewaydb.PermissionResourceInferenceProvider:
@@ -1013,9 +1008,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		}
 		selected := selection.Models[index]
 		delegatedTarget = url.QueryEscape(selected.Id)
-		resources, err := resolve(
-			gatewayapi.DelegationCatalog{Models: []gatewayapi.DelegationModel{selected}},
-		)
+		resources, err := resolve(gatewayapi.DelegationCatalog{Models: []gatewayapi.DelegationModel{selected}})
 		if err != nil {
 			deny(err, false)
 			return
@@ -1347,10 +1340,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			slog.ErrorContext(
-				r.Context(), "proxy delegated request",
-				slog.String("grant", grant.ID), slog.String("target", target.Host), slog.Any("error", err),
-			)
+			slog.ErrorContext(r.Context(), "proxy delegated request", "grant", grant.ID, "target", target.Host, "error", err)
 			s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The delegated gateway is unavailable.")
 		},
 	}

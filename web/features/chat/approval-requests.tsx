@@ -1,5 +1,4 @@
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
-import { opencodeErrorMessage } from "@/lib/opencode/errors"
 import type {
   FormInfo,
   PermissionReply,
@@ -23,11 +22,11 @@ export function ApprovalRequests({
     mutationFn: async (answer: SessionFormReplyInput["answer"]) => {
       if (!formRequest) throw new Error("No question request is active")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      await client.session.form
-        .reply({ sessionID: formRequest.sessionID, formID: formRequest.id, answer })
-        .catch((error) => {
-          throw new Error(opencodeErrorMessage(error, "Failed to answer question"))
-        })
+      await client.session.form.reply({
+        sessionID: formRequest.sessionID,
+        formID: formRequest.id,
+        answer,
+      })
     },
     onError: () => {
       toast.error("Couldn't submit answers", { description: "Try again in a moment." })
@@ -38,11 +37,7 @@ export function ApprovalRequests({
     mutationFn: async () => {
       if (!formRequest) throw new Error("No question request is active")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      await client.session.form
-        .cancel({ sessionID: formRequest.sessionID, formID: formRequest.id })
-        .catch((error) => {
-          throw new Error(opencodeErrorMessage(error, "Failed to reject question"))
-        })
+      await client.session.form.cancel({ sessionID: formRequest.sessionID, formID: formRequest.id })
     },
     onError: () => {
       toast.error("Couldn't dismiss question", { description: "Try again in a moment." })
@@ -53,15 +48,11 @@ export function ApprovalRequests({
     mutationFn: async (decision: PermissionReply) => {
       if (!permissionRequest) throw new Error("No permission request is active")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      await client.permission
-        .reply({
-          sessionID: permissionRequest.sessionID,
-          requestID: permissionRequest.id,
-          decision,
-        })
-        .catch((error) => {
-          throw new Error(opencodeErrorMessage(error, "Failed to respond to permission"))
-        })
+      await client.permission.reply({
+        sessionID: permissionRequest.sessionID,
+        requestID: permissionRequest.id,
+        decision,
+      })
     },
     onError: () => {
       toast.error("Couldn't reply to permission", { description: "Try again in a moment." })

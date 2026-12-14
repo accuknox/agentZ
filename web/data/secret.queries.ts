@@ -1,10 +1,8 @@
 import "server-only"
 import { cacheLife, cacheTag } from "next/cache"
-
 import { privateCall, gatewayPage } from "./gateway"
 import type { Page } from "@/data/types"
 import { listSecrets, type ListSecretsData, type SecretListItem } from "@/lib/gateway/client"
-
 import { workspaceAgentSecretsTag, secretsTag } from "@/data/cache"
 
 type ListSecretsQueryResponse = Page<"items", SecretListItem>

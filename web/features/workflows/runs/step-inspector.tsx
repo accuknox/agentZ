@@ -41,14 +41,6 @@ export const panel = "flex flex-col gap-4 border-t px-4 py-4 text-sm"
 export const definitions =
   "grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs [&_dt]:text-muted-foreground"
 
-/** stepDetailOptions reads one attempt with the exact script or prompt it ran. */
-const stepDetailOptions = (source: StepSource, id: string) =>
-  getStepsOptions({
-    headers: { "X-AgentZ-Workspace-ID": source.workspaceId },
-    path: source.path,
-    query: { step_id: [id], detail: true },
-  })
-
 export function RunTime({ value, format = "LTS" }: { value?: string; format?: "LTS" | "lll" }) {
   const localTime = useLocalTime()
   if (!value) return "—"
@@ -288,7 +280,11 @@ function scriptLanguage(interpreter: string) {
 /** StepDefinition shows the exact script or prompt an attempt ran, loaded on demand. */
 function StepDefinition({ source, step }: { source: StepSource; step: RunStep }) {
   const detail = useQuery({
-    ...stepDetailOptions(source, step.id),
+    ...getStepsOptions({
+      headers: { "X-AgentZ-Workspace-ID": source.workspaceId },
+      path: source.path,
+      query: { step_id: [step.id], detail: true },
+    }),
     select: (data) => data.steps.find((attempt) => attempt.id === step.id),
     // An attempt's definition never changes.
     staleTime: Infinity,

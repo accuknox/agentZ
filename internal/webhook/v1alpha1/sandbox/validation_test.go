@@ -1,22 +1,22 @@
 package sandbox
 
 import (
-	"context"
-	"strings"
+	"errors"
+	"slices"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func TestValidatorValidateDeleteRejectsReferencedSandbox(t *testing.T) {
-	t.Parallel()
-
+func testScheme(t *testing.T) *runtime.Scheme {
+	t.Helper()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatalf("AddToScheme() error = %v", err)
@@ -24,7 +24,26 @@ func TestValidatorValidateDeleteRejectsReferencedSandbox(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatalf("AddToScheme() error = %v", err)
 	}
-	client := fake.NewClientBuilder().WithScheme(scheme).
+	return scheme
+}
+
+// rejectedFields returns the fields an Invalid admission error rejects.
+func rejectedFields(err error) []string {
+	var status *apierrors.StatusError
+	if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
+		return nil
+	}
+	fields := make([]string, 0, len(status.ErrStatus.Details.Causes))
+	for _, cause := range status.ErrStatus.Details.Causes {
+		fields = append(fields, cause.Field)
+	}
+	return fields
+}
+
+func TestValidatorValidateDeleteRejectsReferencedSandbox(t *testing.T) {
+	t.Parallel()
+
+	reader := fake.NewClientBuilder().WithScheme(testScheme(t)).
 		WithObjects(
 			&corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
@@ -48,22 +67,14 @@ func TestValidatorValidateDeleteRejectsReferencedSandbox(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "default"},
 	}
 
-	_, err := NewValidator(client).ValidateDelete(context.Background(), sandbox)
-	if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "referenced by agent agent") {
+	_, err := NewValidator(reader).ValidateDelete(t.Context(), sandbox)
+	if !slices.Contains(rejectedFields(err), "metadata.name") {
 		t.Fatalf("ValidateDelete() = %v, want agent reference conflict", err)
 	}
 }
 
 func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 	t.Parallel()
-
-	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme() error = %v", err)
-	}
-	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme() error = %v", err)
-	}
 
 	const workspaceName = "workspace"
 	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "organization-id")
@@ -103,7 +114,8 @@ func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 			Models: []agentzv1alpha1.InferenceModel{{ID: "model"}},
 		},
 	}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, workspaceNamespace, skill, conn, provider).Build()
+	objects := []client.Object{workspace, workspaceNamespace, skill, conn, provider}
+	reader := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(objects...).Build()
 	model := agentzv1alpha1.InferenceModelRef{
 		Scope:    agentzv1alpha1.ResourceScopeOrganisation,
 		Provider: "shared-provider",
@@ -130,7 +142,7 @@ func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 		},
 	}
 
-	_, err := NewValidator(client).ValidateCreate(context.Background(), sandbox)
+	_, err := NewValidator(reader).ValidateCreate(t.Context(), sandbox)
 	if err != nil {
 		t.Fatalf("ValidateCreate() error = %v", err)
 	}
@@ -139,31 +151,33 @@ func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 	t.Parallel()
 
-	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme() error = %v", err)
-	}
-	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme() error = %v", err)
-	}
 	const ns = "workspace"
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name:   ns,
-			Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: ns},
-		}},
+	reader := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   ns,
+				Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: ns},
+			},
+		},
 		&agentzv1alpha1.InferenceProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: ns},
 			Spec: agentzv1alpha1.InferenceProviderSpec{
 				Models: []agentzv1alpha1.InferenceModel{
 					{ID: "chat"},
-					{ID: "embedding", Endpoints: []agentzv1alpha1.InferenceModelEndpoint{"/embeddings"}},
+					{
+						ID:        "embedding",
+						Endpoints: []agentzv1alpha1.InferenceModelEndpoint{"/embeddings"},
+					},
 				},
 			},
 		},
 	).Build()
 	ref := func(model string) agentzv1alpha1.InferenceModelRef {
-		return agentzv1alpha1.InferenceModelRef{Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: "provider", Model: model}
+		return agentzv1alpha1.InferenceModelRef{
+			Scope:    agentzv1alpha1.ResourceScopeWorkspace,
+			Provider: "provider",
+			Model:    model,
+		}
 	}
 	embedding := ref("embedding")
 	sandbox := &agentzv1alpha1.Sandbox{
@@ -178,10 +192,10 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 		},
 	}
 
-	_, err := NewValidator(client).ValidateCreate(context.Background(), sandbox)
+	_, err := NewValidator(reader).ValidateCreate(t.Context(), sandbox)
 	roles := []string{"spec.inference.defaultModel", "spec.inference.smallModel", "spec.inference.attachmentModel"}
 	for _, path := range roles {
-		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), path+": Invalid value") {
+		if !slices.Contains(rejectedFields(err), path) {
 			t.Fatalf("ValidateCreate() = %v, want %s rejected", err, path)
 		}
 	}
@@ -189,7 +203,7 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 	sandbox.Spec.Inference.DefaultModel = ref("chat")
 	sandbox.Spec.Inference.SmallModel = nil
 	sandbox.Spec.Inference.AttachmentModel = nil
-	if _, err := NewValidator(client).ValidateCreate(context.Background(), sandbox); err != nil {
+	if _, err := NewValidator(reader).ValidateCreate(t.Context(), sandbox); err != nil {
 		t.Fatalf("ValidateCreate() error = %v, want approved embeddings allowed", err)
 	}
 }
@@ -197,49 +211,66 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 func TestValidatorValidateCreateRequiresImageCapableAttachmentModel(t *testing.T) {
 	t.Parallel()
 
-	scheme := runtime.NewScheme()
-	if err := corev1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme() error = %v", err)
-	}
-	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatalf("AddToScheme() error = %v", err)
-	}
 	const ns = "workspace"
 	text := []agentzv1alpha1.InferenceModelModality{agentzv1alpha1.InferenceModelModalityText}
-	vision := []agentzv1alpha1.InferenceModelModality{agentzv1alpha1.InferenceModelModalityText, agentzv1alpha1.InferenceModelModalityImage}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name:   ns,
-			Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: ns},
-		}},
+	vision := []agentzv1alpha1.InferenceModelModality{
+		agentzv1alpha1.InferenceModelModalityText,
+		agentzv1alpha1.InferenceModelModalityImage,
+	}
+	attachments := agentzv1alpha1.InferenceModelCapabilities{Attachment: true}
+	reader := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   ns,
+				Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: ns},
+			},
+		},
 		&agentzv1alpha1.InferenceProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: ns},
 			Spec: agentzv1alpha1.InferenceProviderSpec{
 				Models: []agentzv1alpha1.InferenceModel{
 					{ID: "text", Modalities: agentzv1alpha1.InferenceModelModalities{Input: vision}},
-					{ID: "vision", Capabilities: agentzv1alpha1.InferenceModelCapabilities{Attachment: true}, Modalities: agentzv1alpha1.InferenceModelModalities{Input: vision}},
-					{ID: "files", Capabilities: agentzv1alpha1.InferenceModelCapabilities{Attachment: true}, Modalities: agentzv1alpha1.InferenceModelModalities{Input: text}},
+					{
+						ID:           "vision",
+						Capabilities: attachments,
+						Modalities:   agentzv1alpha1.InferenceModelModalities{Input: vision},
+					},
+					{
+						ID:           "files",
+						Capabilities: attachments,
+						Modalities:   agentzv1alpha1.InferenceModelModalities{Input: text},
+					},
 				},
 			},
 		},
 	).Build()
 	ref := func(model string) agentzv1alpha1.InferenceModelRef {
-		return agentzv1alpha1.InferenceModelRef{Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: "provider", Model: model}
+		return agentzv1alpha1.InferenceModelRef{
+			Scope:    agentzv1alpha1.ResourceScopeWorkspace,
+			Provider: "provider",
+			Model:    model,
+		}
 	}
-	for model, accepted := range map[string]bool{"text": false, "vision": true, "files": false} {
+	cases := map[string]bool{"text": false, "vision": true, "files": false}
+	for model, accepted := range cases {
 		attachment := ref(model)
 		sandbox := &agentzv1alpha1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: ns},
-			Spec: agentzv1alpha1.SandboxSpec{Inference: agentzv1alpha1.SandboxInference{
-				Models:          []agentzv1alpha1.InferenceModelRef{ref("text"), ref("vision"), ref("files")},
-				DefaultModel:    ref("text"),
-				AttachmentModel: &attachment,
-			}},
+			Spec: agentzv1alpha1.SandboxSpec{
+				Inference: agentzv1alpha1.SandboxInference{
+					Models:          []agentzv1alpha1.InferenceModelRef{ref("text"), ref("vision"), ref("files")},
+					DefaultModel:    ref("text"),
+					AttachmentModel: &attachment,
+				},
+			},
 		}
-		_, err := NewValidator(client).ValidateCreate(context.Background(), sandbox)
-		rejected := apierrors.IsInvalid(err) && strings.Contains(err.Error(), "spec.inference.attachmentModel: Invalid value")
-		if accepted != (err == nil) || !accepted && !rejected {
-			t.Errorf("attachment model %s: ValidateCreate() = %v, want accepted %v", model, err, accepted)
+		_, err := NewValidator(reader).ValidateCreate(t.Context(), sandbox)
+		rejected := slices.Contains(rejectedFields(err), "spec.inference.attachmentModel")
+		if accepted && err != nil {
+			t.Errorf("attachment model %s: ValidateCreate() = %v, want accepted", model, err)
+		}
+		if !accepted && !rejected {
+			t.Errorf("attachment model %s: ValidateCreate() = %v, want attachmentModel rejected", model, err)
 		}
 	}
 }

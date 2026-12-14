@@ -90,10 +90,12 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 	labels := skillsJobLabels(agt)
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        agt.Name + skillsJobNameSuffix,
-			Namespace:   agt.Namespace,
-			Labels:      labels,
-			Annotations: map[string]string{skillsJobHashAnnotation: skillsJobHash(r.Config.SkillStore, skills, placement)},
+			Name:      agt.Name + skillsJobNameSuffix,
+			Namespace: agt.Namespace,
+			Labels:    labels,
+			Annotations: map[string]string{
+				skillsJobHashAnnotation: skillsJobHash(r.Config.SkillStore, skills, placement),
+			},
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: new(int32(1)),

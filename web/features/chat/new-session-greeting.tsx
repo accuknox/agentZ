@@ -9,7 +9,15 @@ const greetingTemplates = [
   "What can I help you with today, {name}?",
   "What would you like to work on, {name}?",
   "Where should we start, {name}?",
-  "What’s next on your list, {name}?",
+  "What's next on your list, {name}?",
+] as const
+
+const projectGreetings = [
+  "What's next for",
+  "Where should we start with",
+  "What would you like to change in",
+  "Have something in mind for",
+  "What needs attention in",
 ] as const
 
 /**
@@ -21,22 +29,11 @@ export function NewSessionGreeting({
   firstName,
   greetingIndex = 0,
 }: NewSessionGreetingProps) {
-  const greetings = projectName
-    ? ([
-        "What's next for",
-        "Where should we start with",
-        "What would you like to change in",
-        "Have something in mind for",
-        "What needs attention in",
-      ] as const)
-    : greetingTemplates
-  const index = ((greetingIndex % greetings.length) + greetings.length) % greetings.length
-  const template = greetings[index] ?? greetings[0]
-  const greeting = projectName
-    ? `${template} ${projectName}?`
-    : firstName
-      ? template.replace("{name}", () => firstName)
-      : "How can I help?"
+  const greetings = projectName ? projectGreetings : greetingTemplates
+  const template = greetings[greetingIndex % greetings.length] ?? greetings[0]
+  let greeting = "How can I help?"
+  if (projectName) greeting = `${template} ${projectName}?`
+  else if (firstName) greeting = template.replace("{name}", () => firstName)
 
   return (
     <div className="pointer-events-none flex justify-center px-4 text-center">

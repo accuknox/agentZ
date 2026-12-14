@@ -103,7 +103,8 @@ func validateDomain(value string) error {
 	return nil
 }
 
-// ParseHostList validates canonical host entries and groups them by kind.
+// ParseHostList parses host entries into their canonical forms, dropping
+// duplicates and sorting by value.
 func ParseHostList(raw []string) ([]Host, error) {
 	hosts := make([]Host, 0, len(raw))
 	seen := make(map[string]struct{}, len(raw))

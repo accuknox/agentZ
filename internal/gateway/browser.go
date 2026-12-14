@@ -105,12 +105,14 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 	}
 	owner := metav1.GetControllerOf(secret)
 	if owner == nil || owner.UID != resolved.Agent.UID {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser credential is starting", nil))
+		apiErr := apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser credential is starting", nil)
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	token := string(secret.Data[agentzv1alpha1.BrowserGatewayTokenKey])
 	if token == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser credential is unavailable", nil))
+		apiErr := apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser credential is unavailable", nil)
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	viewer := r.URL.Query().Get("viewer")

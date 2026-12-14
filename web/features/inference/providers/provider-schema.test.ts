@@ -1,9 +1,12 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import type { InferenceProvider, InferenceProviderKind } from "@/lib/gateway/client"
+import type {
+  InferenceProviderKind,
+  InferenceProviderWriteDiscriminatorWritable,
+} from "@/lib/gateway/client"
 import { providerDefaults, providerSchema } from "./provider-schema"
 
-function draft(provider_kind: InferenceProviderKind) {
+function draft(provider_kind: InferenceProviderKind): InferenceProviderWriteDiscriminatorWritable {
   const provider = providerDefaults(
     { provider_kind, provider_id: "catalog", name: "Provider", base_url: "https://example.com" },
     "Example"
@@ -34,7 +37,7 @@ test("subscription providers discard credential fields and select the correct ca
 })
 test("Bedrock edits allow saved credentials, require complete replacements and reject a switch without a token", () => {
   const value = draft("Bedrock")
-  const edit = providerSchema(value as InferenceProvider)
+  const edit = providerSchema(value)
   assert.equal(providerSchema().safeParse(value).success, false)
   assert.ok(edit.safeParse(value).success)
   assert.equal(edit.safeParse({ ...value, credentials: { access_key: "new" } }).success, false)

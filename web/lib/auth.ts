@@ -64,6 +64,21 @@ const memberRole = organizationAccessControl.newRole({
   ac: [],
 })
 
+const apiKeyConfig = {
+  startingCharactersConfig: {
+    charactersLength: 10,
+    shouldStore: true,
+  },
+  keyExpiration: {
+    defaultExpiresIn: null,
+  },
+  rateLimit: {
+    enabled: false,
+  },
+  references: "organization",
+  requireName: true,
+} as const
+
 const disabledAuthPaths = [
   // AgentZ owns client registration and connected-application revocation.
   "/device/approve",
@@ -695,38 +710,12 @@ function buildAuthOptions() {
       }),
       organizationInvitation(),
       apiKey([
+        { ...apiKeyConfig, configId: agentAPIKeyConfigID, defaultPrefix: "opk_" },
         {
-          configId: agentAPIKeyConfigID,
-          defaultPrefix: "opk_",
-          startingCharactersConfig: {
-            charactersLength: 10,
-            shouldStore: true,
-          },
-          keyExpiration: {
-            defaultExpiresIn: null,
-          },
-          rateLimit: {
-            enabled: false,
-          },
-          references: "organization",
-          requireName: true,
-        },
-        {
+          ...apiKeyConfig,
           configId: webhookAPIKeyConfigID,
           apiKeyHeaders: "x-api-key",
           defaultPrefix: "whk_",
-          startingCharactersConfig: {
-            charactersLength: 10,
-            shouldStore: true,
-          },
-          keyExpiration: {
-            defaultExpiresIn: null,
-          },
-          rateLimit: {
-            enabled: false,
-          },
-          references: "organization",
-          requireName: true,
         },
       ]),
       jwt({

@@ -13,7 +13,12 @@ import {
   type Error as GatewayError,
 } from "@/lib/gateway/client"
 import { zMcpConnectionName } from "@/lib/gateway/client/zod.gen"
-import { defaultMcpAuthLocation, mcpFormSchema, parseMcpForm } from "@/lib/validation/mcp"
+import {
+  defaultMcpAuthLocation,
+  mcpFormSchema,
+  parseMcpForm,
+  type McpFormInput,
+} from "@/lib/validation/mcp"
 import { mcpsTag } from "@/data/cache"
 import type { FormState } from "@/data/types"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
@@ -54,7 +59,7 @@ export type McpFormState =
 export async function submitScopedMcpFormAction(
   scope: McpActionScope,
   _: McpFormState,
-  action: import("@/lib/validation/mcp").McpFormInput
+  action: McpFormInput
 ): Promise<McpFormState> {
   if (!(await activateOrganization(scope.organizationId))) {
     return { error: { code: "FORBIDDEN", message: "Organization access is unavailable." } }

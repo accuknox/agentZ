@@ -9,7 +9,6 @@ import {
   type ListWorkflowSchedulesData,
   type WorkflowSchedule,
 } from "@/lib/gateway/client"
-
 import { agentWorkflowsTag, workflowsTag } from "@/data/cache"
 import type { Page } from "@/data/types"
 

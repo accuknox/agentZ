@@ -19,15 +19,13 @@ import {
 } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { RequestError } from "@/components/request-error"
+import { searchParamStringSchema } from "@/lib/search-params"
 
 export const metadata: Metadata = {
   title: { absolute: "New chat | AgentZ" },
 }
 
-type Props = {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-  searchParams: Promise<{ agent?: string; draft?: string; project?: string }>
-}
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/sessions/new">
 
 export default function NewChatPage(props: Props) {
   return (
@@ -38,11 +36,15 @@ export default function NewChatPage(props: Props) {
 }
 
 async function NewSessionContent({ params, searchParams }: Props) {
-  const [scope, query, authSession] = await Promise.all([
+  const [scope, search, authSession] = await Promise.all([
     params.then(({ orgSlug, workspaceSlug }) => resolveWorkspace(orgSlug, workspaceSlug)),
     searchParams,
     getAuthSession(),
   ])
+  const query = {
+    agent: searchParamStringSchema.parse(search.agent),
+    project: searchParamStringSchema.parse(search.project),
+  }
   if (scope.kind === "error")
     return (
       <ChatFrame>

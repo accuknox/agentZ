@@ -62,7 +62,7 @@ func (r *statusRecorder) FlushError() error {
 func (r *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	hijacker, ok := r.ResponseWriter.(http.Hijacker)
 	if !ok {
-		return nil, nil, fmt.Errorf("response writer does not support hijacking")
+		return nil, nil, errors.New("response writer does not support hijacking")
 	}
 	return hijacker.Hijack()
 }
@@ -116,8 +116,9 @@ func (s *Service) routes() http.Handler {
 		AllowCredentials: false,
 		MaxAge:           300,
 	})
-	r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s)).HandleFunc(opencodePrefix+"/{agentName}", s.handleOpenCodeProxy)
-	r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s)).HandleFunc(opencodePrefix+"/{agentName}/*", s.handleOpenCodeProxy)
+	openCode := r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s))
+	openCode.HandleFunc(opencodePrefix+"/{agentName}", s.handleOpenCodeProxy)
+	openCode.HandleFunc(opencodePrefix+"/{agentName}/*", s.handleOpenCodeProxy)
 
 	if s.cfg.DelegationNamespace != "" {
 		preflight := func(w http.ResponseWriter, _ *http.Request) {
@@ -152,13 +153,8 @@ func (s *Service) routes() http.Handler {
 			r.Options("/*", modelPath(preflight))
 			r.NotFound(notFound)
 			r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-				s.delegationError(
-					w,
-					r,
-					http.StatusMethodNotAllowed,
-					"method_not_allowed",
-					"Use the supported HTTP method for this endpoint.",
-				)
+				message := "Use the supported HTTP method for this endpoint."
+				s.delegationError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", message)
 			})
 		})
 		// Cohere v2 clients call /v2/rerank, which agentgateway parses as rerank.
@@ -205,9 +201,8 @@ func (s *Service) routes() http.Handler {
 			if statusErr, ok := converted.(openapi3filter.StatusCoder); ok {
 				status = statusErr.StatusCode()
 			}
-			fields := openAPIRequestFields(err)
-			apiutil.WriteError(w, r, apiutil.NewError(status, "invalid_request", "request does not match the API contract. Correct the listed fields and retry",
-				err, fields...))
+			message := "request does not match the API contract. Correct the listed fields and retry"
+			apiutil.WriteError(w, r, apiutil.NewError(status, "invalid_request", message, err, openAPIRequestFields(err)...))
 		},
 		DoNotValidateServers: true,
 	}))

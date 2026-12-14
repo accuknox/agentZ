@@ -90,16 +90,8 @@ export default function DashboardScatterChart({
           tooltip: {
             enabled: false,
             external: ({ tooltip }) => {
-              if (tooltip.opacity === 0) {
-                tooltipElement.hidden = true
-                return
-              }
-              const item = tooltip.dataPoints[0]
-              if (!item) {
-                tooltipElement.hidden = true
-                return
-              }
-              const point = datasets[item.datasetIndex]?.data[item.dataIndex]
+              const item = tooltip.opacity === 0 ? undefined : tooltip.dataPoints[0]
+              const point = item && datasets[item.datasetIndex]?.data[item.dataIndex]
               if (!point) {
                 tooltipElement.hidden = true
                 return
@@ -113,8 +105,7 @@ export default function DashboardScatterChart({
               yValue.textContent = `${point.y}${axes.y.unit ?? ""}`
               tooltipElement.style.left = `${tooltip.caretX}px`
               tooltipElement.style.top = `${tooltip.caretY}px`
-              const translateX =
-                tooltip.xAlign === "left" ? "0" : tooltip.xAlign === "right" ? "-100%" : "-50%"
+              const translateX = { left: "0", center: "-50%", right: "-100%" }[tooltip.xAlign]
               const translateY = tooltip.yAlign === "top" ? "8px" : "calc(-100% - 8px)"
               tooltipElement.style.transform = `translate(${translateX}, ${translateY})`
               tooltipElement.hidden = false

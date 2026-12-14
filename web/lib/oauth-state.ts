@@ -5,19 +5,18 @@ import { getEnv } from "@/lib/env"
 
 type OAuthStatePurpose = "inference-provider" | "mcp"
 
+function stateKey(purpose: OAuthStatePurpose, usage: KeyUsage) {
+  const secret = createHash("sha256")
+    .update(getEnv().MCP_OAUTH_COOKIE_SECRET)
+    .update("\0")
+    .update(purpose)
+    .digest()
+  return crypto.subtle.importKey("raw", secret, "AES-GCM", false, [usage])
+}
+
 /** sealOAuthState encrypts browser-carried OAuth state for one flow family. */
 export async function sealOAuthState(value: object, purpose: OAuthStatePurpose) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    createHash("sha256")
-      .update(getEnv().MCP_OAUTH_COOKIE_SECRET)
-      .update("\0")
-      .update(purpose)
-      .digest(),
-    "AES-GCM",
-    false,
-    ["encrypt"]
-  )
+  const key = await stateKey(purpose, "encrypt")
   const iv = randomBytes(12)
   const plaintext = new TextEncoder().encode(JSON.stringify(value))
   const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext)
@@ -30,17 +29,7 @@ export async function openOAuthState(value: string, purpose: OAuthStatePurpose):
   if (!ivPart || !ciphertextPart || extraPart) {
     throw new Error("Pending OAuth state is malformed")
   }
-  const key = await crypto.subtle.importKey(
-    "raw",
-    createHash("sha256")
-      .update(getEnv().MCP_OAUTH_COOKIE_SECRET)
-      .update("\0")
-      .update(purpose)
-      .digest(),
-    "AES-GCM",
-    false,
-    ["decrypt"]
-  )
+  const key = await stateKey(purpose, "decrypt")
   const decrypted = await crypto.subtle.decrypt(
     { name: "AES-GCM", iv: Buffer.from(ivPart, "base64url") },
     key,

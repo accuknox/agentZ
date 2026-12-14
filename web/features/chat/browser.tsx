@@ -14,6 +14,7 @@ import { type BrowserProps, useBrowser, pageCoordinates } from "./use-browser"
 
 // The hidden input keeps one zero-width character so Backspace still produces an input event.
 const inputSentinel = "\u200b"
+const mouseButtons = ["left", "middle", "right"] as const
 
 export function Browser(props: BrowserProps) {
   const {
@@ -47,6 +48,11 @@ export function Browser(props: BrowserProps) {
     devices,
     controls,
   } = useBrowser(props)
+  const resetPointer = () => {
+    touchRef.current = null
+    pickingGestureRef.current = false
+    if (control) send({ type: "resetInput" })
+  }
   return (
     <BrowserWindow
       floating={floating}
@@ -68,7 +74,7 @@ export function Browser(props: BrowserProps) {
       }}
     >
       <BrowserNavigation {...navigation} />
-      <BrowserDevices {...devices} />{" "}
+      <BrowserDevices {...devices} />
       {query.isError ? (
         <Alert variant="destructive" className="m-3 w-auto">
           <AlertDescription>
@@ -123,11 +129,8 @@ export function Browser(props: BrowserProps) {
             : "relative flex min-h-0 flex-1 items-start justify-center overflow-auto bg-muted/20 p-2"
         }
       >
-        {!tab ? (
-          query.isPending ? (
-            <Spinner className="m-auto" />
-          ) : null
-        ) : (
+        {!tab && query.isPending ? <Spinner className="m-auto" /> : null}
+        {tab ? (
           <div className={cn("relative inline-flex max-w-full", !floating && "self-start")}>
             {!hasFrame || !connected || streamError ? (
               <div
@@ -185,7 +188,6 @@ export function Browser(props: BrowserProps) {
                   event.preventDefault()
                   clicksRef.current = 1
                   touchRef.current = { x: event.clientX, y: event.clientY, moved: false }
-                  return
                 }
               }}
               onMouseDown={(event) => {
@@ -198,7 +200,7 @@ export function Browser(props: BrowserProps) {
                   type: "mouse",
                   action: "down",
                   ...pageCoordinates(event, event.currentTarget, tab),
-                  button: event.button === 2 ? "right" : event.button === 1 ? "middle" : "left",
+                  button: mouseButtons[event.button] ?? "left",
                   clickCount: clicksRef.current,
                 })
               }}
@@ -250,20 +252,12 @@ export function Browser(props: BrowserProps) {
                   type: "mouse",
                   action: "up",
                   ...pageCoordinates(event, event.currentTarget, tab),
-                  button: event.button === 2 ? "right" : event.button === 1 ? "middle" : "left",
+                  button: mouseButtons[event.button] ?? "left",
                   clickCount: clicksRef.current,
                 })
               }}
-              onLostPointerCapture={() => {
-                touchRef.current = null
-                pickingGestureRef.current = false
-                if (control) send({ type: "resetInput" })
-              }}
-              onPointerCancel={() => {
-                touchRef.current = null
-                pickingGestureRef.current = false
-                if (control) send({ type: "resetInput" })
-              }}
+              onLostPointerCapture={resetPointer}
+              onPointerCancel={resetPointer}
               onContextMenu={(event) => event.preventDefault()}
             />
             {tab.cursor && hasFrame && !control ? (
@@ -363,9 +357,9 @@ export function Browser(props: BrowserProps) {
               }}
             />
           </div>
-        )}
+        ) : null}
       </div>
-      <BrowserControls {...controls} />{" "}
+      <BrowserControls {...controls} />
     </BrowserWindow>
   )
 }

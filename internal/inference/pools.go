@@ -143,7 +143,10 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 
 	first := resolved[0]
 	api := first.API
-	if slices.ContainsFunc(resolved, func(member ResolvedPoolMember) bool { return !member.serves(api) }) {
+	unserved := slices.ContainsFunc(resolved, func(member ResolvedPoolMember) bool {
+		return !member.serves(api)
+	})
+	if unserved {
 		// AgentGateway translates Messages to every member API.
 		api = agentzv1alpha1.InferenceModelAPIMessages
 	}
@@ -208,12 +211,13 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 // serves reports whether the member can answer Pool requests in api. The Pool
 // backend refuses operations any member does not serve.
 func (m ResolvedPoolMember) serves(api agentzv1alpha1.InferenceModelAPI) bool {
-	operation := map[agentzv1alpha1.InferenceModelAPI]Operation{
-		agentzv1alpha1.InferenceModelAPIChatCompletions: ChatCompletions,
-		agentzv1alpha1.InferenceModelAPIResponses:       Responses,
-		agentzv1alpha1.InferenceModelAPIMessages:        Messages,
-	}[api]
-	return SupportsPoolAPI(api, m.API) && slices.Contains(ProviderOperations(m.Provider.Spec), operation)
+	return SupportsPoolAPI(api, m.API) && slices.Contains(ProviderOperations(m.Provider.Spec), apiOperations[api])
+}
+
+var apiOperations = map[agentzv1alpha1.InferenceModelAPI]Operation{
+	agentzv1alpha1.InferenceModelAPIChatCompletions: ChatCompletions,
+	agentzv1alpha1.InferenceModelAPIResponses:       Responses,
+	agentzv1alpha1.InferenceModelAPIMessages:        Messages,
 }
 
 // ProviderAPI returns the native request format used by a provider model.
@@ -293,15 +297,12 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 			Transformation: target.Policies.Transformation,
 		}
 		if pool.Spec.AutomaticFailover {
-			condition := "response == null || " + retryableResponse
-			failures := int32(1)
-			restore := int32(100)
 			policies.Health = &agentgatewayv1alpha1.Health{
-				UnhealthyCondition: &condition,
+				UnhealthyCondition: new("response == null || " + retryableResponse),
 				Eviction: &agentgatewayv1alpha1.BackendEviction{
 					Duration:            &agentgatewayv1alpha1.Duration{Duration: 60 * time.Second},
-					ConsecutiveFailures: &failures,
-					RestoreHealth:       &restore,
+					ConsecutiveFailures: new(int32(1)),
+					RestoreHealth:       new(int32(100)),
 				},
 			}
 		}

@@ -1354,11 +1354,8 @@ const server = createServer(async (req, res) => {
     let bytes = 0
     const contentType = req.headers["content-type"] ?? "application/octet-stream"
     const multipart = req.method === "PUT" && contentType.startsWith("multipart/form-data")
-    const requestLimit = multipart
-      ? maxUploadRequestBytes
-      : req.method === "PUT"
-        ? maxUploadBytes
-        : 50 * 1024 * 1024
+    let requestLimit = 50 * 1024 * 1024
+    if (req.method === "PUT") requestLimit = multipart ? maxUploadRequestBytes : maxUploadBytes
     for await (const chunk of req) {
       bytes += chunk.length
       if (bytes > requestLimit) throw new Error("Browser request is too large")

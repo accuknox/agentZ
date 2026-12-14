@@ -33,7 +33,9 @@ func render(t *testing.T, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) openc
 // effect evaluates rules the way OpenCode v2 does. The last matching rule wins.
 func effect(rules []gatewayapi.OpencodePermissionRule, action, resource string) gatewayapi.OpencodePermissionEffect {
 	for _, rule := range slices.Backward(rules) {
-		if (rule.Action == "*" || rule.Action == action) && (rule.Resource == "*" || rule.Resource == resource) {
+		actionMatches := rule.Action == "*" || rule.Action == action
+		resourceMatches := rule.Resource == "*" || rule.Resource == resource
+		if actionMatches && resourceMatches {
 			return rule.Effect
 		}
 	}
@@ -85,32 +87,29 @@ func TestPermissionRulesets(t *testing.T) {
 	agt := &agentzv1alpha1.Agent{
 		Spec: agentzv1alpha1.AgentSpec{Memory: agentzv1alpha1.MemoryConfig{Enabled: true}},
 	}
+	general, coding := agentzv1alpha1.WorkspaceTypeGeneral, agentzv1alpha1.WorkspaceTypeCoding
 	tests := []permissionCase{
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "shell", "ls", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "create_workflow", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "memory", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "set_workflowrun_status", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "run_steps", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "wait_steps", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "artifact_put", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "cancel_steps", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "plan", "run_steps", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "plan", "get_steps", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "general", "run_steps", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "general", "get_steps", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "build", "run_steps", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "get_steps", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "build", "get_steps", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "skill", "workflow-creator", "allow"},
-		{agentzv1alpha1.WorkspaceTypeGeneral, "plan", "edit", "/home/agentz/notes.md", "allow"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "build", "create_workflow", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "build", "memory", "*", "deny"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "build", "skill", "workflow-creator", "deny"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "general", "skill", "dashboard-creator", "deny"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "build", "report_progress", "*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "plan", "edit", "/home/agentz/repo/main.go", "deny"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "plan", "edit", "~/.opencode/plan/*", "allow"},
-		{agentzv1alpha1.WorkspaceTypeCoding, "plan", "subagent", "general", "deny"},
+		{general, "build", "shell", "ls", "allow"},
+		{general, "build", "create_workflow", "*", "allow"},
+		{general, "build", "memory", "*", "allow"},
+		{general, "build", "set_workflowrun_status", "*", "deny"},
+		{general, "build", "run_steps", "*", "allow"},
+		{general, "plan", "run_steps", "*", "deny"},
+		{general, "plan", "get_steps", "*", "allow"},
+		{general, "general", "run_steps", "*", "deny"},
+		{general, "general", "get_steps", "*", "deny"},
+		{coding, "build", "run_steps", "*", "deny"},
+		{coding, "build", "get_steps", "*", "deny"},
+		{general, "build", "skill", "workflow-creator", "allow"},
+		{general, "plan", "edit", "/home/agentz/notes.md", "allow"},
+		{coding, "build", "create_workflow", "*", "deny"},
+		{coding, "build", "memory", "*", "deny"},
+		{coding, "build", "skill", "workflow-creator", "deny"},
+		{coding, "general", "skill", "dashboard-creator", "deny"},
+		{coding, "build", "report_progress", "*", "allow"},
+		{coding, "plan", "edit", "/home/agentz/repo/main.go", "deny"},
+		{coding, "plan", "edit", "~/.opencode/plan/*", "allow"},
+		{coding, "plan", "subagent", "general", "deny"},
 	}
 	for _, tt := range tests {
 		t.Run(string(tt.kind)+"/"+tt.agent+"/"+tt.action+"/"+tt.resource, func(t *testing.T) {

@@ -67,10 +67,16 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 	var fields []gatewayapi.FieldError
 	trigger := params.TriggerType
 	if params.ScheduleName != nil && (trigger == nil || *trigger != gatewayapi.WorkflowRunTriggerTypeSchedule) {
-		fields = append(fields, gatewayapi.FieldError{Field: "schedule_name", Message: "requires trigger_type=Schedule"})
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "schedule_name",
+			Message: "requires trigger_type=Schedule",
+		})
 	}
 	if params.WebhookApiKeyId != nil && (trigger == nil || *trigger != gatewayapi.WorkflowRunTriggerTypeWebhook) {
-		fields = append(fields, gatewayapi.FieldError{Field: "webhook_api_key_id", Message: "requires trigger_type=Webhook"})
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "webhook_api_key_id",
+			Message: "requires trigger_type=Webhook",
+		})
 	}
 	return fields
 }
@@ -289,7 +295,9 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 	}
 
 	if apiKeyID != "" {
-		run.Annotations = map[string]string{agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: apiKeyID}
+		run.Annotations = map[string]string{
+			agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: apiKeyID,
+		}
 	}
 
 	summary, err := createRun(ctx, k8sClient, run)
@@ -308,12 +316,16 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 // changed, because the run already froze what it executes.
 func KeyedRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, key string) (*gatewayapi.WorkflowRunSummary, error) {
 	run := &agentzv1alpha1.WorkflowRun{}
-	err := k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: keyedRunName(agtName, wfName, inputs, timeoutSeconds, key)}, run)
-	if apierrors.IsNotFound(err) || err == nil && (run.Spec.AgentName != agtName || run.Spec.WorkflowName != wfName) {
+	name := keyedRunName(agtName, wfName, inputs, timeoutSeconds, key)
+	err := k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: name}, run)
+	if apierrors.IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if run.Spec.AgentName != agtName || run.Spec.WorkflowName != wfName {
+		return nil, nil
 	}
 	summary := RunSummary(run)
 	return &summary, nil
@@ -680,12 +692,15 @@ func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.Workflow
 	return gatewayapi.WorkflowRunTriggerTypeManual
 }
 
+// frozenStages decodes only the stages of a run's frozen workflow.
+type frozenStages struct {
+	Nodes []struct{} `json:"nodes"`
+}
+
 // stageCounts counts the run's progress through the stages of its frozen
 // workflow.
 func stageCounts(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunStageCounts {
-	var frozen struct {
-		Nodes []struct{} `json:"nodes"`
-	}
+	var frozen frozenStages
 	_ = json.Unmarshal(run.Spec.Definition.Raw, &frozen)
 	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(frozen.Nodes))}
 	for _, node := range run.Status.Nodes {

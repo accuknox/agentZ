@@ -272,7 +272,7 @@ func parseMarkdown(name string, content []byte) (Bundle, error) {
 	return Bundle{
 		Skills: []Tree{{
 			Name:        metadata.Name,
-			Description: strings.TrimSpace(metadata.Description),
+			Description: metadata.Description,
 			Files:       []File{{Path: skillFileName, Content: canonical}},
 		}},
 	}, nil
@@ -438,7 +438,7 @@ func parseZIP(archiveName string, content io.ReaderAt, size int64) (Bundle, erro
 			return Bundle{}, err
 		}
 		tree.Name = metadata.Name
-		tree.Description = strings.TrimSpace(metadata.Description)
+		tree.Description = metadata.Description
 		for i := range tree.Files {
 			if tree.Files[i].Path == skillFileName {
 				tree.Files[i].Content = canonical

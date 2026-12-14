@@ -27,7 +27,7 @@ func RequestEditor(tokenPath, namespace string) gatewayapi.RequestEditorFn {
 		}
 
 		req.Header.Set("Authorization", "Bearer "+value)
-		req.Header.Set(internalTenantNamespaceHeader, strings.TrimSpace(namespace))
+		req.Header.Set(internalTenantNamespaceHeader, namespace)
 		return nil
 	}
 }

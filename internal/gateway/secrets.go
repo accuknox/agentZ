@@ -70,7 +70,7 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 	}
 
 	var warning *gatewayapi.SecretWarning
-	if params.UpdateSandbox != nil && *params.UpdateSandbox {
+	if ptr.Deref(params.UpdateSandbox, false) {
 		warning, apiErr = s.updateSecretSandboxHosts(r.Context(), ns, name, claims, secret.Spec.Hosts)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
@@ -122,12 +122,8 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName stri
 	for _, host := range secretHosts {
 		parsed, err := sinjector.SandboxHost(host)
 		if err != nil {
-			return nil, invalidRequest(
-				gatewayapi.FieldError{
-					Field:   "hosts",
-					Message: fmt.Sprintf("host %q cannot be added to sandbox: %v", host, err),
-				},
-			)
+			message := fmt.Sprintf("host %q cannot be added to sandbox: %v", host, err)
+			return nil, invalidRequest(gatewayapi.FieldError{Field: "hosts", Message: message})
 		}
 		addHosts = append(addHosts, parsed.Value)
 	}
@@ -298,10 +294,11 @@ func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 
-	descending := params.SortOrder != nil && *params.SortOrder == gatewayapi.ListSecretsParamsSortOrderDesc
+	descending := ptr.Deref(params.SortOrder, "") == gatewayapi.ListSecretsParamsSortOrderDesc
+	byCreation := ptr.Deref(params.SortBy, "") == gatewayapi.ListSecretsParamsSortBySecretSortCreatedAt
 	slices.SortFunc(items, func(a, b agentzv1alpha1.Secret) int {
 		order := cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
-		if params.SortBy != nil && *params.SortBy == gatewayapi.ListSecretsParamsSortBySecretSortCreatedAt {
+		if byCreation {
 			order = a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
 		}
 		if descending {
@@ -329,7 +326,10 @@ func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	resp := gatewayapi.ListSecretsResponse{Items: make([]gatewayapi.SecretListItem, 0, len(page)), NextPageToken: next}
+	resp := gatewayapi.ListSecretsResponse{
+		Items:         make([]gatewayapi.SecretListItem, 0, len(page)),
+		NextPageToken: next,
+	}
 	for _, item := range page {
 		resp.Items = append(resp.Items, s.secretListItem(item, actors))
 	}
@@ -366,7 +366,7 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 		}
 		secrets := s.kube.resolver.secrets.watch(r.Context(), ns, watched, wake)
 		sent := sentItems[gatewayapi.SecretListItem]{}
-		return &stream{update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+		update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
 			var deleted []gatewayapi.SecretListItem
 			for _, c := range secrets.take() {
 				if !c.deleted {
@@ -377,7 +377,8 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 				}
 			}
 			if len(deleted) > 0 {
-				if err := out.send("DELETE", gatewayapi.WatchSecretsEvent{Items: deleted}); err != nil {
+				err := out.send("DELETE", gatewayapi.WatchSecretsEvent{Items: deleted})
+				if err != nil {
 					return 0, err
 				}
 			}
@@ -406,7 +407,8 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 				return 0, err
 			}
 			return 0, out.send("", gatewayapi.WatchSecretsEvent{Items: changed})
-		}}, nil
+		}
+		return &stream{update: update}, nil
 	})
 }
 
@@ -418,11 +420,8 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 	}
 	for _, item := range items {
 		if strings.EqualFold(item.Spec.Key, key) {
-			return nil, nil, apiutil.Conflict(
-				"secret already exists",
-				errBadRequest,
-				gatewayapi.FieldError{Field: "key", Message: "secret key already exists"},
-			)
+			field := gatewayapi.FieldError{Field: "key", Message: "secret key already exists"}
+			return nil, nil, apiutil.Conflict("secret already exists", errBadRequest, field)
 		}
 	}
 
@@ -448,7 +447,7 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 	var record secretstore.Record
 
 	switch req.Type {
-	case gatewayapi.SecretType("static"):
+	case gatewayapi.SecretTypeStatic:
 		if req.Value == nil || strings.TrimSpace(*req.Value) == "" {
 			return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "value", Message: "required"})
 		}
@@ -461,29 +460,19 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 			UpdatedAt:  now,
 			SecretName: secretName,
 		}
-	case gatewayapi.SecretType("oauth"):
+	case gatewayapi.SecretTypeOauth:
 		if req.Oauth == nil {
 			return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "oauth", Message: "required"})
 		}
 
 		spec.Type = agentzv1alpha1.SecretTypeOAuth
 		spec.OAuth = &agentzv1alpha1.SecretOAuthSpec{Scopes: append([]string{}, req.Oauth.Scopes...)}
-		if req.Oauth.Provider != nil {
-			spec.OAuth.Provider = strings.TrimSpace(*req.Oauth.Provider)
-		}
-		if req.Oauth.Issuer != nil {
-			spec.OAuth.Issuer = strings.TrimSpace(*req.Oauth.Issuer)
-		}
-		if req.Oauth.AuthorizationEndpoint != nil {
-			spec.OAuth.AuthorizationEndpoint = strings.TrimSpace(*req.Oauth.AuthorizationEndpoint)
-		}
+		spec.OAuth.Provider = strings.TrimSpace(ptr.Deref(req.Oauth.Provider, ""))
+		spec.OAuth.Issuer = strings.TrimSpace(ptr.Deref(req.Oauth.Issuer, ""))
+		spec.OAuth.AuthorizationEndpoint = strings.TrimSpace(ptr.Deref(req.Oauth.AuthorizationEndpoint, ""))
 		spec.OAuth.TokenEndpoint = strings.TrimSpace(req.Oauth.TokenEndpoint)
-		if req.Oauth.RegistrationEndpoint != nil {
-			spec.OAuth.RegistrationEndpoint = strings.TrimSpace(*req.Oauth.RegistrationEndpoint)
-		}
-		if req.Oauth.Resource != nil {
-			spec.OAuth.Resource = strings.TrimSpace(*req.Oauth.Resource)
-		}
+		spec.OAuth.RegistrationEndpoint = strings.TrimSpace(ptr.Deref(req.Oauth.RegistrationEndpoint, ""))
+		spec.OAuth.Resource = strings.TrimSpace(ptr.Deref(req.Oauth.Resource, ""))
 		secretwebhook.ApplyDefaults(&spec)
 
 		runtimeRecord := secretstore.OAuthRecord{
@@ -506,38 +495,26 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 			},
 		}
 
-		if req.Oauth.Credentials.ClientId != nil {
-			runtimeRecord.ClientID = strings.TrimSpace(*req.Oauth.Credentials.ClientId)
+		credentials := req.Oauth.Credentials
+		runtimeRecord.ClientID = strings.TrimSpace(ptr.Deref(credentials.ClientId, ""))
+		runtimeRecord.ClientSecret = ptr.Deref(credentials.ClientSecret, "")
+		if credentials.Scopes != nil {
+			runtimeRecord.Scopes = append([]string{}, (*credentials.Scopes)...)
 		}
-		if req.Oauth.Credentials.ClientSecret != nil {
-			runtimeRecord.ClientSecret = *req.Oauth.Credentials.ClientSecret
+		for key, value := range ptr.Deref(credentials.Registration, nil) {
+			runtimeRecord.Registration[key] = value
 		}
-		if req.Oauth.Credentials.Scopes != nil {
-			runtimeRecord.Scopes = append([]string{}, (*req.Oauth.Credentials.Scopes)...)
-		}
-		if req.Oauth.Credentials.Registration != nil {
-			for key, value := range *req.Oauth.Credentials.Registration {
-				runtimeRecord.Registration[key] = value
-			}
-		}
-		if req.Oauth.Credentials.Revocation != nil {
-			for key, value := range *req.Oauth.Credentials.Revocation {
-				runtimeRecord.Revocation[key] = value
-			}
+		for key, value := range ptr.Deref(credentials.Revocation, nil) {
+			runtimeRecord.Revocation[key] = value
 		}
 
-		token := oauth2.Token{}
-		if req.Oauth.Credentials.AccessToken != nil {
-			token.AccessToken = *req.Oauth.Credentials.AccessToken
+		token := oauth2.Token{
+			AccessToken:  ptr.Deref(credentials.AccessToken, ""),
+			RefreshToken: ptr.Deref(credentials.RefreshToken, ""),
+			TokenType:    strings.TrimSpace(ptr.Deref(credentials.TokenType, "")),
 		}
-		if req.Oauth.Credentials.RefreshToken != nil {
-			token.RefreshToken = *req.Oauth.Credentials.RefreshToken
-		}
-		if req.Oauth.Credentials.TokenType != nil {
-			token.TokenType = strings.TrimSpace(*req.Oauth.Credentials.TokenType)
-		}
-		if req.Oauth.Credentials.ExpiresAt != nil {
-			token.Expiry = req.Oauth.Credentials.ExpiresAt.UTC()
+		if credentials.ExpiresAt != nil {
+			token.Expiry = credentials.ExpiresAt.UTC()
 		}
 		hasCredentials := token.AccessToken != "" ||
 			token.RefreshToken != "" ||
@@ -598,7 +575,7 @@ func (s *Service) secretListItem(secret agentzv1alpha1.Secret, actors map[string
 	}
 	item.Hosts = append(item.Hosts, secret.Spec.Hosts...)
 	if secret.Spec.Type == agentzv1alpha1.SecretTypeOAuth {
-		item.Type = gatewayapi.SecretType("oauth")
+		item.Type = gatewayapi.SecretTypeOauth
 		if secret.Spec.OAuth != nil && strings.TrimSpace(secret.Spec.OAuth.Provider) != "" {
 			item.Provider = &secret.Spec.OAuth.Provider
 		}
@@ -612,14 +589,14 @@ func (s *Service) secretListItem(secret agentzv1alpha1.Secret, actors map[string
 		}
 		return item
 	}
-	item.Type = gatewayapi.SecretType("static")
+	item.Type = gatewayapi.SecretTypeStatic
 	return item
 }
 
 func secretLifecycle(secret agentzv1alpha1.Secret) (gatewayapi.SecretState, string, string) {
 	switch secret.Status.State {
 	case agentzv1alpha1.SecretStateReady:
-		return gatewayapi.SecretState("ready"), agentzv1alpha1.SecretReasonReady, "Ready"
+		return gatewayapi.SecretStateReady, agentzv1alpha1.SecretReasonReady, "Ready"
 	case agentzv1alpha1.SecretStateDegraded:
 		reason := secret.Status.LastRefreshFailureReason
 		if reason == "" {
@@ -629,9 +606,9 @@ func secretLifecycle(secret agentzv1alpha1.Secret) (gatewayapi.SecretState, stri
 		if message == "" {
 			message = "Secret runtime is degraded"
 		}
-		return gatewayapi.SecretState("degraded"), reason, message
+		return gatewayapi.SecretStateDegraded, reason, message
 	default:
-		return gatewayapi.SecretState("accepted"), agentzv1alpha1.SecretReasonAccepted, "Pending"
+		return gatewayapi.SecretStateAccepted, agentzv1alpha1.SecretReasonAccepted, "Pending"
 	}
 }
 

@@ -3,8 +3,8 @@
 import { SortableList } from "@/components/interior/sortable-list"
 import {
   getInferencePoolUsage,
-  type InferenceModel,
   type InferencePool,
+  type InferencePoolContract,
   type InferencePoolMember,
   type InferencePoolWrite,
   type InferenceProvider,
@@ -168,21 +168,8 @@ export function PoolSheet({
     const model = provider?.models.find((candidate) => candidate.id === member.model)
     return { provider, model }
   })
-  const models: InferenceModel[] = []
-  for (const item of selected) {
-    if (!item.model) {
-      models.length = 0
-      break
-    }
-    models.push(item.model)
-  }
-  let contract:
-    | {
-        capabilities: InferenceModel["capabilities"]
-        modalities: InferenceModel["modalities"]
-        limits: InferenceModel["limits"]
-      }
-    | undefined
+  const models = selected.flatMap(({ model }) => (model ? [model] : []))
+  let contract: Omit<InferencePoolContract, "api"> | undefined
   const first = models[0]
   if (first && models.length === selected.length) {
     const outputs = models.flatMap((model) => model.limits.output ?? [])
@@ -253,8 +240,8 @@ export function PoolSheet({
             continue
           }
           const index = Number(member[1])
-          const field = member[2]
-          if (index >= input.members.length || (field !== "provider" && field !== "model")) {
+          const field = member[2] === "provider" ? "provider" : "model"
+          if (index >= input.members.length) {
             details.push(error.message)
             continue
           }
@@ -297,7 +284,7 @@ export function PoolSheet({
         setSubmitError(result.error.message)
         return
       }
-      if (!result.data || result.data.sandboxes.length === 0) {
+      if (result.data.sandboxes.length === 0) {
         save(input)
         return
       }

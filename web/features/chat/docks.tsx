@@ -23,7 +23,7 @@ import type {
   SessionFormReplyInput,
 } from "@opencode/client"
 import { useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import { sessionInfoQueryOptions } from "./use-opencode-chat"
 
 const CUSTOM_ANSWER_KEY = "__custom__"
@@ -155,19 +155,17 @@ export function QuestionDock({
     if (pending) return
     setEntry((current) => {
       const selected = current.answers[tab] ?? []
-      return {
-        ...current,
-        answers: {
-          ...current.answers,
-          [tab]: question.multiple
-            ? selected.includes(value)
-              ? selected.filter((item) => item !== value)
-              : [...selected, value]
-            : [value],
-        },
-      }
+      let next = [value]
+      if (question.multiple)
+        next = selected.includes(value)
+          ? selected.filter((item) => item !== value)
+          : [...selected, value]
+      return { ...current, answers: { ...current.answers, [tab]: next } }
     })
   }
+  let submitLabel = "Continue"
+  if (isLast) submitLabel = allAnswered ? "Submit answers" : "Next unanswered"
+  if (questions.length === 1) submitLabel = "Submit answer"
 
   return (
     <Collapsible
@@ -260,6 +258,25 @@ export function QuestionDock({
               {options.map((option, index) => {
                 const custom = option.value === CUSTOM_ANSWER_KEY
                 const checked = selected.includes(option.value)
+                let marker: ReactNode = null
+                if (checked)
+                  marker = <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+                else if (custom)
+                  marker = (
+                    <PencilIcon
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-muted-foreground"
+                    />
+                  )
+                else if (index < 9)
+                  marker = (
+                    <kbd
+                      aria-hidden="true"
+                      className="w-4 shrink-0 text-center font-sans text-[11px] text-muted-foreground tabular-nums"
+                    >
+                      {index + 1}
+                    </kbd>
+                  )
                 return (
                   <div
                     key={`${tab}:${option.value}`}
@@ -294,21 +311,7 @@ export function QuestionDock({
                           </span>
                         ) : null}
                       </span>
-                      {checked ? (
-                        <CheckIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
-                      ) : custom ? (
-                        <PencilIcon
-                          aria-hidden="true"
-                          className="size-3.5 shrink-0 text-muted-foreground"
-                        />
-                      ) : index < 9 ? (
-                        <kbd
-                          aria-hidden="true"
-                          className="w-4 shrink-0 text-center font-sans text-[11px] text-muted-foreground tabular-nums"
-                        >
-                          {index + 1}
-                        </kbd>
-                      ) : null}
+                      {marker}
                     </label>
                     {custom && checked ? (
                       <Textarea
@@ -365,13 +368,7 @@ export function QuestionDock({
                 onClick={() => void advance()}
                 size="sm"
               >
-                {questions.length === 1
-                  ? "Submit answer"
-                  : isLast
-                    ? allAnswered
-                      ? "Submit answers"
-                      : "Next unanswered"
-                    : "Continue"}
+                {submitLabel}
               </LoadingButton>
             </div>
           </div>
@@ -509,15 +506,13 @@ export function RevertDock({
           {items.length} reverted
         </span>
         {preview && !open ? (
-          <span className="ml-1 min-w-0 truncate text-sm text-muted-foreground">
-            {preview || "[attachment]"}
-          </span>
+          <span className="ml-1 min-w-0 truncate text-sm text-muted-foreground">{preview}</span>
         ) : null}
         {files.length > 0 ? (
           <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
             {files.length} {files.length === 1 ? "file" : "files"}
             {additions > 0 ? <span className="text-success-foreground"> +{additions}</span> : null}
-            {deletions > 0 ? <span className="text-destructive"> −{deletions}</span> : null}
+            {deletions > 0 ? <span className="text-destructive"> -{deletions}</span> : null}
           </span>
         ) : null}
       </button>

@@ -76,10 +76,6 @@ func (c *dnsCache) get(agentName, podName, ip string, now time.Time) string {
 }
 
 func hubbleFlowEvent(ctx context.Context, item *flowpb.Flow, r *resolver, cache *dnsCache) (event, bool) {
-	if item == nil {
-		return event{}, false
-	}
-
 	src, ok := resolveManagedSource(ctx, r, item.GetSource())
 	if !ok {
 		return event{}, false
@@ -108,7 +104,7 @@ func hubbleFlowEvent(ctx context.Context, item *flowpb.Flow, r *resolver, cache 
 	}
 
 	dstIP := strings.TrimSpace(item.GetIP().GetDestination())
-	domain := strings.TrimSuffix(strings.TrimSpace(cache.get(src.agentName, src.podName, dstIP, ts)), ".")
+	domain := cache.get(src.agentName, src.podName, dstIP, ts)
 	if domain == "" {
 		for _, name := range item.GetDestinationNames() {
 			domain = strings.TrimSuffix(strings.TrimSpace(name), ".")
@@ -139,11 +135,10 @@ func hubbleFlowEvent(ctx context.Context, item *flowpb.Flow, r *resolver, cache 
 }
 
 func observeDNSFlow(item *flowpb.Flow, src managedSource, cache *dnsCache, now time.Time) {
-	if cache == nil || item.GetL7().GetDns() == nil {
+	dns := item.GetL7().GetDns()
+	if dns == nil {
 		return
 	}
-
-	dns := item.GetL7().GetDns()
 	domain := strings.TrimSuffix(strings.TrimSpace(dns.GetQuery()), ".")
 	if domain == "" {
 		return

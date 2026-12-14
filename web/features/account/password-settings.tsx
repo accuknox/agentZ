@@ -36,8 +36,7 @@ const currentPasswordError = "Current password is incorrect."
 const genericChangePasswordError = "Password could not be changed. Try again."
 
 export function PasswordSettings() {
-  const [, startTransition] = React.useTransition()
-  const [pendingAction, setPendingAction] = React.useState(false)
+  const [pending, startTransition] = React.useTransition()
   const { clearErrors, control, formState, handleSubmit, reset, setError } =
     useForm<ChangePasswordValues>({
       resolver: zodResolver(changePasswordSchema),
@@ -51,7 +50,6 @@ export function PasswordSettings() {
     })
 
   function submit(values: ChangePasswordValues) {
-    setPendingAction(true)
     clearErrors("root")
     startTransition(async () => {
       const result = await authClient.changePassword({
@@ -61,7 +59,6 @@ export function PasswordSettings() {
 
       if (result.error) {
         if (result.error.status === 400 || result.error.status === 401) {
-          setPendingAction(false)
           setError("currentPassword", {
             type: "server",
             message: currentPasswordError,
@@ -73,11 +70,9 @@ export function PasswordSettings() {
           type: "server",
           message: result.error.message ?? genericChangePasswordError,
         })
-        setPendingAction(false)
         return
       }
 
-      setPendingAction(false)
       toast.success("Password updated")
       reset()
     })
@@ -111,7 +106,7 @@ export function PasswordSettings() {
                     autoComplete="current-password"
                     suppressHydrationWarning
                     aria-invalid={fieldState.invalid}
-                    disabled={pendingAction}
+                    disabled={pending}
                     onBlur={() => {
                       if (fieldState.error?.type === "server") {
                         clearErrors("currentPassword")
@@ -140,7 +135,7 @@ export function PasswordSettings() {
                     autoComplete="new-password"
                     suppressHydrationWarning
                     aria-invalid={fieldState.invalid}
-                    disabled={pendingAction}
+                    disabled={pending}
                     aria-describedby="account-new-password-policy"
                     aria-required="true"
                   />
@@ -171,7 +166,7 @@ export function PasswordSettings() {
                     autoComplete="new-password"
                     suppressHydrationWarning
                     aria-invalid={fieldState.invalid}
-                    disabled={pendingAction}
+                    disabled={pending}
                     aria-describedby="account-confirm-password-error"
                     aria-required="true"
                   />
@@ -187,7 +182,7 @@ export function PasswordSettings() {
             </Alert>
           ) : null}
           <div>
-            <LoadingButton pending={pendingAction} type="submit">
+            <LoadingButton pending={pending} type="submit">
               <KeyRound data-icon="inline-start" />
               Update password
             </LoadingButton>

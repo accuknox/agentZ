@@ -30,17 +30,24 @@ func (q *streamQueries) GatewayGetBrowserSessionExpiry(context.Context, gatewayd
 	return q.expiry, nil
 }
 
+// TestStreamRefusesEndedSession refuses a stream whose browser session has
+// already logged out.
 func TestStreamRefusesEndedSession(t *testing.T) {
 	t.Parallel()
 	s := &Service{db: database{queries: &streamQueries{loggedOut: true}}}
 	s.streams.resetAuthority(t.Context())
-	auth := requestAuth{authority: s.streams.authority.Load(), claims: &gatewayClaims{BrowserSessionID: "session", UserID: "user"}}
+	auth := requestAuth{
+		authority: s.streams.authority.Load(),
+		claims:    &gatewayClaims{BrowserSessionID: "session", UserID: "user"},
+	}
 	_, _, apiErr := s.authorizeStream(context.WithValue(t.Context(), authContextKey{}, auth))
 	if apiErr == nil || apiErr.Status != http.StatusUnauthorized {
 		t.Fatalf("authorizeStream() error = %v, want 401", apiErr)
 	}
 }
 
+// TestStreamAuthorization ends a stream when its browser session logs out or
+// expires, its authority changes, or its client leaves.
 func TestStreamAuthorization(t *testing.T) {
 	for _, cause := range []string{"session notification", "expiry", "permission change", "listener loss", "client disconnect"} {
 		t.Run(cause, func(t *testing.T) {
@@ -52,7 +59,10 @@ func TestStreamAuthorization(t *testing.T) {
 					ctx: t.Context(),
 				}
 				s.streams.resetAuthority(t.Context())
-				auth := requestAuth{authority: s.streams.authority.Load(), claims: &gatewayClaims{BrowserSessionID: "session", UserID: "user"}}
+				auth := requestAuth{
+					authority: s.streams.authority.Load(),
+					claims:    &gatewayClaims{BrowserSessionID: "session", UserID: "user"},
+				}
 				ctx, cancel := context.WithCancel(context.WithValue(t.Context(), authContextKey{}, auth))
 				defer cancel()
 				req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/watch", nil)

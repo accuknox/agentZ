@@ -24,8 +24,8 @@ import {
 function step(id: string, status: StepStatus, extra: Partial<RunStep> = {}): RunStep {
   return {
     id,
-    batch_id: id.split(".")[0]!,
-    name: id.split(".")[1]!,
+    batch_id: id.split(".")[0],
+    name: id.split(".")[1],
     kind: "script",
     status,
     depends_on: [],
@@ -120,14 +120,14 @@ test("a wait polls without claiming, then receives once the condition holds", as
       steps: ids.map((id) => step(id, polls > 1 && id === "steps-a.x" ? "Succeeded" : "Running")),
     } satisfies GetStepsResponse
   }
-  const got = await waitFor(chat, ["steps-a.x", "steps-a.y"], "any", 10)
+  const got = await waitFor(chat, ["steps-a.x", "steps-a.y"], "any", 10, 1)
 
   assert.equal(polls, 2)
   assert.deepEqual(
     seen.map(({ method }) => method),
     ["GET", "GET", "POST"]
   )
-  assert.equal(seen[0]!.headers["x-agentz-input-id"], input, "reads act for the participant")
+  assert.equal(seen[0].headers["x-agentz-input-id"], input, "reads act for the participant")
   assert.deepEqual(got.received, ["steps-a.x", "steps-a.y"])
 })
 

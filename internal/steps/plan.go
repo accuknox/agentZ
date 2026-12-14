@@ -46,16 +46,22 @@ func digest(value any) string {
 	return hex.EncodeToString(hash[:])
 }
 
+// Attempts lists the step attempts the component's Workflow holds for its
+// requested steps.
 func (c Component) Attempts() []gatewayapi.SubmittedStep {
 	attempts := make([]gatewayapi.SubmittedStep, 0, len(c.Request.Steps))
 	for _, def := range c.Request.Steps {
 		attempts = append(attempts, gatewayapi.SubmittedStep{
-			Name: *def.Name, Id: stepID(c.Existing, *def.Name), BatchId: c.Existing.Name, Reused: c.Reused,
+			Name:    *def.Name,
+			Id:      stepID(c.Existing, *def.Name),
+			BatchId: c.Existing.Name,
+			Reused:  c.Reused,
 		})
 	}
 	return attempts
 }
 
+// HasSubmission reports whether a Workflow of earlier belongs to operation.
 func HasSubmission(earlier []wfv1.Workflow, operation string) bool {
 	for i := range earlier {
 		if earlier[i].Annotations[operationAnnotation] == operation {
@@ -129,9 +135,10 @@ func Plan(req gatewayapi.SubmitStepsRequest, earlier []wfv1.Workflow, plan strin
 	}
 
 	var originals map[string]*Step
-	if slices.ContainsFunc(p.steps, func(def gatewayapi.StepDefinition) bool {
+	retrying := slices.ContainsFunc(p.steps, func(def gatewayapi.StepDefinition) bool {
 		return def.RetryOf != nil || (def.Retry != nil && *def.Retry)
-	}) {
+	})
+	if retrying {
 		originals = make(map[string]*Step)
 	}
 	history, err := readStatus(earlier, nil, nil, "", originals)
@@ -255,9 +262,10 @@ func (p *planner) inherit(i int) {
 			continue
 		}
 		producer := p.byID[*from.StepId]
-		if producer == nil {
+		switch {
+		case producer == nil:
 			p.errs.fail(fmt.Sprintf("steps.%d.inputs.%d.from", i, j), "missing input attempt %q", *from.StepId)
-		} else if retried(producer.Name) {
+		case retried(producer.Name):
 			from.Step, from.StepId = &producer.Name, nil
 		}
 	}
@@ -289,9 +297,10 @@ func (p *planner) bind(i int, join func(int, int)) []string {
 		}
 		return step
 	}
-	if def.Inputs != nil {
+	switch {
+	case def.Inputs != nil:
 		def.Inputs = new(slices.Clone(*def.Inputs))
-	} else if def.RetryOf != nil {
+	case def.RetryOf != nil:
 		p.inherit(i)
 	}
 	if def.Inputs != nil {
@@ -314,11 +323,12 @@ func (p *planner) bind(i int, join func(int, int)) []string {
 	if def.DependsOn != nil {
 		local := []string{}
 		for j, dep := range *def.DependsOn {
-			if step := dependency(dep, fmt.Sprintf("steps.%d.depends_on.%d", i, j)); step != nil {
-				after = append(after, step.Id)
-			} else {
+			step := dependency(dep, fmt.Sprintf("steps.%d.depends_on.%d", i, j))
+			if step == nil {
 				local = append(local, dep)
+				continue
 			}
+			after = append(after, step.Id)
 		}
 		def.DependsOn = &local
 	}
@@ -380,12 +390,18 @@ func (p *planner) components(req gatewayapi.SubmitStepsRequest, accepted map[str
 			name := *def.Name
 			if c.Existing != nil {
 				if c.Existing.Annotations[definitionPrefix+name] != c.definitionHash(c.Existing, def) {
-					p.errs.fail(fmt.Sprintf("steps.%d.name", p.byName[name]), "step %q already exists with a different definition or inputs. Set retry or choose a new name", name)
+					p.errs.fail(
+						fmt.Sprintf("steps.%d.name", p.byName[name]),
+						"step %q already exists with a different definition or inputs. Set retry or choose a new name",
+						name,
+					)
 				}
 				continue
 			}
-			if latest := p.latest[name]; latest != nil && (def.RetryOf == nil || *def.RetryOf != latest.Id) {
-				p.errs.fail(fmt.Sprintf("steps.%d.retry_of", p.byName[name]), "step %q changed since submission. The latest attempt is %s", name, latest.Id)
+			latest := p.latest[name]
+			if latest != nil && (def.RetryOf == nil || *def.RetryOf != latest.Id) {
+				field := fmt.Sprintf("steps.%d.retry_of", p.byName[name])
+				p.errs.fail(field, "step %q changed since submission. The latest attempt is %s", name, latest.Id)
 			}
 		}
 	}

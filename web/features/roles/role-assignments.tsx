@@ -1,7 +1,7 @@
 "use client"
 
 import { assignRoleUsersAction } from "@/features/roles/actions"
-import { type AssignmentFormState } from "@/features/members/actions"
+import type { AssignmentFormState } from "@/features/members/actions"
 
 import { LoadingButton } from "@/components/interior/loading-button"
 import { useActionState, useMemo, useState } from "react"
@@ -128,12 +128,12 @@ export function RoleAssignments({
       <div className="flex justify-end px-4 pb-6 md:px-6">
         <LoadingButton
           pending={pending}
-          pendingLabel={"Saving…"}
+          pendingLabel="Saving…"
           disabled={immutable || pending || !changed}
           type="submit"
         >
           <Save data-icon="inline-start" />
-          {"Save assignments"}
+          Save assignments
         </LoadingButton>
       </div>
     </form>

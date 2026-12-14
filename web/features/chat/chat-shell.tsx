@@ -216,12 +216,11 @@ export function ChatShell({
   // must remount when the logical session target changes. Promoting a new chat
   // keeps its key because the live stream belongs to the session just created.
   const routeChatKey = `${agentName}:${routeSessionId ?? `new:${activeDraftId}`}`
-  const promotedSessionPath = promotedSession
-    ? `${workspacePath}/agents/${encodeURIComponent(agentName)}/sessions/${encodeURIComponent(promotedSession.sessionId)}`
-    : undefined
+  const sessionPath = (id: string) =>
+    `${workspacePath}/agents/${encodeURIComponent(agentName)}/sessions/${encodeURIComponent(id)}`
   const activePromotion =
     promotedSession &&
-    (pathname === promotedSessionPath ||
+    (pathname === sessionPath(promotedSession.sessionId) ||
       routeSessionId === promotedSession.sessionId ||
       (routeSessionId === undefined && routeChatKey === promotedSession.chatKey))
       ? promotedSession
@@ -390,10 +389,7 @@ export function ChatShell({
                     return
                   }
 
-                  const sessionPath =
-                    `${workspacePath}/agents/${encodeURIComponent(agentName)}/sessions/` +
-                    encodeURIComponent(id)
-                  window.history.replaceState(null, "", sessionPath)
+                  window.history.replaceState(null, "", sessionPath(id))
                 }}
                 promptMobile={previewerOpen}
                 navigationPending={

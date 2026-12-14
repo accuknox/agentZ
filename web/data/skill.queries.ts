@@ -1,6 +1,5 @@
 import "server-only"
 import { cacheLife, cacheTag } from "next/cache"
-
 import { privateCall } from "./gateway"
 import { allPages } from "@/lib/gateway/call"
 import { listSkills, type Error, type Skill } from "@/lib/gateway/client"
@@ -18,7 +17,7 @@ export async function listImmutableSkillsCachedQuery(
 
   const call = privateCall(workspaceId)
   const { data, error } = await allPages(
-    (query) => listSkills({ ...call, query: query }),
+    (query) => listSkills({ ...call, query }),
     (page) => page.skills
   )
   return error ? { error, skills: undefined } : { skills: data, error: undefined }

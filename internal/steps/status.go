@@ -79,6 +79,8 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 	return readStatus(wfs, pods, pending, "", nil)
 }
 
+// Details is Status with each step's environment and definition, for
+// readers allowed to see what the steps run.
 func Details(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.PendingWorkload, environment string) (gatewayapi.GetStepsResponse, error) {
 	return readStatus(wfs, pods, pending, environment, nil)
 }
@@ -175,7 +177,8 @@ func readStatus(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pen
 				if at, ok := starts[node.ID]; ok && step.StartedAt == nil {
 					step.StartedAt = &at
 				}
-				if at, ok := finishes[node.ID]; ok && step.CompletedAt == nil && Finished(step.Status) {
+				at, ok := finishes[node.ID]
+				if ok && step.CompletedAt == nil && Finished(step.Status) {
 					step.CompletedAt = &at
 				}
 			}
@@ -377,13 +380,14 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 	case main.Terminated.ExitCode != 0:
 		return exited(int(main.Terminated.ExitCode))
 	}
-	for _, output := range step.Outputs {
-		switch saved := wait.Terminated; {
-		case saved == nil:
-		case strings.Contains(saved.Message, agentzv1alpha1.StepOutputsDir+"/"+output.Name+" "):
-			return "Did not write its declared output " + output.Name
-		case strings.Contains(saved.Message, outputKey("", output.Name)+tooLarge):
-			return "Output " + output.Name + tooLarge
+	if saved := wait.Terminated; saved != nil {
+		for _, output := range step.Outputs {
+			switch {
+			case strings.Contains(saved.Message, agentzv1alpha1.StepOutputsDir+"/"+output.Name+" "):
+				return "Did not write its declared output " + output.Name
+			case strings.Contains(saved.Message, outputKey("", output.Name)+tooLarge):
+				return "Output " + output.Name + tooLarge
+			}
 		}
 	}
 	return "Could not save its outputs"

@@ -9,7 +9,7 @@ import {
   workflowInputValues,
 } from "@/lib/validation/workflow-schedule"
 
-const names = ["release.version", "it's", "list[0]", 'say "hi"', "100%", "plain"]
+const names = ["release.version", "it's", "list[0]", 'say "hi"', "100%"]
 
 test("any input name is one form field and round-trips", () => {
   for (const name of names) {

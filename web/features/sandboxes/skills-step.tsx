@@ -133,7 +133,7 @@ export function SkillsStep({
 
   const setSelected = React.useCallback(
     (skill: Skill, checked: boolean) => {
-      const current = form.getValues("skills") ?? []
+      const current = form.getValues("skills")
       const next = checked
         ? [...current, { scope: skill.scope, name: skill.name }].toSorted(
             (a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope)
@@ -161,7 +161,7 @@ export function SkillsStep({
         ...browserCall(workspaceId, signal),
         query: { limit: 50, page_token, sort_by: sortBy, sort_order: sortOrder },
       })
-      if (error) throw new globalThis.Error(error.message)
+      if (error) throw new Error(error.message)
       return { rows: data.skills, nextPageToken: data.next_page_token }
     }
   )
@@ -186,7 +186,7 @@ export function SkillsStep({
   return (
     <form
       id={formIdByStep.skills}
-      onSubmit={form.handleSubmit((data) => onNext(data.skills.toSorted()))}
+      onSubmit={form.handleSubmit((data) => onNext(data.skills))}
       className="flex min-h-full w-full min-w-0 flex-col gap-5"
       noValidate
     >

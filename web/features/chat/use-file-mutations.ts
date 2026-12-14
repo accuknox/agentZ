@@ -2,7 +2,7 @@ import * as React from "react"
 import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { renameAgentEntryMutation } from "@/lib/gateway/client/@tanstack/react-query.gen"
-import { agentFilesQueryOptions } from "./file-queries"
+import { agentFilesQueryOptions, parentDirectory } from "./file-queries"
 import { useFileWorkspace } from "./file-workspace-store"
 import type { Draft } from "./file-editor"
 
@@ -46,20 +46,14 @@ export function useFileMutations({
     ...renameAgentEntryMutation(),
     onError: (error) => toast.error("Could not move entry", { description: error.message }),
     onSuccess: async (_, variables) => {
-      const path = variables.body.path
-      const target = variables.body.target
-      const sourceSlash = path.lastIndexOf("/")
-      const targetSlash = target.lastIndexOf("/")
-      const sourceDirectory = sourceSlash === -1 ? "." : path.slice(0, sourceSlash)
-      const targetDirectory = targetSlash === -1 ? "." : target.slice(0, targetSlash)
-
+      const { path, target } = variables.body
+      const directories = [parentDirectory(path), parentDirectory(target)]
       await Promise.allSettled([
-        queryClient.invalidateQueries({
-          queryKey: agentFilesQueryOptions(agentName, workspaceId, root, sourceDirectory).queryKey,
-        }),
-        queryClient.invalidateQueries({
-          queryKey: agentFilesQueryOptions(agentName, workspaceId, root, targetDirectory).queryKey,
-        }),
+        ...directories.map((directory) =>
+          queryClient.invalidateQueries({
+            queryKey: agentFilesQueryOptions(agentName, workspaceId, root, directory).queryKey,
+          })
+        ),
         queryClient.invalidateQueries({ queryKey: searchQueryKey }),
       ])
       applyChange(path, target)
@@ -68,12 +62,7 @@ export function useFileMutations({
   })
   const moveOperation =
     movePending && moveVariables
-      ? {
-          directory: moveVariables.body.target.includes("/")
-            ? moveVariables.body.target.slice(0, moveVariables.body.target.lastIndexOf("/"))
-            : ".",
-          path: moveVariables.body.path,
-        }
+      ? { directory: parentDirectory(moveVariables.body.target), path: moveVariables.body.path }
       : null
   const moveFile = React.useCallback(
     (path: string, directory: string) => {

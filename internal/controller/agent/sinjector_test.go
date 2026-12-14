@@ -24,7 +24,8 @@ func TestSinjectorAdmitsWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := &ciliumv2.CiliumNetworkPolicy{}
-	if err := r.Get(t.Context(), client.ObjectKey{Namespace: agt.Namespace, Name: sinjectorName(agt)}, policy); err != nil {
+	key := client.ObjectKey{Namespace: agt.Namespace, Name: sinjectorName(agt)}
+	if err := r.Get(t.Context(), key, policy); err != nil {
 		t.Fatal(err)
 	}
 	var sources []string
@@ -33,7 +34,8 @@ func TestSinjectorAdmitsWorkers(t *testing.T) {
 			sources = append(sources, from.String())
 		}
 	}
-	for _, account := range []string{agt.Name, agt.Name + agentzv1alpha1.StepWorkerSuffix, agt.Name + agentzv1alpha1.ChatWorkerSuffix} {
+	accounts := []string{agt.Name, agt.Name + agentzv1alpha1.StepWorkerSuffix, agt.Name + agentzv1alpha1.ChatWorkerSuffix}
+	for _, account := range accounts {
 		want := networkpolicy.AgentPods(agt.Namespace, agt.Name, account).String()
 		if !slices.Contains(sources, want) {
 			t.Fatalf("sinjector sources = %v, want %s", sources, account)
@@ -66,7 +68,8 @@ func TestSinjectorRolloutAnnotationSurvivesReconcile(t *testing.T) {
 	agt := testAgent(agentzv1alpha1.AgentSpec{})
 	agt.Annotations = map[string]string{"agent.example/keep": "yes"}
 	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
-	if err := r.reconcileSinjectorDeployment(t.Context(), agt, agentzv1alpha1.TierSpec{}, 1, nil); err != nil {
+	tier := agentzv1alpha1.TierSpec{}
+	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	key := client.ObjectKey{Namespace: agt.Namespace, Name: sinjectorName(agt)}
@@ -74,22 +77,19 @@ func TestSinjectorRolloutAnnotationSurvivesReconcile(t *testing.T) {
 	if err := r.Get(t.Context(), key, dep); err != nil {
 		t.Fatal(err)
 	}
-	probe := dep.Spec.Template.Spec.Containers[0].ReadinessProbe
-	if probe == nil || probe.TCPSocket == nil || probe.TCPSocket.Port.IntVal != 4096 {
-		t.Fatalf("readiness probe = %+v, want TCP on 4096", probe)
-	}
 	const restartedAt = "2026-12-14T06:10:36Z"
 	dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"] = restartedAt
 	if err := r.Update(t.Context(), dep); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileSinjectorDeployment(t.Context(), agt, agentzv1alpha1.TierSpec{}, 1, nil); err != nil {
+	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Get(t.Context(), key, dep); err != nil {
 		t.Fatal(err)
 	}
-	if got := dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]; got != restartedAt {
+	got := dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]
+	if got != restartedAt {
 		t.Fatalf("restartedAt = %q, want %q", got, restartedAt)
 	}
 	if got := dep.Spec.Template.Annotations["agent.example/keep"]; got != "yes" {

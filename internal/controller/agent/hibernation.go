@@ -73,8 +73,12 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 		leaseLabels := resourceLabels(agt)
 		leaseLabels[agentzv1alpha1.AgentActivityLeaseLabel] = agt.Name
 		lease = &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: leaseLabels},
-			Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now()}},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      key.Name,
+				Namespace: key.Namespace,
+				Labels:    leaseLabels,
+			},
+			Spec: coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now()}},
 		}
 		if err := ctrl.SetControllerReference(agt, lease, r.Scheme); err != nil {
 			return 1, 0, fmt.Errorf("set controller reference: %w", err)
@@ -176,7 +180,8 @@ func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (b
 		return true, nil
 	}
 	steps := &agentzv1alpha1.StepRunList{}
-	if err := r.List(ctx, steps, client.InNamespace(agt.Namespace), client.MatchingFields{activeStepsAgentIndex: agt.Name}); err != nil {
+	err = r.List(ctx, steps, client.InNamespace(agt.Namespace), client.MatchingFields{activeStepsAgentIndex: agt.Name})
+	if err != nil {
 		return false, fmt.Errorf("list active step runs: %w", err)
 	}
 	if len(steps.Items) > 0 {
@@ -344,7 +349,8 @@ func podFailure(pod *corev1.Pod, now time.Time) string {
 	}
 	if pod.Status.StartTime != nil && now.Sub(pod.Status.StartTime.Time) >= stuckLimit {
 		for _, c := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
-			if waiting := c.State.Waiting; waiting != nil && slices.Contains(stuckReasons, waiting.Reason) {
+			waiting := c.State.Waiting
+			if waiting != nil && slices.Contains(stuckReasons, waiting.Reason) {
 				return c.Name + ": " + waiting.Reason + ": " + waiting.Message
 			}
 		}

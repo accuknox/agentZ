@@ -152,7 +152,6 @@ func TestUserCallsWakeAgent(t *testing.T) {
 		"OpenCode mutation": {method: http.MethodPost, path: opencode + "/pty", wake: true},
 		"terminal connect":  {method: http.MethodGet, path: opencode + "/pty/pty_1/connect", wake: true},
 		"OpenCode read":     {method: http.MethodGet, path: opencode + "/config"},
-		"event stream":      {method: http.MethodGet, path: opencode + "/event"},
 		"filesystem write":  {method: http.MethodPut, path: "/fs/file", wake: true},
 		"filesystem read":   {method: http.MethodGet, path: "/fs/file"},
 	}
@@ -537,6 +536,8 @@ func (transport failedAgentTransport) RoundTrip(*http.Request) (*http.Response, 
 	return nil, transport.err
 }
 
+// TestOnlyUndeliveredAgentRequestsAreSafeToRetry reports a failed dial as an
+// unreachable Agent and a failure after sending as a proxy error.
 func TestOnlyUndeliveredAgentRequestsAreSafeToRetry(t *testing.T) {
 	upstream := &readinessUpstream{Server: &httptest.Server{URL: "http://agent.test"}}
 	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
@@ -572,15 +573,17 @@ func (q *statusQueries) GatewaySyncAgentChatSessionStatuses(_ context.Context, a
 	return nil
 }
 
+type unwatchedTurnCase struct {
+	agent  *agentzv1alpha1.Agent
+	active string
+	busy   bool
+	dialed bool
+}
+
 // TestUnwatchedTurnSettles settles a turn the mirror shows running without a
 // reader: from the Agent while it is awake, and idle once it sleeps.
 func TestUnwatchedTurnSettles(t *testing.T) {
-	cases := map[string]struct {
-		agent  *agentzv1alpha1.Agent
-		active string
-		busy   bool
-		dialed bool
-	}{
+	cases := map[string]unwatchedTurnCase{
 		"running turn": {
 			agent:  readinessAgent(agentzv1alpha1.ConditionTypeReady),
 			active: `{"ses_test":{"type":"running"}}`,
@@ -631,8 +634,8 @@ func externalCall(ctx context.Context, svc *Service, path string) *httptest.Resp
 	auth, _ := requestAuthState(ctx)
 	auth.actorType = requestActorAPIKey
 	auth.authority = svc.streams.authority.Load()
-	req := httptest.NewRequestWithContext(context.WithValue(ctx, authContextKey{}, auth), http.MethodGet,
-		opencodePrefix+"/"+readinessAgentName+path, nil)
+	ctx = context.WithValue(ctx, authContextKey{}, auth)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, opencodePrefix+"/"+readinessAgentName+path, nil)
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 	return res

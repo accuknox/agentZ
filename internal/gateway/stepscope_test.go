@@ -40,31 +40,93 @@ type agentReadCase struct {
 	want    int
 }
 
+type stepReadRequest struct {
+	method string
+	path   string
+	body   string
+}
+
 // TestAgentReadsActForAParticipant lets an Agent read a saved run's steps from
 // the run's own session. Any other read acts for the participant whose
 // admitted input its root chat answers, and needs that participant's access.
 func TestAgentReadsActForAParticipant(t *testing.T) {
 	t.Parallel()
-	revoked := gatewaydb.ChatInput{ID: uuid.New(), SessionID: "ses_chat", AuthorID: "revoked", Origin: gatewaydb.ChatInputOriginUser}
+	revoked := gatewaydb.ChatInput{
+		ID:        uuid.New(),
+		SessionID: "ses_chat",
+		AuthorID:  "revoked",
+		Origin:    gatewaydb.ChatInputOriginUser,
+	}
 	chatURL := "/api/agent/helper/steps/chat/ses_chat"
 	tests := []agentReadCase{
-		{name: "the run's own session", url: stepsURL, session: runSession, want: http.StatusOK},
-		{name: "another session without an input", url: stepsURL, session: "ses_chat", want: http.StatusForbidden},
-		{name: "an input that was never admitted", url: stepsURL, session: "ses_chat", input: uuid.NewString(), want: http.StatusForbidden},
-		{name: "another chat's input", url: stepsURL, session: "ses_other", input: revoked.ID.String(), want: http.StatusForbidden},
-		{name: "a participant without access to the run", url: stepsURL, session: "ses_chat", input: revoked.ID.String(), want: http.StatusForbidden},
-		{name: "a chat without an input", url: chatURL, session: "ses_chat", want: http.StatusForbidden},
-		{name: "a sibling chat", url: chatURL, session: "ses_other", input: revoked.ID.String(), want: http.StatusForbidden},
-		{name: "a participant without access to the chat", url: chatURL, session: "ses_chat", input: revoked.ID.String(), want: http.StatusForbidden},
+		{
+			name:    "the run's own session",
+			url:     stepsURL,
+			session: runSession,
+			want:    http.StatusOK,
+		},
+		{
+			name:    "another session without an input",
+			url:     stepsURL,
+			session: "ses_chat",
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "an input that was never admitted",
+			url:     stepsURL,
+			session: "ses_chat",
+			input:   uuid.NewString(),
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "another chat's input",
+			url:     stepsURL,
+			session: "ses_other",
+			input:   revoked.ID.String(),
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "a participant without access to the run",
+			url:     stepsURL,
+			session: "ses_chat",
+			input:   revoked.ID.String(),
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "a chat without an input",
+			url:     chatURL,
+			session: "ses_chat",
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "a sibling chat",
+			url:     chatURL,
+			session: "ses_other",
+			input:   revoked.ID.String(),
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "a participant without access to the chat",
+			url:     chatURL,
+			session: "ses_chat",
+			input:   revoked.ID.String(),
+			want:    http.StatusForbidden,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			g := newStepsGateway(t, helperAgent)
-			g.svc.db.queries = stepInputQueries{admitted: map[uuid.UUID]gatewaydb.ChatInput{revoked.ID: revoked}}
-			reads := []struct{ method, path, body string }{
-				{http.MethodGet, "", ""},
-				{http.MethodPost, "/artifacts/download", `{"upload":"` + uploadDigest + `"}`},
+			g.svc.db.queries = stepInputQueries{
+				admitted: map[uuid.UUID]gatewaydb.ChatInput{revoked.ID: revoked},
+			}
+			reads := []stepReadRequest{
+				{method: http.MethodGet},
+				{
+					method: http.MethodPost,
+					path:   "/artifacts/download",
+					body:   `{"upload":"` + uploadDigest + `"}`,
+				},
 			}
 			for _, read := range reads {
 				req := httptest.NewRequest(read.method, tt.url+read.path, strings.NewReader(read.body))

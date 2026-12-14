@@ -255,9 +255,12 @@ func ReconcileRuntimeIsolation(ctx context.Context, c client.Client, namespace *
 
 // NamespaceEgress selects all local endpoints in a namespaced Cilium policy.
 func NamespaceEgress() ciliumapi.EgressRule {
-	return ciliumapi.EgressRule{EgressCommonRule: ciliumapi.EgressCommonRule{
-		ToEndpoints: []ciliumapi.EndpointSelector{ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{})},
-	}}
+	everyEndpoint := ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{})
+	return ciliumapi.EgressRule{
+		EgressCommonRule: ciliumapi.EgressCommonRule{
+			ToEndpoints: []ciliumapi.EndpointSelector{everyEndpoint},
+		},
+	}
 }
 
 // PodLabel binds a selector label to the Kubernetes source.
@@ -289,7 +292,7 @@ func AgentPods(namespace, agent, serviceAccount string) ciliumapi.EndpointSelect
 // The rule grants no DNS: each Agent's egress policy admits only the names its
 // pods resolve.
 func AgentIngress(infrastructure *ciliumapi.Rule, gatewayNamespace, gatewayAccount string) *ciliumapi.Rule {
-	const agentLabel = "k8s.agentz.accuknox.com/agent"
+	const agentLabel = ciliumlabels.LabelSourceK8sKeyPrefix + agentzv1alpha1.AgentLabel
 	agent := infrastructure.DeepCopy()
 	infrastructure.EndpointSelector.AddMatchExpression(agentLabel, slimv1.LabelSelectorOpDoesNotExist, nil)
 	agent.EndpointSelector.AddMatchExpression(agentLabel, slimv1.LabelSelectorOpExists, nil)
@@ -311,7 +314,7 @@ func AgentIngress(infrastructure *ciliumapi.Rule, gatewayNamespace, gatewayAccou
 	if gatewayNamespace == "" || gatewayAccount == "" {
 		return agent
 	}
-	gateway := ciliumapi.NewESFromK8sLabelSelector("k8s.", &slimv1.LabelSelector{
+	gateway := ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{
 		MatchLabels: map[string]string{
 			"io.kubernetes.pod.namespace":         gatewayNamespace,
 			"io.cilium.k8s.policy.serviceaccount": gatewayAccount,
@@ -342,14 +345,26 @@ func Infrastructure(description string, extraIngress ciliumapi.IngressRule, excl
 		exclusions = append(exclusions, missing(key))
 	}
 	selector := func(extra slimv1.LabelSelectorRequirement) ciliumapi.EndpointSelector {
-		return ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{MatchExpressions: append(slices.Clone(exclusions), extra)})
+		labels := &slimv1.LabelSelector{MatchExpressions: append(slices.Clone(exclusions), extra)}
+		return ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, labels)
 	}
 	peers := []ciliumapi.EndpointSelector{selector(missing(agentzv1alpha1.AgentLabel))}
+	isolatedAccounts := slimv1.LabelSelectorRequirement{
+		Key:      "io.cilium.k8s.policy.serviceaccount",
+		Operator: slimv1.LabelSelectorOpNotIn,
+		Values:   []string{"inference", "mcp", "extauth"},
+	}
 	return &ciliumapi.Rule{
 		Description:      description,
-		EndpointSelector: selector(slimv1.LabelSelectorRequirement{Key: "io.cilium.k8s.policy.serviceaccount", Operator: slimv1.LabelSelectorOpNotIn, Values: []string{"inference", "mcp", "extauth"}}),
-		Ingress:          []ciliumapi.IngressRule{{IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: peers}}, extraIngress},
-		Egress:           []ciliumapi.EgressRule{{EgressCommonRule: ciliumapi.EgressCommonRule{ToEndpoints: peers}}, DNSEgress()},
+		EndpointSelector: selector(isolatedAccounts),
+		Ingress: []ciliumapi.IngressRule{
+			{IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: peers}},
+			extraIngress,
+		},
+		Egress: []ciliumapi.EgressRule{
+			{EgressCommonRule: ciliumapi.EgressCommonRule{ToEndpoints: peers}},
+			DNSEgress(),
+		},
 	}
 }
 
@@ -360,7 +375,10 @@ func TCPIngress(from []ciliumapi.EndpointSelector, port string, more ...string) 
 	for _, p := range more {
 		ports = append(ports, ciliumapi.PortProtocol{Port: p, Protocol: ciliumapi.ProtoTCP})
 	}
-	return ciliumapi.IngressRule{IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: from}, ToPorts: ciliumapi.PortRules{{Ports: ports}}}
+	return ciliumapi.IngressRule{
+		IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: from},
+		ToPorts:           ciliumapi.PortRules{{Ports: ports}},
+	}
 }
 
 // SandboxIngress admits an Agent, and its step pods that run as the worker

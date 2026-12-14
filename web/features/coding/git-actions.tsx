@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useEffectEvent, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState, type ComponentType } from "react"
 import {
   experimental_streamedQuery as streamedQuery,
   queryOptions,
@@ -133,16 +133,16 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
     return undefined
   })()
   const disabledReason = reason ?? quick.hint
-  const Icon =
-    quick.action === "pull"
-      ? CloudDownload
-      : quick.label === "Push" || quick.action === "push" || quick.action === "commit_push"
-        ? CloudUpload
-        : quick.label === "Commit"
-          ? GitCommitHorizontal
-          : quick.action
-            ? GitHubIcon
-            : Info
+  let Icon: ComponentType<{ "aria-hidden"?: boolean }> = Info
+  if (quick.action) Icon = GitHubIcon
+  if (quick.label === "Commit") Icon = GitCommitHorizontal
+  if (quick.label === "Push" || quick.action === "push" || quick.action === "commit_push") {
+    Icon = CloudUpload
+  }
+  if (quick.action === "pull") Icon = CloudDownload
+  let confirmAction = confirmingCommit ? "Commit & push" : "Push"
+  if (confirmingPR)
+    confirmAction = confirmingCommit ? "Commit, push & create PR" : "Push & create PR"
 
   const mutation = useMutation({
     mutationKey,
@@ -203,7 +203,7 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
   function run(action: Action) {
     if (busy || reason) return
     if (action === "view_pr") {
-      if (data?.pull_request) window.open(data?.pull_request.url, "_blank", "noopener,noreferrer")
+      if (data?.pull_request) window.open(data.pull_request.url, "_blank", "noopener,noreferrer")
       return
     }
     if (isDefault && action !== "commit" && action !== "pull") {
@@ -213,6 +213,16 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
     mutation.mutate({ action })
   }
 
+  let pushHint: string | undefined
+  if (!data?.ahead) pushHint = "No local commits to push."
+  if (data?.behind) pushHint = "Behind upstream. Pull/rebase first."
+  if (!data?.branch) pushHint = "Select a branch before pushing."
+  let prHint: string | undefined
+  if (!data?.ahead_of_default) prHint = "No commits ahead of the default branch."
+  if (data?.behind) prHint = "Behind upstream. Pull/rebase first."
+  if (files.length) prHint = "Commit local changes before creating a PR."
+  if (!data?.branch) prHint = "Select a branch before creating a PR."
+  if (data?.pull_request) prHint = undefined
   const menu = [
     {
       action: "commit",
@@ -224,29 +234,13 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
       action: "push",
       label: "Push",
       Icon: CloudUpload,
-      hint: !data?.branch
-        ? "Select a branch before pushing."
-        : data.behind
-          ? "Behind upstream. Pull/rebase first."
-          : !data.ahead
-            ? "No local commits to push."
-            : undefined,
+      hint: pushHint,
     },
     {
       action: data?.pull_request ? "view_pr" : "create_pr",
       label: data?.pull_request ? "View PR" : "Create PR",
       Icon: GitHubIcon,
-      hint: data?.pull_request
-        ? undefined
-        : !data?.branch
-          ? "Select a branch before creating a PR."
-          : files.length
-            ? "Commit local changes before creating a PR."
-            : data.behind
-              ? "Behind upstream. Pull/rebase first."
-              : !data.ahead_of_default
-                ? "No commits ahead of the default branch."
-                : undefined,
+      hint: prHint,
     },
   ] as const
 
@@ -492,13 +486,7 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
         <DialogContent className="sm:max-w-xl">
           <DialogHeader>
             <DialogTitle>
-              {confirmingPR
-                ? confirmingCommit
-                  ? "Commit, push & create PR from default ref?"
-                  : "Push & create PR from default ref?"
-                : confirmingCommit
-                  ? "Commit & push to default ref?"
-                  : "Push to default ref?"}
+              {confirmAction} {confirmingPR ? "from" : "to"} default ref?
             </DialogTitle>
             <DialogDescription>
               This action will {confirmingCommit ? "commit and push changes" : "push local commits"}
@@ -523,11 +511,7 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
                 if (confirmation) mutation.mutate({ action: confirmation })
               }}
             >
-              {confirmingPR
-                ? confirmingCommit
-                  ? "Commit, push & create PR"
-                  : "Push & create PR"
-                : `${confirmingCommit ? "Commit & push" : "Push"} to ${data?.branch}`}
+              {confirmingPR ? confirmAction : `${confirmAction} to ${data?.branch}`}
             </Button>
             <Button
               size="sm"

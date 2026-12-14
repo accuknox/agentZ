@@ -1,14 +1,11 @@
 package agent
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"testing"
 
-	"context"
-	"encoding/json"
-	"maps"
-
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -20,6 +17,8 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const (
@@ -335,7 +334,11 @@ func TestOpencodeConfigOmitsNonChatModels(t *testing.T) {
 		Endpoints: []agentzv1alpha1.InferenceModelEndpoint{"/embeddings"},
 	}
 	ref := func(provider, model string) agentzv1alpha1.InferenceModelRef {
-		return agentzv1alpha1.InferenceModelRef{Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: provider, Model: model}
+		return agentzv1alpha1.InferenceModelRef{
+			Scope:    agentzv1alpha1.ResourceScopeWorkspace,
+			Provider: provider,
+			Model:    model,
+		}
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
@@ -374,10 +377,13 @@ func TestOpencodeConfigOmitsNonChatModels(t *testing.T) {
 	agt := &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: ns},
 		Spec: agentzv1alpha1.AgentSpec{
-			SandboxRef: agentzv1alpha1.ResourceReference{Scope: agentzv1alpha1.ResourceScopeWorkspace, Name: "sandbox"},
+			SandboxRef: agentzv1alpha1.ResourceReference{
+				Scope: agentzv1alpha1.ResourceScopeWorkspace,
+				Name:  "sandbox",
+			},
 		},
 	}
-	envCfg, err := (&Reconciler{Client: c}).resolveSandbox(context.Background(), agt)
+	envCfg, err := (&Reconciler{Client: c}).resolveSandbox(t.Context(), agt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,8 +398,9 @@ func TestOpencodeConfigOmitsNonChatModels(t *testing.T) {
 	if !slices.Equal(cfg.EnabledProviders, []string{"mixed"}) {
 		t.Fatalf("enabled providers = %v, want [mixed]", cfg.EnabledProviders)
 	}
-	if got := slices.Sorted(maps.Keys(cfg.Provider["mixed"].Models)); !slices.Equal(got, []string{"chat"}) {
-		t.Fatalf("mixed models = %v, want [chat]", got)
+	models := slices.Sorted(maps.Keys(cfg.Provider["mixed"].Models))
+	if !slices.Equal(models, []string{"chat"}) {
+		t.Fatalf("mixed models = %v, want [chat]", models)
 	}
 }
 
@@ -412,10 +419,11 @@ func TestSelectModels(t *testing.T) {
 		agentzv1alpha1.InferenceModelModalityText,
 		agentzv1alpha1.InferenceModelModalityImage,
 	}
-	providers := map[string]*opencodeProviderFile{"openai": {Models: map[string]opencodeModelFile{
+	models := map[string]opencodeModelFile{
 		"text":   {},
 		"vision": {Attachment: true, Modalities: opencodeModelModalitiesFile{Input: image}},
-	}}}
+	}
+	providers := map[string]*opencodeProviderFile{"openai": {Models: models}}
 	ref := func(provider, model string) agentzv1alpha1.InferenceModelRef {
 		return agentzv1alpha1.InferenceModelRef{Provider: provider, Model: model}
 	}

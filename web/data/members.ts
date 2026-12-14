@@ -7,7 +7,6 @@ import {
   roleOptions,
   roleOption,
 } from "./role-queries"
-import { organizationActor as superadminActor } from "./organizations"
 import {
   max,
   countDistinct,
@@ -35,6 +34,7 @@ import { getDB, schema } from "@/db"
 import {
   assertActiveSuperadmin,
   lockOrganizationForSuperadmin,
+  organizationActor,
   preserveActiveSuperadmin,
 } from "@/data/organizations"
 import { analyzeDestructiveImpact, type DestructiveTarget } from "@/data/operations"
@@ -140,7 +140,7 @@ export type SocialAdmission = {
 }
 
 export const getMemberInvitationOptions = cache(async (orgSlug: string) => {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) return
   const db = getDB()
   const [roleRows, teams] = await Promise.all([
@@ -163,7 +163,7 @@ export async function getMemberDirectory(
   page?: { tab: MemberTab; pageToken?: string },
   memberId?: string
 ): Promise<MemberDirectory | undefined> {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) {
     return
   }
@@ -175,6 +175,7 @@ export async function getMemberDirectory(
       : undefined
   const invitationCursor =
     page?.tab === "invited" ? decodePageToken(invitationPageCursor, page.pageToken) : undefined
+  const limit = page ? 51 : 500
   const [members, invitations, options] = await Promise.all([
     db
       .select({
@@ -230,7 +231,6 @@ export async function getMemberDirectory(
           memberId === undefined ? undefined : eq(schema.members.id, memberId),
           page?.tab === "active" ? isNull(schema.members.disabledAt) : undefined,
           page?.tab === "disabled" ? isNotNull(schema.members.disabledAt) : undefined,
-
           memberCursor
             ? or(
                 gt(schema.users.name, memberCursor.name),
@@ -248,7 +248,7 @@ export async function getMemberDirectory(
         )
       )
       .orderBy(asc(schema.users.name), asc(schema.users.email), asc(schema.members.id))
-      .limit(page?.tab === "invited" ? 0 : page ? 51 : 500),
+      .limit(page?.tab === "invited" ? 0 : limit),
     memberId !== undefined
       ? []
       : db
@@ -266,7 +266,6 @@ export async function getMemberDirectory(
             and(
               eq(schema.organizationInvitations.organizationId, actor.organization.id),
               eq(schema.organizationInvitations.status, "pending"),
-
               invitationCursor
                 ? or(
                     lt(
@@ -288,7 +287,7 @@ export async function getMemberDirectory(
             desc(schema.organizationInvitations.createdAt),
             desc(schema.organizationInvitations.id)
           )
-          .limit(page?.tab && page.tab !== "invited" ? 0 : page ? 51 : 500),
+          .limit(page && page.tab !== "invited" ? 0 : limit),
     memberId !== undefined ? { roles: [], teams: [] } : getMemberInvitationOptions(orgSlug),
   ])
 
@@ -397,17 +396,21 @@ export async function getMemberDirectory(
   const now = dayjs()
   const lastMember = memberPage.at(-1)
   const lastInvitation = invitationPage.at(-1)
-  const nextPageToken =
-    page?.tab === "invited"
-      ? invitations.length > 50 && lastInvitation
-        ? encodePageToken({
-            createdAt: dayjs(lastInvitation.createdAt).toISOString(),
-            id: lastInvitation.id,
-          })
-        : ""
-      : page && members.length > 50 && lastMember
-        ? encodePageToken({ email: lastMember.email, id: lastMember.id, name: lastMember.name })
-        : ""
+  let nextPageToken = ""
+  if (page?.tab === "invited") {
+    if (invitations.length > 50 && lastInvitation) {
+      nextPageToken = encodePageToken({
+        createdAt: dayjs(lastInvitation.createdAt).toISOString(),
+        id: lastInvitation.id,
+      })
+    }
+  } else if (page && members.length > 50 && lastMember) {
+    nextPageToken = encodePageToken({
+      email: lastMember.email,
+      id: lastMember.id,
+      name: lastMember.name,
+    })
+  }
   return {
     active,
     actorUserId: actor.userId,
@@ -548,7 +551,7 @@ export async function saveMemberAssignments(
     previousTeamIds: string[]
   }
 ) {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) return { error: "forbidden" as const }
 
   const roleIds = [...new Set(input.roleIds)].sort()
@@ -731,7 +734,7 @@ export async function saveMemberAssignments(
 type InvitationAccess = { roleIds: string[]; teamIds: string[] }
 
 export async function createInvitation(orgSlug: string, input: InvitationAccess) {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) {
     return { error: "forbidden" as const }
   }
@@ -797,7 +800,7 @@ export async function createInvitation(orgSlug: string, input: InvitationAccess)
 }
 
 export async function cancelInvitation(orgSlug: string, invitationId: string) {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) {
     return { error: "forbidden" as const }
   }
@@ -821,7 +824,7 @@ export async function cancelInvitation(orgSlug: string, invitationId: string) {
 }
 
 export async function restoreMembership(orgSlug: string, memberId: string) {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) {
     return { error: "forbidden" as const }
   }
@@ -907,7 +910,7 @@ export async function removeMembership(
   confirmation: string,
   fingerprint: string
 ) {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) return { error: "forbidden" as const }
   const target: DestructiveTarget = {
     operation,
@@ -994,8 +997,7 @@ export async function removeMembership(
       if (!superadminCount) {
         throw new Error("active Superadmin count query returned no row")
       }
-      const { activeSuperadmins } = superadminCount
-      if (activeSuperadmins === 1) return { error: "final-superadmin" as const }
+      if (superadminCount.activeSuperadmins === 1) return { error: "final-superadmin" as const }
     }
 
     if (operation === "membership_disable") {
@@ -1197,7 +1199,7 @@ export async function removeMembership(
 }
 
 export async function getSocialAdmission(orgSlug: string): Promise<SocialAdmission | undefined> {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) {
     return
   }
@@ -1353,7 +1355,7 @@ export async function saveSocialAdmission(
     githubRules: { organization: string; team?: string }[]
   }
 ) {
-  const actor = await superadminActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) {
     return { error: "forbidden" as const }
   }
@@ -1469,13 +1471,9 @@ export async function saveSocialAdmission(
         {
           field: "name",
           value:
-            input.googleEnabled && input.githubEnabled
-              ? "Google, GitHub"
-              : input.googleEnabled
-                ? "Google"
-                : input.githubEnabled
-                  ? "GitHub"
-                  : "None",
+            [input.googleEnabled && "Google", input.githubEnabled && "GitHub"]
+              .filter(Boolean)
+              .join(", ") || "None",
         },
         { field: "role", value: `${roleIds.length} default Roles` },
       ],

@@ -114,8 +114,6 @@ func AgentRoutePath(namespace, name, path string) string {
 func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, agents []api.Agent, admission agentgatewayv1alpha1.ExtAuth) SandboxTargetRuntime {
 	name := SandboxProviderRuntimeName(sandboxName, target.Name)
 	pathType := gwv1.PathMatchPathPrefix
-	group := gwv1.Group("agentgateway.dev")
-	kind := gwv1.Kind("AgentgatewayBackend")
 	labels := map[string]string{SandboxLabel: sandboxName}
 	maps.Copy(labels, target.Labels)
 	route := &gwv1.HTTPRoute{
@@ -131,8 +129,8 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 				BackendRefs: []gwv1.HTTPBackendRef{{
 					BackendRef: gwv1.BackendRef{
 						BackendObjectReference: gwv1.BackendObjectReference{
-							Group: &group,
-							Kind:  &kind,
+							Group: new(gwv1.Group("agentgateway.dev")),
+							Kind:  new(gwv1.Kind("AgentgatewayBackend")),
 							Name:  gwv1.ObjectName(target.Backend),
 						},
 					},
@@ -141,8 +139,7 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 		},
 	}
 	if target.BackendNamespace != "" && target.BackendNamespace != namespace {
-		backendNamespace := gwv1.Namespace(target.BackendNamespace)
-		route.Spec.Rules[0].BackendRefs[0].Namespace = &backendNamespace
+		route.Spec.Rules[0].BackendRefs[0].Namespace = new(gwv1.Namespace(target.BackendNamespace))
 	}
 	if target.ExtAuth {
 		identity := gwv1.HTTPRouteFilter{
@@ -247,9 +244,11 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 		{prefix + `(/model/[^/]+(?:` + forwarded(ModelPathOperations, '/') + `))$`, "$1"},
 	}
 	if config := target.VertexAI; config != nil {
+		model := `(/publishers/[^/%]+/models/[^/%]+(?:` + forwarded(ModelPathOperations, ':') + `))$`
+		location := "/v1/projects/" + config.Project + "/locations/" + config.Region
 		rewrites = append(rewrites, [2]string{
-			prefix + `/projects/[^/]+/locations/[^/]+(/publishers/[^/%]+/models/[^/%]+(?:` + forwarded(ModelPathOperations, ':') + `))$`,
-			strings.ReplaceAll("/v1/projects/"+config.Project+"/locations/"+config.Region, "$", "$$") + "$1",
+			prefix + `/projects/[^/]+/locations/[^/]+` + model,
+			strings.ReplaceAll(location, "$", "$$") + "$1",
 		})
 	}
 	path := "request.pathAndQuery"
@@ -295,17 +294,21 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 							Name:  ":path",
 							Value: agentgatewayv1alpha1.CELExpression(path),
 						}},
-						Metadata: map[string]agentgatewayv1alpha1.CELExpression{RequestPathMetadata: "request.path"},
+						Metadata: map[string]agentgatewayv1alpha1.CELExpression{
+							RequestPathMetadata: "request.path",
+						},
 					},
 				},
 			},
 		},
 	}
 	if target.Retries > 0 {
-		backoff := gwv1.Duration("50ms")
 		policy.Spec.Traffic.Retry = &agentgatewayv1alpha1.Retry{
-			HTTPRouteRetry: &gwv1.HTTPRouteRetry{Attempts: &target.Retries, Backoff: &backoff},
-			Condition:      new(retryableResponse),
+			HTTPRouteRetry: &gwv1.HTTPRouteRetry{
+				Attempts: &target.Retries,
+				Backoff:  new(gwv1.Duration("50ms")),
+			},
+			Condition: new(retryableResponse),
 		}
 	}
 	return SandboxTargetRuntime{Route: route, Policy: policy}

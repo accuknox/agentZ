@@ -25,6 +25,7 @@ import {
   type EntryAction,
   agentFilesQueryOptions,
   agentFileSearchQueryOptions,
+  parentDirectory,
 } from "./file-queries"
 
 export function EntryDialog({
@@ -63,12 +64,8 @@ export function EntryDialog({
     rename: "Renaming…",
     delete: "Deleting…",
   }[kind]
-  const label =
-    "entry" in action
-      ? `${kind === "rename" ? "Rename" : "Delete"} ${action.entry.name}`
-      : kind === "file"
-        ? "New file"
-        : "New folder"
+  let label = kind === "file" ? "New file" : "New folder"
+  if ("entry" in action) label = `${kind === "rename" ? "Rename" : "Delete"} ${action.entry.name}`
   const { mutate: confirmEntry, isPending: pending } = useMutation({
     mutationFn: async () => {
       const call = {
@@ -77,9 +74,7 @@ export function EntryDialog({
         throwOnError: true as const,
       }
       const entry = "entry" in action ? action.entry : undefined
-      const slash = entry?.path.lastIndexOf("/") ?? -1
-      const parent =
-        "parent" in action ? action.parent : slash === -1 ? "." : action.entry.path.slice(0, slash)
+      const parent = "parent" in action ? action.parent : parentDirectory(action.entry.path)
       const path = parent === "." ? name.trim() : `${parent}/${name.trim()}`
       if (kind === "file") await createAgentFile({ ...call, body: { path } })
       else if (kind === "directory") await createAgentDirectory({ ...call, body: { path } })

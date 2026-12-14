@@ -31,7 +31,11 @@ func TestPoolMemberDropsClientCredentials(t *testing.T) {
 	org := api.ScopeNamespace(api.ResourceScopeOrganisation, "org")
 	ns := api.ScopeNamespace(api.ResourceScopeWorkspace, "workspace")
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: ns, Labels: map[string]string{api.WorkspaceNameLabel: ns, api.TenantOrganizationIDLabel: org},
+		Name: ns,
+		Labels: map[string]string{
+			api.WorkspaceNameLabel:        ns,
+			api.TenantOrganizationIDLabel: org,
+		},
 	}}
 	workspace := &api.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: ns},
@@ -42,22 +46,34 @@ func TestPoolMemberDropsClientCredentials(t *testing.T) {
 		Spec:       api.InferenceProviderSpec{Kind: api.InferenceProviderKindAnthropic},
 	}
 	pool := &api.InferencePool{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "pool"}}
-	pool.Spec.Members = []api.InferencePoolMember{{Scope: api.ResourceScopeWorkspace, Provider: "anthropic", Model: "claude"}}
+	pool.Spec.Members = []api.InferencePoolMember{{
+		Scope:    api.ResourceScopeWorkspace,
+		Provider: "anthropic",
+		Model:    "claude",
+	}}
 	sandbox := &api.Sandbox{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "sandbox"}}
 	sandbox.Spec.Inference.Models = []api.InferenceModelRef{{
-		Scope: api.ResourceScopeWorkspace, Provider: api.InferencePoolProvider, Model: "pool",
+		Scope:    api.ResourceScopeWorkspace,
+		Provider: api.InferencePoolProvider,
+		Model:    "pool",
 	}}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, workspace, provider, pool, sandbox).Build()
 	s := &Service{namespace: ns, kube: kube}
 	check := &authv3.AttributeContext{
 		Source: &authv3.AttributeContext_Peer{Address: &corev3.Address{
-			Address: &corev3.Address_SocketAddress{SocketAddress: &corev3.SocketAddress{Address: "10.0.0.1"}},
+			Address: &corev3.Address_SocketAddress{
+				SocketAddress: &corev3.SocketAddress{Address: "10.0.0.1"},
+			},
 		}},
 		Request: &authv3.AttributeContext_Request{Http: &authv3.AttributeContext_HttpRequest{
-			Headers: map[string]string{inference.SandboxHeader: sandbox.Name, inference.SandboxNamespaceHeader: ns},
+			Headers: map[string]string{
+				inference.SandboxHeader:          sandbox.Name,
+				inference.SandboxNamespaceHeader: ns,
+			},
 		}},
 	}
-	decision, _ := s.evaluateInference(t.Context(), check, requestAttrs{namespace: ns, provider: "anthropic", pool: "pool"})
+	attrs := requestAttrs{namespace: ns, provider: "anthropic", pool: "pool"}
+	decision, _ := s.evaluateInference(t.Context(), check, attrs)
 	ok := decision.response.GetOkResponse()
 	if ok == nil {
 		t.Fatalf("pool member denied: %s", decision.reason)

@@ -174,19 +174,13 @@ func retryStream(ctx context.Context, msg string, attrs []any, consume func() er
 
 type kubeArmorWatch[M any] func(pb.LogServiceClient, context.Context, *pb.RequestMessage, ...grpc.CallOption) (grpc.ServerStreamingClient[M], error)
 
-func consumeKubeArmorStream[M any, P interface {
+// kubeArmorMessage is a pointer to a KubeArmor stream message M.
+type kubeArmorMessage[M any] interface {
 	*M
 	kubeArmorRecord
-}](
-	ctx context.Context,
-	cfg Config,
-	r *resolver,
-	out chan<- event,
-	s *stats,
-	mode string,
-	watch kubeArmorWatch[M],
-	toEvent func(P, string) (event, bool),
-) error {
+}
+
+func consumeKubeArmorStream[M any, P kubeArmorMessage[M]](ctx context.Context, cfg Config, r *resolver, out chan<- event, s *stats, mode string, watch kubeArmorWatch[M], toEvent func(P, string) (event, bool)) error {
 	conn, client, err := newKubeArmorRelayClient(ctx, cfg.KubeArmorRelayAddr)
 	if err != nil {
 		return err
@@ -252,7 +246,7 @@ func newKubeArmorRelayClient(ctx context.Context, addr string) (*grpc.ClientConn
 	}
 	if reply.GetRetval() != nonce {
 		_ = conn.Close()
-		return nil, nil, fmt.Errorf("kubearmor relay healthcheck nonce mismatch")
+		return nil, nil, errors.New("kubearmor relay healthcheck nonce mismatch")
 	}
 	return conn, client, nil
 }

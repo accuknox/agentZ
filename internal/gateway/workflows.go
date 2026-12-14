@@ -257,7 +257,8 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 // SetWorkflowLock changes workflow protection only for a live browser user with agent Use access.
 func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
 	auth, ok := requestAuthState(r.Context())
-	if !ok || auth.actorType != requestActorUser || auth.claims == nil || auth.claims.BrowserSessionID == "" {
+	browserUser := ok && auth.actorType == requestActorUser && auth.claims != nil && auth.claims.BrowserSessionID != ""
+	if !browserUser {
 		denied := errors.New("workflow locks can only be changed by a user in the Workflows page")
 		apiutil.WriteError(w, r, resourceForbidden(denied))
 		return
@@ -302,7 +303,8 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 	}
 	state := rows[0].LockState
 	if state.Version != req.ExpectedVersion {
-		apiErr := apiutil.NewError(http.StatusConflict, "workflow_lock_conflict", "workflow lock changed. Review its current state and try again", nil)
+		message := "workflow lock changed. Review its current state and try again"
+		apiErr := apiutil.NewError(http.StatusConflict, "workflow_lock_conflict", message, nil)
 		apiErr.CurrentWorkflowLock = &state
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -339,7 +341,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	err = recordChange(r.Context(), gatewaydb.New(tx), gatewaydb.GatewayCreateEventTrailEventParams{
+	event := gatewaydb.GatewayCreateEventTrailEventParams{
 		OrganizationID: access.organizationID,
 		WorkspaceID:    pgtype.Text{String: access.workspaceID, Valid: true},
 		ActorType:      gatewaydb.EventTrailActorUser,
@@ -349,7 +351,10 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		Category:       "workflow",
 		Action:         "workflow." + after,
 		Result:         gatewaydb.EventTrailResultSucceeded,
-	}, []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldState, Value: before}}, []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldState, Value: after}})
+	}
+	previous := []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldState, Value: before}}
+	changed := []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldState, Value: after}}
+	err = recordChange(r.Context(), gatewaydb.New(tx), event, previous, changed)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return

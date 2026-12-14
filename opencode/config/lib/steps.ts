@@ -16,7 +16,6 @@ import type {
 import type { Inputs } from "./input"
 
 export const MAX_WAIT_SECONDS = 120
-const pollMilliseconds = 3000
 // The gateway's limits on ids per read and per receive.
 const readLimit = 500
 const receiveLimit = 100
@@ -204,7 +203,13 @@ function progress(steps: RunStep[], ids: string[], until: Until) {
  * Polls ids until the wait is over or seconds pass, then receives them. Polling claims nothing, so
  * an interrupted wait loses no result.
  */
-export async function waitFor(scope: Writer, ids: string[], until: Until, seconds: number) {
+export async function waitFor(
+  scope: Writer,
+  ids: string[],
+  until: Until,
+  seconds: number,
+  pollMilliseconds = 3000
+) {
   const deadline = Date.now() + seconds * 1000
   let steps = await read(scope, ids)
   while (!progress(steps, ids, until).over && Date.now() < deadline) {

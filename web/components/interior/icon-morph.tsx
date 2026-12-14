@@ -4,6 +4,8 @@ import { cn } from "@/lib/utils"
 import { useState, type ComponentProps } from "react"
 import { Eye, EyeOff, Pause, Play } from "lucide-react"
 
+const presets = { visibility: [Eye, EyeOff], playback: [Play, Pause] } as const
+
 export function IconMorph({
   active,
   preset,
@@ -11,7 +13,8 @@ export function IconMorph({
   ...props
 }: ComponentProps<"span"> & { active: boolean; preset: "visibility" | "playback" }) {
   const [initial] = useState(active)
-  const Icon = preset === "visibility" ? (active ? EyeOff : Eye) : active ? Pause : Play
+  const [Inactive, Active] = presets[preset]
+  const Icon = active ? Active : Inactive
   return (
     <span {...props} aria-hidden="true" className={cn("inline-grid place-items-center", className)}>
       <span

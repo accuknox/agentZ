@@ -116,7 +116,8 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 // finished, and returns those pods.
 func (r *BatchReconciler) recordTimes(ctx context.Context, wf *wfv1.Workflow) (*corev1.PodList, error) {
 	pods := &corev1.PodList{}
-	err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name})
+	selector := client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name}
+	err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), selector)
 	if err != nil {
 		return nil, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
 	}
@@ -131,29 +132,33 @@ func (r *BatchReconciler) runEnded(ctx context.Context, wf *wfv1.Workflow) (bool
 	if owner == nil || owner.Kind != "StepRun" {
 		return true, nil
 	}
-	var scope agentzv1alpha1.StepRun
+	var stepRun agentzv1alpha1.StepRun
 	key := client.ObjectKey{Namespace: wf.Namespace, Name: owner.Name}
-	err := r.Get(ctx, key, &scope)
+	err := r.Get(ctx, key, &stepRun)
 	if apierrors.IsNotFound(err) {
 		// The Workflow informer may beat the StepRun informer.
-		err = r.APIReader.Get(ctx, key, &scope)
+		err = r.APIReader.Get(ctx, key, &stepRun)
 	}
 	if err != nil {
 		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 	}
-	parent := metav1.GetControllerOf(&scope)
-	if scope.UID != owner.UID || !scope.DeletionTimestamp.IsZero() || parent == nil {
+	parent := metav1.GetControllerOf(&stepRun)
+	if stepRun.UID != owner.UID || !stepRun.DeletionTimestamp.IsZero() || parent == nil {
 		return true, nil
 	}
 	if parent.Kind == "Agent" {
 		return false, nil
+	}
+	if parent.Kind != "WorkflowRun" {
+		return true, nil
 	}
 	var run agentzv1alpha1.WorkflowRun
 	key.Name = parent.Name
 	if err := r.Get(ctx, key, &run); err != nil {
 		return apierrors.IsNotFound(err), client.IgnoreNotFound(err)
 	}
-	return parent.Kind != "WorkflowRun" || run.UID != parent.UID || !run.DeletionTimestamp.IsZero() || run.Status.Phase.Terminal(), nil
+	replaced := run.UID != parent.UID || !run.DeletionTimestamp.IsZero()
+	return replaced || run.Status.Phase.Terminal(), nil
 }
 
 // WorkloadByBatchIndex indexes Kueue workloads by the batch of the pod that

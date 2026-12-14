@@ -84,7 +84,7 @@ func (r *resolver) probeSecrets(ctx context.Context) error {
 		if secret.Spec.AgentRef.Name != r.agentName || !secret.DeletionTimestamp.IsZero() {
 			continue
 		}
-		lastProbeTime := time.Time{}
+		var lastProbeTime time.Time
 		if secret.Status.LastRuntimeUpdateTime != nil {
 			lastProbeTime = secret.Status.LastRuntimeUpdateTime.Time
 		}
@@ -169,8 +169,7 @@ func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha
 		return acceptedSecretStatus()
 	}
 
-	now := time.Now().UTC()
-	if oauth.TokenUsable(record.Token, now) {
+	if oauth.TokenUsable(record.Token, time.Now().UTC()) {
 		expiry := record.Token.Expiry.UTC()
 		return readySecretStatus(&expiry, nil)
 	}
@@ -264,7 +263,7 @@ func acceptedSecretStatus() secretRuntimeStatus {
 	}
 }
 
-func readySecretStatus(tokenExpiry *time.Time, refreshTime *time.Time) secretRuntimeStatus {
+func readySecretStatus(tokenExpiry, refreshTime *time.Time) secretRuntimeStatus {
 	return secretRuntimeStatus{
 		state:       agentzv1alpha1.SecretStateReady,
 		condition:   agentzv1alpha1.SecretConditionReady,

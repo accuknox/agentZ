@@ -95,13 +95,13 @@ const (
 
 var errPodCreateFailed = errors.New("cannot create pods")
 
-// podCreateFailure reports the ReplicaFailure dep has observed. A missing or
-// rejected PriorityClass surfaces only here, as a pod create the API server
-// refuses.
 func agentSecurityContext(readOnlyRootFilesystem *bool) *corev1.SecurityContext {
 	return ctrlutil.RestrictedContainer(readOnlyRootFilesystem, new(agentRuntimeUID), new(agentRuntimeGID))
 }
 
+// podCreateFailure reports the ReplicaFailure dep has observed. A missing or
+// rejected PriorityClass surfaces only here, as a pod create the API server
+// refuses.
 func podCreateFailure(dep *appsv1.Deployment) error {
 	if dep.Status.ObservedGeneration != dep.Generation {
 		return nil
@@ -241,7 +241,11 @@ func (envCfg sandboxConfig) openCodeConfig() opencodeConfigFile {
 		Skills:           []string{opencodeImmutableSkillsPath},
 		Provider:         envCfg.Providers,
 		EnabledProviders: slices.Sorted(maps.Keys(envCfg.Providers)),
-		Permissions:      gatewayapi.OpencodePermissionRuleset{{Action: "*", Resource: "*", Effect: gatewayapi.Allow}},
+		Permissions: gatewayapi.OpencodePermissionRuleset{{
+			Action:   "*",
+			Resource: "*",
+			Effect:   gatewayapi.Allow,
+		}},
 	}
 	if envCfg.MCPURL != "" {
 		cfg.MCP = map[string]opencodeMCPRemoteFile{
@@ -341,7 +345,9 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	}
 	for _, action := range mcp.ConsentActions(envCfg.MCPRefs) {
 		cfg.Permissions = append(cfg.Permissions, gatewayapi.OpencodePermissionRule{
-			Action: action, Resource: "*", Effect: gatewayapi.Ask,
+			Action:   action,
+			Resource: "*",
+			Effect:   gatewayapi.Ask,
 		})
 	}
 

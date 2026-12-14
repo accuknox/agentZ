@@ -28,7 +28,12 @@ func Summary(ids []string, all []gatewayapi.RunStep) (string, []string) {
 	}
 	var text strings.Builder
 	fmt.Fprintf(&text, "<step-results>\n%d finished:", len(ids))
-	for _, state := range []gatewayapi.StepStatus{gatewayapi.StepStatusSucceeded, gatewayapi.StepStatusFailed, gatewayapi.StepStatusCanceled} {
+	states := []gatewayapi.StepStatus{
+		gatewayapi.StepStatusSucceeded,
+		gatewayapi.StepStatusFailed,
+		gatewayapi.StepStatusCanceled,
+	}
+	for _, state := range states {
 		if counts[state] > 0 {
 			fmt.Fprintf(&text, " %d %s", counts[state], state)
 		}

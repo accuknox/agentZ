@@ -33,6 +33,10 @@ const defaultFormValues: SecretFormInput = {
   hosts: "",
 }
 
+function isFormField(field: string): field is keyof SecretFormInput {
+  return field === "key" || field === "value" || field === "hosts"
+}
+
 export function SecretSheet({
   agentName,
   putSecretAction,
@@ -44,21 +48,6 @@ export function SecretSheet({
   open: boolean
   onOpenChangeAction: (open: boolean) => void
 }) {
-  const [state, action, isPending] = React.useActionState(
-    async (state: PutSecretFormState, formData: FormData) => {
-      const result = await putSecretAction(agentName, state, formData)
-      if (result.success) {
-        if (result.warning) {
-          toast.warning(result.warning.message)
-        } else {
-          toast.success("Secret created")
-        }
-        onOpenChangeAction(false)
-      }
-      return result
-    },
-    {}
-  )
   const {
     clearErrors,
     control,
@@ -73,18 +62,34 @@ export function SecretSheet({
     reValidateMode: "onChange",
     defaultValues: defaultFormValues,
   })
-
-  React.useEffect(() => {
-    const messages = new Map<keyof SecretFormInput, string[]>()
-    for (const err of state.error?.errors ?? []) {
-      if (err.field === "key" || err.field === "value" || err.field === "hosts") {
-        messages.set(err.field, [...(messages.get(err.field) ?? []), err.message])
+  const [state, action, isPending] = React.useActionState(
+    async (state: PutSecretFormState, formData: FormData) => {
+      const result = await putSecretAction(agentName, state, formData)
+      if (result.success) {
+        if (result.warning) {
+          toast.warning(result.warning.message)
+        } else {
+          toast.success("Secret created")
+        }
+        onOpenChangeAction(false)
       }
-    }
-    for (const [field, errors] of messages) {
-      setError(field, { type: "server", message: errors[0], types: { server: errors } })
-    }
-  }, [setError, state.error])
+      const messages = new Map<keyof SecretFormInput, string[]>()
+      for (const error of result.error?.errors ?? []) {
+        if (isFormField(error.field)) {
+          messages.set(error.field, [...(messages.get(error.field) ?? []), error.message])
+        }
+      }
+      for (const [field, fieldMessages] of messages) {
+        setError(field, {
+          type: "server",
+          message: fieldMessages[0],
+          types: { server: fieldMessages },
+        })
+      }
+      return result
+    },
+    {}
+  )
 
   function submitAction(values: SecretFormValues) {
     const formData = new FormData()
@@ -103,19 +108,15 @@ export function SecretSheet({
     void handleSubmit(submitAction)()
   }
 
-  const generalErrorMessage = (() => {
-    if (!state.error) {
-      return undefined
-    }
-
-    const generalErrors =
-      state.error.errors?.filter((error) => !["key", "value", "hosts"].includes(error.field)) ?? []
-    if (state.error.errors?.length && !generalErrors.length) return undefined
-    return [
-      state.error.message,
-      ...generalErrors.map((error) => `${error.field}: ${error.message}`),
-    ].join("\n")
-  })()
+  const generalErrors = state.error?.errors?.filter((error) => !isFormField(error.field)) ?? []
+  const onlyFieldErrors = Boolean(state.error?.errors?.length) && generalErrors.length === 0
+  const generalErrorMessage =
+    state.error && !onlyFieldErrors
+      ? [
+          state.error.message,
+          ...generalErrors.map((error) => `${error.field}: ${error.message}`),
+        ].join("\n")
+      : undefined
 
   return (
     <Sheet

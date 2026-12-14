@@ -113,9 +113,8 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 			"grant_type":    {"refresh_token"},
 			"refresh_token": {refresh},
 		}
-		req, err := http.NewRequestWithContext(
-			ctx, http.MethodPost, "https://github.com/login/oauth/access_token", strings.NewReader(values.Encode()),
-		)
+		const endpoint = "https://github.com/login/oauth/access_token"
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(values.Encode()))
 		if err != nil {
 			return identity, err
 		}
@@ -162,9 +161,8 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 	if err := tx.Commit(ctx); err != nil {
 		return identity, err
 	}
-	identity.client, err = github.NewClient(
-		github.WithAuthToken(identity.token), github.WithHTTPClient(&http.Client{Timeout: 30 * time.Second}),
-	)
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	identity.client, err = github.NewClient(github.WithAuthToken(identity.token), github.WithHTTPClient(httpClient))
 	if err != nil {
 		return identity, err
 	}

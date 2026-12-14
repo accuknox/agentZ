@@ -89,6 +89,12 @@ export function DirectoryTree({
 
   return directoryQuery.data.map((entry) => {
     const directory = entry.type === "directory"
+    const moving = moveOperation?.path === entry.path
+    const startDrag = (event: React.DragEvent) => {
+      event.stopPropagation()
+      event.dataTransfer.setData(fileDragType, entry.path)
+      event.dataTransfer.effectAllowed = "move"
+    }
     const menu = (
       <ContextMenuContent className="min-w-44">
         <ContextMenuGroup>
@@ -151,11 +157,8 @@ export function DirectoryTree({
         <ContextMenu key={entry.path}>
           <ContextMenuTrigger asChild>
             <FileTreeFolder
-              aria-busy={moveOperation?.path === entry.path}
-              className={cn(
-                "select-none",
-                moveOperation?.path === entry.path && "text-muted-foreground italic"
-              )}
+              aria-busy={moving}
+              className={cn("select-none", moving && "text-muted-foreground italic")}
               data-drop-target={dropPath === entry.path}
               data-move-target={moveOperation?.directory === entry.path}
               draggable={moveOperation === null}
@@ -169,11 +172,7 @@ export function DirectoryTree({
                 event.dataTransfer.dropEffect = "move"
                 setDropPath(entry.path)
               }}
-              onDragStart={(event) => {
-                event.stopPropagation()
-                event.dataTransfer.setData(fileDragType, entry.path)
-                event.dataTransfer.effectAllowed = "move"
-              }}
+              onDragStart={startDrag}
               onDrop={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
@@ -204,18 +203,11 @@ export function DirectoryTree({
       <ContextMenu key={entry.path}>
         <ContextMenuTrigger asChild>
           <FileTreeFile
-            aria-busy={moveOperation?.path === entry.path}
-            className={cn(
-              "select-none",
-              moveOperation?.path === entry.path && "text-muted-foreground italic"
-            )}
+            aria-busy={moving}
+            className={cn("select-none", moving && "text-muted-foreground italic")}
             draggable={moveOperation === null}
             name={entry.name}
-            onDragStart={(event) => {
-              event.stopPropagation()
-              event.dataTransfer.setData(fileDragType, entry.path)
-              event.dataTransfer.effectAllowed = "move"
-            }}
+            onDragStart={startDrag}
             onContextMenu={(event) => event.stopPropagation()}
             path={entry.path}
           />

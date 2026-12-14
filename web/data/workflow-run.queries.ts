@@ -13,7 +13,6 @@ import {
   type ListWorkflowRunsData,
   type WorkflowRunSummary,
 } from "@/lib/gateway/client"
-
 import { workspaceWorkflowRunsTag, workflowRunsTag, workflowTag } from "@/data/cache"
 import type { Page } from "@/data/types"
 
@@ -53,14 +52,11 @@ export async function getWorkflowRunCachedQuery(
 
   const { data, error } = await getWorkflowRun({
     ...privateCall(workspaceId),
-    path: {
-      agentName,
-      workflowName,
-      runName,
-    },
+    path: { agentName, workflowName, runName },
   })
   return error ? { error } : { workflowRun: data, error: undefined }
 }
+
 export async function getStepsCachedQuery(
   agentName: GetStepsData["path"]["agentName"],
   runName: GetStepsData["path"]["scopeId"],

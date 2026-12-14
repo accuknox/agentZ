@@ -8,24 +8,35 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func TestScheduleTriggerSecurity(t *testing.T) {
+// newSchedule returns a reconciler on an empty cluster and a schedule on cron.
+func newSchedule(cron string) (*Reconciler, *agentzv1alpha1.WorkflowSchedule) {
 	scheme := runtime.NewScheme()
-	if err := batchv1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
+	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	r := &Reconciler{
+		Scheme:          scheme,
+		Client:          fake.NewClientBuilder().WithScheme(scheme).Build(),
+		ControllerImage: "controller",
 	}
-	if err := api.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
+	schedule := &agentzv1alpha1.WorkflowSchedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "workspace", UID: "uid"},
 	}
-	r := &Reconciler{Scheme: scheme, Client: fake.NewClientBuilder().WithScheme(scheme).Build(), ControllerImage: "controller"}
-	schedule := &api.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "workspace", UID: "uid"}}
-	schedule.Spec.Schedule = "0 0 * * *"
+	schedule.Spec.Schedule = cron
+	return r, schedule
+}
+
+// TestScheduleTriggerSecurity runs the trigger as its own restricted, non-root
+// service account on every reconcile.
+func TestScheduleTriggerSecurity(t *testing.T) {
+	r, schedule := newSchedule("0 0 * * *")
 	for range 2 {
-		job, err := r.reconcileCronJob(t.Context(), schedule, api.Placement{})
+		job, err := r.reconcileCronJob(t.Context(), schedule, agentzv1alpha1.Placement{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -35,26 +46,20 @@ func TestScheduleTriggerSecurity(t *testing.T) {
 			t.Fatalf("unexpected schedule trigger: %+v", pod)
 		}
 		sc := container.SecurityContext
-		if !*sc.RunAsNonRoot || *sc.RunAsUser == 0 || *sc.AllowPrivilegeEscalation || !*sc.ReadOnlyRootFilesystem ||
-			!slices.Contains(sc.Capabilities.Drop, "ALL") || pod.SecurityContext.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		nonRoot := *sc.RunAsNonRoot && *sc.RunAsUser != 0
+		locked := !*sc.AllowPrivilegeEscalation && *sc.ReadOnlyRootFilesystem && slices.Contains(sc.Capabilities.Drop, "ALL")
+		seccomp := pod.SecurityContext.SeccompProfile.Type == corev1.SeccompProfileTypeRuntimeDefault
+		if !nonRoot || !locked || !seccomp {
 			t.Fatalf("unrestricted trigger: %+v", sc)
 		}
 	}
 }
 
-// An edited or resumed schedule must not start a slot that passed before it.
+// TestScheduleSkipsMissedSlots keeps an edited or resumed schedule from
+// starting a slot that passed before it.
 func TestScheduleSkipsMissedSlots(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := batchv1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	if err := api.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	r := &Reconciler{Scheme: scheme, Client: fake.NewClientBuilder().WithScheme(scheme).Build(), ControllerImage: "controller"}
-	schedule := &api.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "workspace", UID: "uid"}}
-	schedule.Spec.Schedule = "*/30 * * * *"
-	job, err := r.reconcileCronJob(t.Context(), schedule, api.Placement{})
+	r, schedule := newSchedule("*/30 * * * *")
+	job, err := r.reconcileCronJob(t.Context(), schedule, agentzv1alpha1.Placement{})
 	if err != nil {
 		t.Fatal(err)
 	}

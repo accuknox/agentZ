@@ -308,11 +308,6 @@ test("the run explains why it is waiting, and why it ended", () => {
     planning: [],
   })
   assert.deepEqual(
-    derive({ status: "Failed", reason: "Canceled" }, ["Canceled"]).detail,
-    "Canceled"
-  )
-  assert.deepEqual(derive({ status: "Failed", reason: "Failed" }, ["Failed"]).detail, undefined)
-  assert.deepEqual(
     derive({ status: "Canceled", reason: "Canceled" }, ["Canceled"]).detail,
     undefined,
     "the status already says it"

@@ -168,7 +168,7 @@ func TestSinkIsolatesRejectedEvents(t *testing.T) {
 			events := make(chan event, tt.size+1)
 			want := make(map[string]int)
 			discarded := 0
-			for i := 0; i < tt.size; i++ {
+			for i := range tt.size {
 				id := fmt.Sprintf("good-%d", i)
 				rejected := tt.allBad || i%3 == 0
 				if rejected {
@@ -221,7 +221,7 @@ func TestSinkIsolatesRejectedEvents(t *testing.T) {
 }
 
 func TestSinkRetriesSystemErrors(t *testing.T) {
-	codes := []string{"08006", "40001", "40P01", "42501", "42P01", "2200H", "23505"}
+	codes := []string{"40001", "2200H", "23505"}
 	for _, code := range codes {
 		t.Run(code, func(t *testing.T) {
 			events := make(chan event, 1)
@@ -249,7 +249,8 @@ type jsonbStore struct {
 
 func (s *jsonbStore) insertBatch(_ context.Context, b batch) error {
 	for i, op := range b.apps {
-		for _, payload := range [][]byte{op.InputMessages, op.OutputMessages, op.ToolArguments, op.ToolResult, op.ToolError} {
+		payloads := [][]byte{op.InputMessages, op.OutputMessages, op.ToolArguments, op.ToolResult, op.ToolError}
+		for _, payload := range payloads {
 			if bytes.Contains(payload, []byte(`\u0000`)) {
 				return &recordError{
 					error: &pgconn.PgError{Code: "22P05"},

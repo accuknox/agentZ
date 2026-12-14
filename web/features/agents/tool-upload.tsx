@@ -72,6 +72,18 @@ const inputTypes = [
   { value: "json", label: "JSON", icon: Braces },
 ] satisfies { value: ToolInputType; label: string; icon: LucideIcon }[]
 
+const scriptLanguages: Partial<Record<string, AgentTool["language"]>> = {
+  ".sh": "bash",
+  ".py": "python",
+  ".js": "node",
+}
+
+const languageLabels = {
+  bash: "Bash",
+  python: "Python 3",
+  node: "Node.js",
+} satisfies Record<AgentTool["language"], string>
+
 const examples = {
   bash: `city=$(jq -r '.city | @uri')
 curl --fail --silent --show-error --max-time 20 "https://wttr.in/$city?format=3"`,
@@ -164,21 +176,10 @@ export function ToolUpload({
     const current = ++selection.current
     setReading(false)
     setFileError(undefined)
-    const extension = next.name.slice(next.name.lastIndexOf(".")).toLowerCase()
-    let nextLanguage: AgentTool["language"]
-    switch (extension) {
-      case ".sh":
-        nextLanguage = "bash"
-        break
-      case ".py":
-        nextLanguage = "python"
-        break
-      case ".js":
-        nextLanguage = "node"
-        break
-      default:
-        setFileError("Upload a .sh, .py, or .js script.")
-        return
+    const nextLanguage = scriptLanguages[next.name.slice(next.name.lastIndexOf(".")).toLowerCase()]
+    if (!nextLanguage) {
+      setFileError("Upload a .sh, .py, or .js script.")
+      return
     }
     if (next.size > 64 * 1024) {
       setFileError("Scripts must be 64 KiB or smaller.")
@@ -343,7 +344,7 @@ export function ToolUpload({
                 </label>
                 <FieldDescription>
                   {file
-                    ? `${language === "node" ? "Node.js" : language === "python" ? "Python 3" : "Bash"} · ${new TextEncoder().encode(script).length.toLocaleString("en-US")} bytes`
+                    ? `${languageLabels[language]} · ${new TextEncoder().encode(script).length.toLocaleString("en-US")} bytes`
                     : "The file extension selects the interpreter."}
                 </FieldDescription>
                 <FieldError>

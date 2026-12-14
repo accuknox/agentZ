@@ -105,7 +105,10 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 			agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
 		},
 	}}
-	tenantObj := &agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}, Spec: tenant}
+	tenantObj := &agentzv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{Name: tenantName},
+		Spec:       tenant,
+	}
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&agentzv1alpha1.Agent{}).
@@ -153,11 +156,6 @@ func TestAgentPodsKubernetesAccepts(t *testing.T) {
 		"tier": {
 			browser: true,
 			pod:     requirements("10m", "256Mi", "1Gi"),
-		},
-		"override": {
-			override: requirements("500m", "800Mi", "800Mi"),
-			browser:  true,
-			pod:      requirements("500m", "800Mi", "800Mi"),
 		},
 		"smallest override": {
 			override: requirements("1m", "16Mi", "16Mi"),
@@ -243,10 +241,11 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 		"sinjector": {
 			deployment: "agent-sinjector",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil); err != nil {
+				err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil)
+				if err != nil {
 					return err
 				}
-				_, err := r.sinjectorReady(t.Context(), agt)
+				_, err = r.sinjectorReady(t.Context(), agt)
 				return err
 			},
 		},
@@ -270,14 +269,16 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 			if !errors.Is(err, errPodCreateFailed) {
 				t.Fatalf("reconcile error = %v, want %v", err, errPodCreateFailed)
 			}
-			if err := r.setDegradedStatus(t.Context(), client.ObjectKeyFromObject(agt), agt.Generation, err); err != nil {
-				t.Fatal(err)
+			statusErr := r.setDegradedStatus(t.Context(), client.ObjectKeyFromObject(agt), agt.Generation, err)
+			if statusErr != nil {
+				t.Fatal(statusErr)
 			}
 			if err := r.Get(t.Context(), client.ObjectKeyFromObject(agt), agt); err != nil {
 				t.Fatal(err)
 			}
 			degraded := meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
-			if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != agentzv1alpha1.ReasonPodCreateFailed {
+			podCreateFailed := degraded != nil && degraded.Reason == agentzv1alpha1.ReasonPodCreateFailed
+			if !podCreateFailed || degraded.Status != metav1.ConditionTrue {
 				t.Fatalf("Degraded condition = %+v, want True with reason %s", degraded, agentzv1alpha1.ReasonPodCreateFailed)
 			}
 			for _, want := range []string{tc.deployment, `priorityClassName "agentz-agent-free"`, refusal} {

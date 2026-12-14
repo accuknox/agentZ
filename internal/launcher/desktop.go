@@ -2,9 +2,7 @@ package launcher
 
 import (
 	"context"
-	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,9 +18,9 @@ import (
 	"unicode"
 
 	"github.com/shirou/gopsutil/v4/process"
+	"github.com/urfave/cli/v3"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/urfave/cli/v3"
 )
 
 //go:embed instructions/*.tmpl
@@ -210,9 +208,8 @@ func writeDesktopHeaders(writer io.Writer, profile string) error {
 	if len(key) < 32 {
 		return errors.New("invalid AgentZ relay key")
 	}
-	capability := sha256.Sum256(append([]byte("agentz-local-client\x00"), key...))
 	return json.NewEncoder(writer).Encode(map[string]string{
-		"Authorization": "Bearer " + hex.EncodeToString(capability[:]),
+		"Authorization": "Bearer " + clientKey(key),
 	})
 }
 

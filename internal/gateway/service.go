@@ -174,31 +174,31 @@ func Serve(ctx context.Context, cfg Config) error {
 	defer stop()
 
 	if strings.TrimSpace(cfg.PostgresDSN) == "" {
-		return fmt.Errorf("postgres dsn is required")
+		return errors.New("postgres dsn is required")
 	}
 	if strings.TrimSpace(cfg.ExternalJWTJWKSURL) == "" {
-		return fmt.Errorf("external jwt jwks url is required")
+		return errors.New("external jwt jwks url is required")
 	}
 	if strings.TrimSpace(cfg.ExternalJWTIssuer) == "" {
-		return fmt.Errorf("external jwt issuer is required")
+		return errors.New("external jwt issuer is required")
 	}
 	if strings.TrimSpace(cfg.ExternalJWTAudience) == "" {
-		return fmt.Errorf("external jwt audience is required")
+		return errors.New("external jwt audience is required")
 	}
 	if strings.TrimSpace(cfg.InternalK8sTokenAudience) == "" {
-		return fmt.Errorf("internal k8s token audience is required")
+		return errors.New("internal k8s token audience is required")
 	}
 	if strings.TrimSpace(cfg.OpenBaoAddr) == "" {
-		return fmt.Errorf("openbao addr is required")
+		return errors.New("openbao addr is required")
 	}
 	if strings.TrimSpace(cfg.OpenBaoSecretMountPath) == "" {
-		return fmt.Errorf("openbao secret mount path is required")
+		return errors.New("openbao secret mount path is required")
 	}
 	if strings.TrimSpace(cfg.OpenBaoK8sAuthRole) == "" {
-		return fmt.Errorf("openbao k8s auth role is required")
+		return errors.New("openbao k8s auth role is required")
 	}
 	if cfg.MCPProbeStaleAfter <= 0 {
-		return fmt.Errorf("mcp probe stale after is required")
+		return errors.New("mcp probe stale after is required")
 	}
 	var delegationTarget *url.URL
 	if cfg.CopilotStudioAudience != "" {
@@ -232,8 +232,9 @@ func Serve(ctx context.Context, cfg Config) error {
 			cfg.DelegationGatewayURL = "http://delegations." + cfg.DelegationNamespace + ".svc.cluster.local:8080"
 		}
 		target, err := url.Parse(cfg.DelegationGatewayURL)
-		if err != nil || target.Hostname() == "" || target.Scheme != "http" || target.User != nil ||
-			target.Path != "" && target.Path != "/" || target.RawQuery != "" || target.Fragment != "" {
+		internalOrigin := err == nil && target.Scheme == "http" && target.Hostname() != "" && target.User == nil
+		internalOrigin = internalOrigin && (target.Path == "" || target.Path == "/") && target.RawQuery == "" && target.Fragment == ""
+		if !internalOrigin {
 			return errors.New("delegation gateway URL must be an internal HTTP origin")
 		}
 		if override := cfg.InferenceTargetOverride; override != "" {
@@ -243,8 +244,7 @@ func Serve(ctx context.Context, cfg Config) error {
 			}
 		}
 		delegationTarget = target
-		missingIdentity := cfg.GatewayServiceAccountName == "" || cfg.GatewayServiceAccountNamespace == ""
-		if missingIdentity {
+		if cfg.GatewayServiceAccountName == "" || cfg.GatewayServiceAccountNamespace == "" {
 			return errors.New("delegation requires gateway service account identity")
 		}
 	}
@@ -272,7 +272,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	synced := kubeCache.WaitForCacheSync(syncCtx)
 	cancelSync()
 	if !synced || runCtx.Err() != nil {
-		return fmt.Errorf("sync kubernetes cache")
+		return errors.New("sync kubernetes cache")
 	}
 	var db database
 	defer db.close()
@@ -317,9 +317,14 @@ func Serve(ctx context.Context, cfg Config) error {
 			files:        s3Client,
 			fileSigner:   s3.NewPresignClient(s3Client),
 		},
-		delegation:         newDelegationProxy(delegationTarget),
-		chat:               chatWorkers{inputWake: make(chan struct{}, 1), expiryWake: make(chan struct{}, 1)},
-		agents:             agentConnections{http: &http.Client{Timeout: 10 * time.Second, Transport: agentTransport()}},
+		delegation: newDelegationProxy(delegationTarget),
+		chat: chatWorkers{
+			inputWake:  make(chan struct{}, 1),
+			expiryWake: make(chan struct{}, 1),
+		},
+		agents: agentConnections{
+			http: &http.Client{Timeout: 10 * time.Second, Transport: agentTransport()},
+		},
 		ctx:                ctx,
 		cfg:                cfg,
 		baoKV:              baoClient.KVv2(cfg.OpenBaoSecretMountPath),
@@ -396,9 +401,9 @@ func Serve(ctx context.Context, cfg Config) error {
 			break
 		}
 		if cacheErr == nil {
-			cacheErr = errors.New("inference usage cache stopped")
+			cacheErr = errors.New("kubernetes cache stopped")
 		}
-		err = fmt.Errorf("run inference usage cache: %w", cacheErr)
+		err = fmt.Errorf("run kubernetes cache: %w", cacheErr)
 	}
 
 	if !serverStopped {
@@ -454,5 +459,8 @@ type proxyBufferPool struct{ pool sync.Pool }
 
 var proxyBuffers = proxyBufferPool{pool: sync.Pool{New: func() any { return new([32 << 10]byte) }}}
 
-func (p *proxyBufferPool) Get() []byte    { return p.pool.Get().(*[32 << 10]byte)[:] }
+// Get returns a 32 KiB proxy copy buffer.
+func (p *proxyBufferPool) Get() []byte { return p.pool.Get().(*[32 << 10]byte)[:] }
+
+// Put returns a buffer obtained from Get to the pool.
 func (p *proxyBufferPool) Put(buf []byte) { p.pool.Put((*[32 << 10]byte)(buf)) }

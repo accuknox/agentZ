@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -27,14 +28,14 @@ func (f transcripts) SessionMessageListWithResponse(_ context.Context, _ string,
 	}
 	index := 0
 	if params.Cursor != nil {
-		index = int((*params.Cursor)[0] - '0')
+		index, _ = strconv.Atoi(*params.Cursor)
 	}
 	page := &gatewayapi.OpencodeSessionMessagesResponse{}
 	if err := json.Unmarshal([]byte(pages[index]), &page.Data); err != nil {
 		return nil, err
 	}
 	if index+1 < len(pages) {
-		page.Cursor.Next = new(string(rune('0' + index + 1)))
+		page.Cursor.Next = new(strconv.Itoa(index + 1))
 	}
 	return &gatewayapi.SessionMessageListResp{
 		HTTPResponse: &http.Response{StatusCode: http.StatusOK},

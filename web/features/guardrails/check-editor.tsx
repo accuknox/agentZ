@@ -15,6 +15,7 @@ import {
 } from "lucide-react"
 import type { GuardrailCheck, GuardrailConnection } from "@/lib/gateway/client"
 import type { GuardrailActionScope } from "@/features/guardrails/actions"
+import { contentScopes } from "./event-shared"
 import { GuardrailProviderResources } from "./provider-resources"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
 import {
@@ -39,12 +40,9 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 
-const contentScopes = [
-  { value: "instructions", label: "System instructions", icon: Regex },
-  { value: "conversation", label: "Chat messages", icon: Regex },
-  { value: "toolResults", label: "Tool results", icon: Regex },
-  { value: "toolArguments", label: "Tool inputs", icon: Regex },
-] satisfies { value: GuardrailCheck["scopes"][number]; label: string; icon: typeof Regex }[]
+const scopeOptions = (
+  ["instructions", "conversation", "toolResults", "toolArguments"] as const
+).map((value) => ({ value, label: contentScopes[value], icon: Regex }))
 
 const regexPresets = [
   { value: "Email", label: "Email addresses", icon: Regex },
@@ -134,7 +132,7 @@ export function CheckEditor(props: CheckEditorProps) {
       ref={setNodeRef}
       style={{
         transform: CSS.Transform.toString(transform),
-        transition: transition,
+        transition,
       }}
       data-expanded={expanded || undefined}
       className="-mx-4 border-b px-4 transition-colors last:border-b-0 data-[expanded]:bg-primary/5 motion-reduce:transition-none"
@@ -506,7 +504,7 @@ export function CheckEditor(props: CheckEditorProps) {
                         <MultiSelectDropdown
                           id={`${id}-scopes`}
                           aria-label="Inspected content"
-                          options={contentScopes.map((scope) => ({
+                          options={scopeOptions.map((scope) => ({
                             ...scope,
                             disabled: maskSelected && scope.value === "toolArguments",
                           }))}
@@ -517,7 +515,7 @@ export function CheckEditor(props: CheckEditorProps) {
                             onChange({
                               ...check,
                               action: check.mode === "audit" ? "deny" : check.action,
-                              scopes: contentScopes
+                              scopes: scopeOptions
                                 .filter((scope) => selected.includes(scope.value))
                                 .map((scope) => scope.value),
                             })

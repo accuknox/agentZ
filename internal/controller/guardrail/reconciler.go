@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"reflect"
 	"time"
 
@@ -59,10 +60,11 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !connection.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, connection)
 	}
-	if err := ctrlutil.AddFinalizer(ctx, r.Client, connection, api.GuardrailConnectionFinalizer); err != nil {
+	err := ctrlutil.AddFinalizer(ctx, r.Client, connection, api.GuardrailConnectionFinalizer)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	err := guardrails.ValidateConnection(connection.Spec)
+	err = guardrails.ValidateConnection(connection.Spec)
 	if err == nil {
 		bundle := &guardrails.Bundle{Connections: []*api.GuardrailConnection{connection}}
 		_, err = bundle.ProjectConnections(ctx, r.Client, connection.Namespace, r.StoreName)
@@ -135,7 +137,7 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 			defer response.Body.Close()
 		}
 		var responseError *baoapi.ResponseError
-		missing := errors.As(err, &responseError) && responseError.StatusCode == 404
+		missing := errors.As(err, &responseError) && responseError.StatusCode == http.StatusNotFound
 		if err != nil && !missing {
 			return ctrl.Result{}, fmt.Errorf("list guardrail credential revisions: %w", err)
 		}
@@ -180,12 +182,12 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		State:              "Ready",
 		Message:            "Configuration accepted. Workloads report enforcement rollout separately.",
 	}
-	switch err {
-	case nil:
-		status.Revision = bundle.Revision
-	default:
+	switch {
+	case err != nil:
 		status.State = "Error"
 		status.Message = err.Error()
+	default:
+		status.Revision = bundle.Revision
 	}
 	if !reflect.DeepEqual(policy.Status, status) {
 		patch := client.MergeFrom(policy.DeepCopy())

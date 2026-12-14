@@ -3,7 +3,7 @@
 import { useEffect, useRef, type ComponentProps } from "react"
 import { LoadingButton } from "@/components/interior/loading-button"
 
-export function LoadMore({ onClick, pending, ...props }: ComponentProps<typeof LoadingButton>) {
+export function LoadMore({ pending, ...props }: ComponentProps<typeof LoadingButton>) {
   const button = useRef<HTMLButtonElement>(null)
   const autoLoads = useRef(0)
   useEffect(() => {
@@ -21,5 +21,5 @@ export function LoadMore({ onClick, pending, ...props }: ComponentProps<typeof L
     observer.observe(node)
     return () => observer.disconnect()
   }, [pending])
-  return <LoadingButton {...props} pending={pending} ref={button} onClick={onClick} />
+  return <LoadingButton {...props} pending={pending} ref={button} />
 }

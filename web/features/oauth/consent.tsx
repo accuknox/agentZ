@@ -137,6 +137,8 @@ export function Consent({
     [selectedMcp.prompts, "MCP prompt"],
     [selectedMcp.resources, "MCP resource"],
   ] as const
+  const [label, pendingLabel] =
+    request.type === "api_key" ? ["Create API key", "Creating…"] : ["Authorize", "Connecting…"]
   const visibleCatalogs = Object.entries(catalogs).filter(
     ([id]) =>
       id === workspaceId ||
@@ -635,8 +637,7 @@ export function Consent({
             })
           }
         >
-          {request.type === "api_key" && (pending ? "Creating…" : "Create API key")}
-          {request.type !== "api_key" && (pending ? "Connecting…" : "Authorize")}
+          {pending ? pendingLabel : label}
         </Button>
       </div>
       {request.type === "api_key" ? (

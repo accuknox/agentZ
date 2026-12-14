@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,7 +37,10 @@ import (
 )
 
 func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
-	access := resourceAccess{operation: operation, eventTarget: gatewaydb.EventTrailTargetAgent}
+	access := resourceAccess{
+		operation:   operation,
+		eventTarget: gatewaydb.EventTrailTargetAgent,
+	}
 	if _, ok := operation.BearerScope(); !ok {
 		return access, resourceForbidden(fmt.Errorf("agent operation %q is unknown", operation))
 	}
@@ -287,26 +291,20 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	auth, _ := requestAuthState(r.Context())
-	codingMemoryEnabled := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding &&
-		req.Memory != nil &&
-		req.Memory.Enabled
+	codingMemoryEnabled := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && req.Memory != nil && req.Memory.Enabled
 	if codingMemoryEnabled {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "memory is disabled in coding workspaces", nil))
 		return
 	}
 
 	name, fields := validateCreateAgentRequest(req)
-	envFields, serr := s.validateAgentSandbox(r.Context(), ns, req.Sandbox)
+	envFields, err := s.validateAgentSandbox(r.Context(), ns, req.Sandbox)
 	fields = append(fields, envFields...)
-	if serr != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(serr))
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	var rawSkills []gatewayapi.ResourceReference
-	if req.Skills != nil {
-		rawSkills = *req.Skills
-	}
-	skills, skillFields, err := s.validateSkillRefs(r.Context(), ns, rawSkills)
+	skills, skillFields, err := s.validateSkillRefs(r.Context(), ns, ptr.Deref(req.Skills, nil))
 	fields = append(fields, skillFields...)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -372,7 +370,10 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	agt := s.agentFromCreateRequest(req, ns, access.owner, name)
-	row, err := q.GatewayCreateAgent(r.Context(), gatewaydb.GatewayCreateAgentParams{TenantNamespace: ns, AgentName: name})
+	row, err := q.GatewayCreateAgent(r.Context(), gatewaydb.GatewayCreateAgentParams{
+		TenantNamespace: ns,
+		AgentName:       name,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create agent", err))
 		return
@@ -476,9 +477,7 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	ns := access.namespace
 
 	auth, _ := requestAuthState(r.Context())
-	codingMemoryEnabled := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding &&
-		req.Memory != nil &&
-		req.Memory.Enabled
+	codingMemoryEnabled := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && req.Memory != nil && req.Memory.Enabled
 	if codingMemoryEnabled {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "memory is disabled in coding workspaces", nil))
 		return
@@ -496,7 +495,6 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		}
 	}
 	if req.Skills != nil {
-		var skillFields []gatewayapi.FieldError
 		_, skillFields, err := s.validateSkillRefs(r.Context(), ns, *req.Skills)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -511,7 +509,11 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		req.Sandbox == nil && req.Opencode == nil &&
 		req.Memory == nil && req.Browser == nil && req.Skills == nil && req.AutoArchiveHours == nil
 	if empty {
-		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: "body", Message: "must include at least one mutable field"}))
+		field := gatewayapi.FieldError{
+			Field:   "body",
+			Message: "must include at least one mutable field",
+		}
+		apiutil.WriteError(w, r, invalidRequest(field))
 		return
 	}
 
@@ -641,7 +643,7 @@ func (s *Service) restoreAgentSpec(ctx context.Context, before, updated *agentzv
 		return s.kube.client.Update(ctx, current)
 	})
 	if err != nil {
-		slog.ErrorContext(ctx, "failed to restore Agent after a failed update", "agent", key, "err", err)
+		slog.ErrorContext(ctx, "failed to restore Agent after a failed update", "agent", key, "error", err)
 	}
 }
 
@@ -686,10 +688,14 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if slices.Contains(threads, true) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "thread_locked", "Unlock this agent's chats before deleting it", nil))
+		apiErr := apiutil.NewError(http.StatusConflict, "thread_locked", "Unlock this agent's chats before deleting it", nil)
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	_, err = q.GatewayLockAgentRow(r.Context(), gatewaydb.GatewayLockAgentRowParams{TenantNamespace: ns, AgentName: agentName})
+	_, err = q.GatewayLockAgentRow(r.Context(), gatewaydb.GatewayLockAgentRowParams{
+		TenantNamespace: ns,
+		AgentName:       agentName,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
@@ -945,7 +951,7 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 	apiutil.WriteJSON(w, http.StatusOK, agentOwnerResponse(row))
 }
 
-// ListAgentShares handles GET /api/agent/{agentName}/share.
+// agentShareAuthority is the range of an Agent's shares a caller may manage.
 type agentShareAuthority uint8
 
 const (
@@ -1058,12 +1064,13 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		capabilities := make([]gatewayapi.AgentShareCapability, 0, len(shareCapabilities))
+		candidates := shareCapabilities
 		excludedFromSharing := kind == gatewayapi.AgentAccessTargetKindUser &&
 			(row.ID == access.userID || row.ID == owner.OwnerUserID)
-		for _, capability := range shareCapabilities {
-			if excludedFromSharing {
-				break
-			}
+		if excludedFromSharing {
+			candidates = nil
+		}
+		for _, capability := range candidates {
 			eligible, err := authorization.CanReceiveAgentShare(
 				access.workspaceID,
 				targetActions[key],
@@ -1181,11 +1188,8 @@ func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agent
 	})
 	if err != nil {
 		if errors.Is(err, errAgentShareOwnerTarget) {
-			apiutil.WriteError(w, r, apiutil.BadRequest(
-				err.Error(),
-				errBadRequest,
-				gatewayapi.FieldError{Field: "target_user_id", Message: err.Error()},
-			))
+			field := gatewayapi.FieldError{Field: "target_user_id", Message: err.Error()}
+			apiutil.WriteError(w, r, apiutil.BadRequest(err.Error(), errBadRequest, field))
 			return
 		}
 		issuedByOther := errors.Is(err, errAgentShareIssuedByOther)
@@ -1309,13 +1313,16 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 			for _, c := range agents.take() {
 				if !c.deleted {
 					relist = true
-				} else if item, ok := sent.forget(c.object.Name); ok {
+					continue
+				}
+				if item, ok := sent.forget(c.object.Name); ok {
 					item.Status = gatewayapi.DELETED
 					deleted = append(deleted, item)
 				}
 			}
 			if len(deleted) > 0 {
-				if err := out.send("DELETE", gatewayapi.WatchAgentsEvent{Agents: deleted}); err != nil {
+				err := out.send("DELETE", gatewayapi.WatchAgentsEvent{Agents: deleted})
+				if err != nil {
 					return 0, err
 				}
 			}
@@ -1364,7 +1371,11 @@ func (s *Service) resolveAgentUseAccess(ctx context.Context, access resourceAcce
 			agent.ShareGrants = append(agent.ShareGrants, row.Capability.AgentShareCapability)
 		}
 	}
-	return access.effective.CanUseAgent(authorization.Scope{OrganizationID: access.organizationID, WorkspaceID: access.workspaceID}, agent)
+	scope := authorization.Scope{
+		OrganizationID: access.organizationID,
+		WorkspaceID:    access.workspaceID,
+	}
+	return access.effective.CanUseAgent(scope, agent)
 }
 
 func (s *Service) agentRelationships(ctx context.Context, access resourceAccess, agentName string) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
@@ -1550,8 +1561,8 @@ func agentShareCapabilities(caps []gatewayapi.AgentShareCapability) ([]gatewaydb
 
 	out := make([]gatewaydb.AgentShareCapability, 0, len(caps))
 	seen := map[gatewaydb.AgentShareCapability]struct{}{}
-	for _, cap := range caps {
-		dbCap, ok := agentShareDBCapability(cap)
+	for _, capability := range caps {
+		dbCap, ok := agentShareDBCapability(capability)
 		if !ok {
 			return nil, []gatewayapi.FieldError{{Field: "capabilities", Message: "contains an unknown capability"}}
 		}
@@ -1564,8 +1575,8 @@ func agentShareCapabilities(caps []gatewayapi.AgentShareCapability) ([]gatewaydb
 	return out, nil
 }
 
-func agentShareDBCapability(cap gatewayapi.AgentShareCapability) (gatewaydb.AgentShareCapability, bool) {
-	switch c := gatewaydb.AgentShareCapability(cap); c {
+func agentShareDBCapability(capability gatewayapi.AgentShareCapability) (gatewaydb.AgentShareCapability, bool) {
+	switch c := gatewaydb.AgentShareCapability(capability); c {
 	case gatewaydb.AgentShareCapabilityUseShared,
 		gatewaydb.AgentShareCapabilityShareNonAuthored,
 		gatewaydb.AgentShareCapabilityReadSharedSecret,
@@ -1576,8 +1587,8 @@ func agentShareDBCapability(cap gatewayapi.AgentShareCapability) (gatewaydb.Agen
 	return "", false
 }
 
-func agentShareAPICapability(cap gatewaydb.AgentShareCapability) (gatewayapi.AgentShareCapability, bool) {
-	c, ok := agentShareDBCapability(gatewayapi.AgentShareCapability(cap))
+func agentShareAPICapability(capability gatewaydb.AgentShareCapability) (gatewayapi.AgentShareCapability, bool) {
+	c, ok := agentShareDBCapability(gatewayapi.AgentShareCapability(capability))
 	return gatewayapi.AgentShareCapability(c), ok
 }
 
@@ -1728,9 +1739,9 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("create Agent Share: %w", err)
 	}
-	for _, cap := range caps {
+	for _, capability := range caps {
 		grantParams := gatewaydb.GatewayAddAgentShareGrantParams{
-			Capability:     cap,
+			Capability:     capability,
 			ShareID:        row.ID,
 			OrganizationID: access.organizationID,
 			WorkspaceID:    access.workspaceID,
@@ -1811,11 +1822,11 @@ func (s *Service) agentShareResponses(ctx context.Context, access resourceAccess
 	}
 	byID := make(map[string][]gatewayapi.AgentShareCapability, len(rows))
 	for _, grant := range grants {
-		cap, ok := agentShareAPICapability(grant.Capability)
+		capability, ok := agentShareAPICapability(grant.Capability)
 		if !ok {
 			return nil, fmt.Errorf("unknown Agent Share capability %q", grant.Capability)
 		}
-		byID[grant.ShareID] = append(byID[grant.ShareID], cap)
+		byID[grant.ShareID] = append(byID[grant.ShareID], capability)
 	}
 	for i := range rows {
 		row := &rows[i]
@@ -2151,25 +2162,15 @@ func resourceReferencesToCRD(refs []gatewayapi.ResourceReference) []agentzv1alph
 }
 
 func envVarsFromMap(items map[string]string) []corev1.EnvVar {
-	keys := make([]string, 0, len(items))
-	for key := range items {
-		keys = append(keys, key)
+	env := make([]corev1.EnvVar, 0, len(items))
+	for _, key := range slices.Sorted(maps.Keys(items)) {
+		env = append(env, corev1.EnvVar{Name: key, Value: items[key]})
 	}
-	slices.Sort(keys)
-
-	sandbox := make([]corev1.EnvVar, 0, len(keys))
-	for _, key := range keys {
-		sandbox = append(sandbox, corev1.EnvVar{Name: key, Value: items[key]})
-	}
-	return sandbox
+	return env
 }
 
 func applyOpencodeRequest(spec *agentzv1alpha1.AgentSpec, cfg *gatewayapi.AgentOpencodeConfig) {
-	if cfg == nil {
-		return
-	}
-
-	if cfg.Instruction != nil {
+	if cfg != nil && cfg.Instruction != nil {
 		spec.Instruction = *cfg.Instruction
 	}
 }
@@ -2360,10 +2361,10 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 			agt.Spec.Tools[idx] = req.Tool
 			action = "agent.tool.replace"
 		}
-		validation := tool.Validate(agt.Spec.Tools, field.NewPath("tools"))
-		if len(validation) > 0 {
-			fields := make([]gatewayapi.FieldError, 0, len(validation))
-			for _, e := range validation {
+		invalid := tool.Validate(agt.Spec.Tools, field.NewPath("tools"))
+		if len(invalid) > 0 {
+			fields := make([]gatewayapi.FieldError, 0, len(invalid))
+			for _, e := range invalid {
 				fields = append(fields, gatewayapi.FieldError{Field: e.Field, Message: e.Detail})
 			}
 			apiutil.WriteError(w, r, apiutil.BadRequest("tool validation failed", nil, fields...))
@@ -2383,8 +2384,7 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 	defer tx.Rollback(ctx)
 	q := gatewaydb.New(tx)
 	agt.Spec.LastModifiedByUserID = access.userID
-	updated := agt
-	if err := s.kube.client.Update(ctx, updated); err != nil {
+	if err := s.kube.client.Update(ctx, agt); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("update tool", err))
 		return
 	}
@@ -2404,7 +2404,7 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 			},
 			after: []gatewayapi.EventTrailField{
 				{Field: gatewayapi.EventTrailFieldName, Value: toolName},
-				{Field: gatewayapi.EventTrailFieldState, Value: updated.ResourceVersion},
+				{Field: gatewayapi.EventTrailFieldState, Value: agt.ResourceVersion},
 			},
 		})
 	}
@@ -2414,7 +2414,7 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 	if err != nil {
 		// Roll back only our version. A concurrent edit or controller status
 		// write must never be overwritten to compensate for an audit failure.
-		before.ResourceVersion = updated.ResourceVersion
+		before.ResourceVersion = agt.ResourceVersion
 		rollbackErr := s.kube.client.Update(ctx, before)
 		if rollbackErr != nil {
 			slog.ErrorContext(ctx, "tool update rollback failed", "agent", name, "error", rollbackErr)
@@ -2426,7 +2426,7 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 	if r.Method == http.MethodPost {
 		status = http.StatusCreated
 	}
-	apiutil.WriteJSON(w, status, agentToolsResponse(updated))
+	apiutil.WriteJSON(w, status, agentToolsResponse(agt))
 }
 
 func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {

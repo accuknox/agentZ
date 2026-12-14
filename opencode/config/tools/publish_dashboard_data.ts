@@ -25,7 +25,7 @@ const inlineRecords = zPublishDashboardDataRequest.shape.records.describe(
 const recordInput = z.union([
   inlineRecords,
   z
-    .object({
+    .strictObject({
       json_file: z
         .string()
         .min(1)
@@ -33,20 +33,17 @@ const recordInput = z.union([
           "Path under the agent home directory to a UTF-8 JSON array of 1-100 records, up to 8 MiB. Relative paths resolve from the session directory. The gateway request-byte limit still applies."
         ),
     })
-    .strict()
     .describe(
       "Use a JSON file when records already exist on disk or would waste model context. Do not read the file merely to copy its records into this call."
     ),
 ])
 
-const input = z
-  .object({
-    dashboard_name: zDashboardName,
-    widget_name: zDashboardWidgetName,
-    data_revision: zPublishDashboardDataRequest.shape.data_revision,
-    records: recordInput,
-  })
-  .strict()
+const input = z.strictObject({
+  dashboard_name: zDashboardName,
+  widget_name: zDashboardWidgetName,
+  data_revision: zPublishDashboardDataRequest.shape.data_revision,
+  records: recordInput,
+})
 
 /** Reads and validates the records of a json_file the session may read. */
 async function readRecords(ctx: Plugin.Context, context: ToolContext, jsonFile: string) {

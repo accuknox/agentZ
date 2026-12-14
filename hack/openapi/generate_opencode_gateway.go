@@ -17,11 +17,11 @@ import (
 )
 
 const (
-	baseSpecPath      = "openapi/base.yaml"
-	outputSpecPath    = "openapi/gateway.yaml"
-	routeManifestPath = "internal/gateway/opencode.routes.gen.go"
-	upstreamSpecURL   = "https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json"
-	opencodePrefix    = "/api/opencode/{agentName}"
+	baseSpecPath    = "openapi/base.yaml"
+	outputSpecPath  = "openapi/gateway.yaml"
+	routesPath      = "internal/gateway/opencode.routes.gen.go"
+	upstreamSpecURL = "https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json"
+	opencodePrefix  = "/api/opencode/{agentName}"
 )
 
 // opencodeName namespaces upstream components. Effect suffixes alternate
@@ -30,15 +30,25 @@ func opencodeName(name string) string {
 	return "Opencode" + strings.ReplaceAll(name, "_", "Alt")
 }
 
-type routeManifest struct {
-	Routes []routeSpec `json:"routes"`
+// componentBuckets lists the OpenAPI component kinds that upstream names are
+// namespaced in.
+var componentBuckets = []string{
+	"schemas",
+	"parameters",
+	"responses",
+	"requestBodies",
+	"headers",
+	"examples",
+	"securitySchemes",
+	"links",
+	"callbacks",
 }
 
 type routeSpec struct {
-	Method    string `json:"method"`
-	Path      string `json:"path"`
-	Operation string `json:"operation"`
-	ID        string `json:"id"`
+	Method    string
+	Path      string
+	Operation string
+	ID        string
 }
 
 type operationCapability struct {
@@ -292,7 +302,7 @@ func run() error {
 	if err := applyOAPICodegenFixups(upstream); err != nil {
 		return err
 	}
-	rewritten, manifest, err := rewriteOpenCode(upstream)
+	rewritten, routes, err := rewriteOpenCode(upstream)
 	if err != nil {
 		return err
 	}
@@ -309,7 +319,7 @@ func run() error {
 	if err := writeYAML(outputSpecPath, base); err != nil {
 		return err
 	}
-	return writeRoutesGo(routeManifestPath, manifest)
+	return writeRoutesGo(routesPath, routes)
 }
 
 func readYAML(path string) (map[string]any, error) {
@@ -348,10 +358,10 @@ func fetchJSON(rawURL string) (map[string]any, error) {
 	return out, nil
 }
 
-func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) {
+func rewriteOpenCode(doc map[string]any) (map[string]any, []routeSpec, error) {
 	paths, ok := doc["paths"].(map[string]any)
 	if !ok {
-		return nil, routeManifest{}, fmt.Errorf("upstream spec has no paths")
+		return nil, nil, fmt.Errorf("upstream spec has no paths")
 	}
 
 	components, _ := doc["components"].(map[string]any)
@@ -359,7 +369,7 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) 
 	rewriteRefs(doc, refMap)
 
 	filteredPaths := make(map[string]any)
-	manifest := routeManifest{Routes: make([]routeSpec, 0)}
+	var routes []routeSpec
 	for path, itemAny := range paths {
 		item, ok := itemAny.(map[string]any)
 		// Pairing mints tokens equivalent to the server password, which only
@@ -376,11 +386,11 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) 
 		for _, method := range pathMethods(filteredItem) {
 			op, ok := filteredItem[method].(map[string]any)
 			if !ok {
-				return nil, routeManifest{}, fmt.Errorf("%s %s is not an operation", method, path)
+				return nil, nil, fmt.Errorf("%s %s is not an operation", method, path)
 			}
 			operationID, ok := op["operationId"].(string)
 			if !ok {
-				return nil, routeManifest{}, fmt.Errorf("%s %s has no operationId", method, path)
+				return nil, nil, fmt.Errorf("%s %s has no operationId", method, path)
 			}
 			// Generate clients for single operations without every unrelated
 			// endpoint under their tag.
@@ -392,20 +402,20 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) 
 			}
 			operation, capability, err := opencodeOperation(operationID)
 			if err != nil {
-				return nil, routeManifest{}, fmt.Errorf("map %s %s: %w", method, path, err)
+				return nil, nil, fmt.Errorf("map %s %s: %w", method, path, err)
 			}
 			op["security"] = []any{map[string]any{
 				"GatewayBearer": []any{capability},
 			}}
 			responses, ok := op["responses"].(map[string]any)
 			if !ok {
-				return nil, routeManifest{}, fmt.Errorf("%s %s has no responses", method, path)
+				return nil, nil, fmt.Errorf("%s %s has no responses", method, path)
 			}
 			// The gateway refuses traffic to an Agent that isn't ready with 409 agent_not_ready.
 			if _, ok := responses["409"]; !ok {
 				responses["409"] = map[string]any{"$ref": "#/components/responses/Conflict"}
 			}
-			manifest.Routes = append(manifest.Routes, routeSpec{
+			routes = append(routes, routeSpec{
 				Method:    strings.ToUpper(method),
 				Path:      gatewayPath,
 				Operation: operation,
@@ -414,29 +424,23 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) 
 		}
 	}
 
-	slices.SortFunc(manifest.Routes, func(a, b routeSpec) int {
+	slices.SortFunc(routes, func(a, b routeSpec) int {
 		if a.Path == b.Path {
 			return strings.Compare(a.Method, b.Method)
 		}
 		return strings.Compare(a.Path, b.Path)
 	})
 
+	namespaced := make(map[string]any, len(componentBuckets))
+	for _, bucket := range componentBuckets {
+		namespaced[bucket] = namespaceBucket(components, bucket)
+	}
 	return map[string]any{
-		"openapi": "3.0.3",
-		"paths":   filteredPaths,
-		"components": map[string]any{
-			"schemas":         namespaceBucket(components, "schemas"),
-			"parameters":      namespaceBucket(components, "parameters"),
-			"responses":       namespaceBucket(components, "responses"),
-			"requestBodies":   namespaceBucket(components, "requestBodies"),
-			"headers":         namespaceBucket(components, "headers"),
-			"examples":        namespaceBucket(components, "examples"),
-			"securitySchemes": namespaceBucket(components, "securitySchemes"),
-			"links":           namespaceBucket(components, "links"),
-			"callbacks":       namespaceBucket(components, "callbacks"),
-		},
-		"tags": filterTags(doc["tags"], filteredPaths),
-	}, manifest, nil
+		"openapi":    "3.0.3",
+		"paths":      filteredPaths,
+		"components": namespaced,
+		"tags":       filterTags(doc["tags"], filteredPaths),
+	}, routes, nil
 }
 
 func applyBaseCapabilities(doc map[string]any) error {
@@ -518,18 +522,7 @@ func opencodeOperation(operationID string) (string, string, error) {
 
 func buildRefMap(components map[string]any) map[string]string {
 	out := make(map[string]string)
-	buckets := []string{
-		"schemas",
-		"parameters",
-		"responses",
-		"requestBodies",
-		"headers",
-		"examples",
-		"securitySchemes",
-		"links",
-		"callbacks",
-	}
-	for _, bucket := range buckets {
+	for _, bucket := range componentBuckets {
 		items, _ := components[bucket].(map[string]any)
 		for name := range items {
 			oldRef := "#/components/" + bucket + "/" + name
@@ -567,18 +560,7 @@ func mergeSpec(base, extra map[string]any) {
 
 	baseComponents := ensureMap(base, "components")
 	extraComponents, _ := extra["components"].(map[string]any)
-	buckets := []string{
-		"schemas",
-		"parameters",
-		"responses",
-		"requestBodies",
-		"headers",
-		"examples",
-		"securitySchemes",
-		"links",
-		"callbacks",
-	}
-	for _, bucket := range buckets {
+	for _, bucket := range componentBuckets {
 		baseBucket := ensureMap(baseComponents, bucket)
 		extraBucket, _ := extraComponents[bucket].(map[string]any)
 		maps.Copy(baseBucket, extraBucket)
@@ -1094,7 +1076,7 @@ func writeYAML(path string, doc map[string]any) error {
 	return os.WriteFile(path, raw, 0o644)
 }
 
-func writeRoutesGo(path string, manifest routeManifest) error {
+func writeRoutesGo(path string, routes []routeSpec) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
@@ -1103,7 +1085,7 @@ func writeRoutesGo(path string, manifest routeManifest) error {
 	buf.WriteString("package gateway\n\n")
 	buf.WriteString("// Code generated by hack/openapi. DO NOT EDIT.\n")
 	buf.WriteString("var opencodeRoutes = []opencodeRoute{\n")
-	for _, route := range manifest.Routes {
+	for _, route := range routes {
 		fmt.Fprintf(&buf, "\t{Method: %q, Path: %q, Operation: %q, ID: %q},\n", route.Method, route.Path, route.Operation, route.ID)
 	}
 	buf.WriteString("}\n")

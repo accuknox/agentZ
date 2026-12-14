@@ -111,7 +111,6 @@ export async function listWorkspaceEventTrailEvents(
 ) {
   const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (
-    scope.scope.kind !== "ready" ||
     scope.kind !== "ready" ||
     (!scope.scope.organization.superadmin && !scope.workspace.capabilities.administer)
   ) {

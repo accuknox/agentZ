@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"cmp"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -58,30 +57,17 @@ type agentSharePageCursor struct {
 }
 
 func requestID(r *http.Request) string {
-	if r == nil {
-		return ""
-	}
 	if id := strings.TrimSpace(r.Header.Get("X-Request-ID")); id != "" {
 		return id
 	}
-
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return ""
-	}
-	return uuid.UUID(b).String()
+	return uuid.NewString()
 }
 
-func validAgentName(name string, fields ...string) (string, *apiutil.APIError) {
+func validAgentName(name, field string) (string, *apiutil.APIError) {
 	reserved := name == agentzv1alpha1.AgentNameMCPConnection
 	allowed := name != "" && !reserved && len(name) <= 32
 	if allowed && len(validation.IsDNS1123Label(name)) == 0 {
 		return name, nil
-	}
-
-	field := "agent_name"
-	if len(fields) > 0 && fields[0] != "" {
-		field = fields[0]
 	}
 	return "", invalidRequest(gatewayapi.FieldError{Field: field, Message: "must be a valid agent name"})
 }
@@ -98,7 +84,10 @@ func validHexID(raw string, field string, size int) ([]byte, *apiutil.APIError) 
 	raw = strings.TrimSpace(raw)
 	out, err := hex.DecodeString(raw)
 	if err != nil || len(out) != size || raw != strings.ToLower(raw) {
-		return nil, invalidRequest(gatewayapi.FieldError{Field: field, Message: "must be a lowercase hexadecimal identifier"})
+		return nil, invalidRequest(gatewayapi.FieldError{
+			Field:   field,
+			Message: "must be a lowercase hexadecimal identifier",
+		})
 	}
 	return out, nil
 }
@@ -116,21 +105,23 @@ func decodeObservabilityQuery(query observabilityQuery) (observabilityFilter, *a
 		before: time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
 	}
 	if query.after != nil {
-		filter.after = (*query.after).UTC()
+		filter.after = query.after.UTC()
 	}
 	if query.before != nil {
-		filter.before = (*query.before).UTC()
+		filter.before = query.before.UTC()
 	}
 	if filter.after.After(filter.before) {
 		return observabilityFilter{}, apiutil.BadRequest("event_time_after must be before or equal to event_time_before", errBadRequest)
 	}
-	if query.action != nil {
-		filter.action = string(*query.action)
-		if filter.action != "Allowed" && filter.action != "Blocked" {
-			return observabilityFilter{}, apiutil.BadRequest("action must be Allowed or Blocked", errBadRequest)
-		}
+	if query.action == nil {
+		return filter, nil
 	}
-	return filter, nil
+	switch *query.action {
+	case gatewayapi.ObservabilityActionAllowed, gatewayapi.ObservabilityActionBlocked:
+		filter.action = string(*query.action)
+		return filter, nil
+	}
+	return observabilityFilter{}, apiutil.BadRequest("action must be Allowed or Blocked", errBadRequest)
 }
 
 func decodeOffsetPageToken(token *gatewayapi.PageTokenQuery) (int, *apiutil.APIError) {

@@ -108,10 +108,13 @@ func TestValidatorTier(t *testing.T) {
 	}
 	noBrowser := valid.DeepCopy()
 	noBrowser.Agents.Request.Memory = resource.MustParse("64Mi")
+	request := func(memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}
+	}
 	pods := resources.TenantPods{
-		Filesystem: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")}},
-		Browser:    corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}},
-		Init:       corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")}},
+		Filesystem: corev1.ResourceRequirements{Requests: request("16Mi")},
+		Browser:    corev1.ResourceRequirements{Requests: request("128Mi")},
+		Init:       corev1.ResourceRequirements{Requests: request("16Mi")},
 	}
 	cases := map[string]tierCase{
 		"catalog tier":            {tier: agentzv1alpha1.TierPro},

@@ -120,15 +120,12 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 		case gatewayapi.ChatSessionGroupByStatus,
 			gatewayapi.ChatSessionGroupByDate,
 			gatewayapi.ChatSessionGroupByProject:
-			row, getErr := s.db.queries.GatewayGetChatSessionGroup(
-				r.Context(),
-				gatewaydb.GatewayGetChatSessionGroupParams{
-					WorkspaceID: access.workspaceID,
-					AgentName:   *params.ActiveAgentName,
-					SessionID:   *params.ActiveSessionId,
-					OwnerID:     ownerID,
-				},
-			)
+			row, getErr := s.db.queries.GatewayGetChatSessionGroup(r.Context(), gatewaydb.GatewayGetChatSessionGroupParams{
+				WorkspaceID: access.workspaceID,
+				AgentName:   *params.ActiveAgentName,
+				SessionID:   *params.ActiveSessionId,
+				OwnerID:     ownerID,
+			})
 			if errors.Is(getErr, pgx.ErrNoRows) {
 				break
 			}
@@ -161,10 +158,10 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			return
 		}
 		key, decodeErr := decodeChatSessionGroupKey(*params.GroupKey)
-		if decodeErr != nil || key.GroupBy != groupBy {
-			if decodeErr == nil {
-				decodeErr = errBadRequest
-			}
+		if decodeErr == nil && key.GroupBy != groupBy {
+			decodeErr = errBadRequest
+		}
+		if decodeErr != nil {
 			apiutil.WriteError(w, r, apiutil.BadRequest("group_key is invalid", decodeErr))
 			return
 		}
@@ -223,17 +220,14 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 	if params.ParticipantUserId != nil {
 		participantIDs = *params.ParticipantUserId
 	}
-	includeWorkflowRuns := auth.workspaceType != agentzv1alpha1.WorkspaceTypeCoding &&
-		params.IncludeWorkflowRuns != nil && *params.IncludeWorkflowRuns
+	includeWorkflowRuns := auth.workspaceType != agentzv1alpha1.WorkspaceTypeCoding && ptr.Deref(params.IncludeWorkflowRuns, false)
 	response := gatewayapi.ListChatSessionsResponse{
 		Groups:             []gatewayapi.ChatSessionGroup{},
-		HasNextPage:        false,
-		NextPageToken:      "",
 		ParticipantFilters: []gatewayapi.ChatSessionParticipant{},
 		Sessions:           []gatewayapi.ChatSession{},
 	}
 
-	includeFilterOptions := params.IncludeFilterOptions == nil || *params.IncludeFilterOptions
+	includeFilterOptions := ptr.Deref(params.IncludeFilterOptions, true)
 	if includeFilterOptions && shelf == gatewayapi.ChatSessionShelfActive && len(agentNames) > 0 {
 		query := gatewaydb.GatewayCountChatSessionShelvesParams{
 			ViewerID:            access.userID,
@@ -254,15 +248,13 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 		response.SnoozedCount = counts.Snoozed
 	}
 	if includeFilterOptions && len(agentNames) > 0 {
-		filterRows, filterErr := s.db.queries.GatewayListChatSessionFilterUsers(
-			r.Context(),
-			gatewaydb.GatewayListChatSessionFilterUsersParams{
-				OwnerID:             ownerID,
-				AgentNames:          agentNames,
-				WorkspaceID:         access.workspaceID,
-				IncludeWorkflowRuns: includeWorkflowRuns,
-			},
-		)
+		query := gatewaydb.GatewayListChatSessionFilterUsersParams{
+			OwnerID:             ownerID,
+			AgentNames:          agentNames,
+			WorkspaceID:         access.workspaceID,
+			IncludeWorkflowRuns: includeWorkflowRuns,
+		}
+		filterRows, filterErr := s.db.queries.GatewayListChatSessionFilterUsers(r.Context(), query)
 		if filterErr != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list chat session participant filters: %w", filterErr)))
 			return
@@ -287,13 +279,10 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			apiutil.WriteError(w, r, apiutil.BadRequest("Project groups require a coding workspace", errBadRequest))
 			return
 		}
-		projects, err := s.db.queries.GatewayListCodingProjects(
-			r.Context(),
-			gatewaydb.GatewayListCodingProjectsParams{
-				WorkspaceID: access.workspaceID,
-				OwnerID:     ownerID.String,
-			},
-		)
+		projects, err := s.db.queries.GatewayListCodingProjects(r.Context(), gatewaydb.GatewayListCodingProjectsParams{
+			WorkspaceID: access.workspaceID,
+			OwnerID:     ownerID.String,
+		})
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
@@ -331,26 +320,23 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 	groupSelected := params.GroupKey != nil
 	switch {
 	case hasAgents && grouped && search != "" && !groupSelected:
-		groups, searchErr := s.searchChatSessionGroups(
-			r.Context(),
-			gatewaydb.GatewaySearchGroupedChatSessionsParams{
-				ViewerID:            access.userID,
-				Shelf:               string(shelf),
-				OwnerID:             ownerID,
-				PageSize:            limit + 1,
-				GroupBy:             string(groupBy),
-				TodayStart:          today,
-				YesterdayStart:      yesterday,
-				PreviousWeekStart:   previousWeek,
-				WorkspaceID:         access.workspaceID,
-				AgentNames:          agentNames,
-				IncludeWorkflowRuns: includeWorkflowRuns,
-				AgentName:           agentName,
-				Search:              search,
-				ParticipantUserIds:  participantIDs,
-			},
-			activeGroup,
-		)
+		query := gatewaydb.GatewaySearchGroupedChatSessionsParams{
+			ViewerID:            access.userID,
+			Shelf:               string(shelf),
+			OwnerID:             ownerID,
+			PageSize:            limit + 1,
+			GroupBy:             string(groupBy),
+			TodayStart:          today,
+			YesterdayStart:      yesterday,
+			PreviousWeekStart:   previousWeek,
+			WorkspaceID:         access.workspaceID,
+			AgentNames:          agentNames,
+			IncludeWorkflowRuns: includeWorkflowRuns,
+			AgentName:           agentName,
+			Search:              search,
+			ParticipantUserIds:  participantIDs,
+		}
+		groups, searchErr := s.searchChatSessionGroups(r.Context(), query, activeGroup)
 		if searchErr != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(searchErr))
 			return
@@ -365,21 +351,18 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			if !hasAgents {
 				break
 			}
-			values, err = s.db.queries.GatewayListChatSessionDateGroups(
-				r.Context(),
-				gatewaydb.GatewayListChatSessionDateGroupsParams{
-					ViewerID:            access.userID,
-					Shelf:               string(shelf),
-					OwnerID:             ownerID,
-					TodayStart:          today,
-					YesterdayStart:      yesterday,
-					PreviousWeekStart:   previousWeek,
-					WorkspaceID:         access.workspaceID,
-					AgentNames:          agentNames,
-					IncludeWorkflowRuns: includeWorkflowRuns,
-					ParticipantUserIds:  participantIDs,
-				},
-			)
+			values, err = s.db.queries.GatewayListChatSessionDateGroups(r.Context(), gatewaydb.GatewayListChatSessionDateGroupsParams{
+				ViewerID:            access.userID,
+				Shelf:               string(shelf),
+				OwnerID:             ownerID,
+				TodayStart:          today,
+				YesterdayStart:      yesterday,
+				PreviousWeekStart:   previousWeek,
+				WorkspaceID:         access.workspaceID,
+				AgentNames:          agentNames,
+				IncludeWorkflowRuns: includeWorkflowRuns,
+				ParticipantUserIds:  participantIDs,
+			})
 			if err != nil {
 				apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list chat session date groups: %w", err)))
 				return
@@ -389,31 +372,28 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			response.Groups = append(response.Groups, chatSessionGroup(groupBy, value, activeGroup))
 		}
 	case hasAgents:
-		sessions, next, listErr := s.listChatSessionPage(
-			r.Context(),
-			gatewaydb.GatewayListChatSessionsParams{
-				ViewerID:            access.userID,
-				Shelf:               string(shelf),
-				ProjectID:           projectID,
-				OwnerID:             ownerID,
-				AgentNames:          agentNames,
-				WorkspaceID:         access.workspaceID,
-				IncludeWorkflowRuns: includeWorkflowRuns,
-				AgentName:           agentName,
-				SearchSet:           search != "",
-				Search:              search,
-				GroupAgentName:      groupAgent,
-				GroupStatus:         groupStatus,
-				GroupSince:          groupSince,
-				GroupBefore:         groupBefore,
-				ParticipantUserIds:  participantIDs,
-				CursorSet:           params.PageToken != nil,
-				CursorUpdatedAt:     pgtype.Timestamptz{Time: cursor.UpdatedAt, Valid: cursorSet},
-				CursorAgentName:     cursor.AgentName,
-				CursorSessionID:     cursor.SessionID,
-				PageSize:            limit + 1,
-			},
-		)
+		sessions, next, listErr := s.listChatSessionPage(r.Context(), gatewaydb.GatewayListChatSessionsParams{
+			ViewerID:            access.userID,
+			Shelf:               string(shelf),
+			ProjectID:           projectID,
+			OwnerID:             ownerID,
+			AgentNames:          agentNames,
+			WorkspaceID:         access.workspaceID,
+			IncludeWorkflowRuns: includeWorkflowRuns,
+			AgentName:           agentName,
+			SearchSet:           search != "",
+			Search:              search,
+			GroupAgentName:      groupAgent,
+			GroupStatus:         groupStatus,
+			GroupSince:          groupSince,
+			GroupBefore:         groupBefore,
+			ParticipantUserIds:  participantIDs,
+			CursorSet:           params.PageToken != nil,
+			CursorUpdatedAt:     pgtype.Timestamptz{Time: cursor.UpdatedAt, Valid: cursorSet},
+			CursorAgentName:     cursor.AgentName,
+			CursorSessionID:     cursor.SessionID,
+			PageSize:            limit + 1,
+		})
 		if listErr != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(listErr))
 			return
@@ -616,20 +596,14 @@ func (s *Service) GetChatSessionPreference(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	row, err := s.db.queries.GatewayGetWorkspaceChatPreference(
-		r.Context(),
-		gatewaydb.GatewayGetWorkspaceChatPreferenceParams{
-			WorkspaceID: access.workspaceID,
-			UserID:      claims.UserID,
-		},
-	)
+	row, err := s.db.queries.GatewayGetWorkspaceChatPreference(r.Context(), gatewaydb.GatewayGetWorkspaceChatPreferenceParams{
+		WorkspaceID: access.workspaceID,
+		UserID:      claims.UserID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ChatSessionPreference{
-			AgentName:           nil,
-			GroupBy:             gatewayapi.ChatSessionGroupByNone,
-			IncludeWorkflowRuns: false,
-			LastAgentName:       nil,
-			ParticipantUserIds:  []string{},
+			GroupBy:            gatewayapi.ChatSessionGroupByNone,
+			ParticipantUserIds: []string{},
 		})
 		return
 	}
@@ -676,7 +650,8 @@ func (s *Service) UpdateChatSessionPreference(w http.ResponseWriter, r *http.Req
 	}
 	auth, _ := requestAuthState(r.Context())
 	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && body.IncludeWorkflowRuns {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "workflows are disabled in coding workspaces", nil))
+		disabled := apiutil.NewError(http.StatusForbidden, "feature_disabled", "workflows are disabled in coding workspaces", nil)
+		apiutil.WriteError(w, r, disabled)
 		return
 	}
 	names := []*gatewayapi.AgentName{body.AgentName, body.LastAgentName}
@@ -703,18 +678,15 @@ func (s *Service) UpdateChatSessionPreference(w http.ResponseWriter, r *http.Req
 		apiutil.WriteError(w, r, apiutil.BadRequest("Project groups require a coding workspace", errBadRequest))
 		return
 	}
-	row, err := s.db.queries.GatewayUpsertWorkspaceChatPreference(
-		r.Context(),
-		gatewaydb.GatewayUpsertWorkspaceChatPreferenceParams{
-			WorkspaceID:         access.workspaceID,
-			UserID:              claims.UserID,
-			AgentName:           agentName,
-			ParticipantUserIds:  body.ParticipantUserIds,
-			IncludeWorkflowRuns: body.IncludeWorkflowRuns,
-			GroupBy:             gatewaydb.ChatSessionGroupBy(body.GroupBy),
-			LastAgentName:       lastAgentName,
-		},
-	)
+	row, err := s.db.queries.GatewayUpsertWorkspaceChatPreference(r.Context(), gatewaydb.GatewayUpsertWorkspaceChatPreferenceParams{
+		WorkspaceID:         access.workspaceID,
+		UserID:              claims.UserID,
+		AgentName:           agentName,
+		ParticipantUserIds:  body.ParticipantUserIds,
+		IncludeWorkflowRuns: body.IncludeWorkflowRuns,
+		GroupBy:             gatewaydb.ChatSessionGroupBy(body.GroupBy),
+		LastAgentName:       lastAgentName,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("update chat session preference: %w", err)))
 		return
@@ -756,9 +728,7 @@ func chatSessionGroup(groupBy gatewayapi.ChatSessionGroupBy, value, active strin
 	group := gatewayapi.ChatSessionGroup{
 		ContainsActive: value == active,
 		GroupBy:        groupBy,
-		HasNextPage:    false,
 		Key:            base64.RawURLEncoding.EncodeToString([]byte(string(groupBy) + "\x00" + value)),
-		NextPageToken:  "",
 		Sessions:       []gatewayapi.ChatSession{},
 	}
 	switch groupBy {
@@ -843,7 +813,6 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		s.renameChatSession(w, r, access, agent, session, body)
 		return
 	}
-	var until pgtype.Timestamptz
 	if body.Pinned != nil || body.Locked != nil {
 		s.setChatSessionState(w, r, access, agent, session, body)
 		return
@@ -852,6 +821,7 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		apiutil.WriteError(w, r, apiutil.BadRequest("Choose a shelf or a pin/lock update", nil))
 		return
 	}
+	var until pgtype.Timestamptz
 	switch *body.Shelf {
 	case gatewayapi.ChatSessionShelfActive, gatewayapi.ChatSessionShelfArchived:
 		if body.SnoozedUntil != nil {
@@ -860,9 +830,7 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		}
 	case gatewayapi.ChatSessionShelfSnoozed:
 		now := time.Now()
-		valid := body.SnoozedUntil != nil &&
-			body.SnoozedUntil.After(now) &&
-			!body.SnoozedUntil.After(now.AddDate(1, 0, 0))
+		valid := body.SnoozedUntil != nil && body.SnoozedUntil.After(now) && !body.SnoozedUntil.After(now.AddDate(1, 0, 0))
 		if !valid {
 			apiutil.WriteError(w, r, apiutil.BadRequest("Choose a future wake time within one year", errBadRequest))
 			return
@@ -992,8 +960,7 @@ func (s *Service) GetChatSessionState(w http.ResponseWriter, r *http.Request, ag
 // up a rename. The Agent receives it now or, once ready, from the repair pass.
 func (s *Service) renameChatSession(w http.ResponseWriter, r *http.Request, access resourceAccess, agent, session string, body gatewayapi.UpdateChatSessionRequest) {
 	title := strings.TrimSpace(*body.Title)
-	alone := body.Pinned == nil && body.Locked == nil && body.Shelf == nil &&
-		body.SnoozedUntil == nil && body.ExpectedVersion == nil
+	alone := body.Pinned == nil && body.Locked == nil && body.Shelf == nil && body.SnoozedUntil == nil && body.ExpectedVersion == nil
 	if title == "" || !alone {
 		apiutil.WriteError(w, r, apiutil.BadRequest("A rename needs a title and cannot change anything else", errBadRequest))
 		return
@@ -1076,7 +1043,8 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	auth, _ := requestAuthState(r.Context())
-	if auth.actorType != requestActorUser || auth.claims == nil || auth.claims.BrowserSessionID == "" {
+	browserUser := auth.actorType == requestActorUser && auth.claims != nil && auth.claims.BrowserSessionID != ""
+	if !browserUser {
 		denied := errors.New("thread pins and locks can only be changed by a browser user")
 		apiutil.WriteError(w, r, resourceForbidden(denied))
 		return
@@ -1114,10 +1082,10 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 		AgentName:   agent,
 		SessionID:   session,
 	})
-	if err != nil || row.Deleting || row.ParentSessionID.Valid {
-		if err == nil {
-			err = pgx.ErrNoRows
-		}
+	if err == nil && (row.Deleting || row.ParentSessionID.Valid) {
+		err = pgx.ErrNoRows
+	}
+	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("update chat", err))
 		return
 	}
@@ -1133,13 +1101,14 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 			return
 		}
 		if !state.IsParticipant {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "thread_participant_required", "Only participants can unlock this chat", nil))
+			denied := apiutil.NewError(http.StatusForbidden, "thread_participant_required", "Only participants can unlock this chat", nil)
+			apiutil.WriteError(w, r, denied)
 			return
 		}
 	}
 	if row.StateVersion != *body.ExpectedVersion {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "thread_state_conflict",
-			"This chat changed. Review its current state and try again.", nil))
+		message := "This chat changed. Review its current state and try again."
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "thread_state_conflict", message, nil))
 		return
 	}
 	samePin := body.Pinned == nil || *body.Pinned == row.Pinned
@@ -1207,7 +1176,8 @@ func (s *Service) guardThread(ctx context.Context, access resourceAccess, root g
 		return err
 	}
 	if !state.IsParticipant {
-		return apiutil.NewError(http.StatusForbidden, "thread_locked", "This chat is locked. Only existing participants can send messages.", nil)
+		message := "This chat is locked. Only existing participants can send messages."
+		return apiutil.NewError(http.StatusForbidden, "thread_locked", message, nil)
 	}
 	return nil
 }

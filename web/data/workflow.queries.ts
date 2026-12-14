@@ -64,18 +64,15 @@ export async function getWorkflowCachedQuery(
   "use cache: private"
 
   cacheLife("minutes")
-  cacheTag(`${agentWorkflowsTag(agentName)}:${workspaceId}`)
   cacheTag(
+    `${agentWorkflowsTag(agentName)}:${workspaceId}`,
     workflowTag(agentName, workflowName),
     `${workflowTag(agentName, workflowName)}:${workspaceId}`
   )
 
   const { data, error } = await getWorkflow({
     ...privateCall(workspaceId),
-    path: {
-      agentName,
-      workflowName,
-    },
+    path: { agentName, workflowName },
   })
   return error ? { error, workflow: undefined } : { workflow: data, error: undefined }
 }

@@ -124,19 +124,17 @@ export function useSessionList({
   const searchTrigger = useRef<HTMLButtonElement>(null)
   const trimmedSearch = searchText.trim()
   const searchLength = Array.from(trimmedSearch).length
+  const searchTooShort = searchLength > 0 && searchLength < 3
+  const searchTooLong = searchLength > 200
+  const searchInvalid = searchTooShort || searchTooLong
   const sessionPrefix = `${workspacePath}/agents/`
   const sessionPath = path.startsWith(sessionPrefix)
     ? path.slice(sessionPrefix.length).split("/")
     : []
   const [encodedAgentName, sessionSegment, encodedSessionId] = sessionPath
-  const activeAgentName =
-    sessionSegment === "sessions" && encodedAgentName && encodedSessionId
-      ? decodeURIComponent(encodedAgentName)
-      : undefined
-  const activeSessionId =
-    sessionSegment === "sessions" && encodedAgentName && encodedSessionId
-      ? decodeURIComponent(encodedSessionId)
-      : undefined
+  const onSession = sessionSegment === "sessions" && encodedAgentName && encodedSessionId
+  const activeAgentName = onSession ? decodeURIComponent(encodedAgentName) : undefined
+  const activeSessionId = onSession ? decodeURIComponent(encodedSessionId) : undefined
 
   useEffect(() => {
     if (!searchOpen) return
@@ -144,15 +142,9 @@ export function useSessionList({
   }, [searchOpen])
 
   useEffect(() => {
-    const timer = window.setTimeout(
-      () =>
-        setSearch(
-          searchLength === 0 || (searchLength >= 3 && searchLength <= 200) ? trimmedSearch : ""
-        ),
-      250
-    )
+    const timer = window.setTimeout(() => setSearch(searchInvalid ? "" : trimmedSearch), 250)
     return () => window.clearTimeout(timer)
-  }, [searchLength, trimmedSearch])
+  }, [searchInvalid, trimmedSearch])
 
   const querySearch = trimmedSearch === search ? search : ""
   const preferenceKey = [...chatSessionKeys.preference(workspaceId), userId] as const
@@ -223,7 +215,7 @@ export function useSessionList({
     ),
     enabled:
       trimmedSearch === querySearch &&
-      (searchLength === 0 || (searchLength >= 3 && searchLength <= 200)) &&
+      !searchInvalid &&
       (preferences.group_by !== "date" || timeZone !== ""),
     initialData:
       path === initialPath &&
@@ -246,9 +238,7 @@ export function useSessionList({
       userId,
       "pinned"
     ),
-    enabled:
-      trimmedSearch === querySearch &&
-      (searchLength === 0 || (searchLength >= 3 && searchLength <= 200)),
+    enabled: trimmedSearch === querySearch && !searchInvalid,
     initialData:
       path === initialPath &&
       matchesInitialPreferences &&
@@ -364,10 +354,7 @@ export function useSessionList({
     (preferences.agent_name ? 1 : 0) +
     preferences.participant_user_ids.length +
     (preferences.include_workflow_runs ? 1 : 0)
-  const searchTooShort = searchLength > 0 && searchLength < 3
-  const searchTooLong = searchLength > 200
-  const searchInvalid = searchTooShort || searchTooLong
-  const searchSettling = searchLength >= 3 && searchLength <= 200 && trimmedSearch !== querySearch
+  const searchSettling = searchLength > 0 && !searchInvalid && trimmedSearch !== querySearch
   let emptyMessage = "No active chats"
   if (querySearch !== "" || activeFilterCount > 0) emptyMessage = "No matching chats"
   if (searchSettling || sessions.isPlaceholderData) emptyMessage = "Searching chats…"

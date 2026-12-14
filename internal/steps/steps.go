@@ -177,10 +177,12 @@ func (c Component) Resolve(run *agentzv1alpha1.StepRun, parent *agentzv1alpha1.W
 
 	workflow := BatchName(run.UID, batch.Key)
 	for i, step := range batch.Steps {
-		if parent == nil && step.Node != "" {
+		switch {
+		case parent == nil && step.Node != "":
 			errs.fail(fmt.Sprintf("steps.%d.node_name", i), "only a saved workflow has nodes")
-		} else if parent != nil && !slices.Contains(nodes, step.Node) {
-			errs.fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q. Its nodes are %s", step.Node, strings.Join(nodes, ", "))
+		case parent != nil && !slices.Contains(nodes, step.Node):
+			known := strings.Join(nodes, ", ")
+			errs.fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q. Its nodes are %s", step.Node, known)
 		}
 		inputs := make([]string, len(step.Inputs))
 		for j, input := range step.Inputs {

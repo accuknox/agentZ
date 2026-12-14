@@ -19,6 +19,7 @@ package gatewayrbac
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 
@@ -62,10 +63,10 @@ type Config struct {
 // Reconcile converges the namespace-local gateway Role and RoleBinding.
 func Reconcile(ctx context.Context, c client.Client, cfg Config) error {
 	if cfg.ServiceAccountName == "" {
-		return fmt.Errorf("gateway service account name is required")
+		return errors.New("gateway service account name is required")
 	}
 	if cfg.ServiceAccountNamespace == "" {
-		return fmt.Errorf("gateway service account namespace is required")
+		return errors.New("gateway service account namespace is required")
 	}
 
 	role := &rbacv1.Role{
@@ -155,7 +156,11 @@ func rules() []rbacv1.PolicyRule {
 			Resources: []string{"secrets", "stepruns", "workflowruns"},
 			Verbs:     []string{"create", "delete", "get", "list", "watch"},
 		},
-		{APIGroups: []string{group}, Resources: []string{"stepruns/status"}, Verbs: []string{"patch"}},
+		{
+			APIGroups: []string{group},
+			Resources: []string{"stepruns/status"},
+			Verbs:     []string{"patch"},
+		},
 		// Orchestration: compile, cancel and derive the status of step
 		// batches, and authorize step pods' file transfers. The gateway's
 		// ClusterRole lists and watches step batches and pods.

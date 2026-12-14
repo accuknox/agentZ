@@ -15,6 +15,8 @@ import (
 // inference base URL.
 type Operation string
 
+// Operations follow an inference base URL, or a model in the path of a native
+// Gemini, Vertex or Bedrock API.
 const (
 	ChatCompletions     Operation = "/chat/completions"
 	Responses           Operation = "/responses"

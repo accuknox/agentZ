@@ -19,12 +19,23 @@ var (
 	testWorkspace = api.ScopeNamespace(api.ResourceScopeWorkspace, "workspace")
 )
 
+type namespaceCase struct {
+	name    string
+	objects []client.Object
+	current string
+	scope   api.ResourceScope
+	want    string
+}
+
 func namespace(name string, labels map[string]string) *corev1.Namespace {
 	return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
 }
 
 func workspaceNamespace(name, org string) *corev1.Namespace {
-	return namespace(name, map[string]string{api.WorkspaceNameLabel: name, api.TenantOrganizationIDLabel: org})
+	return namespace(name, map[string]string{
+		api.WorkspaceNameLabel:        name,
+		api.TenantOrganizationIDLabel: org,
+	})
 }
 
 func workspace(name string, providers ...string) *api.Workspace {
@@ -45,72 +56,81 @@ func newReader(t *testing.T, objects ...client.Object) *countingReader {
 	if err := api.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	return &countingReader{Reader: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()}
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	return &countingReader{Reader: kube}
 }
 
 func TestNamespace(t *testing.T) {
 	t.Parallel()
 	orgNamespace := namespace(testOrg, map[string]string{api.TenantNameLabel: testOrg})
-	tests := []struct {
-		name    string
-		objects []client.Object
-		current string
-		scope   api.ResourceScope
-		want    string
-	}{
+	tests := []namespaceCase{
 		{
 			name:    "workspace resource stays in its workspace",
 			objects: []client.Object{workspaceNamespace(testWorkspace, testOrg)},
-			current: testWorkspace, scope: api.ResourceScopeWorkspace, want: testWorkspace,
+			current: testWorkspace,
+			scope:   api.ResourceScopeWorkspace,
+			want:    testWorkspace,
 		},
 		{
 			name:    "organisation resource resolves to the workspace's verified organisation",
 			objects: []client.Object{workspaceNamespace(testWorkspace, testOrg), workspace(testWorkspace)},
-			current: testWorkspace, scope: api.ResourceScopeOrganisation, want: testOrg,
+			current: testWorkspace,
+			scope:   api.ResourceScopeOrganisation,
+			want:    testOrg,
 		},
 		{
 			name:    "organisation resource stays in its organisation",
 			objects: []client.Object{orgNamespace.DeepCopy()},
-			current: testOrg, scope: api.ResourceScopeOrganisation, want: testOrg,
+			current: testOrg,
+			scope:   api.ResourceScopeOrganisation,
+			want:    testOrg,
 		},
 		{
 			name:    "organisation namespaces cannot reach workspace resources",
 			objects: []client.Object{orgNamespace.DeepCopy()},
-			current: testOrg, scope: api.ResourceScopeWorkspace,
+			current: testOrg,
+			scope:   api.ResourceScopeWorkspace,
 		},
 		{
 			name:    "namespace without scope identity",
 			objects: []client.Object{namespace(testWorkspace, nil)},
-			current: testWorkspace, scope: api.ResourceScopeWorkspace,
+			current: testWorkspace,
+			scope:   api.ResourceScopeWorkspace,
 		},
 		{
 			name:    "organisation label naming another tenant",
 			objects: []client.Object{namespace(testOrg, map[string]string{api.TenantNameLabel: testOtherOrg})},
-			current: testOrg, scope: api.ResourceScopeOrganisation,
+			current: testOrg,
+			scope:   api.ResourceScopeOrganisation,
 		},
 		{
 			name:    "workspace label naming another namespace",
 			objects: []client.Object{namespace(testWorkspace, map[string]string{api.WorkspaceNameLabel: "ws-other"})},
-			current: testWorkspace, scope: api.ResourceScopeWorkspace,
+			current: testWorkspace,
+			scope:   api.ResourceScopeWorkspace,
 		},
 		{
 			name:    "workspace namespace labelled for another organisation",
 			objects: []client.Object{workspaceNamespace(testWorkspace, testOtherOrg), workspace(testWorkspace)},
-			current: testWorkspace, scope: api.ResourceScopeOrganisation,
+			current: testWorkspace,
+			scope:   api.ResourceScopeOrganisation,
 		},
 		{
 			name:    "workspace object missing",
 			objects: []client.Object{workspaceNamespace(testWorkspace, testOrg)},
-			current: testWorkspace, scope: api.ResourceScopeOrganisation,
+			current: testWorkspace,
+			scope:   api.ResourceScopeOrganisation,
 		},
 		{
 			name:    "namespace missing",
-			current: testWorkspace, scope: api.ResourceScopeWorkspace,
+			current: testWorkspace,
+			scope:   api.ResourceScopeWorkspace,
 		},
 		{
 			name:    "unknown scope",
 			objects: []client.Object{workspaceNamespace(testWorkspace, testOrg), workspace(testWorkspace)},
-			current: testWorkspace, scope: "Cluster",
+			current: testWorkspace,
+			scope:   "Cluster",
 		},
 	}
 	for _, tt := range tests {
@@ -134,7 +154,11 @@ func TestSelectedNamespace(t *testing.T) {
 	t.Parallel()
 	reader := newReader(t, workspaceNamespace(testWorkspace, testOrg), workspace(testWorkspace, "codex"))
 	selection := func(scope api.ResourceScope, name string) Selection {
-		return Selection{Scope: scope, Kind: api.OrganizationResourceKindInferenceProvider, Name: name}
+		return Selection{
+			Scope: scope,
+			Kind:  api.OrganizationResourceKindInferenceProvider,
+			Name:  name,
+		}
 	}
 
 	got, err := SelectedNamespace(t.Context(), reader, testWorkspace, selection(api.ResourceScopeOrganisation, "codex"))
@@ -154,7 +178,11 @@ func TestSelectedNamespace(t *testing.T) {
 func TestSnapshotSharesIdentityReads(t *testing.T) {
 	t.Parallel()
 	reader := newReader(t, workspaceNamespace(testWorkspace, testOrg), workspace(testWorkspace, "codex"))
-	selection := Selection{Scope: api.ResourceScopeOrganisation, Kind: api.OrganizationResourceKindInferenceProvider, Name: "codex"}
+	selection := Selection{
+		Scope: api.ResourceScopeOrganisation,
+		Kind:  api.OrganizationResourceKindInferenceProvider,
+		Name:  "codex",
+	}
 
 	for range 2 {
 		if _, err := SelectedNamespace(t.Context(), reader, testWorkspace, selection); err != nil {
@@ -187,7 +215,10 @@ func TestTenantAgentsStayInTenant(t *testing.T) {
 		return &api.Agent{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
 	}
 	reader := newReader(t,
-		namespace(testOrg, map[string]string{api.TenantNameLabel: testOrg, api.TenantOrganizationIDLabel: testOrg}),
+		namespace(testOrg, map[string]string{
+			api.TenantNameLabel:           testOrg,
+			api.TenantOrganizationIDLabel: testOrg,
+		}),
 		workspaceNamespace(testWorkspace, testOrg),
 		workspaceNamespace(otherWorkspace, testOtherOrg),
 		agent(testOrg, "org-agent"), agent(testWorkspace, "workspace-agent"), agent(otherWorkspace, "foreign-agent"),

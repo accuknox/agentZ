@@ -99,33 +99,25 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
 			return false, errors.New("claude subscriptions are only available to external Claude agents")
 		}
-		var found bool
-		for _, model := range provider.Spec.Models {
-			if model.ID == ref.Model {
-				found = true
-				break
-			}
-		}
-		if !found {
+		enabled := slices.ContainsFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
+			return model.ID == ref.Model
+		})
+		if !enabled {
 			return false, fmt.Errorf("inference provider %q does not enable model %q", ref.Provider, ref.Model)
 		}
 		models[providerKey] = append(models[providerKey], ref.Model)
 	}
 	for providerKey, provider := range providers {
-		kind := provider.Spec.Kind
-		targets = append(
-			targets,
-			inference.SandboxTarget{
-				Name:             provider.Name,
-				Backend:          provider.Name,
-				BackendNamespace: provider.Namespace,
-				Path:             inference.SandboxProviderPath(sandbox.Name, provider.Name),
-				Models:           models[providerKey],
-				Labels:           map[string]string{inference.ProviderLabel: provider.Name},
-				ExtAuth:          kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
-				VertexAI:         provider.Spec.VertexAI,
-			},
-		)
+		targets = append(targets, inference.SandboxTarget{
+			Name:             provider.Name,
+			Backend:          provider.Name,
+			BackendNamespace: provider.Namespace,
+			Path:             inference.SandboxProviderPath(sandbox.Name, provider.Name),
+			Models:           models[providerKey],
+			Labels:           map[string]string{inference.ProviderLabel: provider.Name},
+			ExtAuth:          provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
+			VertexAI:         provider.Spec.VertexAI,
+		})
 	}
 	slices.SortFunc(targets, func(a, b inference.SandboxTarget) int {
 		return strings.Compare(a.Name, b.Name)
@@ -141,17 +133,13 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 	if err := r.Get(ctx, key, gateway); err != nil {
 		return false, fmt.Errorf("get inference gateway status: %w", err)
 	}
-	if ready {
-		ready = meta.IsStatusConditionTrue(gateway.Status.Conditions, string(gwv1.GatewayConditionProgrammed))
-	}
+	ready = ready && meta.IsStatusConditionTrue(gateway.Status.Conditions, string(gwv1.GatewayConditionProgrammed))
 	tracePolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{}
 	key.Name = inferenceTracePolicyName
 	if err := r.Get(ctx, key, tracePolicy); err != nil {
 		return false, fmt.Errorf("get inference trace policy status: %w", err)
 	}
-	if ready {
-		ready = inferencePolicyReady(tracePolicy)
-	}
+	ready = ready && inferencePolicyReady(tracePolicy)
 	desired := make(map[string]struct{}, len(targets))
 	desiredGrants := make(map[client.ObjectKey]struct{}, len(targets))
 	agents, err := r.referencingAgents(ctx, sandbox)
@@ -235,9 +223,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		if err != nil {
 			return false, fmt.Errorf("reconcile inference route: %w", err)
 		}
-		if ready {
-			ready = inferenceRouteReady(currentRoute)
-		}
+		ready = ready && inferenceRouteReady(currentRoute)
 		currentPolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      runtime.Policy.Name,
@@ -255,9 +241,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		if err != nil {
 			return false, fmt.Errorf("reconcile inference authorization: %w", err)
 		}
-		if ready {
-			ready = inferencePolicyReady(currentPolicy)
-		}
+		ready = ready && inferencePolicyReady(currentPolicy)
 	}
 	if err := r.deleteStaleGrants(ctx, sandbox, desiredGrants); err != nil {
 		return false, err
@@ -335,17 +319,23 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	if err != nil {
 		return err
 	}
-	if len(owners) == 0 && delegated {
-		return nil
-	}
 	if len(owners) == 0 {
+		if delegated {
+			return nil
+		}
 		gateway := metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace}
 		return ctrlutil.Delete(ctx, r.Client,
 			&gwv1.Gateway{ObjectMeta: gateway},
 			&ciliumv2.CiliumNetworkPolicy{ObjectMeta: gateway},
-			&agentgatewayv1alpha1.AgentgatewayBackend{ObjectMeta: metav1.ObjectMeta{Name: inferenceTraceBackendName, Namespace: namespace}},
-			&agentgatewayv1alpha1.AgentgatewayPolicy{ObjectMeta: metav1.ObjectMeta{Name: inferenceTracePolicyName, Namespace: namespace}},
-			&agentgatewayv1alpha1.AgentgatewayParameters{ObjectMeta: metav1.ObjectMeta{Name: inference.ParametersName, Namespace: namespace}},
+			&agentgatewayv1alpha1.AgentgatewayBackend{
+				ObjectMeta: metav1.ObjectMeta{Name: inferenceTraceBackendName, Namespace: namespace},
+			},
+			&agentgatewayv1alpha1.AgentgatewayPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: inferenceTracePolicyName, Namespace: namespace},
+			},
+			&agentgatewayv1alpha1.AgentgatewayParameters{
+				ObjectMeta: metav1.ObjectMeta{Name: inference.ParametersName, Namespace: namespace},
+			},
 		)
 	}
 	err = r.reconcileTraceBackend(ctx, namespace, inferenceTraceBackendName, owners)
@@ -439,8 +429,8 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 		if err := r.Get(ctx, key, provider); err != nil {
 			return fmt.Errorf("get inference policy provider: %w", err)
 		}
-		kind := provider.Spec.Kind
-		if kind == agentzv1alpha1.InferenceProviderKindOpenAICodex && provider.Namespace != namespace {
+		codex := provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
+		if codex && provider.Namespace != namespace {
 			extAuthNamespaces = append(extAuthNamespaces, provider.Namespace)
 		}
 		target, err := inference.RenderProviderTarget(provider, "")
@@ -467,15 +457,18 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 			if err != nil {
 				return fmt.Errorf("find inference sandbox agents: %w", err)
 			}
+			sandboxName := regexp.QuoteMeta(owners[i].Name)
 			for j := range agents {
 				agt := &agents[j]
 				route := func(path string) ciliumapi.PortRuleHTTP {
-					return ciliumapi.PortRuleHTTP{Path: "^" + inference.AgentRoutePath(regexp.QuoteMeta(agt.Namespace), regexp.QuoteMeta(agt.Name), path) + "/.*$"}
+					path = inference.AgentRoutePath(regexp.QuoteMeta(agt.Namespace), regexp.QuoteMeta(agt.Name), path)
+					return ciliumapi.PortRuleHTTP{Path: "^" + path + "/.*$"}
 				}
-				name := regexp.QuoteMeta(owners[i].Name)
-				ingress = append(ingress, networkpolicy.SandboxIngress(agt, ciliumapi.PortRulesHTTP{
-					route(inference.SandboxProviderPath(name, "[^/]+")), route(inference.SandboxPoolPath(name, "[^/]+")),
-				}, agentzv1alpha1.StepWorkerSuffix, agentzv1alpha1.ChatWorkerSuffix))
+				routes := ciliumapi.PortRulesHTTP{
+					route(inference.SandboxProviderPath(sandboxName, "[^/]+")),
+					route(inference.SandboxPoolPath(sandboxName, "[^/]+")),
+				}
+				ingress = append(ingress, networkpolicy.SandboxIngress(agt, routes, agentzv1alpha1.StepWorkerSuffix, agentzv1alpha1.ChatWorkerSuffix))
 			}
 		}
 		policy.OwnerReferences = sandboxOwnerReferences(owners)
@@ -483,11 +476,9 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 		policy.Spec.Ingress = ingress
 		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(egressTargets)...)
 		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
-		for _, namespace := range extAuthNamespaces {
-			policy.Spec.Egress = append(
-				policy.Spec.Egress,
-				networkpolicy.ServiceEgress(namespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)...,
-			)
+		for _, authNamespace := range extAuthNamespaces {
+			egress := networkpolicy.ServiceEgress(authNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)
+			policy.Spec.Egress = append(policy.Spec.Egress, egress...)
 		}
 		return nil
 	})

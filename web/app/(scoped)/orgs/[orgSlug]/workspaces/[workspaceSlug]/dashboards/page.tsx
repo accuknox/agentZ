@@ -119,21 +119,18 @@ async function DashboardData(
     maxPoints
   )
   return (
-    <>
-      <RememberRoute />
-      <DashboardView
-        key={JSON.stringify([
-          props.workspaceId,
-          props.dashboard.agent_name,
-          props.dashboard.name,
-          props.from,
-          props.to,
-        ])}
-        {...props}
-        initialData={initialData.data}
-        initialError={initialData.error}
-        maxPoints={maxPoints}
-      />
-    </>
+    <DashboardView
+      key={JSON.stringify([
+        props.workspaceId,
+        props.dashboard.agent_name,
+        props.dashboard.name,
+        props.from,
+        props.to,
+      ])}
+      {...props}
+      initialData={initialData.data}
+      initialError={initialData.error}
+      maxPoints={maxPoints}
+    />
   )
 }

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -64,11 +65,13 @@ func (s *Service) WatchInferencePools(w http.ResponseWriter, r *http.Request, pa
 		}
 		s.kube.resolver.pools.notify(r.Context(), access.namespace, nil, wake)
 		s.kube.resolver.sandboxes.notify(r.Context(), access.namespace, nil, wake)
-		return &stream{update: snapshots(func(ctx context.Context) ([]gatewayapi.InferencePool, error) {
+		list := func(ctx context.Context) ([]gatewayapi.InferencePool, error) {
 			return s.listInferencePoolItems(ctx, access, filter)
-		}, func(items []gatewayapi.InferencePool) any {
+		}
+		event := func(items []gatewayapi.InferencePool) any {
 			return gatewayapi.WatchInferencePoolsEvent{Pools: items}
-		})}, nil
+		}
+		return &stream{update: snapshots(list, event)}, nil
 	})
 }
 
@@ -191,10 +194,9 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 		return
 	}
 	if inferenceVersion(current) != req.ResourceVersion {
-		apiutil.WriteError(w, r, apiutil.Conflict(
-			"pool changed since it was loaded",
-			apierrors.NewConflict(agentzv1alpha1.Resource("inferencepools"), current.Name, fmt.Errorf("resource version does not match")),
-		))
+		mismatch := errors.New("resource version does not match")
+		conflict := apierrors.NewConflict(agentzv1alpha1.Resource("inferencepools"), current.Name, mismatch)
+		apiutil.WriteError(w, r, apiutil.Conflict("pool changed since it was loaded", conflict))
 		return
 	}
 	desired := poolFromAPI(access.namespace, current.Name, req.Pool)
@@ -256,8 +258,8 @@ func (s *Service) DeleteInferencePool(w http.ResponseWriter, r *http.Request, po
 		for _, sandbox := range usage {
 			fields = append(fields, gatewayapi.FieldError{Field: "sandboxes", Message: sandbox})
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "pool_referenced", "pool is referenced by one or more sandboxes",
-			errBadRequest, fields...))
+		message := "pool is referenced by one or more sandboxes"
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "pool_referenced", message, errBadRequest, fields...))
 		return
 	}
 	if err := s.kube.client.Delete(r.Context(), pool); err != nil {
@@ -348,8 +350,7 @@ func validateInferencePoolDependencies(access resourceAccess, pool *agentzv1alph
 			OrganizationID: access.organizationID,
 			WorkspaceID:    workspaceID,
 		}
-		allowed := access.effective.Allows(scope, authorization.OperationGetInferenceProvider)
-		if allowed {
+		if access.effective.Allows(scope, authorization.OperationGetInferenceProvider) {
 			continue
 		}
 		issues = append(issues, inference.Issue{

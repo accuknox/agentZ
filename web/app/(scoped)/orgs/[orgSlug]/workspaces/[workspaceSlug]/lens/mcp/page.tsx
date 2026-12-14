@@ -13,7 +13,7 @@ import { McpGraphSkeleton } from "@/features/lens/mcp/mcp-graph-skeleton"
 import { LensFilters } from "@/features/lens/lens-filters"
 import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
 import { lensDateRange } from "@/features/lens/search-params"
-import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
+import { searchParamStringSchema } from "@/lib/search-params"
 import { resolveWorkspace } from "@/data/workspaces"
 import type { WorkspaceType } from "@/lib/gateway/client"
 
@@ -30,22 +30,12 @@ const mcpSearchParamsSchema = z.object({
   to: searchParamStringSchema,
 })
 
-type McpSearchParams = {
-  agent_name?: SearchParamStringInput
-  app_client_id?: SearchParamStringInput
-  user_id?: SearchParamStringInput
-  session_id?: SearchParamStringInput
-  from?: SearchParamStringInput
-  to?: SearchParamStringInput
-}
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/mcp">
 
 /**
  * McpPage renders MCP observability for one selected agent and date range.
  */
-export default function McpPage(props: {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-  searchParams: Promise<McpSearchParams>
-}) {
+export default function McpPage(props: Props) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="MCP Observability" />
@@ -63,13 +53,7 @@ export default function McpPage(props: {
   )
 }
 
-async function Content({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-  searchParams: Promise<McpSearchParams>
-}) {
+async function Content({ params, searchParams }: Props) {
   const { orgSlug, workspaceSlug } = await params
   const workspace = await resolveWorkspace(orgSlug, workspaceSlug)
   if (workspace.kind === "error")
@@ -232,7 +216,7 @@ type ResolvedMcpSearchParams = {
 }
 
 async function resolveMcpSearchParams(
-  searchParams: Promise<McpSearchParams>
+  searchParams: Props["searchParams"]
 ): Promise<ResolvedMcpSearchParams> {
   const params = mcpSearchParamsSchema.parse(await searchParams)
 

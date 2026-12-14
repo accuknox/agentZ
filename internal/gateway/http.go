@@ -8,11 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
+
+var agentNameInUse = gatewayapi.FieldError{Field: "name", Message: "already in-use"}
 
 func invalidRequest(fields ...gatewayapi.FieldError) *apiutil.APIError {
 	return apiutil.BadRequest("request validation failed", errBadRequest, fields...)
@@ -33,7 +36,7 @@ func mapGatewayStoreError(action string, err error) *apiutil.APIError {
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 		if strings.Contains(pgErr.ConstraintName, "agent_name") {
-			return apiutil.Conflict("request conflicts with current state", err, gatewayapi.FieldError{Field: "name", Message: "already in-use"})
+			return apiutil.Conflict("request conflicts with current state", err, agentNameInUse)
 		}
 		return apiutil.Conflict(action+" conflicts with existing data", err)
 	}
@@ -54,7 +57,7 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 	}
 	if apierrors.IsAlreadyExists(err) {
 		if action == "create agent" {
-			return apiutil.Conflict("request conflicts with current state", err, gatewayapi.FieldError{Field: "name", Message: "already in-use"})
+			return apiutil.Conflict("request conflicts with current state", err, agentNameInUse)
 		}
 		return apiutil.Conflict(action+" already exists", err)
 	}
@@ -65,13 +68,17 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusConflict, "quota_exceeded", cause.Message, err)
 	}
 	if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
-		statusErr, ok := err.(apierrors.APIStatus)
-		if !ok || statusErr.Status().Details == nil {
+		var statusErr apierrors.APIStatus
+		var details *metav1.StatusDetails
+		if errors.As(err, &statusErr) {
+			details = statusErr.Status().Details
+		}
+		if details == nil {
 			return apiutil.BadRequest(action+" is invalid", err)
 		}
 
-		fields := make([]gatewayapi.FieldError, 0, len(statusErr.Status().Details.Causes))
-		for _, cause := range statusErr.Status().Details.Causes {
+		fields := make([]gatewayapi.FieldError, 0, len(details.Causes))
+		for _, cause := range details.Causes {
 			if cause.Field == "" {
 				continue
 			}

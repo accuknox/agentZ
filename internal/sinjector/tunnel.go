@@ -11,7 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
-	"net/url"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -71,15 +71,11 @@ func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	br := bufio.NewReader(client)
-	peek, err := br.Peek(8)
-	if err != nil {
-		relay(&readBufferedConn{Conn: client, r: br}, upstream)
-		return
-	}
-
 	clientBuf := &readBufferedConn{Conn: client, r: br}
-
+	peek, err := br.Peek(8)
 	switch {
+	case err != nil:
+		relay(clientBuf, upstream)
 	case looksLikeTLS(peek):
 		p.handleTLS(ctx, clientBuf, upstream, host)
 	case looksLikeHTTP(peek):
@@ -92,8 +88,9 @@ func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 // handleTLS terminates TLS from the client with a dynamically-generated
 // certificate, then re-encrypts to the upstream. After decryption, it peeks
 // again to decide between HTTP inspection and raw passthrough.
-func (p *proxy) handleTLS(ctx context.Context, client net.Conn, upstream net.Conn, host string) {
-	tlsConfig, err := mitmServerConfig(stripPort(host), p.ca, p.certCache)
+func (p *proxy) handleTLS(ctx context.Context, client, upstream net.Conn, host string) {
+	hostname := stripPort(host)
+	tlsConfig, err := mitmServerConfig(hostname, p.ca, p.certCache)
 	if err != nil {
 		slog.ErrorContext(ctx, "mitm tls config failed", slog.Any("err", err))
 		return
@@ -115,9 +112,8 @@ func (p *proxy) handleTLS(ctx context.Context, client net.Conn, upstream net.Con
 		return
 	}
 
-	upstreamHost := stripPort(host)
 	// Keep the upstream on HTTP/1.1 for request inspection.
-	tlsUpstream := tls.Client(upstream, &tls.Config{ServerName: upstreamHost, NextProtos: []string{"http/1.1"}})
+	tlsUpstream := tls.Client(upstream, &tls.Config{ServerName: hostname, NextProtos: []string{"http/1.1"}})
 	if err := tlsUpstream.HandshakeContext(ctx); err != nil {
 		slog.DebugContext(ctx, "tls upstream handshake failed", slog.Any("err", err))
 		return
@@ -193,13 +189,10 @@ func writeResponseHead(dst net.Conn, resp *http.Response, closeConn bool) error 
 	}
 
 	header := resp.Header.Clone()
-	chunked := resp.ContentLength < 0 && resp.Body != nil && bodyAllowed(resp.StatusCode)
-	if chunked {
+	header.Del("Transfer-Encoding")
+	if resp.ContentLength < 0 && resp.Body != nil && bodyAllowed(resp.StatusCode) {
 		header.Del("Content-Length")
 		header.Set("Transfer-Encoding", "chunked")
-	}
-	if !chunked {
-		header.Del("Transfer-Encoding")
 	}
 	if resp.Close || closeConn {
 		header.Set("Connection", "close")
@@ -208,10 +201,8 @@ func writeResponseHead(dst net.Conn, resp *http.Response, closeConn bool) error 
 	if err := header.Write(dst); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(dst, "\r\n"); err != nil {
-		return err
-	}
-	return nil
+	_, err := io.WriteString(dst, "\r\n")
+	return err
 }
 
 var chunkBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
@@ -286,39 +277,26 @@ func looksLikeHTTP(peek []byte) bool {
 		"TRACE ",
 		"CONNECT ",
 	}
-	for _, m := range methods {
-		if strings.HasPrefix(string(peek), m) {
-			return true
-		}
-	}
-	return false
+	request := string(peek)
+	return slices.ContainsFunc(methods, func(method string) bool {
+		return strings.HasPrefix(request, method)
+	})
 }
 
 // upstreamRequest converts an inbound proxy request into a client request
 // suitable for RoundTrip while preserving the rewritten request body.
 func upstreamRequest(req *http.Request, target, scheme string) *http.Request {
 	out := req.Clone(req.Context())
-	if out.URL == nil {
-		out.URL = &url.URL{}
-	}
 	out.URL.Scheme = scheme
 	out.URL.Host = target
 	if out.Host == "" {
 		out.Host = target
 	}
 	out.RequestURI = ""
-	out.Close = req.Close
-	out.Header = cloneHeaderWithoutHopByHop(req.Header)
-	return out
-}
-
-// cloneHeaderWithoutHopByHop removes hop-by-hop headers before upstream proxying.
-func cloneHeaderWithoutHopByHop(in http.Header) http.Header {
-	out := in.Clone()
-	for _, key := range hopByHopHeaders(out) {
-		out.Del(key)
+	for _, key := range hopByHopHeaders(out.Header) {
+		out.Header.Del(key)
 	}
-	out.Del("Proxy-Connection")
+	out.Header.Del("Proxy-Connection")
 	return out
 }
 

@@ -1,6 +1,5 @@
 import "server-only"
 import { cacheLife, cacheTag } from "next/cache"
-
 import { privateCall, gatewayPage } from "./gateway"
 import { allPages } from "@/lib/gateway/call"
 import type { Page } from "@/data/types"
@@ -47,7 +46,7 @@ export async function listInferenceProvidersCachedQuery(
 
   const call = privateCall(workspaceId)
   const { data, error } = await allPages(
-    (query) => listInferenceProviders({ ...call, query: query }),
+    (query) => listInferenceProviders({ ...call, query }),
     (page) => page.providers
   )
   return error ? { error, providers: undefined } : { providers: data, error: undefined }

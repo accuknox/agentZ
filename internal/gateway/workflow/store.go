@@ -102,10 +102,8 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 			continue
 		}
 		if !replace {
-			return workflowdb.Workflow{}, apiutil.Conflict(
-				"workflow already exists. Read it and use replace: true to submit a complete replacement",
-				nil,
-			)
+			message := "workflow already exists. Read it and use replace: true to submit a complete replacement"
+			return workflowdb.Workflow{}, apiutil.Conflict(message, nil)
 		}
 		if err := RequireUnlocked([]workflowdb.WorkflowLockDefinitionsRow{existing}); err != nil {
 			return workflowdb.Workflow{}, err
@@ -184,7 +182,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 		return workflowdb.Workflow{}, fmt.Errorf("create workflow nodes: %w", err)
 	}
 
-	if string(preferredToolsJSON) != "[]" {
+	if preferredToolsJSON != nil {
 		err := queries.WorkflowCreatePreferredTools(ctx, workflowdb.WorkflowCreatePreferredToolsParams{
 			TenantNamespace: tenantNamespace,
 			AgentName:       agtName,
@@ -196,7 +194,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 		}
 	}
 
-	if string(preferredSkillsJSON) != "[]" {
+	if preferredSkillsJSON != nil {
 		err := queries.WorkflowCreatePreferredSkills(ctx, workflowdb.WorkflowCreatePreferredSkillsParams{
 			TenantNamespace: tenantNamespace,
 			AgentName:       agtName,
@@ -324,10 +322,10 @@ func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace, agtName, wfNa
 		AgentName:       agtName,
 		WorkflowName:    wfName,
 	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return gatewayapi.Workflow{}, ErrWorkflowNotFound
+	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return gatewayapi.Workflow{}, ErrWorkflowNotFound
-		}
 		return gatewayapi.Workflow{}, fmt.Errorf("get workflow: %w", err)
 	}
 
@@ -433,10 +431,12 @@ func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace, agtName, wfNa
 	}, nil
 }
 
+// marshalNodes encodes the stored rows of nodes. Preferred tools and skills
+// are nil when no node prefers any.
 func marshalNodes(nodes []gatewayapi.WorkflowNode) ([]byte, []byte, []byte, error) {
 	storedNodes := make([]storedNode, 0, len(nodes))
-	preferredTools := make([]storedPreferredTool, 0)
-	preferredSkills := make([]storedPreferredSkill, 0)
+	var preferredTools []storedPreferredTool
+	var preferredSkills []storedPreferredSkill
 
 	for nodeIndex, node := range nodes {
 		storedNodes = append(storedNodes, storedNode{
@@ -473,14 +473,18 @@ func marshalNodes(nodes []gatewayapi.WorkflowNode) ([]byte, []byte, []byte, erro
 		return nil, nil, nil, fmt.Errorf("marshal workflow nodes: %w", err)
 	}
 
-	preferredToolsJSON, err := json.Marshal(preferredTools)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("marshal preferred tools: %w", err)
+	var preferredToolsJSON, preferredSkillsJSON []byte
+	if len(preferredTools) > 0 {
+		preferredToolsJSON, err = json.Marshal(preferredTools)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("marshal preferred tools: %w", err)
+		}
 	}
-
-	preferredSkillsJSON, err := json.Marshal(preferredSkills)
-	if err != nil {
-		return nil, nil, nil, fmt.Errorf("marshal preferred skills: %w", err)
+	if len(preferredSkills) > 0 {
+		preferredSkillsJSON, err = json.Marshal(preferredSkills)
+		if err != nil {
+			return nil, nil, nil, fmt.Errorf("marshal preferred skills: %w", err)
+		}
 	}
 
 	return nodesJSON, preferredToolsJSON, preferredSkillsJSON, nil

@@ -182,9 +182,9 @@ export function TeamForm({
           <Button asChild variant="outline">
             <Link href={root as Route}>Cancel</Link>
           </Button>
-          <LoadingButton pending={pending} type="submit">
+          <LoadingButton pending={pending} pendingLabel="Saving…" type="submit">
             <Save data-icon="inline-start" />
-            {pending ? "Saving…" : data.team ? "Update team" : "Create team"}
+            {data.team ? "Update team" : "Create team"}
           </LoadingButton>
         </div>
       </form>

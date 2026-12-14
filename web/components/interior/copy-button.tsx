@@ -50,9 +50,11 @@ export function CopyButton({
     timer.current = setTimeout(() => setStatus("idle"), 2000)
   }
 
-  const Icon = status === "copied" ? Check : status === "error" ? X : Copy
-  const message =
-    status === "copied" ? "Copied" : status === "error" ? "Copy failed. Try again." : label
+  const { Icon, message } = {
+    idle: { Icon: Copy, message: label },
+    copied: { Icon: Check, message: "Copied" },
+    error: { Icon: X, message: "Copy failed. Try again." },
+  }[status]
 
   return (
     <Button

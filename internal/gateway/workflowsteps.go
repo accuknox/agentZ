@@ -26,6 +26,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// GetSteps handles GET /api/agent/{agentName}/steps/{scope}/{scopeId}.
 func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, params gatewayapi.GetStepsParams) {
 	ctx := r.Context()
 	target, apiErr := s.readSteps(ctx, agent, scope, id, params.XAgentZSessionID, params.XAgentZInputID)
@@ -40,11 +41,12 @@ func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agent string,
 	}
 	filterSteps(&status, params)
 	delivered := make(map[string]bool)
-	if parent := target.workflow; parent != nil {
-		for _, d := range parent.Status.Deliveries {
+	switch {
+	case target.workflow != nil:
+		for _, d := range target.workflow.Status.Deliveries {
 			delivered[d.Step] = true
 		}
-	} else if len(status.Steps) != 0 {
+	case len(status.Steps) != 0:
 		claims, err := s.db.queries.GatewayStepDeliveries(ctx, string(target.run.UID))
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -120,8 +122,12 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 				return 0, err
 			}
 			var refresh time.Duration
-			live := !current.Status.Phase.Terminal() || current.Status.OrchestratorTokensPending(time.Now()) ||
-				slices.ContainsFunc(status.Steps, func(step gatewayapi.RunStep) bool { return !steps.Finished(step.Status) })
+			live := !current.Status.Phase.Terminal() || current.Status.OrchestratorTokensPending(time.Now())
+			if !live {
+				live = slices.ContainsFunc(status.Steps, func(step gatewayapi.RunStep) bool {
+					return !steps.Finished(step.Status)
+				})
+			}
 			if live {
 				refresh = stepRefresh
 			}
@@ -154,6 +160,7 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 	})
 }
 
+// ReceiveSteps handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/receive.
 func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, params gatewayapi.ReceiveStepsParams) {
 	ctx := r.Context()
 	target, release, apiErr := s.writeSteps(ctx, agent, scope, id, params.XAgentZSessionID, params.XAgentZInputID, false)
@@ -258,12 +265,13 @@ func (s *Service) runSteps(ctx context.Context, reader ctrlclient.Reader, run *a
 	gated := slices.ContainsFunc(pods, func(pod corev1.Pod) bool { return len(pod.Spec.SchedulingGates) > 0 })
 	var positions []visibility.PendingWorkload
 	if gated {
-		pending, err := s.kube.queues.LocalQueues(run.Namespace).GetPendingWorkloadsSummary(ctx, run.Spec.AgentName, metav1.GetOptions{})
+		queue := s.kube.queues.LocalQueues(run.Namespace)
+		pending, err := queue.GetPendingWorkloadsSummary(ctx, run.Spec.AgentName, metav1.GetOptions{})
 		if err != nil {
 			slog.WarnContext(ctx, "read Kueue queue positions", "namespace", run.Namespace, "queue", run.Spec.AgentName, "error", err)
-		} else {
-			positions = pending.Items
+			pending = &visibility.PendingWorkloadsSummary{}
 		}
+		positions = pending.Items
 	}
 	if detail {
 		return steps.Details(batches, pods, positions, run.Spec.Environment.Image)
@@ -275,6 +283,7 @@ func (s *Service) runSteps(ctx context.Context, reader ctrlclient.Reader, run *a
 // About ten seconds is usual.
 const batchCancelWait = time.Minute
 
+// CancelStepBatch handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/batches/{batchId}/cancel.
 func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, batchID gatewayapi.StepBatchID, params gatewayapi.CancelStepBatchParams) {
 	ctx := r.Context()
 	target, release, apiErr := s.writeSteps(ctx, agent, scope, id, params.XAgentZSessionID, params.XAgentZInputID, false)
@@ -337,7 +346,8 @@ func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agent 
 func (s *Service) agentRun(ctx context.Context, agentName, workflowName, runName string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
 	if auth.actorType != requestActorSystem || auth.actorName != agentName {
-		return nil, apiutil.Forbidden("only the run's Agent can reach its steps", errors.New("caller is not the Agent ServiceAccount"))
+		cause := errors.New("caller is not the Agent ServiceAccount")
+		return nil, apiutil.Forbidden("only the run's Agent can reach its steps", cause)
 	}
 	return s.tenantRun(ctx, agentName, workflowName, runName)
 }
@@ -350,7 +360,8 @@ func (s *Service) orchestratorRun(ctx context.Context, agentName, workflowName, 
 		return nil, apiErr
 	}
 	if session != run.Status.SessionID {
-		return nil, apiutil.Forbidden("only the run's own session can orchestrate its steps", errors.New("caller session is not the run session"))
+		cause := errors.New("caller session is not the run session")
+		return nil, apiutil.Forbidden("only the run's own session can orchestrate its steps", cause)
 	}
 	return run, nil
 }

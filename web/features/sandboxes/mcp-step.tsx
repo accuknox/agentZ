@@ -197,7 +197,7 @@ export function McpStep({
 
   const setSelected = React.useCallback(
     async (connection: McpConnectionSummary, checked: boolean) => {
-      const current = form.getValues("mcpConnectionRefs") ?? []
+      const current = form.getValues("mcpConnectionRefs")
       const next = new Map(
         current.map((ref) => [JSON.stringify([ref.scope, ref.name]), ref] as const)
       )
@@ -249,18 +249,9 @@ export function McpStep({
   )
   const setEnabledTools = React.useCallback(
     (scope: McpConnectionSummary["scope"], name: string, tools: SelectedMcpTool[]) => {
-      const current = form.getValues("mcpConnectionRefs") ?? []
-      const next = current
-        .map((ref) => {
-          if (ref.scope !== scope || ref.name !== name) {
-            return ref
-          }
-          return {
-            scope,
-            name,
-            tools,
-          }
-        })
+      const next = form
+        .getValues("mcpConnectionRefs")
+        .map((ref) => (ref.scope === scope && ref.name === name ? { scope, name, tools } : ref))
         .filter((ref) => ref.tools.length > 0)
 
       form.setValue("mcpConnectionRefs", next, {
@@ -284,7 +275,7 @@ export function McpStep({
         ...browserCall(workspaceId, signal),
         query: { limit: 50, page_token, sort_by: sortBy, sort_order: sortOrder },
       })
-      if (error) throw new globalThis.Error(error.message)
+      if (error) throw new Error(error.message)
       return { rows: data.mcp_connections, nextPageToken: data.next_page_token }
     }
   )
@@ -344,7 +335,6 @@ export function McpStep({
       </div>
       <StepNavigation
         pending={form.formState.isSubmitting}
-
         disabled={form.formState.isSubmitting || selected.some((ref) => ref.tools.length === 0)}
       />
     </form>

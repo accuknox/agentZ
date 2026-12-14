@@ -22,9 +22,6 @@ export type UserPreferences = Pick<
   | "hideLeftNavScrollbar"
 >
 
-/**
- * defaultUserPreferences provides the app-wide default preference values.
- */
 const defaultUserPreferences: UserPreferences = {
   theme: "system",
   followUpBehavior: "steer",
@@ -60,7 +57,6 @@ async function readUserPreferences(userId: string): Promise<UserPreferences> {
   return row ?? defaultUserPreferences
 }
 
-/** getCurrentUserPreferences returns the signed-in user's saved preferences. */
 export async function getCurrentUserPreferences({
   required = true,
 }: { required?: boolean } = {}): Promise<UserPreferences> {
@@ -70,9 +66,6 @@ export async function getCurrentUserPreferences({
   return defaultUserPreferences
 }
 
-/**
- * saveCurrentUserPreferences upserts the current user's saved preferences.
- */
 export async function saveCurrentUserPreferences(
   preferences: UserPreferences
 ): Promise<UserPreferences> {

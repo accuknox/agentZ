@@ -15,6 +15,7 @@ import {
   Trash2,
   CircleAlert,
 } from "lucide-react"
+import type { ReactNode } from "react"
 import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
@@ -127,6 +128,20 @@ export function GitReview({
                 const operation =
                   staged && (comparison === "staged" || file.worktree === " ") ? "unstage" : "stage"
                 const pending = staging?.paths?.includes(file.path) ? staging : undefined
+                let checked: boolean | "indeterminate" = staged && comparison !== "unstaged"
+                if (checked && comparison === "all" && file.worktree !== " ") {
+                  checked = "indeterminate"
+                }
+                if (pending && pending.hunk === undefined) checked = pending.operation === "stage"
+                let marker = file.worktree.trim() || file.index
+                let markerColor = "text-muted-foreground"
+                if (file.index === "?" || file.index === "A")
+                  markerColor = "text-success-foreground"
+                if (file.index === "?") marker = "U"
+                if (file.conflict) {
+                  marker = "!"
+                  markerColor = "text-warning-foreground"
+                }
                 return (
                   <div
                     aria-busy={!!pending}
@@ -140,15 +155,7 @@ export function GitReview({
                       aria-label={`${operation === "unstage" ? "Unstage" : "Stage"} ${file.path}`}
                       aria-busy={!!pending}
                       disabled={stagingDisabled}
-                      checked={
-                        pending && pending.hunk === undefined
-                          ? pending.operation === "stage"
-                          : staged && comparison !== "unstaged"
-                            ? comparison === "all" && file.worktree !== " "
-                              ? "indeterminate"
-                              : true
-                            : false
-                      }
+                      checked={checked}
                       onCheckedChange={() => {
                         stage(
                           operation,
@@ -186,22 +193,7 @@ export function GitReview({
                         <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
                       )}
                       <span className="truncate">{file.path}</span>
-                      <span
-                        className={cn(
-                          "ml-auto font-mono text-xs",
-                          file.conflict
-                            ? "text-warning-foreground"
-                            : file.index === "?" || file.index === "A"
-                              ? "text-success-foreground"
-                              : "text-muted-foreground"
-                        )}
-                      >
-                        {file.conflict
-                          ? "!"
-                          : file.index === "?"
-                            ? "U"
-                            : file.worktree.trim() || file.index}
-                      </span>
+                      <span className={cn("ml-auto font-mono text-xs", markerColor)}>{marker}</span>
                     </button>
                   </div>
                 )
@@ -311,83 +303,88 @@ export function GitReview({
                     if (index >= 0) setHunk(index)
                   },
                 }}
-                renderCustomHeader={(item) => (
-                  <div
-                    data-collapsed={collapsed.has(item.id)}
-                    className="flex h-11 items-center gap-2 border-b border-border bg-muted/50 px-3 text-sm data-[collapsed=true]:border-b-0"
-                  >
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={`${collapsed.has(item.id) ? "Expand" : "Collapse"} ${item.id}`}
-                      onClick={() =>
-                        setCollapsed((value) => {
-                          const next = new Set(value)
-                          if (next.has(item.id)) next.delete(item.id)
-                          else next.add(item.id)
-                          return next
-                        })
-                      }
-                    >
-                      {collapsed.has(item.id) ? <ChevronRight /> : <ChevronDown />}
-                    </Button>
-                    <button
-                      className="min-w-0 flex-1 truncate text-left font-mono"
-                      title={item.id}
-                      onClick={() => reveal(item.id)}
-                    >
-                      {item.id}
-                    </button>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={`Copy path ${item.id}`}
-                      onClick={() =>
-                        void navigator.clipboard.writeText(item.id).then(
-                          () => toast.success("File path copied"),
-                          () => toast.error("Could not copy file path")
-                        )
-                      }
-                    >
-                      <Copy />
-                    </Button>
-                    {item.type === "diff" && !item.fileDiff.hunks.length ? (
-                      <span className="text-xs text-muted-foreground">
-                        {parsed.find((file) => file.path === item.id)?.binary
-                          ? "Binary file"
-                          : item.fileDiff.type === "rename-pure"
-                            ? "Renamed"
-                            : item.fileDiff.prevMode
-                              ? `${item.fileDiff.prevMode} → ${item.fileDiff.mode}`
-                              : "Empty file"}
-                      </span>
-                    ) : item.type === "diff" ? (
+                renderCustomHeader={(item) => {
+                  let summary: ReactNode = null
+                  if (item.type === "diff" && item.fileDiff.hunks.length > 0) {
+                    summary = (
                       <span className="text-xs text-muted-foreground tabular-nums">
                         <span className="text-success-foreground">
                           +{item.fileDiff.hunks.reduce((sum, hunk) => sum + hunk.additionLines, 0)}
                         </span>{" "}
                         <span className="text-destructive">
-                          −{item.fileDiff.hunks.reduce((sum, hunk) => sum + hunk.deletionLines, 0)}
+                          -{item.fileDiff.hunks.reduce((sum, hunk) => sum + hunk.deletionLines, 0)}
                         </span>
                       </span>
-                    ) : null}
-                    {!stash && item.type === "diff" && item.fileDiff.type !== "deleted" ? (
+                    )
+                  }
+                  if (item.type === "diff" && item.fileDiff.hunks.length === 0) {
+                    let change = "Empty file"
+                    if (item.fileDiff.prevMode) {
+                      change = `${item.fileDiff.prevMode} → ${item.fileDiff.mode}`
+                    }
+                    if (item.fileDiff.type === "rename-pure") change = "Renamed"
+                    if (parsed.find((file) => file.path === item.id)?.binary) change = "Binary file"
+                    summary = <span className="text-xs text-muted-foreground">{change}</span>
+                  }
+                  return (
+                    <div
+                      data-collapsed={collapsed.has(item.id)}
+                      className="flex h-11 items-center gap-2 border-b border-border bg-muted/50 px-3 text-sm data-[collapsed=true]:border-b-0"
+                    >
                       <Button
                         size="icon-xs"
                         variant="ghost"
-                        aria-label={`Open ${item.id}`}
+                        aria-label={`${collapsed.has(item.id) ? "Expand" : "Collapse"} ${item.id}`}
                         onClick={() =>
-                          previewFile(thread.worktree.agent_name, {
-                            name: item.id.split("/").at(-1) ?? item.id,
-                            path: `${thread.worktree.directory.slice("/home/agentz/".length)}/${item.id}`,
+                          setCollapsed((value) => {
+                            const next = new Set(value)
+                            if (next.has(item.id)) next.delete(item.id)
+                            else next.add(item.id)
+                            return next
                           })
                         }
                       >
-                        <ExternalLink />
+                        {collapsed.has(item.id) ? <ChevronRight /> : <ChevronDown />}
                       </Button>
-                    ) : null}
-                  </div>
-                )}
+                      <button
+                        className="min-w-0 flex-1 truncate text-left font-mono"
+                        title={item.id}
+                        onClick={() => reveal(item.id)}
+                      >
+                        {item.id}
+                      </button>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={`Copy path ${item.id}`}
+                        onClick={() =>
+                          void navigator.clipboard.writeText(item.id).then(
+                            () => toast.success("File path copied"),
+                            () => toast.error("Could not copy file path")
+                          )
+                        }
+                      >
+                        <Copy />
+                      </Button>
+                      {summary}
+                      {!stash && item.type === "diff" && item.fileDiff.type !== "deleted" ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={`Open ${item.id}`}
+                          onClick={() =>
+                            previewFile(thread.worktree.agent_name, {
+                              name: item.id.split("/").at(-1) ?? item.id,
+                              path: `${thread.worktree.directory.slice("/home/agentz/".length)}/${item.id}`,
+                            })
+                          }
+                        >
+                          <ExternalLink />
+                        </Button>
+                      ) : null}
+                    </div>
+                  )
+                }}
               />
             </WorkerPoolContext.Provider>
           ) : !review.error && !workerError ? (

@@ -109,12 +109,10 @@ export function FileWorkspaceProvider({
           if (!current) return state
 
           const prefix = `${path}/`
-          const selectedMoves =
-            current.selected === path || current.selected?.startsWith(prefix) === true
-          const tabMoves = current.tabs.some(
-            (tab) => tab.path === path || tab.path.startsWith(prefix)
-          )
-          if (!selectedMoves && !tabMoves) return state
+          const moves = (value: string | null) => value === path || !!value?.startsWith(prefix)
+          if (!moves(current.selected) && !current.tabs.some((tab) => moves(tab.path))) return state
+          const relocate = (value: string) =>
+            value === path ? target : `${target}/${value.slice(prefix.length)}`
 
           return {
             ...state,
@@ -122,18 +120,14 @@ export function FileWorkspaceProvider({
               ...state.roots,
               [root]: {
                 selected:
-                  current.selected === path
-                    ? target
-                    : current.selected?.startsWith(prefix)
-                      ? `${target}/${current.selected.slice(prefix.length)}`
-                      : current.selected,
-                tabs: current.tabs.map((tab) =>
-                  tab.path === path
-                    ? { name: target.slice(target.lastIndexOf("/") + 1), path: target }
-                    : tab.path.startsWith(prefix)
-                      ? { ...tab, path: `${target}/${tab.path.slice(prefix.length)}` }
-                      : tab
-                ),
+                  current.selected && moves(current.selected)
+                    ? relocate(current.selected)
+                    : current.selected,
+                tabs: current.tabs.map((tab) => {
+                  if (tab.path === path)
+                    return { name: target.slice(target.lastIndexOf("/") + 1), path: target }
+                  return moves(tab.path) ? { ...tab, path: relocate(tab.path) } : tab
+                }),
               },
             },
           }

@@ -49,6 +49,18 @@ async function assertOAuthOrigin(origin: string | null, clientId: string) {
     })
 }
 
+/** userGatewayClient calls the gateway as user within one workspace. */
+async function userGatewayClient(
+  organizationId: string,
+  user: Pick<typeof schema.users.$inferSelect, "id" | "name">,
+  workspaceId: string
+) {
+  const { getGatewayAuthToken } = await import("@/lib/gateway/auth")
+  const { serverGatewayBaseURL } = await import("@/lib/gateway/server-base-url")
+  const token = await getGatewayAuthToken(organizationId, user.id, user.name, workspaceId)
+  return createClient({ baseUrl: serverGatewayBaseURL(), auth: token })
+}
+
 /** delegationCatalog reads current resource permissions without changing the user's active organization. */
 export async function delegationCatalog(
   organizationId: string,
@@ -56,9 +68,7 @@ export async function delegationCatalog(
   user: Pick<typeof schema.users.$inferSelect, "id" | "name">,
   includeUnavailable = false
 ) {
-  const { getGatewayAuthToken } = await import("@/lib/gateway/auth")
-  const { serverGatewayBaseURL } = await import("@/lib/gateway/server-base-url")
-  const token = await getGatewayAuthToken(organizationId, user.id, user.name, workspaceId).catch(
+  const client = await userGatewayClient(organizationId, user, workspaceId).catch(
     (error: unknown) => {
       if (error instanceof GatewayUnauthorizedError)
         throw new APIError("FORBIDDEN", {
@@ -68,7 +78,6 @@ export async function delegationCatalog(
       throw error
     }
   )
-  const client = createClient({ baseUrl: serverGatewayBaseURL(), auth: token })
   client.interceptors.error.use(gatewayErrorInterceptor)
   const result = await getDelegationCatalog({
     client,
@@ -108,25 +117,17 @@ export async function externalAgentAccess(
       error: "access_denied",
       message: "Sign in as this agent's owner.",
     })
-  const { getGatewayAuthToken } = await import("@/lib/gateway/auth")
-  const { serverGatewayBaseURL } = await import("@/lib/gateway/server-base-url")
-  const token = await getGatewayAuthToken(
-    agent.organizationId,
-    user.id,
-    user.name,
-    agent.workspaceId
-  ).catch((error: unknown) => {
-    if (error instanceof GatewayUnauthorizedError)
-      throw new APIError("FORBIDDEN", {
-        error: "access_denied",
-        message: "This workspace is no longer available.",
-      })
-    throw error
-  })
-  const result = await getWorkspace({
-    client: createClient({ baseUrl: serverGatewayBaseURL(), auth: token }),
-    path: { workspaceId: agent.workspaceId },
-  })
+  const client = await userGatewayClient(agent.organizationId, user, agent.workspaceId).catch(
+    (error: unknown) => {
+      if (error instanceof GatewayUnauthorizedError)
+        throw new APIError("FORBIDDEN", {
+          error: "access_denied",
+          message: "This workspace is no longer available.",
+        })
+      throw error
+    }
+  )
+  const result = await getWorkspace({ client, path: { workspaceId: agent.workspaceId } })
   if (!result.response || result.response.status === 401 || result.response.status >= 500)
     throw new APIError("SERVICE_UNAVAILABLE", {
       error: "temporarily_unavailable",
@@ -505,11 +506,8 @@ export function agentZOAuthProvider(issuer: string) {
       // Registration endpoints are server-only or disabled. The onboarding
       // action supplies fixed native metadata, but workspace authority is still live.
       if (action === "create" && user && organizationId && workspaceId) {
-        const { getGatewayAuthToken } = await import("@/lib/gateway/auth")
-        const { serverGatewayBaseURL } = await import("@/lib/gateway/server-base-url")
-        const token = await getGatewayAuthToken(organizationId, user.id, user.name, workspaceId)
         const result = await getWorkspace({
-          client: createClient({ baseUrl: serverGatewayBaseURL(), auth: token }),
+          client: await userGatewayClient(organizationId, user, workspaceId),
           path: { workspaceId },
         })
         return !!result.data?.capabilities.external_agents.create
@@ -614,15 +612,11 @@ export function agentZOAuthProvider(issuer: string) {
           throw new Error("Request profile or email scopes instead of explicit claims.")
         const id = params.get("agentz_tx") ?? z.string().optional().parse(ctx.query?.agentz_tx)
         if (!id) throw new APIError("BAD_REQUEST", { error: "invalid_request" })
-        if (
-          ctx.body?.oauth_query &&
-          new URLSearchParams(z.string().parse(ctx.body.oauth_query)).has("agentz_tx")
-        ) {
-          const transaction = await delegationTransaction(
-            z.string().parse(ctx.body.oauth_query),
-            user.id,
-            session.id
-          )
+        const signedQuery = ctx.body?.oauth_query
+          ? z.string().parse(ctx.body.oauth_query)
+          : undefined
+        if (signedQuery && new URLSearchParams(signedQuery).has("agentz_tx")) {
+          const transaction = await delegationTransaction(signedQuery, user.id, session.id)
           if (!transaction) throw new APIError("FORBIDDEN", { error: "access_denied" })
         }
         const [transaction] = await getDB()

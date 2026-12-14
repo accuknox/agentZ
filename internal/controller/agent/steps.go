@@ -59,20 +59,24 @@ func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Age
 		if suffix == agentzv1alpha1.ChatWorkerSuffix {
 			worker.MCP = nil
 		}
-		config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
-		if err := r.apply(ctx, agt, config, labels, func() error {
+		config := &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace},
+		}
+		err := r.apply(ctx, agt, config, labels, func() error {
 			data, err := json.Marshal(worker)
 			if err != nil {
 				return err
 			}
 			config.Data = map[string]string{opencodeConfigKey: string(data)}
 			return nil
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
 	}
 	current := &wfv1.WorkflowTemplate{ObjectMeta: metav1.ObjectMeta{
-		Name: agt.Name + agentzv1alpha1.StepTemplateSuffix, Namespace: agt.Namespace,
+		Name:      agt.Name + agentzv1alpha1.StepTemplateSuffix,
+		Namespace: agt.Namespace,
 	}}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
 		current.Labels = resourceLabels(agt)
@@ -238,7 +242,10 @@ func (r *Reconciler) stepSpec(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.Tie
 		}
 	}
 	scriptInputs := wfv1.Inputs{
-		Parameters: []wfv1.Parameter{{Name: agentzv1alpha1.StepParamInterpreter}, {Name: agentzv1alpha1.StepParamSource}},
+		Parameters: []wfv1.Parameter{
+			{Name: agentzv1alpha1.StepParamInterpreter},
+			{Name: agentzv1alpha1.StepParamSource},
+		},
 	}
 	subagentInputs := wfv1.Inputs{
 		Parameters: []wfv1.Parameter{{Name: agentzv1alpha1.StepParamPrompt}, model},

@@ -171,13 +171,8 @@ export async function getPrivateOrganizationSession() {
   }
 }
 
-export const resolveOrganizationSlug = cache(async (slug: string) =>
-  resolveSlug(slug, await getOrganizationSession())
-)
-
-async function resolveSlug<
-  Session extends { organizations: OrganizationSummary[]; session: { user: { id: string } } },
->(slug: string, organizationSession: Session | undefined) {
+export const resolveOrganizationSlug = cache(async (slug: string) => {
+  const organizationSession = await getOrganizationSession()
   if (!organizationSession) {
     return { kind: "unauthorized" as const }
   }
@@ -235,7 +230,7 @@ async function resolveSlug<
     organization: accessible,
     organizationSession,
   }
-}
+})
 
 export async function activateOrganization(organizationId: string) {
   const organizationSession = await getOrganizationSession()
@@ -277,19 +272,8 @@ export async function rootOrganizationPath(): Promise<Route> {
     organizationSession.organizations.find(
       (candidate) => candidate.id === organizationSession.activeOrganizationId
     ) ?? firstOrganization
-  const [lastContext] = await getDB()
-    .select({ route: schema.lastAccessibleContexts.route })
-    .from(schema.lastAccessibleContexts)
-    .where(
-      and(
-        eq(schema.lastAccessibleContexts.userId, organizationSession.session.user.id),
-        eq(schema.lastAccessibleContexts.organizationId, organization.id)
-      )
-    )
-    .limit(1)
-
   await activateOrganization(organization.id)
-  return organizationDestination(organization, lastContext?.route)
+  return organizationDestination(organization, organizationSession.session.user.id)
 }
 
 export async function resolveOrganizationDestination(
@@ -303,21 +287,24 @@ export async function resolveOrganizationDestination(
     return
   }
 
+  return organizationDestination(organization, organizationSession.session.user.id)
+}
+
+async function organizationDestination(
+  organization: OrganizationSummary,
+  userId: string
+): Promise<Route> {
   const [lastContext] = await getDB()
     .select({ route: schema.lastAccessibleContexts.route })
     .from(schema.lastAccessibleContexts)
     .where(
       and(
-        eq(schema.lastAccessibleContexts.userId, organizationSession.session.user.id),
+        eq(schema.lastAccessibleContexts.userId, userId),
         eq(schema.lastAccessibleContexts.organizationId, organization.id)
       )
     )
     .limit(1)
-
-  return organizationDestination(organization, lastContext?.route)
-}
-
-function organizationDestination(organization: OrganizationSummary, savedRoute?: string): Route {
+  const savedRoute = lastContext?.route
   const root = `/orgs/${organization.slug}`
   if (savedRoute?.startsWith(`${root}/`)) {
     const segments = savedRoute.slice(root.length + 1).split("/")

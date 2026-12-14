@@ -8,7 +8,6 @@ import {
   roleOption,
   exactPattern,
 } from "./role-queries"
-import { organizationActor as getTeamActor } from "./organizations"
 import { ilike, isNotNull, and, asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm"
 
 import { randomUUID } from "node:crypto"
@@ -20,6 +19,7 @@ import {
   assertActiveSuperadmin,
   isActiveSuperadmin,
   lockOrganizationForSuperadmin,
+  organizationActor,
   preserveActiveSuperadmin,
 } from "@/data/organizations"
 import {
@@ -84,7 +84,7 @@ function teamEventTrail(
 }
 
 export async function listTeams(orgSlug: string, pageToken?: string) {
-  const actor = await getTeamActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) return
   return readTeams(actor.organizationId, pageToken)
 }
@@ -165,7 +165,7 @@ export async function getTeamEditorData(
   orgSlug: string,
   teamId?: string
 ): Promise<TeamEditorData | undefined> {
-  const actor = await getTeamActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) return
   return readTeamEditor(actor.organizationId, teamId)
 }
@@ -258,25 +258,21 @@ export async function saveTeam(
     updatedAt?: string
   }
 ) {
-  const actor = await getTeamActor(orgSlug, false)
+  const actor = await organizationActor(orgSlug, false)
   if (!actor) return { error: "forbidden" as const }
 
   return preserveActiveSuperadmin(() =>
     getDB().transaction(async (tx) => {
-      const authorized = await lockOrganizationForSuperadmin(tx, actor.organizationId, actor.userId)
-      if (!authorized) {
-        await tx
-          .insert(schema.eventTrailEvents)
-          .values(
-            teamEventTrail(actor, teamId ? "team.update" : "team.create", teamId ?? "new", "denied")
-          )
-        return { error: "forbidden" as const }
-      }
       const action = teamId ? "team.update" : "team.create"
       const attempt = (result: "failed" | "denied") =>
         tx
           .insert(schema.eventTrailEvents)
           .values(teamEventTrail(actor, action, teamId ?? "new", result))
+      const authorized = await lockOrganizationForSuperadmin(tx, actor.organizationId, actor.userId)
+      if (!authorized) {
+        await attempt("denied")
+        return { error: "forbidden" as const }
+      }
       const [taken] = await tx
         .select({ id: schema.teams.id })
         .from(schema.teams)
@@ -434,7 +430,7 @@ export async function saveTeam(
       await tx.insert(schema.eventTrailEvents).values(
         teamEventTrail(
           actor,
-          teamId ? "team.update" : "team.create",
+          action,
           team.id,
           "succeeded",
           teamId
@@ -468,7 +464,7 @@ export async function saveTeamRoles(
   teamId: string,
   input: { roleIds: string[]; updatedAt: string }
 ) {
-  const actor = await getTeamActor(orgSlug, false)
+  const actor = await organizationActor(orgSlug, false)
   if (!actor) return { error: "forbidden" as const }
 
   const roleIds = [...new Set(input.roleIds)]
@@ -575,7 +571,7 @@ export async function deleteTeam(
   confirmation: string,
   fingerprint: string
 ) {
-  const actor = await getTeamActor(orgSlug, false)
+  const actor = await organizationActor(orgSlug, false)
   if (!actor) return { error: "forbidden" as const }
   return preserveActiveSuperadmin(() =>
     getDB().transaction(async (tx) => {
@@ -748,11 +744,13 @@ export async function deleteTeam(
         targetId: team.id,
         targetType: "team",
       })
-      await tx.insert(schema.eventTrailEvents).values({
-        ...teamEventTrail(actor, "team.delete", team.id, "succeeded", [
-          { field: "name", value: team.name },
-        ]),
-      })
+      await tx
+        .insert(schema.eventTrailEvents)
+        .values(
+          teamEventTrail(actor, "team.delete", team.id, "succeeded", [
+            { field: "name", value: team.name },
+          ])
+        )
       return {
         cleanupId,
         organizationId: actor.organizationId,
@@ -763,14 +761,14 @@ export async function deleteTeam(
 }
 
 export const getTeamIdentity = cache(async (orgSlug: string, teamId: string) => {
-  const actor = await getTeamActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) return
   const { teams } = await readTeams(actor.organizationId, undefined, teamId)
   return teams[0] ?? null
 })
 
 export const getTeamMembers = cache(async (orgSlug: string, teamId: string) => {
-  const actor = await getTeamActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor || !(await getTeamIdentity(orgSlug, teamId))) return
   return getDB()
     .select({
@@ -793,7 +791,7 @@ export const getTeamMembers = cache(async (orgSlug: string, teamId: string) => {
 })
 
 export const getTeamActivity = cache(async (orgSlug: string, teamId: string) => {
-  const actor = await getTeamActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor || !(await getTeamIdentity(orgSlug, teamId))) return
   const activity = await getDB()
     .select({

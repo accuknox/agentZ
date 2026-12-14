@@ -99,9 +99,6 @@ var skillValidateCmd = &cli.Command{
 		if c.Args().Len() != 1 {
 			return fmt.Errorf("expected exactly one skill directory")
 		}
-
-		skillDir := strings.TrimSpace(c.Args().Get(0))
-		skillDir = filepath.Clean(skillDir)
-		return skill.Validate(skillDir)
+		return skill.Validate(filepath.Clean(strings.TrimSpace(c.Args().First())))
 	},
 }

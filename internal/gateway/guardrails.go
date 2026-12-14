@@ -16,6 +16,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -28,167 +29,181 @@ import (
 )
 
 // ListGuardrailConnections lists scoped and explicitly inherited connections.
-func (s *Service) ListGuardrailConnections(w http.ResponseWriter, r *http.Request, _ gatewayapi.ListGuardrailConnectionsParams) {
-	s.serveGuardrailConnections(w, r, "", authorization.OperationListGuardrailConnections)
-}
-
-// GetGuardrailConnection reads one owned connection.
-func (s *Service) GetGuardrailConnection(w http.ResponseWriter, r *http.Request, name string, _ gatewayapi.GetGuardrailConnectionParams) {
-	s.serveGuardrailConnections(w, r, name, authorization.OperationGetGuardrailConnection)
-}
-
-// CreateGuardrailConnection creates a detector transport.
-func (s *Service) CreateGuardrailConnection(w http.ResponseWriter, r *http.Request, _ gatewayapi.CreateGuardrailConnectionParams) {
-	s.serveGuardrailConnections(w, r, "", authorization.OperationCreateGuardrailConnection)
-}
-
-// UpdateGuardrailConnection updates a detector transport without exposing credentials.
-func (s *Service) UpdateGuardrailConnection(w http.ResponseWriter, r *http.Request, name string, _ gatewayapi.UpdateGuardrailConnectionParams) {
-	s.serveGuardrailConnections(w, r, name, authorization.OperationUpdateGuardrailConnection)
-}
-
-// DeleteGuardrailConnection removes an unreferenced connection.
-func (s *Service) DeleteGuardrailConnection(w http.ResponseWriter, r *http.Request, name string, _ gatewayapi.DeleteGuardrailConnectionParams) {
-	s.serveGuardrailConnections(w, r, name, authorization.OperationDeleteGuardrailConnection)
-}
-
-func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Request, name string, operation authorization.Operation) {
-	access, apiErr := s.resolveResourceAccess(r.Context(), resourceAccessRequest{
-		resource:    "Guardrail Provider",
-		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
-		operation:   operation,
-	})
+func (s *Service) ListGuardrailConnections(w http.ResponseWriter, r *http.Request, params gatewayapi.ListGuardrailConnectionsParams) {
+	operation := authorization.OperationListGuardrailConnections
+	access, _, apiErr := s.guardrailConnection(r.Context(), params.XAgentZWorkspaceID, "", operation)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	if r.Method == http.MethodGet && name == "" {
-		list := &api.GuardrailConnectionList{}
-		err := s.kube.client.List(r.Context(), list, ctrlclient.InNamespace(access.namespace))
+	list := &api.GuardrailConnectionList{}
+	err := s.kube.client.List(r.Context(), list, ctrlclient.InNamespace(access.namespace))
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("list guardrail providers", err))
+		return
+	}
+	items := make([]gatewayapi.GuardrailConnection, 0, len(list.Items))
+	for _, item := range list.Items {
+		items = append(items, guardrailConnectionView(item, resourceScope(access.workspaceID), access))
+	}
+	if access.workspaceID != "" {
+		workspace := &api.Workspace{}
+		err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Name: access.namespace}, workspace)
 		if err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("list guardrail providers", err))
+			apiutil.WriteError(w, r, mapKubeHTTPError("get workspace", err))
 			return
 		}
-		items := make([]gatewayapi.GuardrailConnection, 0, len(list.Items))
-		for _, item := range list.Items {
-			items = append(items, guardrailConnectionView(item, resourceScope(access.workspaceID), access))
-		}
-		if access.workspaceID != "" {
-			workspace := &api.Workspace{}
-			err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Name: access.namespace}, workspace)
+		org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
+		for _, selected := range workspace.Spec.SelectedOrganizationResources.GuardrailConnections {
+			item := &api.GuardrailConnection{}
+			err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: org, Name: selected}, item)
+			if apierrors.IsNotFound(err) {
+				continue
+			}
 			if err != nil {
-				apiutil.WriteError(w, r, mapKubeHTTPError("get workspace", err))
+				apiutil.WriteError(w, r, mapKubeHTTPError("get inherited provider", err))
 				return
 			}
-			org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
-			for _, selected := range workspace.Spec.SelectedOrganizationResources.GuardrailConnections {
-				item := &api.GuardrailConnection{}
-				err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: org, Name: selected}, item)
-				if err != nil {
-					if apierrors.IsNotFound(err) {
-						continue
-					}
-					apiutil.WriteError(w, r, mapKubeHTTPError("get inherited provider", err))
-					return
-				}
-				items = append(items, guardrailConnectionView(*item, gatewayapi.ResourceScopeOrganisation, access))
-			}
+			items = append(items, guardrailConnectionView(*item, gatewayapi.ResourceScopeOrganisation, access))
 		}
-		apiutil.WriteJSON(w, http.StatusOK, map[string][]gatewayapi.GuardrailConnection{"items": items})
+	}
+	apiutil.WriteJSON(w, http.StatusOK, map[string][]gatewayapi.GuardrailConnection{"items": items})
+}
+
+// GetGuardrailConnection reads one owned connection.
+func (s *Service) GetGuardrailConnection(w http.ResponseWriter, r *http.Request, name string, params gatewayapi.GetGuardrailConnectionParams) {
+	operation := authorization.OperationGetGuardrailConnection
+	access, item, apiErr := s.guardrailConnection(r.Context(), params.XAgentZWorkspaceID, name, operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+	apiutil.WriteJSON(w, http.StatusOK, guardrailConnectionView(*item, resourceScope(access.workspaceID), access))
+}
+
+// CreateGuardrailConnection creates a detector transport.
+func (s *Service) CreateGuardrailConnection(w http.ResponseWriter, r *http.Request, params gatewayapi.CreateGuardrailConnectionParams) {
+	operation := authorization.OperationCreateGuardrailConnection
+	access, item, apiErr := s.guardrailConnection(r.Context(), params.XAgentZWorkspaceID, "", operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	s.saveGuardrailConnection(w, r, access, item, "")
+}
+
+// UpdateGuardrailConnection updates a detector transport without exposing credentials.
+func (s *Service) UpdateGuardrailConnection(w http.ResponseWriter, r *http.Request, name string, params gatewayapi.UpdateGuardrailConnectionParams) {
+	operation := authorization.OperationUpdateGuardrailConnection
+	access, item, apiErr := s.guardrailConnection(r.Context(), params.XAgentZWorkspaceID, name, operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	s.saveGuardrailConnection(w, r, access, item, name)
+}
+
+// DeleteGuardrailConnection removes an unreferenced connection.
+func (s *Service) DeleteGuardrailConnection(w http.ResponseWriter, r *http.Request, name string, params gatewayapi.DeleteGuardrailConnectionParams) {
+	operation := authorization.OperationDeleteGuardrailConnection
+	access, item, apiErr := s.guardrailConnection(r.Context(), params.XAgentZWorkspaceID, name, operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	conflict, err := s.selectedOrganizationResourceConflict(r.Context(), access, api.OrganizationResourceKindGuardrailConnection, item.Name)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
+	if conflict != nil {
+		apiutil.WriteError(w, r, conflict)
+		return
+	}
+	policies := &api.GuardrailPolicyList{}
+	if err := s.kube.client.List(r.Context(), policies); err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
+	for _, policy := range policies.Items {
+		for _, check := range policy.Spec.Checks {
+			if check.Connection == nil || check.Connection.Name != item.Name {
+				continue
+			}
+			ns, err := scope.Namespace(r.Context(), s.kube.client, policy.Namespace, check.Connection.Scope)
+			if err != nil {
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+				return
+			}
+			if ns == item.Namespace {
+				message := "provider is referenced by policy " + policy.Name
+				cause := errors.New("referenced guardrail provider")
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "resource_in_use", message, cause))
+				return
+			}
+		}
+	}
+	err = s.kube.client.Delete(r.Context(), item)
+	apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailConnection, item.Name, err)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// guardrailConnection authorizes operation and reads the named connection
+// from the API server. Without a name it returns an empty connection.
+func (s *Service) guardrailConnection(ctx context.Context, workspaceID *string, name string, operation authorization.Operation) (resourceAccess, *api.GuardrailConnection, *apiutil.APIError) {
+	access, apiErr := s.resolveResourceAccess(ctx, resourceAccessRequest{
+		resource:    "Guardrail Provider",
+		workspaceID: ptr.Deref(workspaceID, ""),
+		operation:   operation,
+	})
 	item := &api.GuardrailConnection{}
-	if r.Method != http.MethodPost {
-		err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, item)
-		if err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("get guardrail provider", err))
-			return
-		}
+	if apiErr != nil || name == "" {
+		return access, item, apiErr
 	}
-	if r.Method == http.MethodGet {
-		apiutil.WriteJSON(w, http.StatusOK, guardrailConnectionView(*item, resourceScope(access.workspaceID), access))
-		return
+	err := s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, item)
+	if err != nil {
+		return access, item, mapKubeHTTPError("get guardrail provider", err)
 	}
-	if r.Method == http.MethodDelete {
-		conflict, err := s.selectedOrganizationResourceConflict(
-			r.Context(),
-			access,
-			api.OrganizationResourceKindGuardrailConnection,
-			item.Name,
-		)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		if conflict != nil {
-			apiutil.WriteError(w, r, conflict)
-			return
-		}
-		policies := &api.GuardrailPolicyList{}
-		if err := s.kube.client.List(r.Context(), policies); err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		for _, policy := range policies.Items {
-			for _, check := range policy.Spec.Checks {
-				if check.Connection == nil || check.Connection.Name != item.Name {
-					continue
-				}
-				ns, err := scope.Namespace(r.Context(), s.kube.client, policy.Namespace, check.Connection.Scope)
-				if err != nil {
-					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-					return
-				}
-				if ns == item.Namespace {
-					apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "resource_in_use",
-						"provider is referenced by policy "+policy.Name, errors.New("referenced guardrail provider")))
-					return
-				}
-			}
-		}
-		err = s.kube.client.Delete(r.Context(), item)
-		apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailConnection, item.Name, err)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
+	return access, item, nil
+}
+
+// saveGuardrailConnection creates item when name is empty and otherwise
+// replaces the named connection.
+func (s *Service) saveGuardrailConnection(w http.ResponseWriter, r *http.Request, access resourceAccess, item *api.GuardrailConnection, name string) {
+	create := name == ""
 	var input gatewayapi.GuardrailConnectionInput
 	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	if len(validation.IsDNS1123Label(input.Name)) > 0 || (name != "" && input.Name != name) {
+	if len(validation.IsDNS1123Label(input.Name)) > 0 || (!create && input.Name != name) {
 		apiutil.WriteError(w, r, apiutil.BadRequest("name must be a valid immutable resource name", errBadRequest))
 		return
 	}
 	spec := api.GuardrailConnectionSpec{
 		ResourceAudit:      item.Spec.ResourceAudit,
 		DisplayName:        input.DisplayName,
+		Description:        ptr.Deref(input.Description, ""),
 		Provider:           api.GuardrailProvider(input.Provider),
+		Endpoint:           ptr.Deref(input.Endpoint, ""),
+		Region:             ptr.Deref(input.Region, ""),
 		SecretName:         item.Spec.SecretName,
 		CredentialRevision: item.Spec.CredentialRevision,
-	}
-	if input.Description != nil {
-		spec.Description = *input.Description
-	}
-	if input.Endpoint != nil {
-		spec.Endpoint = *input.Endpoint
-	}
-	if input.Region != nil {
-		spec.Region = *input.Region
 	}
 	if err := guardrails.ValidateConnection(spec); err != nil {
 		apiutil.WriteError(w, r, apiutil.BadRequest(err.Error(), err))
 		return
 	}
-	if r.Method == http.MethodPost {
+	if create {
 		existing := &api.GuardrailConnection{}
 		err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: input.Name}, existing)
 		if err == nil {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "already_exists", "guardrail provider already exists", errBadRequest))
+			message := "guardrail provider already exists"
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "already_exists", message, errBadRequest))
 			return
 		}
 		if !apierrors.IsNotFound(err) {
@@ -196,7 +211,7 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	if r.Method == http.MethodPut && spec.Provider != item.Spec.Provider {
+	if !create && spec.Provider != item.Spec.Provider {
 		apiutil.WriteError(w, r, apiutil.BadRequest("provider service is immutable", errBadRequest))
 		return
 	}
@@ -210,18 +225,17 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 		data := map[string]any{}
 		switch spec.Provider {
 		case "AccuKnox", "OpenAI", "Webhook":
-			if credentials.ApiKey == nil || strings.TrimSpace(*credentials.ApiKey) == "" {
+			if strings.TrimSpace(ptr.Deref(credentials.ApiKey, "")) == "" {
 				apiutil.WriteError(w, r, apiutil.BadRequest("a nonempty API key or bearer token is required", errBadRequest))
 				return
 			}
 			data["token"] = *credentials.ApiKey
 		case "Bedrock":
-			missingAccessKey := credentials.AccessKeyId == nil ||
-				strings.TrimSpace(*credentials.AccessKeyId) == ""
-			missingSecretKey := credentials.SecretAccessKey == nil ||
-				strings.TrimSpace(*credentials.SecretAccessKey) == ""
+			missingAccessKey := strings.TrimSpace(ptr.Deref(credentials.AccessKeyId, "")) == ""
+			missingSecretKey := strings.TrimSpace(ptr.Deref(credentials.SecretAccessKey, "")) == ""
 			if missingAccessKey || missingSecretKey {
-				apiutil.WriteError(w, r, apiutil.BadRequest("AWS credentials require both an access key ID and secret access key", errBadRequest))
+				message := "AWS credentials require both an access key ID and secret access key"
+				apiutil.WriteError(w, r, apiutil.BadRequest(message, errBadRequest))
 				return
 			}
 			data["accessKey"] = *credentials.AccessKeyId
@@ -230,11 +244,10 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 				data["sessionToken"] = *credentials.SessionToken
 			}
 		case "ModelArmor":
-			if credentials.GoogleCredentialsJson == nil || !json.Valid([]byte(*credentials.GoogleCredentialsJson)) {
-				apiutil.WriteError(w, r, apiutil.BadRequest(
-					"Google credentials must be valid ADC credential JSON on a Model Armor provider",
-					errBadRequest,
-				))
+			validJSON := credentials.GoogleCredentialsJson != nil && json.Valid([]byte(*credentials.GoogleCredentialsJson))
+			if !validJSON {
+				message := "Google credentials must be valid ADC credential JSON on a Model Armor provider"
+				apiutil.WriteError(w, r, apiutil.BadRequest(message, errBadRequest))
 				return
 			}
 			data["credentials.json"] = *credentials.GoogleCredentialsJson
@@ -261,7 +274,7 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 	}
 	spec.LastModifiedByUserID = access.userID
 	status := http.StatusOK
-	if r.Method == http.MethodPost {
+	if create {
 		spec.CreatedByUserID = access.userID
 		item.ObjectMeta = metav1.ObjectMeta{
 			Name:            input.Name,
@@ -273,8 +286,8 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 	}
 	item.Spec = spec
 	var err error
-	switch r.Method {
-	case http.MethodPost:
+	switch {
+	case create:
 		err = s.kube.client.Create(r.Context(), item)
 	default:
 		err = s.kube.client.Update(r.Context(), item)
@@ -293,7 +306,7 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 			err = errors.Join(err, cleanupErr)
 		}
 	}
-	apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailConnection, item.Name, err)
+	apiErr := s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailConnection, item.Name, err)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -334,188 +347,217 @@ func guardrailConnectionView(item api.GuardrailConnection, scope gatewayapi.Reso
 }
 
 // ListGuardrailPolicies lists optional and mandatory scoped policies.
-func (s *Service) ListGuardrailPolicies(w http.ResponseWriter, r *http.Request, _ gatewayapi.ListGuardrailPoliciesParams) {
-	s.serveGuardrailPolicies(w, r, "", authorization.OperationListGuardrailPolicies)
-}
-
-// GetGuardrailPolicy reads one policy.
-func (s *Service) GetGuardrailPolicy(w http.ResponseWriter, r *http.Request, name string, _ gatewayapi.GetGuardrailPolicyParams) {
-	s.serveGuardrailPolicies(w, r, name, authorization.OperationGetGuardrailPolicy)
-}
-
-// CreateGuardrailPolicy saves a reusable ordered policy.
-func (s *Service) CreateGuardrailPolicy(w http.ResponseWriter, r *http.Request, _ gatewayapi.CreateGuardrailPolicyParams) {
-	s.serveGuardrailPolicies(w, r, "", authorization.OperationCreateGuardrailPolicy)
-}
-
-// UpdateGuardrailPolicy updates an owned policy.
-func (s *Service) UpdateGuardrailPolicy(w http.ResponseWriter, r *http.Request, name string, _ gatewayapi.UpdateGuardrailPolicyParams) {
-	s.serveGuardrailPolicies(w, r, name, authorization.OperationUpdateGuardrailPolicy)
-}
-
-// DeleteGuardrailPolicy deletes an unreferenced policy.
-func (s *Service) DeleteGuardrailPolicy(w http.ResponseWriter, r *http.Request, name string, _ gatewayapi.DeleteGuardrailPolicyParams) {
-	s.serveGuardrailPolicies(w, r, name, authorization.OperationDeleteGuardrailPolicy)
-}
-
-func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request, name string, operation authorization.Operation) {
-	access, apiErr := s.resolveResourceAccess(r.Context(), resourceAccessRequest{
-		resource:    "Guardrail Policy",
-		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
-		operation:   operation,
-	})
+func (s *Service) ListGuardrailPolicies(w http.ResponseWriter, r *http.Request, params gatewayapi.ListGuardrailPoliciesParams) {
+	operation := authorization.OperationListGuardrailPolicies
+	access, tenant, _, apiErr := s.guardrailPolicy(r.Context(), params.XAgentZWorkspaceID, "", operation)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
-	tenant := &api.Tenant{}
-	if err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Name: org}, tenant); err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("get organization settings", err))
+	list := &api.GuardrailPolicyList{}
+	err := s.kube.client.List(r.Context(), list, ctrlclient.InNamespace(access.namespace))
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("list guardrail policies", err))
 		return
 	}
-	if r.Method == http.MethodGet && name == "" {
-		list := &api.GuardrailPolicyList{}
-		err := s.kube.client.List(r.Context(), list, ctrlclient.InNamespace(access.namespace))
+	items := make([]gatewayapi.GuardrailPolicy, 0, len(list.Items))
+	for _, item := range list.Items {
+		items = append(items, guardrailPolicyView(item, resourceScope(access.workspaceID), access, tenant.Spec.Guardrails))
+	}
+	if access.workspaceID != "" {
+		workspace := &api.Workspace{}
+		err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Name: access.namespace}, workspace)
 		if err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("list guardrail policies", err))
+			apiutil.WriteError(w, r, mapKubeHTTPError("get workspace", err))
 			return
 		}
-		items := make([]gatewayapi.GuardrailPolicy, 0, len(list.Items))
-		for _, item := range list.Items {
-			items = append(items, guardrailPolicyView(item, resourceScope(access.workspaceID), access, tenant.Spec.Guardrails))
+		names := slices.Clone(tenant.Spec.Guardrails.MandatoryPolicies)
+		for _, selected := range workspace.Spec.SelectedOrganizationResources.GuardrailPolicies {
+			if !slices.Contains(names, selected) {
+				names = append(names, selected)
+			}
 		}
-		if access.workspaceID != "" {
-			workspace := &api.Workspace{}
-			err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Name: access.namespace}, workspace)
+		org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
+		for _, selected := range names {
+			item := &api.GuardrailPolicy{}
+			err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: org, Name: selected}, item)
+			if apierrors.IsNotFound(err) {
+				continue
+			}
 			if err != nil {
-				apiutil.WriteError(w, r, mapKubeHTTPError("get workspace", err))
+				apiutil.WriteError(w, r, mapKubeHTTPError("get inherited policy", err))
 				return
 			}
-			names := slices.Clone(tenant.Spec.Guardrails.MandatoryPolicies)
-			for _, selected := range workspace.Spec.SelectedOrganizationResources.GuardrailPolicies {
-				if !slices.Contains(names, selected) {
-					names = append(names, selected)
-				}
+			items = append(items, guardrailPolicyView(*item, gatewayapi.ResourceScopeOrganisation, access, tenant.Spec.Guardrails))
+		}
+	}
+	apiutil.WriteJSON(w, http.StatusOK, map[string][]gatewayapi.GuardrailPolicy{"items": items})
+}
+
+// GetGuardrailPolicy reads one policy.
+func (s *Service) GetGuardrailPolicy(w http.ResponseWriter, r *http.Request, name string, params gatewayapi.GetGuardrailPolicyParams) {
+	operation := authorization.OperationGetGuardrailPolicy
+	access, tenant, item, apiErr := s.guardrailPolicy(r.Context(), params.XAgentZWorkspaceID, name, operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, guardrailPolicyView(*item, resourceScope(access.workspaceID), access, tenant.Spec.Guardrails))
+}
+
+// CreateGuardrailPolicy saves a reusable ordered policy.
+func (s *Service) CreateGuardrailPolicy(w http.ResponseWriter, r *http.Request, params gatewayapi.CreateGuardrailPolicyParams) {
+	operation := authorization.OperationCreateGuardrailPolicy
+	access, tenant, item, apiErr := s.guardrailPolicy(r.Context(), params.XAgentZWorkspaceID, "", operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	s.saveGuardrailPolicy(w, r, access, tenant, item, "")
+}
+
+// UpdateGuardrailPolicy updates an owned policy.
+func (s *Service) UpdateGuardrailPolicy(w http.ResponseWriter, r *http.Request, name string, params gatewayapi.UpdateGuardrailPolicyParams) {
+	operation := authorization.OperationUpdateGuardrailPolicy
+	access, tenant, item, apiErr := s.guardrailPolicy(r.Context(), params.XAgentZWorkspaceID, name, operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	s.saveGuardrailPolicy(w, r, access, tenant, item, name)
+}
+
+// DeleteGuardrailPolicy deletes an unreferenced policy.
+func (s *Service) DeleteGuardrailPolicy(w http.ResponseWriter, r *http.Request, name string, params gatewayapi.DeleteGuardrailPolicyParams) {
+	operation := authorization.OperationDeleteGuardrailPolicy
+	access, tenant, item, apiErr := s.guardrailPolicy(r.Context(), params.XAgentZWorkspaceID, name, operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	conflict, err := s.selectedOrganizationResourceConflict(r.Context(), access, api.OrganizationResourceKindGuardrailPolicy, item.Name)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
+	if conflict != nil {
+		apiutil.WriteError(w, r, conflict)
+		return
+	}
+	org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
+	mandatory := item.Namespace == org && slices.Contains(tenant.Spec.Guardrails.MandatoryPolicies, item.Name)
+	if mandatory {
+		message := "policy is in the mandatory organization baseline"
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "resource_in_use", message, errBadRequest))
+		return
+	}
+	sandboxes := &api.SandboxList{}
+	if err := s.kube.client.List(r.Context(), sandboxes); err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
+	for _, sandbox := range sandboxes.Items {
+		for _, ref := range sandbox.Spec.Guardrails.Policies {
+			if ref.Name != item.Name {
+				continue
 			}
-			for _, selected := range names {
-				item := &api.GuardrailPolicy{}
-				err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: org, Name: selected}, item)
-				if err != nil {
-					if apierrors.IsNotFound(err) {
-						continue
-					}
-					apiutil.WriteError(w, r, mapKubeHTTPError("get inherited policy", err))
-					return
-				}
-				items = append(items, guardrailPolicyView(*item, gatewayapi.ResourceScopeOrganisation, access, tenant.Spec.Guardrails))
+			ns, err := scope.Namespace(r.Context(), s.kube.client, sandbox.Namespace, ref.Scope)
+			if err != nil {
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+				return
+			}
+			if ns == item.Namespace {
+				message := "policy is assigned to Sandbox " + sandbox.Name
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "resource_in_use", message, errBadRequest))
+				return
 			}
 		}
-		apiutil.WriteJSON(w, http.StatusOK, map[string][]gatewayapi.GuardrailPolicy{"items": items})
+	}
+	assignments, err := s.db.queries.GatewayListOrganizationClientGuardrails(r.Context(), access.organizationID)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
+	}
+	for _, assignment := range assignments {
+		for _, ref := range assignment.Policies {
+			if ref.Name != item.Name {
+				continue
+			}
+			ns := org
+			if ref.Scope == api.ResourceScopeWorkspace {
+				ns = api.ScopeNamespace(api.ResourceScopeWorkspace, assignment.WorkspaceID)
+			}
+			if ns == item.Namespace {
+				message := "policy is assigned to an external agent or application"
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "resource_in_use", message, errBadRequest))
+				return
+			}
+		}
+	}
+	err = s.kube.client.Delete(r.Context(), item)
+	apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailPolicy, item.Name, err)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// guardrailPolicy authorizes operation, reads the Organisation's guardrail
+// settings and reads the named policy from the API server. Without a name it
+// returns an empty policy.
+func (s *Service) guardrailPolicy(ctx context.Context, workspaceID *string, name string, operation authorization.Operation) (resourceAccess, *api.Tenant, *api.GuardrailPolicy, *apiutil.APIError) {
+	access, apiErr := s.resolveResourceAccess(ctx, resourceAccessRequest{
+		resource:    "Guardrail Policy",
+		workspaceID: ptr.Deref(workspaceID, ""),
+		operation:   operation,
+	})
+	if apiErr != nil {
+		return access, nil, nil, apiErr
+	}
+	tenant := &api.Tenant{}
+	org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
+	if err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: org}, tenant); err != nil {
+		return access, nil, nil, mapKubeHTTPError("get organization settings", err)
 	}
 	item := &api.GuardrailPolicy{}
-	if r.Method != http.MethodPost {
-		err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, item)
-		if err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("get guardrail policy", err))
-			return
-		}
+	if name == "" {
+		return access, tenant, item, nil
 	}
-	if r.Method == http.MethodGet {
-		apiutil.WriteJSON(w, http.StatusOK, guardrailPolicyView(*item, resourceScope(access.workspaceID), access, tenant.Spec.Guardrails))
-		return
+	err := s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}, item)
+	if err != nil {
+		return access, nil, nil, mapKubeHTTPError("get guardrail policy", err)
 	}
-	if r.Method == http.MethodDelete {
-		conflict, err := s.selectedOrganizationResourceConflict(r.Context(), access, api.OrganizationResourceKindGuardrailPolicy, item.Name)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		if conflict != nil {
-			apiutil.WriteError(w, r, conflict)
-			return
-		}
-		if item.Namespace == org && slices.Contains(tenant.Spec.Guardrails.MandatoryPolicies, item.Name) {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "resource_in_use", "policy is in the mandatory organization baseline", errBadRequest))
-			return
-		}
-		sandboxes := &api.SandboxList{}
-		if err := s.kube.client.List(r.Context(), sandboxes); err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		for _, sandbox := range sandboxes.Items {
-			for _, ref := range sandbox.Spec.Guardrails.Policies {
-				if ref.Name != item.Name {
-					continue
-				}
-				ns, err := scope.Namespace(r.Context(), s.kube.client, sandbox.Namespace, ref.Scope)
-				if err != nil {
-					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-					return
-				}
-				if ns == item.Namespace {
-					apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "resource_in_use", "policy is assigned to Sandbox "+sandbox.Name, errBadRequest))
-					return
-				}
-			}
-		}
-		assignments, err := s.db.queries.GatewayListOrganizationClientGuardrails(r.Context(), access.organizationID)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		for _, assignment := range assignments {
-			for _, ref := range assignment.Policies {
-				if ref.Name != item.Name {
-					continue
-				}
-				ns := org
-				if ref.Scope == api.ResourceScopeWorkspace {
-					ns = api.ScopeNamespace(api.ResourceScopeWorkspace, assignment.WorkspaceID)
-				}
-				if ns == item.Namespace {
-					apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "resource_in_use",
-						"policy is assigned to an external agent or application", errBadRequest))
-					return
-				}
-			}
-		}
-		err = s.kube.client.Delete(r.Context(), item)
-		apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailPolicy, item.Name, err)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
+	return access, tenant, item, nil
+}
+
+// saveGuardrailPolicy creates item when name is empty and otherwise replaces
+// the named policy.
+func (s *Service) saveGuardrailPolicy(w http.ResponseWriter, r *http.Request, access resourceAccess, tenant *api.Tenant, item *api.GuardrailPolicy, name string) {
+	create := name == ""
 	var input gatewayapi.GuardrailPolicyInput
 	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	if len(validation.IsDNS1123Label(input.Name)) > 0 || (name != "" && input.Name != name) {
+	if len(validation.IsDNS1123Label(input.Name)) > 0 || (!create && input.Name != name) {
 		apiutil.WriteError(w, r, apiutil.BadRequest("name must be a valid immutable resource name", errBadRequest))
 		return
 	}
 	spec := api.GuardrailPolicySpec{
 		ResourceAudit: item.Spec.ResourceAudit,
 		DisplayName:   input.DisplayName,
+		Description:   ptr.Deref(input.Description, ""),
 		Checks:        input.Checks,
-	}
-	if input.Description != nil {
-		spec.Description = *input.Description
 	}
 	proposed := &api.GuardrailPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: input.Name, Namespace: access.namespace},
 		Spec:       spec,
 	}
 	_, err := guardrails.CompilePolicy(r.Context(), s.kube.client, access.namespace, proposed)
-	replacing := r.Method == http.MethodPut
+	org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
 	mandatory := access.namespace == org && slices.Contains(tenant.Spec.Guardrails.MandatoryPolicies, input.Name)
-	if err == nil && (replacing || mandatory) {
+	if err == nil && (!create || mandatory) {
 		err = s.validateGuardrailChange(r.Context(), access, tenant, proposed)
 	}
 	if err != nil {
@@ -529,7 +571,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 	}
 	spec.LastModifiedByUserID = access.userID
 	status := http.StatusOK
-	if r.Method == http.MethodPost {
+	if create {
 		spec.CreatedByUserID = access.userID
 		item.ObjectMeta = metav1.ObjectMeta{
 			Name:            input.Name,
@@ -539,13 +581,13 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 		status = http.StatusCreated
 	}
 	item.Spec = spec
-	switch r.Method {
-	case http.MethodPost:
+	switch {
+	case create:
 		err = s.kube.client.Create(r.Context(), item)
 	default:
 		err = s.kube.client.Update(r.Context(), item)
 	}
-	apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailPolicy, item.Name, err)
+	apiErr := s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailPolicy, item.Name, err)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -585,94 +627,100 @@ func guardrailPolicyView(item api.GuardrailPolicy, scope gatewayapi.ResourceScop
 }
 
 // GetGuardrailSettings reads organization-owned settings from either scope.
-func (s *Service) GetGuardrailSettings(w http.ResponseWriter, r *http.Request, _ gatewayapi.GetGuardrailSettingsParams) {
-	s.serveGuardrailSettings(w, r)
-}
-
-// UpdateGuardrailSettings changes the mandatory organization baseline.
-func (s *Service) UpdateGuardrailSettings(w http.ResponseWriter, r *http.Request, _ gatewayapi.UpdateGuardrailSettingsParams) {
-	s.serveGuardrailSettings(w, r)
-}
-
-func (s *Service) serveGuardrailSettings(w http.ResponseWriter, r *http.Request) {
+func (s *Service) GetGuardrailSettings(w http.ResponseWriter, r *http.Request, params gatewayapi.GetGuardrailSettingsParams) {
 	operation := authorization.OperationGetGuardrailSettings
-	if r.Method == http.MethodPut {
-		operation = authorization.OperationUpdateGuardrailSettings
-		if r.Header.Get("X-AgentZ-Workspace-ID") != "" {
-			apiutil.WriteError(w, r, resourceForbidden(errors.New("only organization administrators can change guardrail settings")))
-			return
-		}
-	}
-	access, apiErr := s.resolveResourceAccess(r.Context(), resourceAccessRequest{
-		resource:    "Guardrail Settings",
-		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
-		operation:   operation,
-	})
+	_, tenant, apiErr := s.guardrailSettings(r.Context(), params.XAgentZWorkspaceID, operation)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	tenant := &api.Tenant{}
-	err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{
-		Name: api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID),
-	}, tenant)
-	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("get organization settings", err))
+	apiutil.WriteJSON(w, http.StatusOK, guardrailSettingsView(tenant.Spec.Guardrails))
+}
+
+// UpdateGuardrailSettings changes the mandatory organization baseline.
+func (s *Service) UpdateGuardrailSettings(w http.ResponseWriter, r *http.Request, params gatewayapi.UpdateGuardrailSettingsParams) {
+	if ptr.Deref(params.XAgentZWorkspaceID, "") != "" {
+		apiutil.WriteError(w, r, resourceForbidden(errors.New("only organization administrators can change guardrail settings")))
 		return
 	}
-	if r.Method == http.MethodPut {
-		allowed, err := s.db.queries.GatewayIsActiveSuperadmin(r.Context(), gatewaydb.GatewayIsActiveSuperadminParams{
-			OrganizationID: access.organizationID,
-			UserID:         access.userID,
-		})
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		if !allowed {
-			apiutil.WriteError(w, r, resourceForbidden(errors.New("organization administrator authority is required")))
-			return
-		}
-		var input gatewayapi.GuardrailSettings
-		if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		seen := make(map[string]bool, len(input.MandatoryPolicies))
-		for _, name := range input.MandatoryPolicies {
-			if seen[name] {
-				apiutil.WriteError(w, r, apiutil.BadRequest("mandatory policy references must be unique", errBadRequest))
-				return
-			}
-			seen[name] = true
-		}
-		tenant.Spec.Guardrails = api.GuardrailSettings{MandatoryPolicies: input.MandatoryPolicies}
-		err = s.validateGuardrailChange(r.Context(), access, tenant, nil)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.BadRequest(err.Error(), err))
-			return
-		}
-		err = s.kube.client.Update(r.Context(), tenant)
-		apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailSettings, tenant.Name, err)
-		if apiErr != nil {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
+	operation := authorization.OperationUpdateGuardrailSettings
+	access, tenant, apiErr := s.guardrailSettings(r.Context(), params.XAgentZWorkspaceID, operation)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
 	}
-	settings := gatewayapi.GuardrailSettings{
-		MandatoryPolicies: tenant.Spec.Guardrails.MandatoryPolicies,
+	allowed, err := s.db.queries.GatewayIsActiveSuperadmin(r.Context(), gatewaydb.GatewayIsActiveSuperadminParams{
+		OrganizationID: access.organizationID,
+		UserID:         access.userID,
+	})
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
 	}
-	if settings.MandatoryPolicies == nil {
-		settings.MandatoryPolicies = []string{}
+	if !allowed {
+		apiutil.WriteError(w, r, resourceForbidden(errors.New("organization administrator authority is required")))
+		return
 	}
-	apiutil.WriteJSON(w, http.StatusOK, settings)
+	var input gatewayapi.GuardrailSettings
+	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	seen := make(map[string]bool, len(input.MandatoryPolicies))
+	for _, name := range input.MandatoryPolicies {
+		if seen[name] {
+			apiutil.WriteError(w, r, apiutil.BadRequest("mandatory policy references must be unique", errBadRequest))
+			return
+		}
+		seen[name] = true
+	}
+	tenant.Spec.Guardrails = api.GuardrailSettings{MandatoryPolicies: input.MandatoryPolicies}
+	err = s.validateGuardrailChange(r.Context(), access, tenant, nil)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.BadRequest(err.Error(), err))
+		return
+	}
+	err = s.kube.client.Update(r.Context(), tenant)
+	apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailSettings, tenant.Name, err)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, guardrailSettingsView(tenant.Spec.Guardrails))
+}
+
+// guardrailSettings authorizes operation and reads the Organisation's
+// guardrail settings from the API server.
+func (s *Service) guardrailSettings(ctx context.Context, workspaceID *string, operation authorization.Operation) (resourceAccess, *api.Tenant, *apiutil.APIError) {
+	access, apiErr := s.resolveResourceAccess(ctx, resourceAccessRequest{
+		resource:    "Guardrail Settings",
+		workspaceID: ptr.Deref(workspaceID, ""),
+		operation:   operation,
+	})
+	if apiErr != nil {
+		return access, nil, apiErr
+	}
+	tenant := &api.Tenant{}
+	org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
+	if err := s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKey{Name: org}, tenant); err != nil {
+		return access, nil, mapKubeHTTPError("get organization settings", err)
+	}
+	return access, tenant, nil
+}
+
+func guardrailSettingsView(settings api.GuardrailSettings) gatewayapi.GuardrailSettings {
+	view := gatewayapi.GuardrailSettings{MandatoryPolicies: settings.MandatoryPolicies}
+	if view.MandatoryPolicies == nil {
+		view.MandatoryPolicies = []string{}
+	}
+	return view
 }
 
 // GetEffectiveGuardrails previews the authoritative baseline plus applicable additions.
-func (s *Service) GetEffectiveGuardrails(w http.ResponseWriter, r *http.Request, _ gatewayapi.GetEffectiveGuardrailsParams) {
+func (s *Service) GetEffectiveGuardrails(w http.ResponseWriter, r *http.Request, params gatewayapi.GetEffectiveGuardrailsParams) {
 	access, apiErr := s.resolveResourceAccess(r.Context(), resourceAccessRequest{
 		resource:    "Guardrail Policy",
-		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
+		workspaceID: ptr.Deref(params.XAgentZWorkspaceID, ""),
 		operation:   authorization.OperationGetEffectiveGuardrails,
 	})
 	if apiErr != nil {
@@ -687,10 +735,7 @@ func (s *Service) GetEffectiveGuardrails(w http.ResponseWriter, r *http.Request,
 	assignment := input.Assignment
 	contextNamespace := access.namespace
 	if input.Sandbox != nil {
-		selectedScope := api.ResourceScope(resourceScope(access.workspaceID))
-		if input.SandboxScope != nil {
-			selectedScope = api.ResourceScope(*input.SandboxScope)
-		}
+		selectedScope := api.ResourceScope(ptr.Deref(input.SandboxScope, resourceScope(access.workspaceID)))
 		namespace, err := scope.SelectedNamespace(r.Context(), s.kube.client, access.namespace, scope.Selection{
 			Scope: selectedScope,
 			Kind:  api.OrganizationResourceKindSandbox,
@@ -716,11 +761,12 @@ func (s *Service) GetEffectiveGuardrails(w http.ResponseWriter, r *http.Request,
 			apiutil.WriteError(w, r, mapGatewayStoreError("get external agent", getErr))
 			return
 		}
-		if agent.OrganizationID != access.organizationID || agent.WorkspaceID != access.workspaceID {
+		foreign := agent.OrganizationID != access.organizationID || agent.WorkspaceID != access.workspaceID
+		if foreign {
 			apiutil.WriteError(w, r, resourceForbidden(errors.New("agent belongs to another workspace")))
 			return
 		}
-		if agent.Kind == "microsoft-copilot-studio" {
+		if agent.Kind == gatewaydb.ExternalAgentKindMicrosoftCopilotStudio {
 			err = copilotStudioPolicyCompatibility(bundle)
 		}
 	}
@@ -737,7 +783,10 @@ func (s *Service) GetEffectiveGuardrails(w http.ResponseWriter, r *http.Request,
 			PolicyName: resolved.Policy.Spec.DisplayName,
 		})
 	}
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.GuardrailEffective{Revision: bundle.Revision, Checks: checks})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.GuardrailEffective{
+		Revision: bundle.Revision,
+		Checks:   checks,
+	})
 }
 
 // resolveClientGuardrails resolves the baseline plus a registered external agent's or
@@ -789,12 +838,13 @@ func (s *Service) recordGuardrailMutation(ctx context.Context, access resourceAc
 
 func (s *Service) validateGuardrailChange(ctx context.Context, access resourceAccess, tenant *api.Tenant, policy *api.GuardrailPolicy) error {
 	org := api.ScopeNamespace(api.ResourceScopeOrganisation, access.organizationID)
+	settings := tenant.Spec.Guardrails
 	mandatory := policy == nil
 	if policy != nil {
-		mandatory = policy.Namespace == org && slices.Contains(tenant.Spec.Guardrails.MandatoryPolicies, policy.Name)
+		mandatory = policy.Namespace == org && slices.Contains(settings.MandatoryPolicies, policy.Name)
 	}
 	if mandatory {
-		err := guardrails.ValidateConfiguration(ctx, s.kube.client, org, tenant.Spec.Guardrails, api.GuardrailAssignment{}, policy)
+		err := guardrails.ValidateConfiguration(ctx, s.kube.client, org, settings, api.GuardrailAssignment{}, policy)
 		if err != nil {
 			return err
 		}
@@ -831,7 +881,7 @@ func (s *Service) validateGuardrailChange(ctx context.Context, access resourceAc
 		if owner != org {
 			continue
 		}
-		err = guardrails.ValidateConfiguration(ctx, s.kube.client, sandbox.Namespace, tenant.Spec.Guardrails, sandbox.Spec.Guardrails, policy)
+		err = guardrails.ValidateConfiguration(ctx, s.kube.client, sandbox.Namespace, settings, sandbox.Spec.Guardrails, policy)
 		if err != nil {
 			return fmt.Errorf("sandbox %q: %w", sandbox.Name, err)
 		}
@@ -860,7 +910,7 @@ func (s *Service) validateGuardrailChange(ctx context.Context, access resourceAc
 		if !affected {
 			continue
 		}
-		err := guardrails.ValidateConfiguration(ctx, s.kube.client, namespace, tenant.Spec.Guardrails, assignment, policy)
+		err := guardrails.ValidateConfiguration(ctx, s.kube.client, namespace, settings, assignment, policy)
 		if err != nil {
 			return fmt.Errorf("external agent or application assignment: %w", err)
 		}

@@ -71,7 +71,7 @@ export function GitChanges(props: GitChangesProps) {
         <CommitComposer {...state.commit} />
       </GitToolbar>
       <GitReview {...state.review} />
-      <StashDialogs {...state.stashes} />{" "}
+      <StashDialogs {...state.stashes} />
     </div>
   )
 }

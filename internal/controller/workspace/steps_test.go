@@ -42,7 +42,8 @@ func TestStepExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	executor := token.Annotations[corev1.ServiceAccountNameKey] == "agentz-step-executor"
-	if token.Type != corev1.SecretTypeServiceAccountToken || !executor || !metav1.IsControlledBy(token, workspace) {
+	serviceToken := token.Type == corev1.SecretTypeServiceAccountToken
+	if !serviceToken || !executor || !metav1.IsControlledBy(token, workspace) {
 		t.Fatalf("token Secret = %+v", token)
 	}
 	key.Name = "agentz-step-executor"

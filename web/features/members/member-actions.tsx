@@ -367,12 +367,12 @@ function CreateInvitationForm({
         <div className="flex justify-end">
           <LoadingButton
             pending={pending}
-            pendingLabel={"Saving…"}
+            pendingLabel="Saving…"
             disabled={!ready || pending}
             type="submit"
           >
             <Send />
-            {"Create invitation"}
+            Create invitation
           </LoadingButton>
         </div>
       </form>

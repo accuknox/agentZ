@@ -34,7 +34,7 @@ async function exact(scope: Reader, { step, ...ref }: ArtifactRef): Promise<Arti
     throw new Error("Give step or step_id, not both.")
   }
   const [attempt] = await latestOf(scope, [step])
-  return { ...ref, step_id: attempt!.id }
+  return { ...ref, step_id: attempt.id }
 }
 
 export default (ctx: Plugin.Context, inputs: Inputs) =>

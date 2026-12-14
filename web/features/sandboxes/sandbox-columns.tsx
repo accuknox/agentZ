@@ -1,7 +1,6 @@
 "use client"
 
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
-
 import Link from "next/link"
 import type { Route } from "next"
 import * as React from "react"
@@ -179,7 +178,7 @@ function SandboxActions({
         description="Deleting this Sandbox removes it permanently. You cannot undo this action."
         action={deleteSandboxAction.bind(null, sandbox.name)}
         success="Sandbox deleted"
-        disabled={sandbox.metadata.referenced_by_agent}
+        disabled={referenced}
       />
     </div>
   )

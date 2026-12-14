@@ -60,8 +60,8 @@ func (h *harness) editSandbox() {
 func (h *harness) sandbox() *agentzv1alpha1.Sandbox {
 	h.t.Helper()
 	sandbox := &agentzv1alpha1.Sandbox{}
-	err := h.r.Get(h.t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "sandbox"}, sandbox)
-	if err != nil {
+	key := client.ObjectKey{Namespace: testNamespace, Name: "sandbox"}
+	if err := h.r.Get(h.t.Context(), key, sandbox); err != nil {
 		h.t.Fatal(err)
 	}
 	return sandbox
@@ -186,8 +186,8 @@ func TestMovedOnSandboxKeepsBuildingPin(t *testing.T) {
 			}
 
 			job := &batchv1.Job{}
-			err := h.r.Get(t.Context(), client.ObjectKey{Namespace: buildNamespace, Name: "env-" + pinned + "-amd64"}, job)
-			if err != nil {
+			key := client.ObjectKey{Namespace: buildNamespace, Name: "env-" + pinned + "-amd64"}
+			if err := h.r.Get(t.Context(), key, job); err != nil {
 				t.Fatal(err)
 			}
 			if build == batchv1.JobComplete {

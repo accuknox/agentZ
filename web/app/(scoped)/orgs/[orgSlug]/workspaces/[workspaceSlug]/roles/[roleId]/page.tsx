@@ -7,7 +7,7 @@ import { redirect } from "next/navigation"
 
 export const metadata = { title: "Summary" }
 
-type Props = { params: Promise<{ orgSlug: string; roleId: string; workspaceSlug: string }> }
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/[roleId]">
 
 export default function WorkspaceRolePage(props: Props) {
   return (

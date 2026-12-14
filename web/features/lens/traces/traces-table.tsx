@@ -14,7 +14,7 @@ import {
   Cpu,
   MessageSquare,
 } from "lucide-react"
-import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query"
+import { keepPreviousData, queryOptions, skipToken, useQuery } from "@tanstack/react-query"
 import {
   listTelemetryEvents,
   listTraceSpans,
@@ -77,8 +77,9 @@ const lensStaleTime = 30_000
 function spanDetailOptions(workspaceId: string, ref: SpanRef | undefined) {
   return queryOptions({
     queryKey: ["lens", "span", workspaceId, ref],
-    queryFn: ({ signal }) => unwrap(readSpanDetail(ref!, browserCall(workspaceId, signal))),
-    enabled: ref !== undefined,
+    queryFn: ref
+      ? ({ signal }) => unwrap(readSpanDetail(ref, browserCall(workspaceId, signal)))
+      : skipToken,
     staleTime: lensStaleTime,
   })
 }
@@ -197,16 +198,17 @@ function TraceInspector({ workspaceId, trace }: { workspaceId: string; trace?: T
   const spans = useQuery(
     queryOptions({
       queryKey: ["lens", "spans", workspaceId, trace?.subject, trace?.traceId, spanCursor.token],
-      queryFn: ({ signal }) =>
-        unwrap(
-          listTraceSpans(
-            trace!.subject,
-            trace!.traceId,
-            spanCursor.token,
-            browserCall(workspaceId, signal)
-          )
-        ),
-      enabled: trace !== undefined,
+      queryFn: trace
+        ? ({ signal }) =>
+            unwrap(
+              listTraceSpans(
+                trace.subject,
+                trace.traceId,
+                spanCursor.token,
+                browserCall(workspaceId, signal)
+              )
+            )
+        : skipToken,
       placeholderData: keepPreviousData,
       staleTime: lensStaleTime,
     })
@@ -225,20 +227,22 @@ function TraceInspector({ workspaceId, trace }: { workspaceId: string; trace?: T
         telemetryTab,
         telemetryCursor.token,
       ],
-      queryFn: ({ signal }) =>
-        unwrap(
-          listTelemetryEvents(
-            telemetryTab,
-            {
-              agentName: agentName!,
-              from: trace!.startedAt,
-              to: trace!.endedAt,
-              pageToken: telemetryCursor.token,
-            },
-            browserCall(workspaceId, signal)
-          )
-        ),
-      enabled: tab === "telemetry" && agentName !== undefined,
+      queryFn:
+        tab === "telemetry" && trace && agentName !== undefined
+          ? ({ signal }) =>
+              unwrap(
+                listTelemetryEvents(
+                  telemetryTab,
+                  {
+                    agentName,
+                    from: trace.startedAt,
+                    to: trace.endedAt,
+                    pageToken: telemetryCursor.token,
+                  },
+                  browserCall(workspaceId, signal)
+                )
+              )
+          : skipToken,
       placeholderData: keepPreviousData,
       staleTime: lensStaleTime,
     })

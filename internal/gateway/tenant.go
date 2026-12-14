@@ -17,6 +17,7 @@ import (
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -56,10 +57,6 @@ type requestAuth struct {
 	workspaceType   agentzv1alpha1.WorkspaceType
 	tenantName      string
 	tenantNamespace string
-}
-
-type tenantRequest struct {
-	tenant *agentzv1alpha1.Tenant
 }
 
 // GetTenant handles GET /api/tenant.
@@ -144,7 +141,6 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *agentzv1alpha1.Tenant) (gatewayapi.Tenant, error) {
 	conditions := make([]gatewayapi.TenantCondition, 0, len(tenant.Status.Conditions))
-	var ready, degraded bool
 	for _, cond := range tenant.Status.Conditions {
 		conditions = append(conditions, gatewayapi.TenantCondition{
 			Message: cond.Message,
@@ -152,19 +148,14 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 			Status:  gatewayapi.TenantConditionStatus(cond.Status),
 			Type:    cond.Type,
 		})
-		if cond.Type == agentzv1alpha1.TenantConditionReady && cond.Status == metav1.ConditionTrue {
-			ready = true
-		}
-		if cond.Type == agentzv1alpha1.TenantConditionDegraded && cond.Status == metav1.ConditionTrue {
-			degraded = true
-		}
 	}
-
+	ready := apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionReady)
+	degraded := apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionDegraded)
 	phase := gatewayapi.BOOTSTRAPPING
-	if ready {
+	switch {
+	case ready:
 		phase = gatewayapi.READY
-	}
-	if !ready && degraded {
+	case degraded:
 		phase = gatewayapi.FAILED
 	}
 
@@ -227,10 +218,8 @@ func requireExplicitCapability(next http.Handler) http.Handler {
 			return
 		}
 
-		apiutil.WriteError(w, r, apiutil.Forbidden(
-			"operation has no unambiguous capability mapping",
-			fmt.Errorf("generated operation capability mapping is missing or ambiguous"),
-		))
+		cause := errors.New("generated operation capability mapping is missing or ambiguous")
+		apiutil.WriteError(w, r, apiutil.Forbidden("operation has no unambiguous capability mapping", cause))
 	})
 }
 
@@ -247,14 +236,14 @@ func loadTenant(s *Service) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			auth, ok := requestAuthState(r.Context())
 			if !ok {
-				apiutil.WriteError(w, r, apiutil.Unauthorized("missing request auth", fmt.Errorf("missing request auth")))
+				apiutil.WriteError(w, r, apiutil.Unauthorized("missing request auth", errors.New("missing request auth")))
 				return
 			}
 
 			tenant, err := s.findTenant(r.Context(), auth)
 			switch {
 			case err == nil:
-				ctx := context.WithValue(r.Context(), tenantContextKey{}, tenantRequest{tenant: tenant})
+				ctx := context.WithValue(r.Context(), tenantContextKey{}, tenant)
 				next.ServeHTTP(w, r.WithContext(ctx))
 			case apierrors.IsNotFound(err):
 				if tenantRoute(r) {
@@ -280,19 +269,18 @@ func requireTenantReady(next http.Handler) http.Handler {
 			return
 		}
 
-		req, ok := tenantState(r.Context())
-		if !ok || req.tenant == nil {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "tenant_not_found", "tenant is not initialized", fmt.Errorf("missing tenant context")))
+		tenant, err := tenantObject(r.Context())
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "tenant_not_found", "tenant is not initialized", err))
 			return
 		}
-
-		if tenantReady(req.tenant) {
+		ready := apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionReady)
+		if ready {
 			next.ServeHTTP(w, r)
 			return
 		}
-
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "tenant_not_ready",
-			"tenant is not ready", fmt.Errorf("tenant %q is not ready", req.tenant.Name)))
+		cause := fmt.Errorf("tenant %q is not ready", tenant.Name)
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "tenant_not_ready", "tenant is not ready", cause))
 	})
 }
 
@@ -312,7 +300,8 @@ func (s *Service) runAgentRowRepair(ctx context.Context) {
 		case <-ticker.C:
 			repair()
 		case key := <-s.kube.resolver.deletedAgents:
-			if err := s.deleteMissingAgent(ctx, key.Namespace, key.Name); err != nil && ctx.Err() == nil {
+			err := s.deleteMissingAgent(ctx, key.Namespace, key.Name)
+			if err != nil && ctx.Err() == nil {
 				slog.ErrorContext(ctx, "clean deleted agent", "agent", key, "error", err)
 			}
 		}
@@ -371,9 +360,6 @@ func (s *Service) deleteMissingAgent(ctx context.Context, namespace, name string
 }
 
 func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) error {
-	if s == nil || s.db.queries == nil || s.kube.client == nil {
-		return nil
-	}
 	if strings.TrimSpace(namespace) == "" {
 		return nil
 	}
@@ -400,13 +386,13 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 		return fmt.Errorf("list tenant agent rows: %w", err)
 	}
 
-	for i := range rows {
-		if _, ok := live[rows[i].AgentName]; ok {
+	for _, row := range rows {
+		if _, ok := live[row.AgentName]; ok {
 			continue
 		}
-		err := s.deleteMissingAgent(ctx, namespace, rows[i].AgentName)
+		err := s.deleteMissingAgent(ctx, namespace, row.AgentName)
 		if err != nil {
-			return fmt.Errorf("delete stale agent row %q: %w", rows[i].AgentName, err)
+			return fmt.Errorf("delete stale agent row %q: %w", row.AgentName, err)
 		}
 	}
 
@@ -426,7 +412,7 @@ func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {
 
 	token, err := jwtrequest.BearerExtractor{}.ExtractToken(r)
 	if err != nil {
-		return requestAuth{}, apiutil.Unauthorized("missing or invalid bearer token", fmt.Errorf("missing bearer token"))
+		return requestAuth{}, apiutil.Unauthorized("missing or invalid bearer token", errors.New("missing bearer token"))
 	}
 
 	tenantNamespace := strings.TrimSpace(r.Header.Get(internalTenantNamespaceHeader))
@@ -488,23 +474,23 @@ func (s *Service) parseGatewayClaims(ctx context.Context, token string) (gateway
 		return gatewayClaims{}, fmt.Errorf("verify external bearer: %w", err)
 	}
 	if strings.TrimSpace(claims.OrganizationID) == "" {
-		return gatewayClaims{}, fmt.Errorf("missing organization_id claim")
+		return gatewayClaims{}, errors.New("missing organization_id claim")
 	}
 	if strings.TrimSpace(claims.UserID) == "" {
-		return gatewayClaims{}, fmt.Errorf("missing user_id claim")
+		return gatewayClaims{}, errors.New("missing user_id claim")
 	}
 	if strings.TrimSpace(claims.ScopeID) == "" {
-		return gatewayClaims{}, fmt.Errorf("missing scope_id claim")
+		return gatewayClaims{}, errors.New("missing scope_id claim")
 	}
 	switch claims.ScopeType {
 	case gatewayScopeOrganization:
 		if claims.ScopeID != claims.OrganizationID {
-			return gatewayClaims{}, fmt.Errorf("organization scope does not match organization_id")
+			return gatewayClaims{}, errors.New("organization scope does not match organization_id")
 		}
 	case gatewayScopeWorkspace:
 		claims.WorkspaceID = claims.ScopeID
 	default:
-		return gatewayClaims{}, fmt.Errorf("invalid scope_type claim")
+		return gatewayClaims{}, errors.New("invalid scope_type claim")
 	}
 	return claims, nil
 }
@@ -523,17 +509,13 @@ func (s *Service) resolveTenantRequestAuth(ctx context.Context, token, namespace
 		return requestAuth{}, err
 	}
 
-	err = s.authorizeServiceAccount(
-		ctx,
-		review.Status.User,
-		authorizationv1.ResourceAttributes{
-			Verb:     "use",
-			Group:    agentzv1alpha1.SchemeGroupVersion.Group,
-			Resource: "tenants",
-			Name:     tenant.Name,
-		},
-		"tenant",
-	)
+	attributes := authorizationv1.ResourceAttributes{
+		Verb:     "use",
+		Group:    agentzv1alpha1.SchemeGroupVersion.Group,
+		Resource: "tenants",
+		Name:     tenant.Name,
+	}
+	err = s.authorizeServiceAccount(ctx, review.Status.User, attributes, "tenant")
 	if err != nil {
 		return requestAuth{}, err
 	}
@@ -579,18 +561,14 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", err)
 	}
 
-	err = s.authorizeServiceAccount(
-		r.Context(),
-		review.Status.User,
-		authorizationv1.ResourceAttributes{
-			Verb:      verb,
-			Group:     agentzv1alpha1.SchemeGroupVersion.Group,
-			Resource:  "agents",
-			Namespace: agt.Namespace,
-			Name:      agt.Name,
-		},
-		"agent",
-	)
+	attributes := authorizationv1.ResourceAttributes{
+		Verb:      verb,
+		Group:     agentzv1alpha1.SchemeGroupVersion.Group,
+		Resource:  "agents",
+		Namespace: agt.Namespace,
+		Name:      agt.Name,
+	}
+	err = s.authorizeServiceAccount(r.Context(), review.Status.User, attributes, "agent")
 	if err != nil {
 		return requestAuth{}, err
 	}
@@ -612,24 +590,21 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 }
 
 func (s *Service) reviewServiceAccountToken(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
-	review, err := s.kube.clientset.AuthenticationV1().TokenReviews().Create(
-		ctx,
-		&authenticationv1.TokenReview{
-			Spec: authenticationv1.TokenReviewSpec{
-				Token:     token,
-				Audiences: []string{s.cfg.InternalK8sTokenAudience},
-			},
+	request := &authenticationv1.TokenReview{
+		Spec: authenticationv1.TokenReviewSpec{
+			Token:     token,
+			Audiences: []string{s.cfg.InternalK8sTokenAudience},
 		},
-		metav1.CreateOptions{},
-	)
+	}
+	review, err := s.kube.clientset.AuthenticationV1().TokenReviews().Create(ctx, request, metav1.CreateOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("review internal bearer token: %w", err)
 	}
 	if !review.Status.Authenticated {
-		return nil, apiutil.Unauthorized("missing or invalid bearer token", fmt.Errorf("internal bearer token is not authenticated"))
+		return nil, apiutil.Unauthorized("missing or invalid bearer token", errors.New("internal bearer token is not authenticated"))
 	}
 	if !slices.Contains(review.Status.Audiences, s.cfg.InternalK8sTokenAudience) {
-		return nil, apiutil.Unauthorized("missing or invalid bearer token", fmt.Errorf("internal bearer token audience mismatch"))
+		return nil, apiutil.Unauthorized("missing or invalid bearer token", errors.New("internal bearer token audience mismatch"))
 	}
 	_, err = serviceAccountUser(review.Status.User.Username)
 	if err != nil {
@@ -639,32 +614,22 @@ func (s *Service) reviewServiceAccountToken(ctx context.Context, token string) (
 }
 
 func (s *Service) authorizeServiceAccount(ctx context.Context, user authenticationv1.UserInfo, resource authorizationv1.ResourceAttributes, kind string) error {
-	sar, err := s.kube.clientset.AuthorizationV1().SubjectAccessReviews().Create(
-		ctx,
-		&authorizationv1.SubjectAccessReview{
-			Spec: authorizationv1.SubjectAccessReviewSpec{
-				User:               user.Username,
-				UID:                user.UID,
-				Groups:             user.Groups,
-				ResourceAttributes: &resource,
-			},
+	request := &authorizationv1.SubjectAccessReview{
+		Spec: authorizationv1.SubjectAccessReviewSpec{
+			User:               user.Username,
+			UID:                user.UID,
+			Groups:             user.Groups,
+			ResourceAttributes: &resource,
 		},
-		metav1.CreateOptions{},
-	)
+	}
+	sar, err := s.kube.clientset.AuthorizationV1().SubjectAccessReviews().Create(ctx, request, metav1.CreateOptions{})
 	if err != nil {
 		return fmt.Errorf("authorize internal bearer: %w", err)
 	}
 	if !sar.Status.Allowed {
-		return apiutil.Forbidden(
-			"internal caller is not authorized",
-			fmt.Errorf(
-				"internal caller is not authorized for %s %q: %s %s",
-				kind,
-				resource.Name,
-				sar.Status.Reason,
-				sar.Status.EvaluationError,
-			),
-		)
+		reason := sar.Status.Reason + " " + sar.Status.EvaluationError
+		cause := fmt.Errorf("internal caller is not authorized for %s %q: %s", kind, resource.Name, reason)
+		return apiutil.Forbidden("internal caller is not authorized", cause)
 	}
 	return nil
 }
@@ -679,12 +644,12 @@ func serviceAccountUser(username string) (serviceAccountName, error) {
 
 	rest, ok := strings.CutPrefix(username, prefix)
 	if !ok {
-		return serviceAccountName{}, fmt.Errorf("internal bearer token is not a service account token")
+		return serviceAccountName{}, errors.New("internal bearer token is not a service account token")
 	}
 
 	namespace, name, ok := strings.Cut(rest, ":")
 	if !ok || strings.TrimSpace(namespace) == "" || strings.TrimSpace(name) == "" {
-		return serviceAccountName{}, fmt.Errorf("internal bearer token is not a service account token")
+		return serviceAccountName{}, errors.New("internal bearer token is not a service account token")
 	}
 
 	return serviceAccountName{namespace: namespace, name: name}, nil
@@ -803,50 +768,32 @@ func requestAuthState(ctx context.Context) (requestAuth, bool) {
 	return auth, ok
 }
 
-func tenantState(ctx context.Context) (tenantRequest, bool) {
-	req, ok := ctx.Value(tenantContextKey{}).(tenantRequest)
-	return req, ok
-}
-
 func tenantNamespace(ctx context.Context) (string, error) {
 	auth, ok := requestAuthState(ctx)
 	if ok && strings.TrimSpace(auth.tenantNamespace) != "" {
 		return auth.tenantNamespace, nil
 	}
 
-	req, ok := tenantState(ctx)
-	if !ok || req.tenant == nil {
-		return "", fmt.Errorf("missing tenant context")
+	tenant, err := tenantObject(ctx)
+	if err != nil {
+		return "", err
 	}
-	if strings.TrimSpace(req.tenant.Status.Namespace) == "" {
-		return "", fmt.Errorf("tenant namespace is empty")
+	if strings.TrimSpace(tenant.Status.Namespace) == "" {
+		return "", errors.New("tenant namespace is empty")
 	}
-	return req.tenant.Status.Namespace, nil
+	return tenant.Status.Namespace, nil
 }
 
 func tenantObject(ctx context.Context) (*agentzv1alpha1.Tenant, error) {
-	req, ok := tenantState(ctx)
-	if !ok || req.tenant == nil {
-		return nil, fmt.Errorf("missing tenant context")
+	tenant, ok := ctx.Value(tenantContextKey{}).(*agentzv1alpha1.Tenant)
+	if !ok || tenant == nil {
+		return nil, errors.New("missing tenant context")
 	}
-	return req.tenant, nil
+	return tenant, nil
 }
 
 func tenantRoute(r *http.Request) bool {
 	return chi.RouteContext(r.Context()).RoutePattern() == "/api/tenant"
-}
-
-func tenantReady(tenant *agentzv1alpha1.Tenant) bool {
-	if tenant == nil {
-		return false
-	}
-	for _, cond := range tenant.Status.Conditions {
-		if cond.Type != agentzv1alpha1.TenantConditionReady {
-			continue
-		}
-		return cond.Status == metav1.ConditionTrue
-	}
-	return false
 }
 
 func (s *Service) findTenant(ctx context.Context, auth requestAuth) (*agentzv1alpha1.Tenant, error) {
@@ -856,12 +803,8 @@ func (s *Service) findTenant(ctx context.Context, auth requestAuth) (*agentzv1al
 	}
 	if organizationID != "" {
 		list := &agentzv1alpha1.TenantList{}
-		selector := ctrlclient.MatchingLabels{
-			agentzv1alpha1.TenantOrganizationIDLabel: agentzv1alpha1.ScopeNamespace(
-				agentzv1alpha1.ResourceScopeOrganisation,
-				organizationID,
-			),
-		}
+		tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
+		selector := ctrlclient.MatchingLabels{agentzv1alpha1.TenantOrganizationIDLabel: tenantName}
 		if err := s.kube.client.List(ctx, list, selector); err != nil {
 			return nil, fmt.Errorf("list tenants: %w", err)
 		}
@@ -872,7 +815,8 @@ func (s *Service) findTenant(ctx context.Context, auth requestAuth) (*agentzv1al
 				continue
 			}
 			if match != nil {
-				return nil, apiutil.Conflict("multiple tenants represent the current Organisation", fmt.Errorf("duplicate tenant identity"))
+				cause := errors.New("duplicate tenant identity")
+				return nil, apiutil.Conflict("multiple tenants represent the current Organisation", cause)
 			}
 			match = tenant
 		}

@@ -41,11 +41,11 @@ func ValidateTimeZone(name string) error {
 
 // Load reads one tenant's saved workflow definition through the gateway,
 // reporting failures as admission errors on path.
-func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tknPath, ns string, gk schema.GroupKind, name, agtName, wfName string, path *field.Path) (*gatewayapi.Workflow, error) {
-	resp, err := c.GetWorkflowWithResponse(ctx, agtName, wfName, gwreq.RequestEditor(tknPath, ns))
+func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tokenPath, ns string, gk schema.GroupKind, name, agent, workflow string, path *field.Path) (*gatewayapi.Workflow, error) {
+	resp, err := c.GetWorkflowWithResponse(ctx, agent, workflow, gwreq.RequestEditor(tokenPath, ns))
 	if err != nil {
-		fields := field.ErrorList{field.InternalError(path, fmt.Errorf("get workflow definition: %w", err))}
-		return nil, apierrors.NewInvalid(gk, name, fields)
+		err = fmt.Errorf("get workflow definition: %w", err)
+		return nil, apierrors.NewInvalid(gk, name, field.ErrorList{field.InternalError(path, err)})
 	}
 
 	if resp.JSON200 == nil {
@@ -63,7 +63,7 @@ func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tknPath, ns st
 			message = resp.JSON500.Message
 		}
 
-		fields := field.ErrorList{field.Invalid(path, wfName, message)}
+		fields := field.ErrorList{field.Invalid(path, workflow, message)}
 		return nil, apierrors.NewInvalid(gk, name, fields)
 	}
 

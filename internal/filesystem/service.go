@@ -141,7 +141,7 @@ func (s *service) readFile(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, ferr)
 		return
 	}
-	writeJSON(w, http.StatusOK, file)
+	writeJSON(w, r, http.StatusOK, file)
 }
 
 func (s *service) createFile(w http.ResponseWriter, r *http.Request) {
@@ -180,7 +180,7 @@ func (s *service) createFile(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, pathFailure(err))
 		return
 	}
-	writeJSON(w, http.StatusCreated, meta)
+	writeJSON(w, r, http.StatusCreated, meta)
 }
 
 func (s *service) writeFile(w http.ResponseWriter, r *http.Request) {
@@ -246,8 +246,21 @@ func (s *service) writeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// restore swaps the previous content back after an exchange. A failed
+	// restore keeps tmp, which then holds the only copy of that content.
+	restore := func() error {
+		restored, err := exchangeFiles(s.root, tmp, req.Path)
+		if err == nil && !restored {
+			err = errors.New("atomic file exchange unavailable during restore")
+		}
+		if err != nil {
+			removeTmp = false
+		}
+		return err
+	}
+	var exchanged bool
 	if !overwrite {
-		exchanged, err := exchangeFiles(s.root, tmp, req.Path)
+		exchanged, err = exchangeFiles(s.root, tmp, req.Path)
 		if err != nil {
 			if errors.Is(err, os.ErrNotExist) {
 				writeFailure(w, r, pathFailure(err))
@@ -267,40 +280,22 @@ func (s *service) writeFile(w http.ResponseWriter, r *http.Request) {
 				writeFailure(w, r, pathFailure(err))
 				return
 			}
-			restored, restoreErr := exchangeFiles(s.root, tmp, req.Path)
-			if restoreErr == nil && !restored {
-				restoreErr = errors.New("atomic file exchange unavailable during restore")
-			}
-			if restoreErr != nil {
-				removeTmp = false
-			}
-			writeFailure(w, r, internalFailure("validate replaced file", errors.Join(err, restoreErr)))
+			writeFailure(w, r, internalFailure("validate replaced file", errors.Join(err, restore())))
 			return
 		}
 		current.Path = req.Path
 		if current.Version != req.ExpectedVersion {
 			if exchanged {
-				restored, restoreErr := exchangeFiles(s.root, tmp, req.Path)
-				if restoreErr == nil && !restored {
-					restoreErr = errors.New("atomic file exchange unavailable during restore")
-				}
-				if restoreErr != nil {
-					removeTmp = false
-					writeFailure(w, r, internalFailure("restore version-conflicted file", restoreErr))
+				if err := restore(); err != nil {
+					writeFailure(w, r, internalFailure("restore version-conflicted file", err))
 					return
 				}
 			}
 			writeFailure(w, r, versionConflict(current))
 			return
 		}
-		if !exchanged {
-			if err := s.root.Rename(tmp, req.Path); err != nil {
-				writeFailure(w, r, pathFailure(err))
-				return
-			}
-		}
 	}
-	if overwrite {
+	if !exchanged {
 		if err := s.root.Rename(tmp, req.Path); err != nil {
 			writeFailure(w, r, pathFailure(err))
 			return
@@ -312,7 +307,7 @@ func (s *service) writeFile(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, pathFailure(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, meta)
+	writeJSON(w, r, http.StatusOK, meta)
 }
 
 func (s *service) stat(w http.ResponseWriter, r *http.Request) {
@@ -326,7 +321,7 @@ func (s *service) stat(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, pathFailure(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, meta)
+	writeJSON(w, r, http.StatusOK, meta)
 }
 
 func (s *service) readRaw(w http.ResponseWriter, r *http.Request) {
@@ -414,7 +409,7 @@ func (s *service) writeRaw(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, pathFailure(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, meta)
+	writeJSON(w, r, http.StatusOK, meta)
 }
 
 func (s *service) createDirectory(w http.ResponseWriter, r *http.Request) {
@@ -439,7 +434,7 @@ func (s *service) createDirectory(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, pathFailure(err))
 		return
 	}
-	writeJSON(w, http.StatusCreated, meta)
+	writeJSON(w, r, http.StatusCreated, meta)
 }
 
 func (s *service) rename(w http.ResponseWriter, r *http.Request) {
@@ -481,7 +476,7 @@ func (s *service) rename(w http.ResponseWriter, r *http.Request) {
 		writeFailure(w, r, pathFailure(err))
 		return
 	}
-	writeJSON(w, http.StatusOK, meta)
+	writeJSON(w, r, http.StatusOK, meta)
 }
 
 func (s *service) deleteEntry(w http.ResponseWriter, r *http.Request) {
@@ -739,20 +734,20 @@ func writeFailure(w http.ResponseWriter, r *http.Request, ferr *failure) {
 		)
 	}
 	if ferr.current != nil {
-		writeJSON(w, ferr.status, gatewayapi.AgentFileConflict{
+		writeJSON(w, r, ferr.status, gatewayapi.AgentFileConflict{
 			Code:    gatewayapi.FileVersionConflict,
 			Current: *ferr.current,
 			Message: ferr.message,
 		})
 		return
 	}
-	writeJSON(w, ferr.status, gatewayapi.Error{Code: ferr.code, Message: ferr.message})
+	writeJSON(w, r, ferr.status, gatewayapi.Error{Code: ferr.code, Message: ferr.message})
 }
 
-func writeJSON(w http.ResponseWriter, status int, value any) {
+func writeJSON(w http.ResponseWriter, r *http.Request, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(value); err != nil {
-		slog.Error("encode filesystem response", slog.Any("err", err))
+		slog.ErrorContext(r.Context(), "encode filesystem response", slog.Any("err", err))
 	}
 }

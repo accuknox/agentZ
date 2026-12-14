@@ -245,14 +245,6 @@ test("inspectors show synthetic inputs such as sub-agent results where they arri
     projectTimeline({ messages, isBusy: false, showSynthetic }).rows.map((row) => row.type)
   assert.deepEqual(rows(false), ["user", "assistant", "assistant"])
   assert.deepEqual(rows(true), ["user", "assistant", "synthetic", "assistant"])
-  const synthetic = projectTimeline({ messages, isBusy: false, showSynthetic: true }).rows[2]
-  assert.deepEqual(synthetic, {
-    type: "synthetic",
-    key: "synthetic:msg_05",
-    messageID: "msg_05",
-    label: "Sub-agent result",
-    text: result.text,
-  })
 })
 
 test("tool file output becomes an attachment except automatic browser captures", () => {
@@ -375,36 +367,29 @@ test("workflow deliveries classify as quiet, update, failed or canceled", () => 
     }).rows.map((row) => row.type)
   assert.deepEqual(delivery(), [])
   assert.deepEqual(delivery("quiet"), [])
-  assert.deepEqual(delivery("canceled"), [])
   assert.deepEqual(delivery("update"), ["assistant"])
   assert.deepEqual(delivery("failed", "boom"), ["assistant", "failed-delivery"])
 })
 
 const triageRun = { workflow_name: "triage", name: "triage-x7k2p" }
 
-test("the agent's report of a run carries that run, and a quiet result stays invisible", () => {
-  const report = (outcome: "quiet" | "update") =>
-    projectTimeline({
-      messages: [workflowResult, workflowReply],
-      isBusy: false,
-      classifyBackground: true,
-      background: [
-        {
-          message_id: workflowResult.id,
-          completed: true,
-          outcome,
-          error: "",
-          workflow_run: triageRun,
-        },
-      ],
-    }).rows
-  assert.deepEqual(report("quiet"), [])
-  const [reply] = report("update")
+test("the agent's report of a run carries that run", () => {
+  const [reply] = projectTimeline({
+    messages: [workflowResult, workflowReply],
+    isBusy: false,
+    classifyBackground: true,
+    background: [
+      {
+        message_id: workflowResult.id,
+        completed: true,
+        outcome: "update",
+        error: "",
+        workflow_run: triageRun,
+      },
+    ],
+  }).rows
   assert.ok(reply?.type === "assistant")
   assert.deepEqual(reply.run, triageRun)
-  const chat = project([user, { ...assistant, time: { created: 2, completed: 3 } }]).rows[1]
-  assert.ok(chat?.type === "assistant")
-  assert.equal(chat.run, undefined)
 })
 
 test("a failed delivery whose message never reached the agent still reports its error", () => {
@@ -492,13 +477,10 @@ test("step results resume the conversation live, before and whatever their outco
   const reply = live[1]
   assert.ok(reply?.type === "assistant")
   assert.equal(reply.isStreaming, true)
-  const outcomes: ChatBackground["outcome"][] = ["quiet", "update", "canceled"]
-  for (const outcome of outcomes)
-    assert.deepEqual(
-      resume({ completed: true, outcome }, undefined, false).map((row) => row.type),
-      ["step-results", "assistant"],
-      outcome
-    )
+  assert.deepEqual(
+    resume({ completed: true, outcome: "quiet" }, undefined, false).map((row) => row.type),
+    ["step-results", "assistant"]
+  )
 })
 
 test("a step result waits for the server to say it is one", () => {

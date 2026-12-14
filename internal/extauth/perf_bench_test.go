@@ -22,6 +22,11 @@ import (
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+type nativeInferenceCase struct {
+	name, owner, pool string
+	scope             api.ResourceScope
+}
+
 type inferenceCalls struct {
 	client.Client
 	kube, bao atomic.Int64
@@ -50,14 +55,21 @@ func benchmarkInferenceService(b *testing.B, ns string, objects ...client.Object
 		ObjectMeta: metav1.ObjectMeta{Name: "codex", Namespace: ns, UID: "original", Generation: 2},
 		Spec:       api.InferenceProviderSpec{Kind: api.InferenceProviderKindOpenAICodex},
 	}
-	calls := &inferenceCalls{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider).WithObjects(objects...).Build()}
-	payload := fmt.Sprintf(`{"data":{"data":{"kind":%q,"accountId":"account","token":{"access_token":"valid","expiry":"2100-01-01T00:00:00Z"}},"metadata":{"version":1}}}`, provider.Spec.Kind)
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider).WithObjects(objects...).Build()
+	calls := &inferenceCalls{Client: kube}
+	payload := fmt.Sprintf(
+		`{"data":{"data":{"kind":%q,"accountId":"account","token":{"access_token":"valid","expiry":"2100-01-01T00:00:00Z"}},"metadata":{"version":1}}}`,
+		provider.Spec.Kind,
+	)
 	httpClient := &http.Client{Transport: credentialTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host != "bao.invalid" || r.Method != http.MethodGet {
 			return nil, fmt.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
 		calls.bao.Add(1)
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(payload))}, nil
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(payload)),
+		}, nil
 	})}
 	bao, err := baoapi.NewClient(&baoapi.Config{Address: "http://bao.invalid", HttpClient: httpClient})
 	if err != nil {
@@ -70,39 +82,54 @@ func BenchmarkNativeInferenceCheck(b *testing.B) {
 	org := api.ScopeNamespace(api.ResourceScopeOrganisation, "org")
 	ns := api.ScopeNamespace(api.ResourceScopeWorkspace, "workspace")
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: ns, Labels: map[string]string{api.WorkspaceNameLabel: ns, api.TenantOrganizationIDLabel: org},
+		Name: ns,
+		Labels: map[string]string{
+			api.WorkspaceNameLabel:        ns,
+			api.TenantOrganizationIDLabel: org,
+		},
 	}}
 	workspace := &api.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: ns},
 		Spec:       api.WorkspaceSpec{OrganizationID: "org", WorkspaceID: "workspace"},
 	}
 	workspace.Spec.SelectedOrganizationResources.InferenceProviders = []string{"codex"}
-	for _, tc := range []struct {
-		name, owner, pool string
-		scope             api.ResourceScope
-	}{
-		{"Workspace", ns, "", api.ResourceScopeWorkspace},
-		{"Inherited", org, "", api.ResourceScopeOrganisation},
-		{"Pool", org, "pool", api.ResourceScopeOrganisation},
-	} {
+	cases := []nativeInferenceCase{
+		{name: "Workspace", owner: ns, scope: api.ResourceScopeWorkspace},
+		{name: "Inherited", owner: org, scope: api.ResourceScopeOrganisation},
+		{name: "Pool", owner: org, pool: "pool", scope: api.ResourceScopeOrganisation},
+	}
+	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
 			model := api.InferenceModelRef{Scope: tc.scope, Provider: "codex", Model: "model"}
 			sandbox := &api.Sandbox{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "sandbox"}}
 			objects := []client.Object{namespace, workspace, sandbox}
 			if tc.pool != "" {
 				pool := &api.InferencePool{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: tc.pool}}
-				pool.Spec.Members = []api.InferencePoolMember{{Scope: tc.scope, Provider: model.Provider, Model: model.Model}}
+				pool.Spec.Members = []api.InferencePoolMember{{
+					Scope:    tc.scope,
+					Provider: model.Provider,
+					Model:    model.Model,
+				}}
 				objects = append(objects, pool)
-				model = api.InferenceModelRef{Scope: api.ResourceScopeWorkspace, Provider: api.InferencePoolProvider, Model: tc.pool}
+				model = api.InferenceModelRef{
+					Scope:    api.ResourceScopeWorkspace,
+					Provider: api.InferencePoolProvider,
+					Model:    tc.pool,
+				}
 			}
 			sandbox.Spec.Inference.Models = []api.InferenceModelRef{model}
 			s, calls := benchmarkInferenceService(b, tc.owner, objects...)
 			check := &authv3.AttributeContext{
 				Source: &authv3.AttributeContext_Peer{Address: &corev3.Address{
-					Address: &corev3.Address_SocketAddress{SocketAddress: &corev3.SocketAddress{Address: "10.0.0.1"}},
+					Address: &corev3.Address_SocketAddress{
+						SocketAddress: &corev3.SocketAddress{Address: "10.0.0.1"},
+					},
 				}},
 				Request: &authv3.AttributeContext_Request{Http: &authv3.AttributeContext_HttpRequest{
-					Headers: map[string]string{inference.SandboxHeader: sandbox.Name, inference.SandboxNamespaceHeader: ns},
+					Headers: map[string]string{
+						inference.SandboxHeader:          sandbox.Name,
+						inference.SandboxNamespaceHeader: ns,
+					},
 				}},
 			}
 			attrs := requestAttrs{namespace: tc.owner, provider: "codex", pool: tc.pool}
@@ -128,11 +155,22 @@ func BenchmarkDelegationCheck(b *testing.B) {
 			body := prefix + strings.Repeat("x", size-len(prefix)-len(suffix)) + suffix
 			check := &authv3.CheckRequest{Attributes: &authv3.AttributeContext{
 				ContextExtensions: map[string]string{
-					"agentz.operation": "inference", "agentz.namespace": s.namespace, "agentz.name": "codex",
-					"agentz.uid": "original", "agentz.generation": "2", "agentz.target": "model", "agentz.model": "upstream",
+					"agentz.operation":  "inference",
+					"agentz.namespace":  s.namespace,
+					"agentz.name":       "codex",
+					"agentz.uid":        "original",
+					"agentz.generation": "2",
+					"agentz.target":     "model",
+					"agentz.model":      "upstream",
 				},
 				Request: &authv3.AttributeContext_Request{Http: &authv3.AttributeContext_HttpRequest{
-					Method: http.MethodPost, Path: "/v1/responses", Headers: map[string]string{"content-type": "application/json", inference.DelegatedTargetHeader: "model"}, Body: body,
+					Method: http.MethodPost,
+					Path:   "/v1/responses",
+					Headers: map[string]string{
+						"content-type":                  "application/json",
+						inference.DelegatedTargetHeader: "model",
+					},
+					Body: body,
 				}},
 			}}
 			ctx := b.Context()

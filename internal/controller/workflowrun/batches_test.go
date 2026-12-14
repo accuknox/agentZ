@@ -121,6 +121,7 @@ func (h *harness) pods() []corev1.Pod {
 	return pods.Items
 }
 
+// TestRunningRunKeepsItsBatches leaves the batches of a live run running.
 func TestRunningRunKeepsItsBatches(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -138,10 +139,23 @@ func TestChatBatchFollowsItsStepRun(t *testing.T) {
 	t.Parallel()
 	chat := func(uid types.UID) *agentzv1alpha1.StepRun {
 		return &agentzv1alpha1.StepRun{
-			ObjectMeta: metav1.ObjectMeta{Name: "chat", Namespace: testNamespace, UID: uid, OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: agentzv1alpha1.SchemeGroupVersion.String(), Kind: "Agent", Name: "agent", UID: "agent-uid", Controller: new(true),
-			}}},
-			Spec: agentzv1alpha1.StepRunSpec{AgentName: "agent", SessionID: "ses_chat", Generation: 1},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "chat",
+				Namespace: testNamespace,
+				UID:       uid,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
+					Kind:       "Agent",
+					Name:       "agent",
+					UID:        "agent-uid",
+					Controller: new(true),
+				}},
+			},
+			Spec: agentzv1alpha1.StepRunSpec{
+				AgentName:  "agent",
+				SessionID:  "ses_chat",
+				Generation: 1,
+			},
 		}
 	}
 	for _, name := range []string{"deleted", "recreated"} {
@@ -273,6 +287,8 @@ func TestBatchCleanupWaitsForItsWorkloads(t *testing.T) {
 	}
 }
 
+// TestInadmissibleStepFails fails a step Kueue can never admit and leaves one
+// that waits for quota.
 func TestInadmissibleStepFails(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -297,7 +313,8 @@ func TestInadmissibleStepFails(t *testing.T) {
 	}
 	exceeds := "insufficient quota for cpu in flavor agentz-step, request > maximum capacity"
 	condition("big", kueue.WorkloadQuotaReservedReasonExceedsMaxQuota, exceeds)
-	condition("waiting", kueue.WorkloadQuotaReservedReasonWaitingForQuota, "insufficient unused quota for cpu in flavor agentz-step")
+	waiting := "insufficient unused quota for cpu in flavor agentz-step"
+	condition("waiting", kueue.WorkloadQuotaReservedReasonWaitingForQuota, waiting)
 	h.reconcileBatch(key)
 	for _, pod := range h.pods() {
 		switch pod.Name {
@@ -332,7 +349,10 @@ func TestDeletedPodKeepsItsStepTimes(t *testing.T) {
 	}
 	main := func(state corev1.ContainerState) {
 		t.Helper()
-		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{Name: "main", State: state}}}
+		pod.Status = corev1.PodStatus{
+			Phase:             corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{Name: "main", State: state}},
+		}
 		if err := h.r.Status().Update(ctx, &pod); err != nil {
 			t.Fatal(err)
 		}
@@ -343,11 +363,21 @@ func TestDeletedPodKeepsItsStepTimes(t *testing.T) {
 		if err := h.r.Get(ctx, key, wf); err != nil {
 			t.Fatal(err)
 		}
-		wf.Status.Nodes = wfv1.Nodes{"node-a": {ID: "node-a", Name: wf.Name + ".a", Type: wfv1.NodeTypePod, Phase: phase}}
+		wf.Status.Nodes = wfv1.Nodes{
+			"node-a": {
+				ID:    "node-a",
+				Name:  wf.Name + ".a",
+				Type:  wfv1.NodeTypePod,
+				Phase: phase,
+			},
+		}
 		if err := h.r.Update(ctx, wf); err != nil {
 			t.Fatal(err)
 		}
 		return wf
+	}
+	running := corev1.ContainerState{
+		Running: &corev1.ContainerStateRunning{StartedAt: started},
 	}
 	step := func(wf *wfv1.Workflow) gatewayapi.RunStep {
 		t.Helper()
@@ -358,13 +388,14 @@ func TestDeletedPodKeepsItsStepTimes(t *testing.T) {
 		return status.Steps[0]
 	}
 
-	main(corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}})
+	main(running)
 	node(wfv1.NodeRunning)
 	h.reconcileBatch(key)
 	if err := h.r.Delete(ctx, &pod); err != nil {
 		t.Fatal(err)
 	}
-	if got := step(node(wfv1.NodeError)); got.StartedAt == nil || !got.StartedAt.Equal(started.Time) {
+	got := step(node(wfv1.NodeError))
+	if got.StartedAt == nil || !got.StartedAt.Equal(started.Time) {
 		t.Fatalf("deleted pod's step started at %v, want %v", got.StartedAt, started)
 	}
 
@@ -376,19 +407,24 @@ func TestDeletedPodKeepsItsStepTimes(t *testing.T) {
 	if err := h.r.Update(ctx, &pod); err != nil {
 		t.Fatal(err)
 	}
-	main(corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}})
+	main(running)
 	node(wfv1.NodeRunning)
 	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
 	if err := h.r.Status().Update(ctx, run); err != nil {
 		t.Fatal(err)
 	}
 	h.reconcileBatch(key)
-	if err := h.r.Get(ctx, client.ObjectKeyFromObject(&pod), &pod); err != nil || pod.DeletionTimestamp == nil {
+	err := h.r.Get(ctx, client.ObjectKeyFromObject(&pod), &pod)
+	if err != nil || pod.DeletionTimestamp == nil {
 		t.Fatalf("cancellation did not delete the pod: %v", err)
 	}
-	main(corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 143, StartedAt: started, FinishedAt: finished}})
+	main(corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		ExitCode:   143,
+		StartedAt:  started,
+		FinishedAt: finished,
+	}})
 	h.reconcileBatch(key)
-	got := step(node(wfv1.NodeFailed))
+	got = step(node(wfv1.NodeFailed))
 	if got.CompletedAt == nil || !got.CompletedAt.Equal(finished.Time) {
 		t.Fatalf("canceled step completed at %v, want %v", got.CompletedAt, finished)
 	}

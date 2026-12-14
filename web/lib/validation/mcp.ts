@@ -10,23 +10,14 @@ const reservedHeaderNames = new Set([
   "content-length",
 ])
 
-const authLocationHeaderSchema = z.object({
-  name: z
-    .string({ error: "Header name must be text" })
+function optionalText(error: string) {
+  return z
+    .string({ error })
     .optional()
-    .transform((value) => value?.trim() || undefined),
-  prefix: z
-    .string({ error: "Header prefix must be text" })
-    .optional()
-    .transform((value) => (value === undefined ? undefined : value.trim())),
-})
+    .transform((value) => value?.trim() || undefined)
+}
 
-// URL checks must abort before credential refinements construct a URL.
-const optionalHTTPSURLSchema = z
-  .string({ error: "URL must be text" })
-  .optional()
-  .transform((value) => value?.trim() || undefined)
-  .pipe(httpsURL("URL").optional())
+const optionalHTTPSURLSchema = optionalText("URL must be text").pipe(httpsURL("URL").optional())
 const oauthScopesInputSchema = z
   .string({ error: "OAuth scopes must be text" })
   .optional()
@@ -45,16 +36,6 @@ export const defaultMcpAuthLocation = {
   },
 } satisfies McpConnectionAuthLocation
 
-const authLocationResultSchema = authLocationHeaderSchema.superRefine((value, ctx) => {
-  if (!value.name && value.prefix !== undefined) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["name"],
-      message: "Header name is required when a prefix is set",
-    })
-  }
-})
-
 const formSchema = z.object({
   name: z
     .string({
@@ -62,18 +43,13 @@ const formSchema = z.object({
     })
     .trim()
     .min(1, "Name is required")
-    .refine((value) => value.length <= 128, {
-      message: "Name must be at most 128 characters",
-    }),
+    .max(128, "Name must be at most 128 characters"),
   endpoint_url: z
     .string({ error: "MCP server URL is required" })
     .trim()
     .min(1, "MCP server URL is required")
     .pipe(httpsURL("MCP server URL")),
-  endpoint_timeout: z
-    .string({ error: "Endpoint timeout must be text" })
-    .optional()
-    .transform((value) => value?.trim() || undefined),
+  endpoint_timeout: optionalText("Endpoint timeout must be text"),
   extra_headers: z.array(
     z.object({
       key: z.string({ error: "Header key must be text" }).trim(),
@@ -87,62 +63,36 @@ const formSchema = z.object({
       error: "OAuth discovery state is invalid",
     })
     .default("idle"),
-  bearer_token: z
-    .string({ error: "Bearer token must be text" })
-    .optional()
-    .transform((value) => value?.trim() || undefined),
+  bearer_token: optionalText("Bearer token must be text"),
   oauth_scopes: oauthScopesInputSchema,
-  oauth_client_id: z
-    .string({ error: "Client ID must be text" })
-    .optional()
-    .transform((value) => value?.trim() || undefined),
-  oauth_client_secret: z
-    .string({ error: "Client secret must be text" })
-    .optional()
-    .transform((value) => value?.trim() || undefined),
+  oauth_client_id: optionalText("Client ID must be text"),
+  oauth_client_secret: optionalText("Client secret must be text"),
   oauth_issuer: optionalHTTPSURLSchema,
   oauth_authorization_endpoint: optionalHTTPSURLSchema,
   oauth_token_endpoint: optionalHTTPSURLSchema,
   oauth_registration_endpoint: optionalHTTPSURLSchema,
   oauth_resource: optionalHTTPSURLSchema,
-  oauth_location_header_name: z
-    .string({ error: "OAuth header name must be text" })
-    .optional()
-    .transform((value) => value?.trim() || undefined),
-  oauth_location_header_prefix: z
-    .string({ error: "OAuth header prefix must be text" })
-    .optional()
-    .transform((value) => value?.trim() || undefined),
-  bearer_location_header_name: z
-    .string({ error: "Bearer header name must be text" })
-    .optional()
-    .transform((value) => value?.trim() || undefined),
-  bearer_location_header_prefix: z
-    .string({ error: "Bearer header prefix must be text" })
-    .optional()
-    .transform((value) => value?.trim() || undefined),
+  oauth_location_header_name: optionalText("OAuth header name must be text"),
+  oauth_location_header_prefix: optionalText("OAuth header prefix must be text"),
+  bearer_location_header_name: optionalText("Bearer header name must be text"),
+  bearer_location_header_prefix: optionalText("Bearer header prefix must be text"),
 })
 
 export type McpFormInput = z.input<typeof formSchema>
 export type McpFormValues = z.output<typeof formSchema>
 
-function authLocationIssues(
+function checkAuthLocation(
+  ctx: z.RefinementCtx,
   kind: "bearer" | "oauth",
-  location: z.infer<typeof authLocationHeaderSchema>
+  name: string | undefined,
+  prefix: string | undefined
 ) {
-  const parsed = authLocationResultSchema.safeParse(location)
-  if (parsed.success) {
-    return []
-  }
-
-  return parsed.error.issues.map((issue) => ({
-    path: [
-      issue.path.at(-1) === "prefix"
-        ? `${kind}_location_header_prefix`
-        : `${kind}_location_header_name`,
-    ],
-    message: issue.message,
-  }))
+  if (name || prefix === undefined) return
+  ctx.addIssue({
+    code: "custom",
+    path: [`${kind}_location_header_name`],
+    message: "Header name is required when a prefix is set",
+  })
 }
 
 export const mcpFormSchema = formSchema.superRefine((value, ctx) => {
@@ -160,25 +110,21 @@ export const mcpFormSchema = formSchema.superRefine((value, ctx) => {
   }
 
   for (const [index, header] of value.extra_headers.entries()) {
-    if (!header.key || !header.value) {
-      if (!header.key) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["extra_headers", index, "key"],
-          message: "Header key is required",
-        })
-      }
-      if (!header.value) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["extra_headers", index, "value"],
-          message: "Header value is required",
-        })
-      }
-      continue
+    if (!header.key) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["extra_headers", index, "key"],
+        message: "Header key is required",
+      })
     }
-
-    if (reservedHeaderNames.has(header.key.toLowerCase())) {
+    if (!header.value) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["extra_headers", index, "value"],
+        message: "Header value is required",
+      })
+    }
+    if (header.key && header.value && reservedHeaderNames.has(header.key.toLowerCase())) {
       ctx.addIssue({
         code: "custom",
         path: ["extra_headers", index, "key"],
@@ -198,16 +144,12 @@ export const mcpFormSchema = formSchema.superRefine((value, ctx) => {
       })
     }
 
-    for (const issue of authLocationIssues("bearer", {
-      name: value.bearer_location_header_name,
-      prefix: value.bearer_location_header_prefix,
-    })) {
-      ctx.addIssue({
-        code: "custom",
-        path: issue.path,
-        message: issue.message,
-      })
-    }
+    checkAuthLocation(
+      ctx,
+      "bearer",
+      value.bearer_location_header_name,
+      value.bearer_location_header_prefix
+    )
     return
   }
 
@@ -267,33 +209,20 @@ export const mcpFormSchema = formSchema.superRefine((value, ctx) => {
     })
   }
 
-  for (const issue of authLocationIssues("oauth", {
-    name: value.oauth_location_header_name,
-    prefix: value.oauth_location_header_prefix,
-  })) {
-    ctx.addIssue({
-      code: "custom",
-      path: issue.path,
-      message: issue.message,
-    })
-  }
+  checkAuthLocation(
+    ctx,
+    "oauth",
+    value.oauth_location_header_name,
+    value.oauth_location_header_prefix
+  )
 })
 
 function authLocationFromInputs(
   name?: string,
   prefix?: string
 ): McpConnectionAuthLocation | undefined {
-  const parsed = authLocationResultSchema.parse({ name, prefix })
-  if (!parsed.name) {
-    return undefined
-  }
-
-  return {
-    header: {
-      name: parsed.name,
-      ...(parsed.prefix !== undefined ? { prefix: parsed.prefix } : {}),
-    },
-  }
+  if (!name) return undefined
+  return { header: { name, ...(prefix !== undefined && { prefix }) } }
 }
 
 export type ParsedMcpForm = {

@@ -5,7 +5,7 @@ import { redirect } from "next/navigation"
 
 export const metadata = { title: "Lens" }
 
-type Props = { params: Promise<{ orgSlug: string; workspaceSlug: string }> }
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens">
 
 export default function LensPage(props: Props) {
   return (

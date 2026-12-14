@@ -10,10 +10,6 @@ import {
   ChevronRight,
   Layers3,
   Regex,
-  MessagesSquare,
-  MessageSquareText,
-  ScrollText,
-  Wrench,
   Clock3,
   Info,
   TriangleAlert,
@@ -25,7 +21,13 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Separator } from "@/components/ui/separator"
 import { Skeleton } from "@/components/ui/skeleton"
 import { formatTimestamp } from "@/lib/format"
-import { contentScopes, detectorProviders, detectors, verdicts } from "./event-shared"
+import {
+  contentScopes,
+  detectorProviders,
+  detectors,
+  inspectedContent,
+  verdicts,
+} from "./event-shared"
 import { GuardrailProviderIcon } from "./provider-shared"
 
 export function GuardrailEventDetail({
@@ -43,15 +45,7 @@ export function GuardrailEventDetail({
   const { context } = evaluation
   const verdict = verdicts[evaluation.action]
   const failed = context?.reason === "checker_error"
-  const scope =
-    context?.matchedScope ?? (context?.scopes.length === 1 ? context.scopes[0] : undefined)
-  let ContentIcon = evaluation.phase === "response" ? MessageSquareText : MessagesSquare
-  let content = evaluation.phase === "response" ? "Model response" : "Model request"
-  if (scope) content = contentScopes[scope]
-  if (scope === "instructions") ContentIcon = ScrollText
-  if (scope === "toolArguments" || scope === "toolResults") ContentIcon = Wrench
-  if (scope === "conversation")
-    content = evaluation.phase === "response" ? "Assistant response" : "Chat messages"
+  const { scope, icon: ContentIcon, label: content } = inspectedContent(evaluation)
   const policy = context?.policyName || context?.policyId
   const provider = detectorProviders[evaluation.guard]
   const investigation = useQuery(
@@ -68,12 +62,9 @@ export function GuardrailEventDetail({
   )
   const captured = investigation.data
   const messageSection = evaluation.phase === "response" ? "output_messages" : "input_messages"
-  const scopeSection =
-    scope === "toolArguments"
-      ? "tool_arguments"
-      : scope === "toolResults"
-        ? "tool_result"
-        : messageSection
+  let scopeSection: string = messageSection
+  if (scope === "toolArguments") scopeSection = "tool_arguments"
+  if (scope === "toolResults") scopeSection = "tool_result"
   const section = captured?.span?.payload.some((item) => item.key === scopeSection && !item.empty)
     ? scopeSection
     : messageSection
@@ -92,6 +83,9 @@ export function GuardrailEventDetail({
   let contentHeading = content
   if (evaluation.phase === "request")
     contentHeading = requestBody ? "Request before checks" : "Captured model input"
+  let emptyTitle = "Trace unavailable"
+  if (captured?.source)
+    emptyTitle = captured.contentError ? "Content unavailable" : "Content was not captured"
   const workspacePath = captured?.workspaceSlug
     ? `/orgs/${orgSlug}/workspaces/${captured.workspaceSlug}`
     : undefined
@@ -348,13 +342,7 @@ export function GuardrailEventDetail({
           </div>
         ) : (
           <div className="flex flex-col gap-1.5 rounded-lg border-2 border-dashed border-muted-foreground/30 px-4 py-5">
-            <p className="text-sm font-medium">
-              {captured?.source
-                ? captured.contentError
-                  ? "Content unavailable"
-                  : "Content was not captured"
-                : "Trace unavailable"}
-            </p>
+            <p className="text-sm font-medium">{emptyTitle}</p>
             <p className="max-w-lg text-sm leading-relaxed text-muted-foreground">
               {investigation.error?.message ||
                 captured?.contentError ||

@@ -4,7 +4,6 @@ import type { Route } from "next"
 import Image from "next/image"
 import { usePathname, useRouter } from "next/navigation"
 import { createContext, useContext, useEffect, useTransition } from "react"
-
 import { toast } from "sonner"
 
 /** Remove restoration hints after arrival so copied links retain explicit-link behavior. */

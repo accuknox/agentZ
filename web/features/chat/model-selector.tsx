@@ -20,11 +20,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import {
-  SelectTrigger as ReasoningSelectTrigger,
   Select,
   SelectContent,
   SelectGroup,
   SelectItem,
+  SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
 import type { ProviderModelItem } from "@/data/types"
@@ -88,7 +88,7 @@ export function ModelSelector({
             onValueChange={handleReasoningLevelChange}
             value={selectedReasoningLevel}
           >
-            <ReasoningSelectTrigger
+            <SelectTrigger
               aria-label="Reasoning level"
               className="h-8 min-w-16 gap-1.5 px-2 text-muted-foreground hover:text-foreground data-[state=open]:text-foreground"
               size="sm"
@@ -96,13 +96,13 @@ export function ModelSelector({
             >
               <GaugeIcon />
               <SelectValue placeholder="Reasoning" />
-            </ReasoningSelectTrigger>
+            </SelectTrigger>
             <SelectContent align="end" position="popper" side="top" sideOffset={8}>
               <SelectGroup>
                 <SelectItem value={DEFAULT_REASONING_LEVEL}>Default</SelectItem>
                 {reasoningVariants.map((variant) => (
                   <SelectItem key={variant} value={variant}>
-                    {variant.length ? variant[0]?.toUpperCase() + variant.slice(1) : variant}
+                    {variant.charAt(0).toUpperCase() + variant.slice(1)}
                   </SelectItem>
                 ))}
               </SelectGroup>

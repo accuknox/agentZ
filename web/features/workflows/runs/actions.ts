@@ -1,7 +1,7 @@
 "use server"
 
 import "server-only"
-import { gatewayAction } from "@/data/gateway"
+import { gatewayAction, serverCall } from "@/data/gateway"
 
 import type { Route } from "next"
 import { updateTag } from "next/cache"
@@ -16,19 +16,9 @@ import {
 import { workspaceWorkflowRunsTag } from "@/data/cache"
 import { workflowScheduleArbitraryJSONSchema } from "@/lib/validation/workflow-schedule"
 import { workflowRunPath } from "@/lib/workflow-routes"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
-import type { WorkflowActionScope } from "@/data/types"
+import type { FormState, WorkflowActionScope } from "@/data/types"
 
-export type DeleteWorkflowRunActionState = {
-  success: boolean
-  error?: Error
-}
-
-export type TriggerWorkflowRunActionState = {
-  success: boolean
-  error?: Error
-  href?: Route
-}
+export type TriggerWorkflowRunActionState = FormState & { href?: Route }
 
 const startWorkflowRunFormSchema = z.object({
   inputs: workflowScheduleArbitraryJSONSchema,
@@ -55,9 +45,9 @@ export async function deleteWorkflowRunAction(
   scope: WorkflowActionScope,
   agentName: string,
   workflowName: string,
-  _: DeleteWorkflowRunActionState,
+  _: FormState,
   formData: FormData
-): Promise<DeleteWorkflowRunActionState> {
+): Promise<FormState> {
   const result = await gatewayAction(
     scope,
     deleteWorkflowRunFormSchema,
@@ -139,8 +129,7 @@ export async function cancelWorkflowRunAction(
   runName: string
 ): Promise<Error | undefined> {
   const { error } = await cancelWorkflowRun({
-    client: getGatewayServerClient(scope.workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
+    ...serverCall(scope.workspaceId),
     path: { agentName, workflowName, runName },
   })
   if (!error) updateTag(workspaceWorkflowRunsTag(scope.workspaceId))

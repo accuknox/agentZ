@@ -78,9 +78,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     () => resources.filter((resource) => resource.selected).map((resource) => resource.name),
     [resources]
   )
-  const [selected, setSelected] = React.useState(() =>
-    resources.filter((resource) => resource.selected).map((resource) => resource.name)
-  )
+  const [selected, setSelected] = React.useState(serverSelected)
   const serverSelectedKey = serverSelected.join("\0")
   const [selectedBaselineKey, setSelectedBaselineKey] = React.useState(serverSelectedKey)
   if (selectedBaselineKey !== serverSelectedKey) {
@@ -101,21 +99,24 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     if (result.saved) toast.success("Inherited resources updated")
     return result
   }, {})
-  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkspaceInheritedResource>[]>(
-    () => [
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkspaceInheritedResource>[]>(() => {
+    const displayName = (resource: WorkspaceInheritedResource) =>
+      displayNames ? displayNames[resource.name] : resource.name
+    const isLocked = (resource: WorkspaceInheritedResource) =>
+      selected.includes(resource.name) &&
+      (resource.consumers.length > 0 || Boolean(resource.disabled_reason))
+    return [
       {
         id: "selected",
         header: "Use",
         cell: ({ row }) => {
           const resource = row.original
-          const displayName = displayNames ? displayNames[resource.name] : resource.name
           const checked = selected.includes(resource.name)
-          const locked =
-            checked && (resource.consumers.length > 0 || Boolean(resource.disabled_reason))
+          const locked = isLocked(resource)
           const checkbox = (
             <Checkbox
               aria-busy={pending}
-              aria-label={`${checked ? "Unselect" : "Select"} ${displayName}`}
+              aria-label={`${checked ? "Unselect" : "Select"} ${displayName(resource)}`}
               checked={checked}
               disabled={pending || locked}
               onCheckedChange={(next) =>
@@ -142,22 +143,20 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
       {
         id: "name",
         enableSorting: true,
-        accessorFn: (resource) => (displayNames ? displayNames[resource.name] : resource.name),
+        accessorFn: displayName,
         header: "Name",
         cell: ({ row }) => {
           const resource = row.original
-          const displayName = displayNames ? displayNames[resource.name] : resource.name
-          const locked =
-            selected.includes(resource.name) &&
-            (resource.consumers.length > 0 || Boolean(resource.disabled_reason))
           const description =
             resource.disabled_reason ??
-            (locked ? "Remove all consumers before unselecting this resource." : undefined)
+            (isLocked(resource)
+              ? "Remove all consumers before unselecting this resource."
+              : undefined)
           return (
             <>
               <div className="flex min-w-0 items-center gap-2">
                 {icons[resource.name]}
-                <div className="font-medium break-all">{displayName}</div>
+                <div className="font-medium break-all">{displayName(resource)}</div>
               </div>
               {description ? (
                 <p className="mt-1 text-xs text-muted-foreground">{description}</p>
@@ -221,9 +220,8 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
             </ul>
           ),
       },
-    ],
-    [displayNames, icons, orgSlug, pending, selected, workspaceSlug]
-  )
+    ]
+  }, [displayNames, icons, orgSlug, pending, selected, workspaceSlug])
   const table = useTable({
     data: resources,
     columns,

@@ -7,8 +7,6 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import { Box, Save, Wrench, CircleAlert } from "lucide-react"
 import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
-// The closed dialog keeps the editor unmounted. Only its code loads here.
-// A lazy fallback would resize the dialog when the editor becomes ready.
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { DialogClose, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -240,9 +238,7 @@ function SandboxSelect({
 
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          void loadNextPage()
-        }
+        if (entries.some((entry) => entry.isIntersecting)) loadNextPage()
       },
       { rootMargin: "48px" }
     )
@@ -393,7 +389,6 @@ export default function AgentForm({
               field = "sandboxName"
               break
             case "browser":
-            case "browser.enabled":
             case "browserEnabled":
               field = "browserEnabled"
               break

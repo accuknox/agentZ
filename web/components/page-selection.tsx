@@ -111,8 +111,7 @@ export function PageSelectionProvider({
     invalid: PageSelection[],
     resolvedAt: number
   ) {
-    const at = resolvedAt
-    invalidated.current.push(...invalid.map((resource) => ({ resource, at })))
+    invalidated.current.push(...invalid.map((resource) => ({ resource, at: resolvedAt })))
     if (
       selected &&
       invalidated.current.some(
@@ -134,7 +133,7 @@ export function PageSelectionProvider({
       storageUnavailable.current = !document.cookie
         .split("; ")
         .includes(`${selectionCookie}=${value}`)
-      channel.current?.postMessage({ scope, invalid, at })
+      channel.current?.postMessage({ scope, invalid, at: resolvedAt })
     } catch {
       // Keep this tab usable when browser persistence is disabled.
       storageUnavailable.current = true

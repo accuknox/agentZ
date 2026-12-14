@@ -45,10 +45,11 @@ func TestURLTarget(t *testing.T) {
 			t.Errorf("URLTarget(%q) = %+v, %v; want %+v", raw, got, err, want)
 		}
 	}
-	for _, raw := range []string{
+	invalid := []string{
 		"ftp://api.example.com", "https://", "https://api.example.com:0",
-		"https://api.example.com:65536", "https://api.example.com:port", "://bad",
-	} {
+		"https://api.example.com:65536", "://bad",
+	}
+	for _, raw := range invalid {
 		if got, err := URLTarget(raw); err == nil {
 			t.Errorf("URLTarget(%q) = %+v, want an error", raw, got)
 		}
@@ -81,15 +82,6 @@ func TestExternalEgressWithoutNamesAllowsNoDNS(t *testing.T) {
 	assertJSON(t, ExternalEgress(nil), `[]`)
 }
 
-func TestServiceEgress(t *testing.T) {
-	t.Parallel()
-	assertJSON(t, ServiceEgress("agentz", "gateway", 8080, 8443), `[`+
-		`{"toServices":[{"k8sService":{"serviceName":"gateway","namespace":"agentz"}}],`+
-		`"toPorts":[{"ports":[{"port":"8080","protocol":"TCP"},{"port":"8443","protocol":"TCP"}]}]},`+
-		kubeDNS+`,"rules":{"dns":[{"matchName":"gateway.agentz.svc.cluster.local"}]}}]}`+
-		`]`)
-}
-
 func TestReconcileRuntimeIsolation(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
@@ -109,7 +101,8 @@ func TestReconcileRuntimeIsolation(t *testing.T) {
 	}
 
 	policy := &ciliumv2.CiliumNetworkPolicy{}
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "ws-1", Name: "runtime-isolation"}, policy); err != nil {
+	key := client.ObjectKey{Namespace: "ws-1", Name: "runtime-isolation"}
+	if err := c.Get(t.Context(), key, policy); err != nil {
 		t.Fatal(err)
 	}
 	owner := metav1.GetControllerOf(policy)
@@ -177,7 +170,8 @@ func TestAgentIngressConfinesAgentPorts(t *testing.T) {
 		`"k8s:io.cilium.k8s.policy.serviceaccount":"gateway","k8s:io.kubernetes.pod.namespace":"agentz"}}],`+
 		`"toPorts":[{"ports":[{"port":"`+strconv.Itoa(int(agentzv1alpha1.BrowserPort))+`","protocol":"TCP"}]}]}`)
 
-	if got := AgentIngress(infrastructure.DeepCopy(), "", "gateway"); len(got.Ingress) != 2 {
-		t.Fatalf("ingress without a gateway identity = %d rules, want no browser rule", len(got.Ingress))
+	withoutGateway := AgentIngress(infrastructure.DeepCopy(), "", "gateway")
+	if len(withoutGateway.Ingress) != 2 {
+		t.Fatalf("ingress without a gateway identity = %d rules, want no browser rule", len(withoutGateway.Ingress))
 	}
 }

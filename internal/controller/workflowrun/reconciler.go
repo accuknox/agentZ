@@ -14,6 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// Package workflowrun drives WorkflowRuns through their agent sessions and
+// step batches.
 package workflowrun
 
 import (
@@ -167,7 +169,8 @@ func (r *Reconciler) waitForSession(ctx context.Context, run *agentzv1alpha1.Wor
 	// The result goes to a conversation of the Agent, so wake it rather than
 	// wait for someone else to.
 	ready := apimeta.FindStatusCondition(agent.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
-	if ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking) {
+	asleep := ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking)
+	if asleep {
 		resp, err := r.GatewayClient.WakeAgentWithResponse(ctx, run.Spec.AgentName, gwreq.RequestEditor(r.TokenPath, run.Namespace))
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("wake agent: %w", err)
@@ -348,11 +351,7 @@ func (r *Reconciler) updateFinalizer(ctx context.Context, run *agentzv1alpha1.Wo
 		if !controllerutil.RemoveFinalizer(current, finalizer) {
 			return nil
 		}
-		err := r.Update(ctx, current)
-		if errors.Is(err, context.Canceled) {
-			return nil
-		}
-		return client.IgnoreNotFound(err)
+		return client.IgnoreNotFound(r.Update(ctx, current))
 	})
 }
 
@@ -518,7 +517,8 @@ func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1
 	}
 
 	err = r.abortRun(ctx, run)
-	cond := ctrlutil.Condition(run.Generation, agentzv1alpha1.WorkflowRunConditionSessionAborted, metav1.ConditionTrue, agentzv1alpha1.WorkflowRunConditionSessionAborted, "workflow session cancellation is confirmed")
+	const aborted = agentzv1alpha1.WorkflowRunConditionSessionAborted
+	cond := ctrlutil.Condition(run.Generation, aborted, metav1.ConditionTrue, aborted, "workflow session cancellation is confirmed")
 	if err != nil {
 		cond.Status = metav1.ConditionFalse
 		cond.Reason = agentzv1alpha1.WorkflowRunReasonGatewayError
@@ -595,10 +595,8 @@ func (r *Reconciler) recordTokens(ctx context.Context, run *agentzv1alpha1.Workf
 	if !settled {
 		return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
 	}
-	execution, err := workflow.ReadExecution(
-		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	execution, err := workflow.ReadExecution(ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID, editor)
 	if err != nil && !errors.Is(err, workflow.ErrSessionNotFound) {
 		return ctrl.Result{}, fmt.Errorf("read workflow session usage: %w", err)
 	}
@@ -614,8 +612,23 @@ func (r *Reconciler) markPending(ctx context.Context, run *agentzv1alpha1.Workfl
 	return r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 		status.Phase = agentzv1alpha1.WorkflowRunPhasePending
 		status.ObservedGeneration = run.Generation
-		setActiveConditions(status, run.Generation, agentzv1alpha1.WorkflowRunReasonPending, "workflow run is pending")
-		status.SetCondition(ctrlutil.Condition(run.Generation, agentzv1alpha1.WorkflowRunConditionProgressing, metav1.ConditionTrue, agentzv1alpha1.WorkflowRunReasonPending, "workflow run is waiting to start"))
+		const reason = agentzv1alpha1.WorkflowRunReasonPending
+		ready := ctrlutil.Condition(
+			run.Generation,
+			agentzv1alpha1.WorkflowRunConditionReady,
+			metav1.ConditionFalse,
+			reason,
+			"workflow run is pending",
+		)
+		progressing := ctrlutil.Condition(
+			run.Generation,
+			agentzv1alpha1.WorkflowRunConditionProgressing,
+			metav1.ConditionTrue,
+			reason,
+			"workflow run is waiting to start",
+		)
+		status.SetCondition(ready)
+		status.SetCondition(progressing)
 	})
 }
 

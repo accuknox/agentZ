@@ -67,11 +67,9 @@ export function useAuthRequirements(
     oauthTokenEndpoint = "",
   ] = oauthFields
   const oauthClientCredentialsRequired =
-    Boolean(oauthClientID?.trim()) ||
-    Boolean(oauthClientSecret?.trim()) ||
-    (authMode === "oauth" &&
-      oauthDiscoveryState === "success" &&
-      !oauthRegistrationEndpoint?.trim())
+    Boolean(oauthClientID.trim()) ||
+    Boolean(oauthClientSecret.trim()) ||
+    (authMode === "oauth" && oauthDiscoveryState === "success" && !oauthRegistrationEndpoint.trim())
   const oauthAdvancedRequiredFields = React.useMemo(
     () =>
       new Set<OauthAdvancedFieldName>(
@@ -123,18 +121,18 @@ export function McpAuthentication({
   const hasOAuthAdvancedAttention =
     authMode === "oauth" &&
     (oauthAdvancedRequiredFields.size > 0 ||
-      Boolean(discoveryWarningVisible) ||
+      discoveryWarningVisible ||
       oauthAdvancedFields.some((field) => Boolean(errors[field.name])))
-  const previousAttention = React.useRef<string[]>([])
-  React.useEffect(() => {
-    const attention = [
-      ...(hasOAuthClientCredentialsAttention ? [clientCredentialsAccordionItem] : []),
-      ...(hasOAuthAdvancedAttention ? [advancedAccordionItem] : []),
-    ]
-    const added = attention.filter((item) => !previousAttention.current.includes(item))
-    previousAttention.current = attention
+  const attention = [
+    ...(hasOAuthClientCredentialsAttention ? [clientCredentialsAccordionItem] : []),
+    ...(hasOAuthAdvancedAttention ? [advancedAccordionItem] : []),
+  ]
+  const [previousAttention, setPreviousAttention] = React.useState<string[]>([])
+  if (attention.join() !== previousAttention.join()) {
+    setPreviousAttention(attention)
+    const added = attention.filter((item) => !previousAttention.includes(item))
     if (added.length) setUserExpandedAccordions((current) => [...new Set([...current, ...added])])
-  }, [hasOAuthAdvancedAttention, hasOAuthClientCredentialsAttention])
+  }
 
   return (
     <>

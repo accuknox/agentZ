@@ -122,10 +122,9 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 	if payload.Operation != job.Operation {
 		return fmt.Errorf("cleanup payload operation %q does not match job operation %q", payload.Operation, job.Operation)
 	}
-	if job.Operation == gatewaydb.DestructiveOperationWorkspaceDelete {
-		return s.processWorkspaceCleanup(ctx, job, payload)
-	}
 	switch job.Operation {
+	case gatewaydb.DestructiveOperationWorkspaceDelete:
+		return s.processWorkspaceCleanup(ctx, job, payload)
 	case gatewaydb.DestructiveOperationMembershipDisable,
 		gatewaydb.DestructiveOperationMembershipRemove,
 		gatewaydb.DestructiveOperationTeamDelete,

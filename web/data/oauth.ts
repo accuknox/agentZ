@@ -16,25 +16,17 @@ export async function startOAuth(operation: PendingOAuthOperation) {
     const { code, message, field } = result.error
     if (operation.kind === "reauthenticate") return { error: { code, message } }
     const secret = operation.kind === "secret"
-    const errors =
-      code === "manual_client_credentials_required"
-        ? secret
-          ? [
-              { field: "client_id", message: "Client ID is required." },
-              { field: "client_secret", message: "Client secret is required." },
-            ]
-          : oauthErrorFieldNames.map((field) => ({ field, message }))
-        : field
-          ? [
-              {
-                field:
-                  secret && oauthErrorFieldNames.some((name) => name === field)
-                    ? field.slice("oauth_".length)
-                    : field,
-                message,
-              },
-            ]
-          : undefined
+    let errors: { field: string; message: string }[] | undefined
+    if (code === "manual_client_credentials_required") {
+      errors = secret
+        ? [
+            { field: "client_id", message: "Client ID is required." },
+            { field: "client_secret", message: "Client secret is required." },
+          ]
+        : oauthErrorFieldNames.map((field) => ({ field, message }))
+    } else if (field) {
+      errors = [{ field: secret ? field.slice("oauth_".length) : field, message }]
+    }
     return { error: { code, message, errors } }
   }
   try {

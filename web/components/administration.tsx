@@ -251,13 +251,13 @@ export function AdministrationState({
   kind: AdministrationStateKind
   title?: string
 }) {
-  let content: { icon: ReactNode; title: string }
   if (kind === "failed") {
     return (
       <RequestError title={title ?? "This section needs a little help"} description={description} />
     )
   }
 
+  let content: { icon: ReactNode; title: string }
   switch (kind) {
     case "provisioning":
       content = {
@@ -371,6 +371,12 @@ type ImpactReviewItem = {
   severity?: "critical" | "warning" | "info"
 }
 
+const severityClasses = {
+  critical: "text-destructive",
+  warning: "text-warning-foreground",
+  info: "text-muted-foreground",
+} as const
+
 export function ImpactReviewFrame({
   description,
   items,
@@ -380,11 +386,7 @@ export function ImpactReviewFrame({
   items: readonly ImpactReviewItem[]
   title: string
 }) {
-  const groups = new Map<string, readonly ImpactReviewItem[]>()
-  for (const item of items) {
-    const group = item.group ?? "Impact"
-    groups.set(group, [...(groups.get(group) ?? []), item])
-  }
+  const groups = Map.groupBy(items, (item) => item.group ?? "Impact")
 
   return (
     <section className="space-y-4">
@@ -427,15 +429,7 @@ export function ImpactReviewFrame({
                           ) : null}
                         </div>
                         {item.severity ? (
-                          <span
-                            className={
-                              item.severity === "critical"
-                                ? "text-sm text-destructive"
-                                : item.severity === "warning"
-                                  ? "text-sm text-warning-foreground"
-                                  : "text-sm text-muted-foreground"
-                            }
-                          >
+                          <span className={cn("text-sm", severityClasses[item.severity])}>
                             {item.severity}
                           </span>
                         ) : null}

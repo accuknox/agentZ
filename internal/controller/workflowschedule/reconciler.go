@@ -14,17 +14,18 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+// Package workflowschedule runs WorkflowSchedules as CronJobs that start
+// WorkflowRuns.
 package workflowschedule
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
 	"slices"
 	"time"
-
-	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	batchv1 "k8s.io/api/batch/v1"
@@ -40,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/workflow"
@@ -90,7 +92,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if r.ControllerImage == "" {
-		return ctrl.Result{}, r.failSchedule(ctx, schedule, fmt.Errorf("controller image is not configured"))
+		return ctrl.Result{}, r.failSchedule(ctx, schedule, errors.New("controller image is not configured"))
 	}
 
 	err = r.reconcileServiceAccount(ctx, schedule)
@@ -161,7 +163,8 @@ func scheduleForJob(_ context.Context, object client.Object) []reconcile.Request
 	if name == "" {
 		return nil
 	}
-	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: object.GetNamespace(), Name: name}}}
+	key := client.ObjectKey{Namespace: object.GetNamespace(), Name: name}
+	return []reconcile.Request{{NamespacedName: key}}
 }
 
 func (r *Reconciler) schedulesForTenant(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -178,7 +181,8 @@ func (r *Reconciler) schedulesForTenant(ctx context.Context, obj client.Object) 
 			return nil
 		}
 		for i := range schedules.Items {
-			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&schedules.Items[i])})
+			key := client.ObjectKeyFromObject(&schedules.Items[i])
+			requests = append(requests, reconcile.Request{NamespacedName: key})
 		}
 	}
 	return requests
@@ -198,8 +202,17 @@ func IndexWorkflowRunsBySchedule(ctx context.Context, idx client.FieldIndexer) e
 func (r *Reconciler) failSchedule(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule, err error) error {
 	updateErr := r.updateStatus(ctx, schedule, func(status *agentzv1alpha1.WorkflowScheduleStatus) {
 		status.ObservedGeneration = schedule.Generation
-		status.SetCondition(ctrlutil.Condition(schedule.Generation, agentzv1alpha1.WorkflowScheduleConditionReady, metav1.ConditionFalse, agentzv1alpha1.WorkflowScheduleReasonReconcileFailed, err.Error()))
-		status.SetCondition(ctrlutil.Condition(schedule.Generation, agentzv1alpha1.WorkflowScheduleConditionProgressing, metav1.ConditionFalse, agentzv1alpha1.WorkflowScheduleReasonReconcileFailed, err.Error()))
+		ready := ctrlutil.Condition(
+			schedule.Generation,
+			agentzv1alpha1.WorkflowScheduleConditionReady,
+			metav1.ConditionFalse,
+			agentzv1alpha1.WorkflowScheduleReasonReconcileFailed,
+			err.Error(),
+		)
+		status.SetCondition(ready)
+		progressing := ready
+		progressing.Type = agentzv1alpha1.WorkflowScheduleConditionProgressing
+		status.SetCondition(progressing)
 	})
 	if updateErr != nil {
 		return fmt.Errorf("update schedule status: %w", updateErr)
@@ -229,12 +242,25 @@ func (r *Reconciler) refreshStatus(ctx context.Context, schedule *agentzv1alpha1
 		if lastRun != nil {
 			status.LastRunName = lastRun.Name
 		}
-		status.SetCondition(ctrlutil.Condition(schedule.Generation, agentzv1alpha1.WorkflowScheduleConditionReady, metav1.ConditionTrue, agentzv1alpha1.WorkflowScheduleReasonCronJobReady, "cronjob is ready"))
-		progressing := metav1.ConditionTrue
+		ready := ctrlutil.Condition(
+			schedule.Generation,
+			agentzv1alpha1.WorkflowScheduleConditionReady,
+			metav1.ConditionTrue,
+			agentzv1alpha1.WorkflowScheduleReasonCronJobReady,
+			"cronjob is ready",
+		)
+		progressing := ctrlutil.Condition(
+			schedule.Generation,
+			agentzv1alpha1.WorkflowScheduleConditionProgressing,
+			metav1.ConditionTrue,
+			agentzv1alpha1.WorkflowScheduleReasonCronJobReady,
+			"cronjob is reconciled",
+		)
 		if schedule.Spec.Suspend {
-			progressing = metav1.ConditionFalse
+			progressing.Status = metav1.ConditionFalse
 		}
-		status.SetCondition(ctrlutil.Condition(schedule.Generation, agentzv1alpha1.WorkflowScheduleConditionProgressing, progressing, agentzv1alpha1.WorkflowScheduleReasonCronJobReady, "cronjob is reconciled"))
+		status.SetCondition(ready)
+		status.SetCondition(progressing)
 	})
 }
 

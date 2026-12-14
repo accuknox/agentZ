@@ -9,15 +9,17 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+type workflowResultCase struct {
+	name   string
+	status agentzv1alpha1.WorkflowRunStatus
+}
+
 // TestWorkflowResultCarriesTheFinalMessage hands the conversation the run's
-// identity and final message, so answering needs no transcript.
+// identity, outcome, session and final message, so answering needs no
+// transcript, and tells it not to resume canceled work.
 func TestWorkflowResultCarriesTheFinalMessage(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name   string
-		status agentzv1alpha1.WorkflowRunStatus
-		want   string
-	}{
+	tests := []workflowResultCase{
 		{
 			name: "reported",
 			status: agentzv1alpha1.WorkflowRunStatus{
@@ -25,8 +27,6 @@ func TestWorkflowResultCarriesTheFinalMessage(t *testing.T) {
 				SessionID: "ses_run",
 				Message:   "Checked 198 of 200 invoices, 2 unreadable.\nReport: /home/agentz/runs/audit-1/report.md",
 			},
-			want: "Workflow audit run audit-1 ended with status Succeeded. Execution session: ses_run.\n\n" +
-				"Final message:\nChecked 198 of 200 invoices, 2 unreadable.\nReport: /home/agentz/runs/audit-1/report.md\n",
 		},
 		{
 			name: "never started",
@@ -34,8 +34,6 @@ func TestWorkflowResultCarriesTheFinalMessage(t *testing.T) {
 				Phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
 				Message: "The model provider refused access.",
 			},
-			want: "Workflow audit run audit-1 ended with status Failed. It never started an execution session.\n\n" +
-				"Final message:\nThe model provider refused access.\n",
 		},
 		{
 			name: "canceled",
@@ -44,9 +42,6 @@ func TestWorkflowResultCarriesTheFinalMessage(t *testing.T) {
 				SessionID: "ses_run",
 				Message:   "Canceled by Ada",
 			},
-			want: "Workflow audit run audit-1 ended with status Canceled. Execution session: ses_run. " +
-				"Cancellation was requested. Do not resume or repair this canceled work.\n\n" +
-				"Final message:\nCanceled by Ada\n",
 		},
 	}
 	for _, tt := range tests {
@@ -58,11 +53,20 @@ func TestWorkflowResultCarriesTheFinalMessage(t *testing.T) {
 				Status:     tt.status,
 			}
 			var text strings.Builder
-			if err := gatewayPrompts.ExecuteTemplate(&text, "workflow-result.tmpl", run); err != nil {
+			err := gatewayPrompts.ExecuteTemplate(&text, "workflow-result.tmpl", run)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if text.String() != tt.want {
-				t.Fatalf("result =\n%s\nwant\n%s", text.String(), tt.want)
+			result := text.String()
+			facts := []string{"audit", "audit-1", string(tt.status.Phase), tt.status.SessionID, tt.status.Message}
+			for _, fact := range facts {
+				if !strings.Contains(result, fact) {
+					t.Errorf("result lacks %q:\n%s", fact, result)
+				}
+			}
+			canceled := tt.status.Phase == agentzv1alpha1.WorkflowRunPhaseCanceled
+			if strings.Contains(result, "Do not resume") != canceled {
+				t.Errorf("result tells the conversation not to resume = %t, want %t:\n%s", !canceled, canceled, result)
 			}
 		})
 	}

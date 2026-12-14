@@ -66,12 +66,11 @@ const fieldByName = {
   action: {
     label: "Outcome",
     icon: ShieldCheck,
-    options: [
-      { label: "Blocked", value: "reject", icon: verdicts.reject.icon },
-      { label: "Masked", value: "mask", icon: verdicts.mask.icon },
-      { label: "Audit", value: "audit", icon: verdicts.audit.icon },
-      { label: "Fail open", value: "failOpen", icon: verdicts.failOpen.icon },
-    ] satisfies { label: string; value: NonNullable<EventQuery["action"]>; icon: LucideIcon }[],
+    options: (["reject", "mask", "audit", "failOpen"] as const).map((value) => ({
+      label: verdicts[value].label,
+      value,
+      icon: verdicts[value].icon,
+    })) satisfies { label: string; value: NonNullable<EventQuery["action"]>; icon: LucideIcon }[],
   },
   phase: {
     label: "Phase",

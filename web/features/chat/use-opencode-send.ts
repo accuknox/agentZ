@@ -95,6 +95,10 @@ export function useOpencodeSend(
   const removed = useSessionRemoved(agentName, workspaceId, resolvedSessionID)
   const queue = useQuery({ ...options, enabled: Boolean(resolvedSessionID) && !removed })
   const owner = queryClient.getQueryCache().find({ queryKey: queueKey, exact: true })
+  // Navigation keeps the same cached query. Logout or deletion removes it, and
+  // a late response must not recreate that private state.
+  const ownerGone = () =>
+    queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner
   const abort = useMutation({
     mutationKey: ["chatStop", workspaceId, agentName, resolvedSessionID],
     mutationFn: async () => {
@@ -103,8 +107,7 @@ export function useOpencodeSend(
       await client.session.interrupt({ sessionID: resolvedSessionID }).catch((error) => {
         throw new Error(opencodeErrorMessage(error, "Could not stop the run"))
       })
-      if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner)
-        return { items: [], stopping: false, steps_active: false }
+      if (ownerGone()) return { items: [], stopping: false, steps_active: false }
       void queryClient.invalidateQueries({ queryKey: queueKey, refetchType: "none" })
       return queryClient.fetchQuery(options)
     },
@@ -121,20 +124,16 @@ export function useOpencodeSend(
         body: { revision: item.revision, action, content },
       })
       if (result.error) throw new Error(result.error.message)
-      if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner)
-        return result.data
+      if (ownerGone()) return result.data
       queryClient.setQueryData<ChatInputs>(
         queueKey,
         (current) =>
           current && {
             ...current,
-            items: current.items.flatMap((entry) =>
-              entry.id !== item.id || entry.revision > result.data.revision
-                ? [entry]
-                : result.data.state === "removed"
-                  ? []
-                  : [result.data]
-            ),
+            items: current.items.flatMap((entry) => {
+              if (entry.id !== item.id || entry.revision > result.data.revision) return [entry]
+              return result.data.state === "removed" ? [] : [result.data]
+            }),
           }
       )
       return result.data
@@ -150,7 +149,7 @@ export function useOpencodeSend(
       submission.current = next.promise
       await previous
       try {
-        if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner) return
+        if (ownerGone()) return
         if (!input.text.trim() && !input.files.length) throw new Error("Message cannot be empty")
         const preparedKey = ["chatPreparedInput", workspaceId, agentName, requestID] as const
         let request = queryClient.getQueriesData<PreparedInput>({ queryKey: preparedKey })[0]?.[1]
@@ -185,8 +184,7 @@ export function useOpencodeSend(
               })
           }
           id = session.id
-          if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner)
-            return
+          if (ownerGone()) return
           await updateSessionInfo(queryClient, agentName, workspaceId, session)
         }
         createdSession.current = id
@@ -194,8 +192,7 @@ export function useOpencodeSend(
         if (!sessionID) setPendingSessionID(id)
         if (!request) {
           const attachments = await uploadChatAttachments(agentName, workspaceId, id, input.files)
-          if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner)
-            return
+          if (ownerGone()) return
           request = {
             sessionID: id,
             body: {
@@ -212,8 +209,8 @@ export function useOpencodeSend(
           }
           // The exact body must survive navigation. Re-uploading an attachment
           // changes its path and would conflict with an accepted request ID.
-          const prepared = queryOptions({ queryKey: [...preparedKey, id] })
-          queryClient.setQueryData(prepared.queryKey, request)
+          const requestKey = [...preparedKey, id]
+          queryClient.setQueryData(requestKey, request)
         }
         const target = chatInputsOptions(workspaceId, agentName, id)
         const before = queryClient.getQueryState(target.queryKey)?.dataUpdatedAt
@@ -225,9 +222,7 @@ export function useOpencodeSend(
         })
         if (result.error) throw new Error(result.error.message)
         queryClient.removeQueries({ queryKey: preparedKey })
-        // Navigation keeps the same cached query. Logout or deletion removes
-        // it. A late acknowledgement must not recreate that private state.
-        if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner) return
+        if (ownerGone()) return
         const current = queryClient.getQueryState<ChatInputs>(target.queryKey)
         const existing = current?.data?.items.find((item) => item.id === result.data.id)
         // A poll or another tab can observe removal or a newer revision before

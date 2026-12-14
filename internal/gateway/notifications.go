@@ -156,7 +156,7 @@ func (s *Service) guardChat(r *http.Request, access resourceAccess, route *openc
 var workflowNotificationInstruction string
 
 func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAccess, row gatewaydb.ChatInput) error {
-	if row.State == "failed" {
+	if row.State == string(gatewayapi.ChatInputStateFailed) {
 		_, err := s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
 			Error: row.Error,
@@ -423,7 +423,8 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			SessionID:   root.SessionID,
 		})
 		if err == nil && stopping {
-			_, err = s.settleChatStop(executionCtx, access, root.AgentName, root.SessionID, native.JSON200.Data.Location.Directory)
+			directory := native.JSON200.Data.Location.Directory
+			_, err = s.settleChatStop(executionCtx, access, root.AgentName, root.SessionID, directory)
 		}
 		release()
 		if err != nil {
@@ -475,7 +476,8 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 	if err := deleteChatSession(ctx, client, root.AgentName, root.SessionID); err != nil {
 		return err
 	}
-	if err := s.deleteChatAttachments(ctx, access.namespace, root.AgentName, root.SessionID); err != nil {
+	err = s.deleteChatAttachments(ctx, access.namespace, root.AgentName, root.SessionID)
+	if err != nil {
 		return err
 	}
 	err = s.db.queries.GatewayDeleteChatSession(ctx, gatewaydb.GatewayDeleteChatSessionParams{
@@ -497,7 +499,10 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		if run.Spec.AgentName != root.AgentName || !bound {
 			continue
 		}
-		preconditions := ctrlclient.Preconditions{UID: &run.UID, ResourceVersion: &run.ResourceVersion}
+		preconditions := ctrlclient.Preconditions{
+			UID:             &run.UID,
+			ResourceVersion: &run.ResourceVersion,
+		}
 		err := s.kube.client.Delete(ctx, run, preconditions)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return err

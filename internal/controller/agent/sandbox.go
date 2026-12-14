@@ -55,19 +55,16 @@ type sandboxConfig struct {
 }
 
 func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Agent) (sandboxConfig, error) {
+	var workspace agentzv1alpha1.Workspace
+	if err := r.Get(ctx, client.ObjectKey{Name: agt.Namespace}, &workspace); err != nil {
+		return sandboxConfig{}, fmt.Errorf("get Agent Workspace: %w", err)
+	}
 	cfg := sandboxConfig{
-		AllowedHosts:           []string{},
+		WorkspaceType:          workspace.Spec.Type,
 		Providers:              map[string]*opencodeProviderFile{},
 		OpenAICodexProviderIDs: []string{},
 		OpenAICodexPoolIDs:     []string{},
-		Skills:                 []skillpkg.ManifestSkill{},
 	}
-	var workspace agentzv1alpha1.Workspace
-	err := r.Get(ctx, client.ObjectKey{Name: agt.Namespace}, &workspace)
-	if err != nil {
-		return cfg, fmt.Errorf("get Agent Workspace: %w", err)
-	}
-	cfg.WorkspaceType = workspace.Spec.Type
 	var skillKeys []types.NamespacedName
 	addSkills := func(namespace string, refs []agentzv1alpha1.ResourceReference) error {
 		for _, ref := range refs {
@@ -98,8 +95,6 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	if err := addSkills(sandbox.Namespace, sandbox.Spec.Skills); err != nil {
 		return sandboxConfig{}, err
 	}
-	allowedHosts := make([]string, len(sandbox.Spec.AllowedHosts))
-	copy(allowedHosts, sandbox.Spec.AllowedHosts)
 	skills, err := r.resolveImmutableSkills(ctx, skillKeys)
 	if err != nil {
 		return sandboxConfig{}, err
@@ -108,7 +103,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	if cfg.EnvironmentReady != nil && cfg.EnvironmentReady.Status == metav1.ConditionTrue {
 		cfg.Environment = sandbox.Status.Environment.Image
 	}
-	cfg.AllowedHosts = allowedHosts
+	cfg.AllowedHosts = sandbox.Spec.AllowedHosts
 	cfg.MCPURL = r.sandboxMCPURL(ctx, agt, sandbox)
 	cfg.MCPRefs = sandbox.Spec.MCPConnectionRefs
 	cfg.Skills = skills
@@ -125,7 +120,8 @@ func (r *Reconciler) resolveModels(ctx context.Context, agt *agentzv1alpha1.Agen
 			return fmt.Errorf("resolve inference model scope: %w", err)
 		}
 		if modelRef.Provider == agentzv1alpha1.InferencePoolProvider {
-			if err := r.resolvePool(ctx, agt, sandbox.Name, modelNamespace, modelRef, cfg); err != nil {
+			err := r.resolvePool(ctx, agt, sandbox.Name, modelNamespace, modelRef, cfg)
+			if err != nil {
 				return err
 			}
 			continue
@@ -308,7 +304,8 @@ func (r *Reconciler) agentSandbox(ctx context.Context, agt *agentzv1alpha1.Agent
 		return nil, fmt.Errorf("resolve sandbox scope: %w", err)
 	}
 	sandbox := &agentzv1alpha1.Sandbox{}
-	if err := r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: namespace}, sandbox); err != nil {
+	err = r.Get(ctx, types.NamespacedName{Name: ref.Name, Namespace: namespace}, sandbox)
+	if err != nil {
 		return nil, fmt.Errorf("get sandbox %q: %w", ref.Name, err)
 	}
 	return sandbox, nil
@@ -323,12 +320,7 @@ func (r *Reconciler) skillKey(ctx context.Context, namespace string, ref agentzv
 	return types.NamespacedName{Namespace: ns, Name: ref.Name}, err
 }
 
-func opencodeModel(
-	id, name, npm string,
-	capabilities agentzv1alpha1.InferenceModelCapabilities,
-	limits agentzv1alpha1.InferenceModelLimits,
-	modalities agentzv1alpha1.InferenceModelModalities,
-) opencodeModelFile {
+func opencodeModel(id, name, npm string, capabilities agentzv1alpha1.InferenceModelCapabilities, limits agentzv1alpha1.InferenceModelLimits, modalities agentzv1alpha1.InferenceModelModalities) opencodeModelFile {
 	model := opencodeModelFile{
 		ID:          id,
 		Name:        name,

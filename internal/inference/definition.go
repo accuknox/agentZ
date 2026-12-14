@@ -297,10 +297,7 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 				Message: "authentication settings require api-key authentication",
 			})
 		}
-		invalidAuthPrefix := strings.ContainsFunc(cfg.AuthPrefix, func(r rune) bool {
-			return r == 0x7f || (r < 0x20 && r != '\t')
-		})
-		if invalidAuthPrefix {
+		if strings.ContainsFunc(cfg.AuthPrefix, invalidHeaderRune) {
 			issues = append(issues, Issue{
 				Field:   field + ".auth_prefix",
 				Message: "must not contain invalid header control characters",
@@ -337,10 +334,7 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 					Message: "must contain between 1 and 1024 characters",
 				})
 			}
-			invalidValue := strings.ContainsFunc(header.Value, func(r rune) bool {
-				return r == 0x7f || (r < 0x20 && r != '\t')
-			})
-			if invalidValue {
+			if strings.ContainsFunc(header.Value, invalidHeaderRune) {
 				issues = append(issues, Issue{
 					Field:   fmt.Sprintf("%s.headers.%d.value", field, i),
 					Message: "must not contain invalid header control characters",
@@ -379,22 +373,10 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 		}
 		chat := ChatModel(model)
 		if len(model.Modalities.Input) == 0 || chat && len(model.Modalities.Output) == 0 {
-			issues = append(
-				issues,
-				Issue{
-					Field:   field + ".modalities",
-					Message: "input and output are required",
-				},
-			)
+			issues = append(issues, Issue{Field: field + ".modalities", Message: "input and output are required"})
 		}
 		if model.Limits.Context < 1 || model.Limits.Output < 0 || chat && model.Limits.Output == 0 {
-			issues = append(
-				issues,
-				Issue{
-					Field:   field + ".limits",
-					Message: "context and output must be positive",
-				},
-			)
+			issues = append(issues, Issue{Field: field + ".limits", Message: "context and output must be positive"})
 		}
 		if model.Limits.Output > model.Limits.Context {
 			issues = append(issues, Issue{Field: field + ".limits.output", Message: "cannot exceed context"})
@@ -434,26 +416,38 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 	return issues
 }
 
+// invalidHeaderRune reports a control character a header value cannot carry.
+func invalidHeaderRune(r rune) bool {
+	return r == 0x7f || (r < 0x20 && r != '\t')
+}
+
 // ValidateModelRemoval rejects removal of models referenced by Pools or Sandboxes.
 func ValidateModelRemoval(ctx context.Context, reader client.Reader, current, desired *agentzv1alpha1.InferenceProvider) ([]Issue, error) {
-	desiredModels := make(map[string]struct{}, len(desired.Spec.Models))
+	kept := make(map[string]struct{}, len(desired.Spec.Models))
 	for _, model := range desired.Spec.Models {
-		desiredModels[model.ID] = struct{}{}
+		kept[model.ID] = struct{}{}
+	}
+	var removed []string
+	for _, model := range current.Spec.Models {
+		if _, exists := kept[model.ID]; !exists {
+			removed = append(removed, model.ID)
+		}
 	}
 	issues := []Issue{}
-	for _, model := range current.Spec.Models {
-		if _, exists := desiredModels[model.ID]; exists {
-			continue
-		}
-		pools := &agentzv1alpha1.InferencePoolList{}
-		err := reader.List(ctx, pools, client.InNamespace(desired.Namespace), client.MatchingFields{PoolByProviderIndex: desired.Name})
-		if err != nil {
-			return nil, fmt.Errorf("list pools referencing provider model: %w", err)
-		}
+	if len(removed) == 0 {
+		return issues, nil
+	}
+	pools := &agentzv1alpha1.InferencePoolList{}
+	poolsByProvider := client.MatchingFields{PoolByProviderIndex: desired.Name}
+	err := reader.List(ctx, pools, client.InNamespace(desired.Namespace), poolsByProvider)
+	if err != nil {
+		return nil, fmt.Errorf("list pools referencing provider model: %w", err)
+	}
+	for _, model := range removed {
 		poolNames := []string{}
 		for _, pool := range pools.Items {
 			for _, member := range pool.Spec.Members {
-				if member.Provider == desired.Name && member.Model == model.ID {
+				if member.Provider == desired.Name && member.Model == model {
 					poolNames = append(poolNames, pool.Name)
 					break
 				}
@@ -463,14 +457,15 @@ func ValidateModelRemoval(ctx context.Context, reader client.Reader, current, de
 			slices.Sort(poolNames)
 			issues = append(issues, Issue{
 				Field:   "models",
-				Message: fmt.Sprintf("model %q is referenced by pools %v", model.ID, poolNames),
+				Message: fmt.Sprintf("model %q is referenced by pools %v", model, poolNames),
 			})
 			continue
 		}
 		sandboxes := &agentzv1alpha1.SandboxList{}
-		err = reader.List(ctx, sandboxes, client.InNamespace(desired.Namespace), client.MatchingFields{
-			SandboxByProviderModelIndex: desired.Name + "\x00" + model.ID,
-		})
+		sandboxesByModel := client.MatchingFields{
+			SandboxByProviderModelIndex: desired.Name + "\x00" + model,
+		}
+		err := reader.List(ctx, sandboxes, client.InNamespace(desired.Namespace), sandboxesByModel)
 		if err != nil {
 			return nil, fmt.Errorf("list sandboxes referencing provider model: %w", err)
 		}
@@ -484,7 +479,7 @@ func ValidateModelRemoval(ctx context.Context, reader client.Reader, current, de
 		slices.Sort(names)
 		issues = append(issues, Issue{
 			Field:   "models",
-			Message: fmt.Sprintf("model %q is referenced by sandboxes %v", model.ID, names),
+			Message: fmt.Sprintf("model %q is referenced by sandboxes %v", model, names),
 		})
 	}
 	return issues, nil
@@ -514,9 +509,11 @@ func validateEndpoint(field, value string, allowPrivateEndpoint, skipTLSVerify b
 	if parsed.Scheme == "http" && !allowPrivateEndpoint {
 		issues = append(issues, Issue{Field: field, Message: "http requires private endpoint access"})
 	}
-	if err := networkpolicy.CheckHost(parsed.Hostname()); err != nil {
-		issues = append(issues, Issue{Field: field, Message: "host " + err.Error()})
-	} else if parsed.Scheme == "https" && networkpolicy.IsPrivateHost(parsed.Hostname()) && !allowPrivateEndpoint {
+	hostErr := networkpolicy.CheckHost(parsed.Hostname())
+	switch {
+	case hostErr != nil:
+		issues = append(issues, Issue{Field: field, Message: "host " + hostErr.Error()})
+	case parsed.Scheme == "https" && !allowPrivateEndpoint && networkpolicy.IsPrivateHost(parsed.Hostname()):
 		issues = append(issues, Issue{
 			Field:   field,
 			Message: "private endpoints require private endpoint access",
@@ -749,7 +746,7 @@ func IndexSandboxes(ctx context.Context, idx client.FieldIndexer) error {
 	if err != nil {
 		return fmt.Errorf("index sandboxes by inference provider: %w", err)
 	}
-	providerModels := func(obj client.Object) []string {
+	return idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByProviderModelIndex, func(obj client.Object) []string {
 		sandbox := obj.(*agentzv1alpha1.Sandbox)
 		values := make([]string, 0, len(sandbox.Spec.Inference.Models))
 		for _, model := range sandbox.Spec.Inference.Models {
@@ -759,6 +756,5 @@ func IndexSandboxes(ctx context.Context, idx client.FieldIndexer) error {
 			values = append(values, model.Provider+"\x00"+model.Model)
 		}
 		return values
-	}
-	return idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByProviderModelIndex, providerModels)
+	})
 }

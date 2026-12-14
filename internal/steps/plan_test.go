@@ -52,7 +52,10 @@ func retryRequest(key string, names ...string) gatewayapi.SubmitStepsRequest {
 }
 
 func logInput(name string) gatewayapi.StepInput {
-	return gatewayapi.StepInput{Name: "log", From: gatewayapi.ArtifactRef{Step: &name, Log: new(true)}}
+	return gatewayapi.StepInput{
+		Name: "log",
+		From: gatewayapi.ArtifactRef{Step: &name, Log: new(true)},
+	}
 }
 
 func TestPlanComponents(t *testing.T) {
@@ -63,8 +66,10 @@ func TestPlanComponents(t *testing.T) {
 	solo := script("solo", "collect")
 	req := request(c, solo, a, b)
 	parts := mustPlan(t, req)
-	if len(parts) != 2 || !reflect.DeepEqual(parts[0].Request.Steps, []gatewayapi.StepDefinition{c, a, b}) ||
-		!reflect.DeepEqual(parts[1].Request.Steps, []gatewayapi.StepDefinition{solo}) {
+	grouped := len(parts) == 2 &&
+		reflect.DeepEqual(parts[0].Request.Steps, []gatewayapi.StepDefinition{c, a, b}) &&
+		reflect.DeepEqual(parts[1].Request.Steps, []gatewayapi.StepDefinition{solo})
+	if !grouped {
 		t.Fatalf("unexpected grouping: %+v", parts)
 	}
 	pipeline := plannedWorkflow(t, parts[0])
@@ -74,7 +79,8 @@ func TestPlanComponents(t *testing.T) {
 	}
 	same := request(a, b, c)
 	same.BatchKey = "other"
-	if got := mustPlan(t, same, *pipeline, *independent); len(got) != 1 || got[0].Existing.Name != pipeline.Name {
+	got := mustPlan(t, same, *pipeline, *independent)
+	if len(got) != 1 || got[0].Existing.Name != pipeline.Name {
 		t.Fatal("reordered component did not reuse the original")
 	}
 	rejectPlan(t, request(a, a), "steps.1.name")
@@ -97,8 +103,11 @@ func TestPlanPartialReplayFreezesInputsAndRetries(t *testing.T) {
 	last := finished(plannedWorkflow(t, mustPlan(t, next, original, repaired)[0], original, repaired))
 
 	replayed := mustPlan(t, pair, last, original, repaired)
-	if len(replayed) != 2 || replayed[0].Existing.Name != repaired.Name || replayed[1].Existing != nil ||
-		!reflect.DeepEqual(parts[1].Request, replayed[1].Request) {
+	unchanged := len(replayed) == 2 &&
+		replayed[0].Existing.Name == repaired.Name &&
+		replayed[1].Existing == nil &&
+		reflect.DeepEqual(parts[1].Request, replayed[1].Request)
+	if !unchanged {
 		t.Fatalf("partial replay changed components: %+v", replayed)
 	}
 	if got := mustPlan(t, first, last, repaired, original); got[0].Existing.Name != original.Name {
@@ -146,8 +155,11 @@ func TestPlanRetryPipeline(t *testing.T) {
 		if step.BatchId != wf.Name || step.Name != "read" {
 			continue
 		}
-		if step.RetryOf == nil || *step.RetryOf != first.Name+".read" || !slices.Equal(step.DependsOn, []string{"extract"}) ||
-			*(*step.Inputs)[0].From.StepId != wf.Name+".extract" {
+		lineage := step.RetryOf != nil &&
+			*step.RetryOf == first.Name+".read" &&
+			slices.Equal(step.DependsOn, []string{"extract"}) &&
+			*(*step.Inputs)[0].From.StepId == wf.Name+".extract"
+		if !lineage {
 			t.Fatalf("retry lineage: %+v", step)
 		}
 		return
@@ -158,7 +170,8 @@ func TestPlanRetryPipeline(t *testing.T) {
 func TestPlanReuseRequiresSameBindings(t *testing.T) {
 	t.Parallel()
 	digest := strings.Repeat("a", 64)
-	first := request(withFiles(script("extract", "collect"), []gatewayapi.StepInput{{Name: "file", From: gatewayapi.ArtifactRef{Upload: &digest}}}))
+	upload := []gatewayapi.StepInput{{Name: "file", From: gatewayapi.ArtifactRef{Upload: &digest}}}
+	first := request(withFiles(script("extract", "collect"), upload))
 	base := mustPlan(t, first)[0]
 	if base.Request.BatchKey != first.BatchKey {
 		t.Fatal("single batch key changed")
@@ -227,7 +240,8 @@ func TestPlanRetryOf(t *testing.T) {
 	redo := request(gatewayapi.StepDefinition{RetryOf: &id})
 	redo.BatchKey = "again"
 	retried := finished(plannedWorkflow(t, mustPlan(t, redo, first)[0], first))
-	if got := mustPlan(t, redo, retried, first)[0].Existing; got == nil || got.Name != retried.Name {
+	got := mustPlan(t, redo, retried, first)[0].Existing
+	if got == nil || got.Name != retried.Name {
 		t.Fatal("explicit retry replay lost its receipt")
 	}
 	redo.BatchKey = "fork"

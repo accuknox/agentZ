@@ -63,17 +63,21 @@ export const oauthMetadataFields = [
   { name: "resource", label: "Resource", placeholder: "https://example.com/" },
   { name: "scopes", label: "Scopes", placeholder: "openid", kind: "textarea" },
 ] as const
+
 export function requiredOAuthMetadata(
   state: string | undefined,
   issuer?: string,
   authorization?: string,
   token?: string
 ) {
-  const fields = ["issuer", "authorization_endpoint", "token_endpoint"] as const
-  return fields.filter(
-    (_, index) =>
-      state === "manual" || (state === "success" && ![issuer, authorization, token][index]?.trim())
-  )
+  const fields = [
+    ["issuer", issuer],
+    ["authorization_endpoint", authorization],
+    ["token_endpoint", token],
+  ] as const
+  return fields
+    .filter(([, value]) => state === "manual" || (state === "success" && !value?.trim()))
+    .map(([field]) => field)
 }
 
 export function useRequiredValidation<Field extends string>(
@@ -91,7 +95,9 @@ export function useRequiredValidation<Field extends string>(
     previous.current = ""
   }
 }
+
 const discoveryURLSchema = httpsURL("OAuth server URL")
+
 export function useOAuthDiscovery(
   kind: "mcp" | "secret",
   trimmedEndpointURL: string,
@@ -114,13 +120,12 @@ export function useOAuthDiscovery(
       staleTime: kind === "mcp" ? 300_000 : 0,
       retry: kind === "mcp" ? false : undefined,
       queryFn: async ({ signal }) => {
-        const endpointURL = discoveryURL
         const response = await fetch(
           kind === "mcp" ? "/mcps/oauth/discovery" : `${pathname}/oauth/discovery`,
           {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ endpointUrl: endpointURL }),
+            body: JSON.stringify({ endpointUrl: discoveryURL }),
             signal,
           }
         )
@@ -132,7 +137,7 @@ export function useOAuthDiscovery(
               : "OAuth discovery failed."
           throw new Error(oauthDiscoveryErrorSchema.safeParse(payload).data?.message ?? fallback)
         }
-        return { ...oauthDiscoveryResponseSchema.parse(payload), endpointURL }
+        return { ...oauthDiscoveryResponseSchema.parse(payload), endpointURL: discoveryURL }
       },
     })
   )
@@ -141,26 +146,19 @@ export function useOAuthDiscovery(
   const isDiscoveryPendingForCurrentURL = active && (!isCurrentDiscoveryTarget || fetching)
   const success =
     current && oauthQuery.isSuccess && oauthQuery.data.endpointURL === trimmedEndpointURL
-  const currentDiscoveryState = isDiscoveryPendingForCurrentURL
-    ? "discovering"
-    : current && oauthQuery.isError
-      ? "manual"
-      : success
-        ? "success"
-        : "idle"
-  const discoveryIconState = !current
-    ? "idle"
-    : fetching
-      ? "loading"
-      : oauthQuery.isError
-        ? "error"
-        : success
-          ? "success"
-          : "idle"
+  const failed = current && oauthQuery.isError
+  let currentDiscoveryState: "discovering" | "manual" | "success" | "idle" = "idle"
+  if (isDiscoveryPendingForCurrentURL) currentDiscoveryState = "discovering"
+  else if (failed) currentDiscoveryState = "manual"
+  else if (success) currentDiscoveryState = "success"
+  let discoveryIconState: "loading" | "error" | "success" | "idle" = "idle"
+  if (current && fetching) discoveryIconState = "loading"
+  else if (failed) discoveryIconState = "error"
+  else if (success) discoveryIconState = "success"
   const message = current ? oauthQuery.error?.message : undefined
-  const key = message && `${discoveryURL}:${message}`
+  const key = `${discoveryURL}:${message}`
   const discoveryWarningVisible =
-    key && message && key !== dismissedDiscoveryWarningKey ? { key, message } : undefined
+    message && key !== dismissedDiscoveryWarningKey ? { key, message } : undefined
   async function refreshDiscovery() {
     if (!(await validate()) || !validEndpointURL) return
     setHasTriggeredDiscovery(true)
@@ -190,26 +188,25 @@ export function useOAuthDiscovery(
     resetDiscovery,
   } as const
 }
+
 export function DiscoveryWarning({
-  warning: discoveryWarningVisible,
-  dismiss: setDismissedDiscoveryWarningKey,
+  warning,
+  dismiss,
 }: {
   warning?: { key: string; message: string }
   dismiss: (key: string) => void
 }) {
-  return discoveryWarningVisible ? (
+  return warning ? (
     <Alert variant="warning">
       <TriangleAlert aria-hidden="true" />
       <AlertTitle>Auto-discovery failed</AlertTitle>
-      <AlertDescription>{discoveryWarningVisible.message}</AlertDescription>
+      <AlertDescription>{warning.message}</AlertDescription>
       <AlertAction>
         <Button
           type="button"
           variant="ghost"
           size="icon-sm"
-          onClick={() => {
-            setDismissedDiscoveryWarningKey(discoveryWarningVisible.key)
-          }}
+          onClick={() => dismiss(warning.key)}
           aria-label="Dismiss auto-discovery warning"
         >
           <X />
@@ -218,6 +215,7 @@ export function DiscoveryWarning({
     </Alert>
   ) : null
 }
+
 type Binding = { error?: RHFFieldError; registration: UseFormRegisterReturn }
 type FieldConfig = { label: string; placeholder: string; kind?: string; required: boolean }
 function OAuthField({
@@ -257,6 +255,7 @@ function OAuthField({
     </Field>
   )
 }
+
 export function OAuthFields({
   clientID,
   clientSecret,

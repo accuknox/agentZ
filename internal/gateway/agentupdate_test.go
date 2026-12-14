@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -21,9 +22,10 @@ func agentUpdateFixture(t *testing.T) (*Service, *agentzv1alpha1.Agent, *agentzv
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	before := &agentzv1alpha1.Agent{}
-	before.Name, before.Namespace, before.Generation = "coder", testWorkspaceNS, 1
-	before.Spec.Instruction = "before"
+	before := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "coder", Namespace: testWorkspaceNS, Generation: 1},
+		Spec:       agentzv1alpha1.AgentSpec{Instruction: "before"},
+	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(before.DeepCopy()).
 		WithStatusSubresource(&agentzv1alpha1.Agent{}).
 		WithInterceptorFuncs(interceptor.Funcs{

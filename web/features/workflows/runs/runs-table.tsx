@@ -27,7 +27,7 @@ import {
   type WorkflowRunSummary,
   type WorkflowRunTriggerType,
 } from "@/lib/gateway/client"
-import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall } from "@/lib/gateway/call"
 import { currentRuns, useSeenRuns } from "./runs"
 import { workflowRunPath } from "@/lib/workflow-routes"
 import { TokenTablePagination } from "@/components/table-pagination"
@@ -62,7 +62,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { RelativeDateTime } from "@/components/ui/table"
 import { cn } from "@/lib/utils"
-import type { DeleteWorkflowRunActionState } from "@/features/workflows/runs/actions"
+import type { FormState } from "@/data/types"
 
 export type RunFilters = Pick<
   NonNullable<ListWorkflowRunsData["query"]>,
@@ -79,9 +79,9 @@ export const triggerIcons = {
 type DeleteAction = (
   agentName: string,
   workflowName: string,
-  state: DeleteWorkflowRunActionState,
+  state: FormState,
   formData: FormData
-) => Promise<DeleteWorkflowRunActionState>
+) => Promise<FormState>
 
 // Narrow tables fold the hidden columns into the run cell. Status hides before it strictly
 // must, so phone rows keep room for the run name.
@@ -352,8 +352,7 @@ function RunActions({
       queryKey: ["workflowRun", workspaceId, agentName, workflowName, run.name],
       queryFn: async () => {
         const result = await getWorkflowRun({
-          baseUrl: await getGatewayBaseURL(),
-          headers: { "X-AgentZ-Workspace-ID": workspaceId },
+          ...browserCall(workspaceId),
           path: { agentName, workflowName, runName: run.name },
         })
         if (result.error) throw new Error(result.error.message)
@@ -441,7 +440,7 @@ function DeleteRunDialog({
 }) {
   const router = useRouter()
   const [state, formAction, pending] = React.useActionState(
-    async (previous: DeleteWorkflowRunActionState, formData: FormData) => {
+    async (previous: FormState, formData: FormData) => {
       const result = await deleteWorkflowRunAction(agentName, workflowName, previous, formData)
       if (!result.success) return result
       toast.success("Workflow run deleted")

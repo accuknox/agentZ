@@ -51,7 +51,7 @@ func ReferencingAgentNames(ctx context.Context, c client.Reader, ns string, sand
 	if err != nil {
 		return nil, err
 	}
-	names := make([]string, 0)
+	var names []string
 	for _, agt := range agents.Items {
 		ref := agt.Spec.SandboxRef
 		if ref.Name != sandboxName {

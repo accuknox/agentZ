@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -159,20 +160,14 @@ func validateArbitraryJSON(arbitraryJSON *gatewayapi.WorkflowArbitraryJSON) ([]I
 }
 
 func jsonValueIssues(raw []byte, fieldPrefix string) []Issue {
-	if len(raw) == 0 {
+	if len(raw) == 0 || json.Valid(raw) {
 		return nil
 	}
-
-	_, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
-	if err == nil {
-		return nil
-	}
-
 	return []Issue{{Field: fieldPrefix, Message: "must be valid json"}}
 }
 
 func workflowInputObject(raw []byte, fieldPrefix string) (map[string]any, []Issue) {
-	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+	if len(raw) == 0 {
 		return map[string]any{}, nil
 	}
 
@@ -288,8 +283,8 @@ func validateSchemaRelationships(schema gatewayapi.WorkflowInputSchema, fieldPre
 		})
 	}
 
-	min, max := schema.ExclusiveMinimum, schema.ExclusiveMaximum
-	if min != nil && max != nil && *min >= *max {
+	low, high := schema.ExclusiveMinimum, schema.ExclusiveMaximum
+	if low != nil && high != nil && *low >= *high {
 		issues = append(issues, Issue{
 			Field:   fieldPrefix,
 			Message: "exclusiveMinimum must be less than exclusiveMaximum",
@@ -305,7 +300,7 @@ func validateValue(schema *jsonschema.Schema, value any, fieldPrefix string) []I
 		return nil
 	}
 
-	verr, ok := err.(*jsonschema.ValidationError)
+	verr, ok := errors.AsType[*jsonschema.ValidationError](err)
 	if !ok {
 		return []Issue{{Field: fieldPrefix, Message: err.Error()}}
 	}

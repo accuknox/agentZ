@@ -21,6 +21,7 @@ import {
   X,
 } from "lucide-react"
 import * as React from "react"
+import type { ComponentProps } from "react"
 import { formatCompactNumber } from "@/lib/format"
 import {
   Accordion,
@@ -60,6 +61,14 @@ type ModelsStepProps = {
   scope: SandboxActionScope
   onChangeAction: (inference?: InferenceDraft) => void
   onNext: () => void
+}
+
+const poolStateVariants: Partial<
+  Record<InferencePool["state"], ComponentProps<typeof Badge>["variant"]>
+> = {
+  Ready: "success",
+  PartiallyDegraded: "warning",
+  Degraded: "destructive",
 }
 
 function modelKey(ref?: SandboxInferenceModelRef) {
@@ -307,17 +316,7 @@ export function ModelsStep({
                             <span className="truncate text-sm font-medium">
                               {pool.display_name}
                             </span>
-                            <Badge
-                              variant={
-                                pool.state === "Ready"
-                                  ? "success"
-                                  : pool.state === "PartiallyDegraded"
-                                    ? "warning"
-                                    : pool.state === "Degraded"
-                                      ? "destructive"
-                                      : "pending"
-                              }
-                            >
+                            <Badge variant={poolStateVariants[pool.state] ?? "pending"}>
                               {pool.state === "PartiallyDegraded" ? "Partial" : pool.state}
                             </Badge>
                           </div>
@@ -528,7 +527,7 @@ export function ModelsStep({
                 <Field>
                   <FieldLabel required>Default model</FieldLabel>
                   <Select
-                    value={defaultRefKey ?? ""}
+                    value={defaultRefKey}
                     onValueChange={(value) => {
                       const model = refs.get(value)
                       if (!inference || !model) {
@@ -554,7 +553,7 @@ export function ModelsStep({
                 <Field>
                   <FieldLabel>Attachment model</FieldLabel>
                   <Select
-                    value={attachmentKey ?? "none"}
+                    value={attachmentKey}
                     onValueChange={(value) => setOptionalModel("attachment_model", value)}
                     disabled={attachmentModelOptions.length === 0}
                   >
@@ -575,7 +574,7 @@ export function ModelsStep({
                 <Field>
                   <FieldLabel>Small model</FieldLabel>
                   <Select
-                    value={smallKey ?? "none"}
+                    value={smallKey}
                     onValueChange={(value) => setOptionalModel("small_model", value)}
                     disabled={modelOptions.length === 0}
                   >
@@ -603,7 +602,6 @@ export function ModelsStep({
       )}
       <StepNavigation
         pending={submitting}
-
         disabled={submitting || (providers.length === 0 && pools.length === 0)}
       />
     </form>

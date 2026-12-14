@@ -150,8 +150,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthScopeReader(ctx context.Conte
 		return err
 	}
 
-	namespaces := make([]string, 1, len(workspaces)+1)
-	namespaces[0] = ns
+	namespaces := []string{ns}
 	workspaceNames := make([]string, 0, len(workspaces))
 	if ns != organizationNamespace {
 		namespaces = append(namespaces, organizationNamespace)
@@ -182,7 +181,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthScopeReader(ctx context.Conte
 		}
 		if len(workspaceNames) > 0 {
 			role.Rules = append(role.Rules, rbacv1.PolicyRule{
-				APIGroups:     []string{"agentz.accuknox.com"},
+				APIGroups:     []string{agentzv1alpha1.SchemeGroupVersion.Group},
 				Resources:     []string{"workspaces"},
 				ResourceNames: workspaceNames,
 				Verbs:         []string{"get", "list", "watch"},
@@ -215,8 +214,10 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthWorkspaceAccess(ctx context.C
 			},
 		}
 		owners := []metav1.OwnerReference{workspace.owner}
-		if workspace.mcp {
-			err := r.apply(ctx, grant, labels, owners, func() {
+		var err error
+		switch {
+		case workspace.mcp:
+			err = r.apply(ctx, grant, labels, owners, func() {
 				service := gwv1.ObjectName(mcp.ExtAuthServiceName)
 				grant.Spec = gwv1.ReferenceGrantSpec{
 					From: []gwv1.ReferenceGrantFrom{{
@@ -227,10 +228,10 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthWorkspaceAccess(ctx context.C
 					To: []gwv1.ReferenceGrantTo{{Kind: "Service", Name: &service}},
 				}
 			})
-			if err != nil {
-				return err
-			}
-		} else if err := ctrlutil.Delete(ctx, r.Client, grant); err != nil {
+		default:
+			err = ctrlutil.Delete(ctx, r.Client, grant)
+		}
+		if err != nil {
 			return err
 		}
 
@@ -246,7 +247,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthWorkspaceAccess(ctx context.C
 			}
 			continue
 		}
-		err := r.apply(ctx, role, labels, owners, func() {
+		err = r.apply(ctx, role, labels, owners, func() {
 			resources := []string{"sandboxes"}
 			if workspace.inference {
 				resources = append(resources, "inferencepools")

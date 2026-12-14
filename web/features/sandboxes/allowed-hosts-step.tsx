@@ -88,7 +88,6 @@ export function AllowedHostsStep({
     name: "allowedHosts",
     defaultValue: initialAllowedHosts,
   })
-  const { setError } = form
   const allowedHostsError = form.formState.errors.allowedHosts
   const hostFieldInvalid = Boolean(allowedHostsError) || Boolean(draftError)
   const generalError =
@@ -96,18 +95,6 @@ export function AllowedHostsStep({
     (!state.error.errors?.length || state.error.errors.some((error) => !isHostField(error.field)))
       ? state.error
       : undefined
-
-  React.useEffect(() => {
-    const messages = state.error?.errors
-      ?.filter((error) => isHostField(error.field))
-      .map((error) => error.message)
-    if (!messages?.length) return
-    setError("allowedHosts", {
-      type: "server",
-      message: messages[0],
-      types: { server: messages },
-    })
-  }, [setError, state.error])
 
   const hostRejected = (host: string) =>
     Object.values(allowedHostsError?.types ?? {})
@@ -155,6 +142,16 @@ export function AllowedHostsStep({
       allowedHosts,
     })
     setState(result)
+    const messages = result.error?.errors
+      ?.filter((error) => isHostField(error.field))
+      .map((error) => error.message)
+    if (messages?.length) {
+      form.setError("allowedHosts", {
+        type: "server",
+        message: messages[0],
+        types: { server: messages },
+      })
+    }
     if (result.success) {
       toast.success(mode === "update" ? "Sandbox updated" : "Sandbox created")
       router.push(scope.basePath as Route)

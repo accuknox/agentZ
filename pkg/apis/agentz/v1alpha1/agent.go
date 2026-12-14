@@ -267,7 +267,8 @@ func (s *AgentStatus) SetCondition(cond metav1.Condition) {
 // "" when no wake failed.
 func (s *AgentStatus) FailedWake() string {
 	degraded := apimeta.FindStatusCondition(s.Conditions, ConditionTypeDegraded.String())
-	if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != ReasonWakeFailed {
+	wakeFailed := degraded != nil && degraded.Status == metav1.ConditionTrue && degraded.Reason == ReasonWakeFailed
+	if !wakeFailed {
 		return ""
 	}
 	return degraded.LastTransitionTime.UTC().Format(time.RFC3339)

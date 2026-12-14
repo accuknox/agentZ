@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -20,19 +21,59 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-var inheritedKinds = []struct {
+// inheritedKind names one kind of Organisation resource a Workspace can
+// select, in each of the vocabularies that refer to it.
+type inheritedKind struct {
 	kind     agentzv1alpha1.OrganizationResourceKind
 	resource gatewaydb.PermissionResource
 	apiType  gatewayapi.InheritedResourceType
 	field    string
 	object   ctrlclient.Object
-}{
-	{agentzv1alpha1.OrganizationResourceKindGuardrailConnection, gatewaydb.PermissionResourceGuardrailConnection, gatewayapi.InheritedResourceTypeGuardrailConnection, "selected_organization_resources.guardrail_connections", &agentzv1alpha1.GuardrailConnection{}},
-	{agentzv1alpha1.OrganizationResourceKindGuardrailPolicy, gatewaydb.PermissionResourceGuardrailPolicy, gatewayapi.InheritedResourceTypeGuardrailPolicy, "selected_organization_resources.guardrail_policies", &agentzv1alpha1.GuardrailPolicy{}},
-	{agentzv1alpha1.OrganizationResourceKindSkill, gatewaydb.PermissionResourceSkill, gatewayapi.InheritedResourceTypeSkill, "selected_organization_resources.skills", &agentzv1alpha1.Skill{}},
-	{agentzv1alpha1.OrganizationResourceKindSandbox, gatewaydb.PermissionResourceSandbox, gatewayapi.InheritedResourceTypeSandbox, "selected_organization_resources.sandboxes", &agentzv1alpha1.Sandbox{}},
-	{agentzv1alpha1.OrganizationResourceKindMCPConnection, gatewaydb.PermissionResourceMcpConnection, gatewayapi.InheritedResourceTypeMCPConnection, "selected_organization_resources.mcp_connections", &agentzv1alpha1.MCPConnection{}},
-	{agentzv1alpha1.OrganizationResourceKindInferenceProvider, gatewaydb.PermissionResourceInferenceProvider, gatewayapi.InheritedResourceTypeInferenceProvider, "selected_organization_resources.inference_providers", &agentzv1alpha1.InferenceProvider{}},
+}
+
+var inheritedKinds = []inheritedKind{
+	{
+		kind:     agentzv1alpha1.OrganizationResourceKindGuardrailConnection,
+		resource: gatewaydb.PermissionResourceGuardrailConnection,
+		apiType:  gatewayapi.InheritedResourceTypeGuardrailConnection,
+		field:    "selected_organization_resources.guardrail_connections",
+		object:   &agentzv1alpha1.GuardrailConnection{},
+	},
+	{
+		kind:     agentzv1alpha1.OrganizationResourceKindGuardrailPolicy,
+		resource: gatewaydb.PermissionResourceGuardrailPolicy,
+		apiType:  gatewayapi.InheritedResourceTypeGuardrailPolicy,
+		field:    "selected_organization_resources.guardrail_policies",
+		object:   &agentzv1alpha1.GuardrailPolicy{},
+	},
+	{
+		kind:     agentzv1alpha1.OrganizationResourceKindSkill,
+		resource: gatewaydb.PermissionResourceSkill,
+		apiType:  gatewayapi.InheritedResourceTypeSkill,
+		field:    "selected_organization_resources.skills",
+		object:   &agentzv1alpha1.Skill{},
+	},
+	{
+		kind:     agentzv1alpha1.OrganizationResourceKindSandbox,
+		resource: gatewaydb.PermissionResourceSandbox,
+		apiType:  gatewayapi.InheritedResourceTypeSandbox,
+		field:    "selected_organization_resources.sandboxes",
+		object:   &agentzv1alpha1.Sandbox{},
+	},
+	{
+		kind:     agentzv1alpha1.OrganizationResourceKindMCPConnection,
+		resource: gatewaydb.PermissionResourceMcpConnection,
+		apiType:  gatewayapi.InheritedResourceTypeMCPConnection,
+		field:    "selected_organization_resources.mcp_connections",
+		object:   &agentzv1alpha1.MCPConnection{},
+	},
+	{
+		kind:     agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+		resource: gatewaydb.PermissionResourceInferenceProvider,
+		apiType:  gatewayapi.InheritedResourceTypeInferenceProvider,
+		field:    "selected_organization_resources.inference_providers",
+		object:   &agentzv1alpha1.InferenceProvider{},
+	},
 }
 
 // ListWorkspaceInheritedResources handles GET
@@ -48,10 +89,8 @@ func (s *Service) ListWorkspaceInheritedResources(w http.ResponseWriter, r *http
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	byStatus := params.SortBy != nil &&
-		*params.SortBy == gatewayapi.ListWorkspaceInheritedResourcesParamsSortByInheritedResourceSortByStatus
-	descending := params.SortOrder != nil &&
-		*params.SortOrder == gatewayapi.ListWorkspaceInheritedResourcesParamsSortOrderInheritedResourceSortOrderDesc
+	byStatus := ptr.Deref(params.SortBy, "") == gatewayapi.ListWorkspaceInheritedResourcesParamsSortByInheritedResourceSortByStatus
+	descending := ptr.Deref(params.SortOrder, "") == gatewayapi.ListWorkspaceInheritedResourcesParamsSortOrderInheritedResourceSortOrderDesc
 	slices.SortFunc(resources, func(a, b gatewayapi.WorkspaceInheritedResource) int {
 		order := cmp.Compare(a.Name, b.Name)
 		if byStatus {
@@ -117,15 +156,13 @@ func (s *Service) ReplaceWorkspaceInheritedResources(w http.ResponseWriter, r *h
 			continue
 		}
 		s.recordWorkspaceInheritanceFailure(r, claims, workspaceID, resourceType)
-		apiutil.WriteError(w, r, apiutil.BadRequest(
-			"selected Organisation resource was not found",
-			errBadRequest,
-			gatewayapi.FieldError{Field: "names", Message: name + " was not found"},
-		))
+		field := gatewayapi.FieldError{Field: "names", Message: name + " was not found"}
+		apiutil.WriteError(w, r, apiutil.BadRequest("selected Organisation resource was not found", errBadRequest, field))
 		return
 	}
 	for _, resource := range resources {
-		if !resource.Selected || slices.Contains(names, resource.Name) || len(resource.Consumers) == 0 {
+		deselected := resource.Selected && !slices.Contains(names, resource.Name)
+		if !deselected || len(resource.Consumers) == 0 {
 			continue
 		}
 		consumerNames := make([]string, 0, len(resource.Consumers))
@@ -133,9 +170,9 @@ func (s *Service) ReplaceWorkspaceInheritedResources(w http.ResponseWriter, r *h
 			consumerNames = append(consumerNames, fmt.Sprintf("%s %s", consumer.Kind, consumer.Name))
 		}
 		s.recordWorkspaceInheritanceFailure(r, claims, workspaceID, resourceType)
-		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusConflict, "resource_consumed",
-			"an inherited resource is still consumed", errBadRequest,
-			"names", resource.Name+" is consumed by "+strings.Join(consumerNames, ", ")))
+		message := resource.Name + " is consumed by " + strings.Join(consumerNames, ", ")
+		title := "an inherited resource is still consumed"
+		apiutil.WriteError(w, r, apiutil.NewFieldError(http.StatusConflict, "resource_consumed", title, errBadRequest, "names", message))
 		return
 	}
 
@@ -309,14 +346,15 @@ func (s *Service) persistWorkspaceResourceSelection(ctx context.Context, claims 
 		OrganizationID: claims.OrganizationID,
 		Resource:       resource,
 	})
-	if err == nil {
-		_, err = q.GatewayInsertWorkspaceInheritedResources(ctx, gatewaydb.GatewayInsertWorkspaceInheritedResourcesParams{
-			WorkspaceID:    workspaceID,
-			OrganizationID: claims.OrganizationID,
-			Resource:       resource,
-			ResourceNames:  names,
-		})
+	if err != nil {
+		return fmt.Errorf("replace Workspace inheritance: %w", err)
 	}
+	_, err = q.GatewayInsertWorkspaceInheritedResources(ctx, gatewaydb.GatewayInsertWorkspaceInheritedResourcesParams{
+		WorkspaceID:    workspaceID,
+		OrganizationID: claims.OrganizationID,
+		Resource:       resource,
+		ResourceNames:  names,
+	})
 	if err != nil {
 		return fmt.Errorf("replace Workspace inheritance: %w", err)
 	}
@@ -445,11 +483,12 @@ func (s *Service) selectedOrganizationResourceConflict(ctx context.Context, acce
 	for _, row := range rows {
 		workspaces = append(workspaces, row.Name+" ("+row.ID+")")
 	}
-	return apiutil.NewError(http.StatusConflict, "resource_inherited", "Organisation resource is selected by one or more Workspaces",
-		errBadRequest, gatewayapi.FieldError{
-			Field:   "name",
-			Message: "selected by Workspaces: " + strings.Join(workspaces, ", "),
-		}), nil
+	field := gatewayapi.FieldError{
+		Field:   "name",
+		Message: "selected by Workspaces: " + strings.Join(workspaces, ", "),
+	}
+	message := "Organisation resource is selected by one or more Workspaces"
+	return apiutil.NewError(http.StatusConflict, "resource_inherited", message, errBadRequest, field), nil
 }
 
 func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gatewaydb.Workspace, resourceType gatewayapi.InheritedResourceType) ([]gatewayapi.WorkspaceInheritedResource, error) {
@@ -502,7 +541,6 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 			}
 			appendResource(item.Name, state, item.Status.Message)
 		}
-
 	case gatewayapi.InheritedResourceTypeSkill:
 		var list agentzv1alpha1.SkillList
 		err := s.kube.client.List(ctx, &list, inOrganization)
@@ -661,7 +699,8 @@ func (s *Service) inheritedResourceConsumers(ctx context.Context, workspace gate
 		}
 		for _, policy := range policies.Items {
 			for _, check := range policy.Spec.Checks {
-				if check.Connection != nil && check.Connection.Scope == agentzv1alpha1.ResourceScopeOrganisation {
+				inherited := check.Connection != nil && check.Connection.Scope == agentzv1alpha1.ResourceScopeOrganisation
+				if inherited {
 					add(check.Connection.Name, "Guardrail Policy", policy.Name)
 				}
 			}

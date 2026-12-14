@@ -47,8 +47,6 @@ export type McpServer = {
   icon: React.ComponentType<SVGProps<SVGSVGElement>>
 }
 
-const Globe = Cable
-
 export const mcpServers = [
   {
     name: "AdisInsight",
@@ -108,47 +106,47 @@ export const mcpServers = [
   {
     name: "Attio",
     mcpUrl: "https://mcp.attio.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Aura",
     mcpUrl: "https://mcp.auraintelligence.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "AWS Marketplace",
     mcpUrl: "https://marketplace-mcp.us-east-1.api.aws/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Base44",
     mcpUrl: "https://app.base44.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Bigdata.com",
     mcpUrl: "https://mcp.bigdata.com/",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "BioRender",
     mcpUrl: "https://mcp.services.biorender.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Bitly",
     mcpUrl: "https://api-ssl.bitly.com/v4/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Box",
     mcpUrl: "https://mcp.box.com",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Brex",
     mcpUrl: "https://api.brex.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Calendly",
@@ -158,7 +156,7 @@ export const mcpServers = [
   {
     name: "Candid",
     mcpUrl: "https://mcp.candid.org/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Canva",
@@ -168,32 +166,32 @@ export const mcpServers = [
   {
     name: "CB Insights",
     mcpUrl: "https://mcp.cbinsights.com",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "CData Connect AI",
     mcpUrl: "https://mcp.cloud.cdata.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Chronograph",
     mcpUrl: "https://ai.chronograph.pe/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Circleback",
     mcpUrl: "https://app.circleback.ai/api/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Clarify",
     mcpUrl: "https://api.clarify.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Clay",
     mcpUrl: "https://api.clay.com/v3/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "ClickUp",
@@ -203,7 +201,7 @@ export const mcpServers = [
   {
     name: "Close",
     mcpUrl: "https://mcp.close.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Cloudflare Developer Platform",
@@ -218,72 +216,72 @@ export const mcpServers = [
   {
     name: "Common Room",
     mcpUrl: "https://mcp.commonroom.io/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Consensus",
     mcpUrl: "https://mcp.consensus.app/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Contentsquare",
     mcpUrl: "https://api.contentsquare.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Context7",
     mcpUrl: "https://mcp.context7.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Composio",
     mcpUrl: "https://connect.composio.dev/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Coupler.io",
     mcpUrl: "https://mcp.coupler.io/mcp/",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Craft",
     mcpUrl: "https://mcp.craft.do/my/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Crossbeam",
     mcpUrl: "https://mcp.crossbeam.com",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Daloopa",
     mcpUrl: "https://mcp.daloopa.com/server/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "DevRev",
     mcpUrl: "https://api.devrev.ai/mcp/v1",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Digits",
     mcpUrl: "https://api.digits.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "DocuSeal",
     mcpUrl: "https://docuseal.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "DocuSign",
     mcpUrl: "https://mcp.docusign.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Dovetail",
     mcpUrl: "https://dovetail.com/api/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Dropbox",
@@ -293,37 +291,37 @@ export const mcpServers = [
   {
     name: "Egnyte",
     mcpUrl: "https://mcp-server.egnyte.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Enterpret Wisdom",
     mcpUrl: "https://wisdom-api.enterpret.com/server/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Exa",
     mcpUrl: "https://mcp.exa.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "FactSet AI-Ready Data",
     mcpUrl: "https://mcp.factset.com/content/v1",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Fathom",
     mcpUrl: "https://api.fathom.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Fellow.ai",
     mcpUrl: "https://fellow.app/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Fever Event Discovery",
     mcpUrl: "https://data-search.apigw.feverup.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Figma",
@@ -333,27 +331,27 @@ export const mcpServers = [
   {
     name: "Fireflies",
     mcpUrl: "https://api.fireflies.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Fiscal.ai",
     mcpUrl: "https://api.fiscal.ai/mcp/sse",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "G2",
     mcpUrl: "https://mcp.g2.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Gainsight Staircase AI",
     mcpUrl: "https://mcp.staircase.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Gamma",
     mcpUrl: "https://mcp.gamma.app/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "GitHub",
@@ -388,7 +386,7 @@ export const mcpServers = [
   {
     name: "GovTribe",
     mcpUrl: "https://govtribe.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Granola",
@@ -398,32 +396,32 @@ export const mcpServers = [
   {
     name: "Guru",
     mcpUrl: "https://mcp.api.getguru.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Gusto",
     mcpUrl: "https://mcp.api.gusto.com/anthropic",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Harmonic",
     mcpUrl: "https://mcp.api.harmonic.ai",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Harvey",
     mcpUrl: "https://api.harvey.ai/hosted_mcp/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Honeycomb",
     mcpUrl: "https://mcp.honeycomb.io/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "HubSpot",
     mcpUrl: "https://mcp.hubspot.com/anthropic",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Hugging Face",
@@ -433,77 +431,77 @@ export const mcpServers = [
   {
     name: "incident.io",
     mcpUrl: "https://mcp.incident.io/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Indeed",
     mcpUrl: "https://mcp.indeed.com/claude/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Instacart",
     mcpUrl: "https://fig-mcp.instacart.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Intercom",
     mcpUrl: "https://mcp.intercom.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Intuit Credit Karma",
     mcpUrl: "https://anthropic.mcp.creditkarma.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Intuit Mailchimp",
     mcpUrl: "https://ai-inc.mailchimp.com/claude/mcp/v2",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Intuit TurboTax",
     mcpUrl: "https://ai-inc.turbotax.intuit.com/358A1C1B-F73B-46A7-B130-4B14916E6843/v1/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Jam",
     mcpUrl: "https://mcp.jam.dev/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Jentic",
     mcpUrl: "https://api.jentic.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Jotform",
     mcpUrl: "https://mcp.jotform.com/mcp-app",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Ketryx",
     mcpUrl: "https://app.ketryx.com/api/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Klaviyo",
     mcpUrl: "https://mcp.klaviyo.com/mcp?include-mcp-app=true",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Krisp",
     mcpUrl: "https://mcp.krisp.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "LegalZoom",
     mcpUrl: "https://www.legalzoom.com/mcp/claude/v1",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "LILT",
     mcpUrl: "https://mcp.lilt.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Linear",
@@ -513,77 +511,77 @@ export const mcpServers = [
   {
     name: "Local Falcon",
     mcpUrl: "https://mcp.localfalcon.com",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Lorikeet",
     mcpUrl: "https://api.lorikeetcx.ai/v1/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "LSEG",
     mcpUrl: "https://api.analytics.lseg.com/lfa/mcp/server-cl",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Lucid",
     mcpUrl: "https://mcp.lucid.app/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Lumin",
     mcpUrl: "https://mcp.luminpdf.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "LunarCrush",
     mcpUrl: "https://lunarcrush.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Lusha",
     mcpUrl: "https://mcp.lusha.com/",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Magic Patterns",
     mcpUrl: "https://mcp.magicpatterns.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "MailerLite",
     mcpUrl: "https://mcp.mailerlite.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Make",
     mcpUrl: "https://mcp.make.com",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Medidata",
     mcpUrl: "https://mcp.imedidata.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Melon",
     mcpUrl: "https://mcp.melon.com/mcp/",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Mem",
     mcpUrl: "https://mcp.mem.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Mercury",
     mcpUrl: "https://mcp.mercury.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Metaview",
     mcpUrl: "https://mcp.metaview.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Microsoft 365",
@@ -593,42 +591,42 @@ export const mcpServers = [
   {
     name: "Miro",
     mcpUrl: "https://mcp.miro.com/",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Mixpanel",
     mcpUrl: "https://mcp.mixpanel.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "monday.com",
     mcpUrl: "https://mcp.monday.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Moody's",
     mcpUrl: "https://api.moodys.com/genai-ready-data/m1/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Morningstar",
     mcpUrl: "https://mcp.morningstar.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "MotherDuck",
     mcpUrl: "https://api.motherduck.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "MSCI",
     mcpUrl: "https://mcp.msci.com/mcp/v1.0/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "MT Newswires",
     mcpUrl: "https://vast-mcp.blueskyapi.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Netlify",
@@ -643,22 +641,22 @@ export const mcpServers = [
   {
     name: "Omni Analytics",
     mcpUrl: "https://callbacks.omniapp.co/callback/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Orion by Gravity",
     mcpUrl: "https://g.runorion.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Outreach",
     mcpUrl: "https://api.outreach.io/mcp/",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "PagerDuty",
     mcpUrl: "https://mcp.pagerduty.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "PayPal",
@@ -673,12 +671,12 @@ export const mcpServers = [
   {
     name: "PitchBook Premium",
     mcpUrl: "https://premium.mcp.pitchbook.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Plaid Developer Tools",
     mcpUrl: "https://api.dashboard.plaid.com/mcp/sse",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "PlanetScale",
@@ -688,12 +686,12 @@ export const mcpServers = [
   {
     name: "Play Sheet Music",
     mcpUrl: "https://example-server.modelcontextprotocol.io/sheet-music/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "PlayMCP",
     mcpUrl: "https://playmcp.kakao.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "PostHog",
@@ -708,42 +706,42 @@ export const mcpServers = [
   {
     name: "Process Street",
     mcpUrl: "https://mcp.process.st",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Pylon",
     mcpUrl: "https://mcp.usepylon.com/",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Quartr",
     mcpUrl: "https://mcp.quartr.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Ramp",
     mcpUrl: "https://ramp-mcp-remote.ramp.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Razorpay",
     mcpUrl: "https://mcp.razorpay.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Resy",
     mcpUrl: "https://apigw.americanexpress.com/dining/v1/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Rillet",
     mcpUrl: "https://api.rillet.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "S&P Global",
     mcpUrl: "https://kfinance.kensho.com/integrations/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Sanity",
@@ -753,7 +751,7 @@ export const mcpServers = [
   {
     name: "Scholar Gateway",
     mcpUrl: "https://connector.scholargateway.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Sentry",
@@ -763,12 +761,12 @@ export const mcpServers = [
   {
     name: "SignNow",
     mcpUrl: "https://mcp-server.signnow.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Similarweb",
     mcpUrl: "https://mcp.similarweb.com",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Slack",
@@ -778,12 +776,12 @@ export const mcpServers = [
   {
     name: "Sprouts Data Intelligence",
     mcpUrl: "https://sprouts-mcp-server.kartikay-dhar.workers.dev",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Square",
     mcpUrl: "https://mcp.squareup.com/sse",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Stripe",
@@ -793,7 +791,7 @@ export const mcpServers = [
   {
     name: "Stytch",
     mcpUrl: "https://mcp.stytch.dev/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Supabase",
@@ -803,32 +801,32 @@ export const mcpServers = [
   {
     name: "Superhuman Mail",
     mcpUrl: "https://mcp.mail.superhuman.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Supermetrics Marketing Analytics",
     mcpUrl: "https://mcp.supermetrics.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Sybill",
     mcpUrl: "https://mcp.sybill.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Synapse.org",
     mcpUrl: "https://mcp.synapse.org/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Tango",
     mcpUrl: "https://govcon.dev/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Tavily",
     mcpUrl: "https://mcp.tavily.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Three.js 3D Viewer",
@@ -838,12 +836,12 @@ export const mcpServers = [
   {
     name: "Ticket Tailor",
     mcpUrl: "https://mcp.tickettailor.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Tropic",
     mcpUrl: "https://app.tropicapp.io/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Udemy Business",
@@ -853,7 +851,7 @@ export const mcpServers = [
   {
     name: "Unthread",
     mcpUrl: "https://app.unthread.io/api/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Vercel",
@@ -863,7 +861,7 @@ export const mcpServers = [
   {
     name: "Vibe Prospecting",
     mcpUrl: "https://vibeprospecting.explorium.ai/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Webflow",
@@ -873,12 +871,12 @@ export const mcpServers = [
   {
     name: "Windsor.ai",
     mcpUrl: "https://mcp.windsor.ai",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Wix",
     mcpUrl: "https://mcp.wix.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "WordPress.com",
@@ -888,32 +886,32 @@ export const mcpServers = [
   {
     name: "Zapier",
     mcpUrl: "https://mcp.zapier.com/api/v1/connect",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Zocks",
     mcpUrl: "https://mcp.zocks.io/v1/mcp",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Zoho Books",
     mcpUrl: "https://claude-zohobooks.zohomcp.com/mcp/message",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Zoho CRM",
     mcpUrl: "https://claude-zohocrm.zohomcp.com/mcp/message",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Zoho Desk",
     mcpUrl: "https://claude-zohodesk.zohomcp.com/mcp/message",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Zoho Projects",
     mcpUrl: "https://claude-zohoprojects.zohomcp.com/mcp/message",
-    icon: Globe,
+    icon: Cable,
   },
   {
     name: "Zoom",
@@ -923,11 +921,10 @@ export const mcpServers = [
   {
     name: "ZoomInfo",
     mcpUrl: "https://mcp.zoominfo.com/mcp",
-    icon: Globe,
+    icon: Cable,
   },
 ] as const satisfies readonly McpServer[]
 
-// findMcpServerByURL returns the catalog entry for an exact MCP endpoint URL.
 export function findMcpServerByURL(mcpURL: string): McpServer | undefined {
   return mcpServers.find((server) => server.mcpUrl === mcpURL)
 }

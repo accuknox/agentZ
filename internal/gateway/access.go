@@ -123,13 +123,11 @@ func (s *Service) resolveResourceAccess(ctx context.Context, req resourceAccessR
 		return access, resourceForbidden(fmt.Errorf("%s operation mapping is missing, ambiguous, or unknown", req.resource))
 	}
 
-	effective, err := authorization.New(s.db.queries).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	subject := authorization.Subject{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	}
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, subject)
 	if err != nil {
 		return access, apiutil.Internal("unexpected server error", fmt.Errorf("resolve %s permissions: %w", req.resource, err))
 	}
@@ -182,35 +180,33 @@ func (s *Service) resolveResourceScope(ctx context.Context, organizationID, work
 		return tenant.Status.Namespace, *metav1.NewControllerRef(tenant, agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant")), nil
 	}
 
-	row, err := s.db.queries.GatewayGetWorkspace(
-		ctx,
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             workspaceID,
-			OrganizationID: organizationID,
-		},
-	)
+	row, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+		ID:             workspaceID,
+		OrganizationID: organizationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", metav1.OwnerReference{}, workspaceNotFound(workspaceID)
 	}
 	if err != nil {
-		return "", metav1.OwnerReference{}, apiutil.Internal("unexpected server error", fmt.Errorf("resolve Workspace %s scope: %w", resource, err))
+		err = fmt.Errorf("resolve Workspace %s scope: %w", resource, err)
+		return "", metav1.OwnerReference{}, apiutil.Internal("unexpected server error", err)
+	}
+	notReady := func(cause error) (string, metav1.OwnerReference, *apiutil.APIError) {
+		return "", metav1.OwnerReference{}, apiutil.NewError(http.StatusConflict, "workspace_not_ready", "Workspace is not ready", cause)
 	}
 	if row.DeletedAt.Valid || row.State != gatewaydb.WorkspaceStateReady {
-		return "", metav1.OwnerReference{}, apiutil.NewError(http.StatusConflict, "workspace_not_ready",
-			"Workspace is not ready", fmt.Errorf("workspace %q state is %q", row.ID, row.State))
+		return notReady(fmt.Errorf("workspace %q state is %q", row.ID, row.State))
 	}
 	workspace := &agentzv1alpha1.Workspace{}
 	err = s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: row.Namespace}, workspace)
 	if err != nil {
-		return "", metav1.OwnerReference{}, apiutil.NewError(http.StatusConflict, "workspace_not_ready",
-			"Workspace is not ready", fmt.Errorf("get Workspace %s scope: %w", resource, err))
+		return notReady(fmt.Errorf("get Workspace %s scope: %w", resource, err))
 	}
 	valid := workspace.Spec.WorkspaceID == row.ID &&
 		workspace.Spec.OrganizationID == row.OrganizationID &&
 		workspace.Status.Namespace == row.Namespace
 	if !valid {
-		return "", metav1.OwnerReference{}, apiutil.NewError(http.StatusConflict, "workspace_not_ready",
-			"Workspace is not ready", fmt.Errorf("workspace %s scope identity is inconsistent", resource))
+		return notReady(fmt.Errorf("workspace %s scope identity is inconsistent", resource))
 	}
 	return row.Namespace, *metav1.NewControllerRef(workspace, agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace")), nil
 }
@@ -238,13 +234,11 @@ func resourceScope(workspaceID string) gatewayapi.ResourceScope {
 }
 
 func (s *Service) resolveResourceCapabilities(ctx context.Context, claims gatewayClaims, workspaceID string) (resourceCapabilitySet, error) {
-	effective, err := authorization.New(s.db.queries).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	subject := authorization.Subject{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	}
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, subject)
 	if err != nil {
 		return resourceCapabilitySet{}, fmt.Errorf("resolve resource capabilities: %w", err)
 	}
@@ -344,11 +338,36 @@ func creatorOf[T any, P interface {
 }
 
 var scopedResources = map[gatewaydb.PermissionResource]scopedResource{
-	gatewaydb.PermissionResourceSandbox:           {"Sandbox", gatewaydb.EventTrailTargetSandbox, authorization.OperationCreateSandbox, creatorOf(func(o *agentzv1alpha1.Sandbox) string { return o.Spec.CreatedByUserID })},
-	gatewaydb.PermissionResourceSkill:             {"Skill", gatewaydb.EventTrailTargetSkill, authorization.OperationCreateSkill, creatorOf(func(o *agentzv1alpha1.Skill) string { return o.Spec.CreatedByUserID })},
-	gatewaydb.PermissionResourceInferenceProvider: {"Inference Provider", gatewaydb.EventTrailTargetInferenceProvider, authorization.OperationCreateInferenceProvider, creatorOf(func(o *agentzv1alpha1.InferenceProvider) string { return o.Spec.CreatedByUserID })},
-	gatewaydb.PermissionResourceInferencePool:     {"Inference Pool", gatewaydb.EventTrailTargetInferencePool, authorization.OperationCreateInferencePool, creatorOf(func(o *agentzv1alpha1.InferencePool) string { return o.Spec.CreatorUserID })},
-	gatewaydb.PermissionResourceMcpConnection:     {"MCP Connection", gatewaydb.EventTrailTargetMcpConnection, authorization.OperationCreateMCPConnection, creatorOf(func(o *agentzv1alpha1.MCPConnection) string { return o.Spec.CreatedByUserID })},
+	gatewaydb.PermissionResourceSandbox: {
+		name:    "Sandbox",
+		target:  gatewaydb.EventTrailTargetSandbox,
+		create:  authorization.OperationCreateSandbox,
+		creator: creatorOf(func(o *agentzv1alpha1.Sandbox) string { return o.Spec.CreatedByUserID }),
+	},
+	gatewaydb.PermissionResourceSkill: {
+		name:    "Skill",
+		target:  gatewaydb.EventTrailTargetSkill,
+		create:  authorization.OperationCreateSkill,
+		creator: creatorOf(func(o *agentzv1alpha1.Skill) string { return o.Spec.CreatedByUserID }),
+	},
+	gatewaydb.PermissionResourceInferenceProvider: {
+		name:    "Inference Provider",
+		target:  gatewaydb.EventTrailTargetInferenceProvider,
+		create:  authorization.OperationCreateInferenceProvider,
+		creator: creatorOf(func(o *agentzv1alpha1.InferenceProvider) string { return o.Spec.CreatedByUserID }),
+	},
+	gatewaydb.PermissionResourceInferencePool: {
+		name:    "Inference Pool",
+		target:  gatewaydb.EventTrailTargetInferencePool,
+		create:  authorization.OperationCreateInferencePool,
+		creator: creatorOf(func(o *agentzv1alpha1.InferencePool) string { return o.Spec.CreatorUserID }),
+	},
+	gatewaydb.PermissionResourceMcpConnection: {
+		name:    "MCP Connection",
+		target:  gatewaydb.EventTrailTargetMcpConnection,
+		create:  authorization.OperationCreateMCPConnection,
+		creator: creatorOf(func(o *agentzv1alpha1.MCPConnection) string { return o.Spec.CreatedByUserID }),
+	},
 }
 
 func (s *Service) resolveScopedAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
@@ -362,11 +381,18 @@ func (s *Service) resolveScopedAccess(ctx context.Context, workspaceID, name str
 func (s *Service) scopedAccessRequest(workspaceID, name string, operation authorization.Operation) (resourceAccessRequest, *apiutil.APIError) {
 	resource, action, _ := operation.Permission()
 	spec, ok := scopedResources[resource]
-	if !ok || resource == gatewaydb.PermissionResourceInferencePool && workspaceID == "" {
+	organisationPool := resource == gatewaydb.PermissionResourceInferencePool && workspaceID == ""
+	if !ok || organisationPool {
 		return resourceAccessRequest{}, resourceForbidden(fmt.Errorf("invalid scope for %q", operation))
 	}
-	req := resourceAccessRequest{resource: spec.name, eventTarget: spec.target, workspaceID: workspaceID, operation: operation}
-	if name != "" && (action == gatewaydb.PermissionActionModify || action == gatewaydb.PermissionActionDelete) {
+	req := resourceAccessRequest{
+		resource:    spec.name,
+		eventTarget: spec.target,
+		workspaceID: workspaceID,
+		operation:   operation,
+	}
+	mutation := action == gatewaydb.PermissionActionModify || action == gatewaydb.PermissionActionDelete
+	if name != "" && mutation {
 		req.creatorFallback = spec.create
 		req.isCreator = func(ctx context.Context, namespace, user string) (bool, error) {
 			creator, err := spec.creator(ctx, s.kube.client, ctrlclient.ObjectKey{Namespace: namespace, Name: name})
@@ -462,7 +488,8 @@ func (s *Service) recordUnfinishedMutation(ctx context.Context, access *resource
 	if *eventRecorded {
 		return
 	}
-	if err := s.recordResourceEvent(context.WithoutCancel(ctx), *access, name, gatewaydb.EventTrailResultFailed); err != nil {
+	err := s.recordResourceEvent(context.WithoutCancel(ctx), *access, name, gatewaydb.EventTrailResultFailed)
+	if err != nil {
 		slog.ErrorContext(ctx, "record failed resource operation", "operation", access.operation, "error", err)
 	}
 }
@@ -488,14 +515,10 @@ func (s *Service) createResourceEventTrail(ctx context.Context, access resourceA
 	if err != nil {
 		return fmt.Errorf("encode %s event trail summary: %w", category, err)
 	}
-	workspaceID := pgtype.Text{}
-	if access.workspaceID != "" {
-		workspaceID = pgtype.Text{String: access.workspaceID, Valid: true}
-	}
 	params := gatewaydb.GatewayCreateEventTrailEventParams{
 		ID:             "event-trail-" + uuid.NewString(),
 		OrganizationID: access.organizationID,
-		WorkspaceID:    workspaceID,
+		WorkspaceID:    pgtype.Text{String: access.workspaceID, Valid: access.workspaceID != ""},
 		ActorType:      gatewaydb.EventTrailActorUser,
 		ActorID:        pgtype.Text{String: access.userID, Valid: true},
 		TargetType:     target,

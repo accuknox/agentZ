@@ -13,26 +13,42 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+type retentionCase struct {
+	name   string
+	owner  string
+	active bool
+	idle   *metav1.Time
+	pruned bool
+}
+
+// TestChatStepRetention prunes a conversation's StepRun once it has been idle
+// past the retention, and never an active one or one a WorkflowRun owns.
 func TestChatStepRetention(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	for _, tt := range []struct {
-		name, owner string
-		active      bool
-		idle        *metav1.Time
-	}{
-		{"upload", "Agent", false, nil},
-		{"settled", "Agent", false, new(metav1.NewTime(time.Now().Add(-time.Hour)))},
-		{"active", "Agent", true, nil},
-		{"saved", "WorkflowRun", false, nil},
-	} {
+	settled := metav1.NewTime(time.Now().Add(-time.Hour))
+	tests := []retentionCase{
+		{name: "upload", owner: "Agent", pruned: true},
+		{name: "settled", owner: "Agent", idle: &settled},
+		{name: "active", owner: "Agent", active: true},
+		{name: "saved", owner: "WorkflowRun"},
+	}
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			run := &agentzv1alpha1.StepRun{
-				ObjectMeta: metav1.ObjectMeta{Name: "steps", Namespace: "team", UID: "steps-1", CreationTimestamp: metav1.NewTime(time.Now().Add(-48 * time.Hour)),
-					OwnerReferences: []metav1.OwnerReference{{Kind: tt.owner, Name: "parent", Controller: new(true)}},
+				ObjectMeta: metav1.ObjectMeta{
+					Name:              "steps",
+					Namespace:         "team",
+					UID:               "steps-1",
+					CreationTimestamp: metav1.NewTime(time.Now().Add(-48 * time.Hour)),
+					OwnerReferences: []metav1.OwnerReference{{
+						Kind:       tt.owner,
+						Name:       "parent",
+						Controller: new(true),
+					}},
 				},
 				Status: agentzv1alpha1.StepRunStatus{Active: tt.active, IdleSince: tt.idle},
 			}
@@ -50,7 +66,7 @@ func TestChatStepRetention(t *testing.T) {
 			if err := c.List(t.Context(), &retained); err != nil {
 				t.Fatal(err)
 			}
-			if (len(retained.Items) == 0) != (tt.name == "upload") {
+			if (len(retained.Items) == 0) != tt.pruned {
 				t.Fatalf("retained = %d", len(retained.Items))
 			}
 		})

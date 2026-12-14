@@ -11,7 +11,7 @@ test("serializes overlapping status writes across gateway ECONNREFUSED retries",
   let refusedCount = 0
 
   const retryingFetch = createGatewayFetch(
-    (async (input: RequestInfo | URL) => {
+    async (input: RequestInfo | URL) => {
       assert.ok(input instanceof Request)
       const body = JSON.parse(await input.text()) as { label: string }
       if (!gatewayReady) {
@@ -23,7 +23,7 @@ test("serializes overlapping status writes across gateway ECONNREFUSED retries",
       }
       delivered.push(body.label)
       return new Response(null, { status: 204 })
-    }) as typeof fetch,
+    },
     {
       budgetMs: 5_000,
       initialDelayMs: 100,

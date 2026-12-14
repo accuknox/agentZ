@@ -41,6 +41,7 @@ import {
 } from "@/components/ui/select"
 import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import { dayjs } from "@/lib/format"
+import { browserCall } from "@/lib/gateway/call"
 import { cn } from "@/lib/utils"
 import {
   DashboardTableSkeleton,
@@ -109,8 +110,7 @@ export function DashboardView({
       queryKey: dashboardQueryKey,
       queryFn: async ({ signal }) => {
         const { data, error } = await queryDashboard({
-          signal,
-          headers: { "X-AgentZ-Workspace-ID": workspaceId },
+          ...browserCall(workspaceId, signal),
           path: { agentName: dashboard.agent_name, dashboardName: dashboard.name },
           body: { from, to, max_points: maxPoints },
         })
@@ -260,6 +260,39 @@ function Widget({
   workspaceId: string
   workspacePath: string
 }) {
+  let body: React.ReactNode
+  if (widget.kind === "table") {
+    body = (
+      <DashboardTable
+        key={widget.data_revision}
+        dashboard={dashboard}
+        from={from}
+        to={to}
+        widget={widget}
+        workspaceId={workspaceId}
+        workspacePath={workspacePath}
+      />
+    )
+  } else if (result?.status === "invalid_data") {
+    body = (
+      <InvalidWidget
+        agentName={dashboard.agent_name}
+        message={result.error?.message}
+        workspacePath={workspacePath}
+      />
+    )
+  } else if (pending) {
+    body = <DashboardWidgetBodySkeleton />
+  } else if (!result || result.status === "empty") {
+    body = (
+      <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
+        No data
+      </div>
+    )
+  } else {
+    body = <DashboardChart widget={widget} result={result} />
+  }
+
   return (
     <section
       aria-busy={pending}
@@ -274,31 +307,7 @@ function Widget({
         <h2 className="truncate text-sm font-medium">{widget.title}</h2>
       </header>
       <div className={cn("min-h-0 min-w-0 flex-1 overflow-auto", widget.kind !== "table" && "p-3")}>
-        {widget.kind === "table" ? (
-          <DashboardTable
-            key={widget.data_revision}
-            dashboard={dashboard}
-            from={from}
-            to={to}
-            widget={widget}
-            workspaceId={workspaceId}
-            workspacePath={workspacePath}
-          />
-        ) : result?.status === "invalid_data" ? (
-          <InvalidWidget
-            agentName={dashboard.agent_name}
-            message={result.error?.message}
-            workspacePath={workspacePath}
-          />
-        ) : pending ? (
-          <DashboardWidgetBodySkeleton />
-        ) : !result || result.status === "empty" ? (
-          <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-            No data
-          </div>
-        ) : (
-          <DashboardChart widget={widget} result={result} />
-        )}
+        {body}
       </div>
     </section>
   )
@@ -346,9 +355,9 @@ function DashboardTable({
 }) {
   "use no memo"
 
-  const [pageToken, setPageToken] = React.useState<string>()
-  const [history, setHistory] = React.useState<(string | undefined)[]>([])
+  const [pageTokens, setPageTokens] = React.useState<(string | undefined)[]>([undefined])
   const [sorting, setSorting] = React.useState<SortingState>([])
+  const pageToken = pageTokens.at(-1)
   const query = useQuery(
     queryOptions({
       queryKey: [
@@ -366,8 +375,7 @@ function DashboardTable({
       ],
       queryFn: async ({ signal }) => {
         const { data, error } = await listDashboardTableRows({
-          signal,
-          headers: { "X-AgentZ-Workspace-ID": workspaceId },
+          ...browserCall(workspaceId, signal),
           path: {
             agentName: dashboard.agent_name,
             dashboardName: dashboard.name,
@@ -407,7 +415,8 @@ function DashboardTable({
             }
             case "boolean": {
               const value = row.original.cells.at(index)?.boolean
-              return value === undefined ? <EmptyValue /> : value ? "True" : "False"
+              if (value === undefined) return <EmptyValue />
+              return value ? "True" : "False"
             }
             case "datetime": {
               const value = row.original.cells.at(index)?.datetime
@@ -441,8 +450,7 @@ function DashboardTable({
     maxMultiSortColCount: 3,
     onSortingChange: (update) => {
       setSorting(update)
-      setPageToken(undefined)
-      setHistory([])
+      setPageTokens([undefined])
     },
     state: { sorting },
   })
@@ -487,15 +495,9 @@ function DashboardTable({
         data ? (
           <TablePagination
             canGoNext={data.next_page_token !== ""}
-            canGoPrevious={history.length > 0}
-            goNext={() => {
-              setHistory((items) => [...items, pageToken])
-              setPageToken(data.next_page_token)
-            }}
-            goPrevious={() => {
-              setPageToken(history.at(-1))
-              setHistory((items) => items.slice(0, -1))
-            }}
+            canGoPrevious={pageTokens.length > 1}
+            goNext={() => setPageTokens((tokens) => [...tokens, data.next_page_token])}
+            goPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
             pending={query.isFetching}
           />
         ) : null

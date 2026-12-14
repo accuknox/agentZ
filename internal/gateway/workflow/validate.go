@@ -190,14 +190,16 @@ func ValidateCreateRequest(agtName string, req gatewayapi.CreateWorkflowRequest)
 		fieldPrefix := "edges." + strconv.Itoa(edgeIndex)
 		source := edge.Source
 		target := edge.Target
+		_, sourceExists := nodeNames[source]
+		_, targetExists := nodeNames[target]
 
-		if _, exists := nodeNames[source]; !exists {
+		if !sourceExists {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   fieldPrefix + ".source",
 				Message: "must reference an existing node",
 			})
 		}
-		if _, exists := nodeNames[target]; !exists {
+		if !targetExists {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   fieldPrefix + ".target",
 				Message: "must reference an existing node",
@@ -210,17 +212,14 @@ func ValidateCreateRequest(agtName string, req gatewayapi.CreateWorkflowRequest)
 			})
 		}
 
-		if _, sourceExists := nodeNames[source]; sourceExists {
+		if sourceExists {
 			adjacency[source] = append(adjacency[source], target)
 			outDegree[source]++
 		}
-		if _, targetExists := nodeNames[target]; targetExists {
+		if targetExists {
 			inDegree[target]++
 		}
-		if _, sourceExists := nodeNames[source]; sourceExists {
-			if _, targetExists := nodeNames[target]; !targetExists {
-				continue
-			}
+		if sourceExists && targetExists {
 			undirected[source] = append(undirected[source], target)
 			undirected[target] = append(undirected[target], source)
 		}
@@ -345,18 +344,19 @@ func MapMutationError(err error) *apiutil.APIError {
 		return apiErr
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return apiutil.Conflict("workflow name is already in use", err, gatewayapi.FieldError{Field: "workflow_name", Message: "already in-use"})
+		field := gatewayapi.FieldError{Field: "workflow_name", Message: "already in-use"}
+		return apiutil.Conflict("workflow name is already in use", err, field)
 	}
 	if pgErr, ok := errors.AsType[*pgconn.PgError](err); ok {
 		switch pgErr.Code {
 		case "23503":
 			return apiutil.NotFound("agent not found", err)
 		case "23505":
-			field := "workflow_name"
+			field := gatewayapi.FieldError{Field: "workflow_name", Message: "already in-use"}
 			if strings.Contains(pgErr.ConstraintName, "workflow_nodes_pkey") {
-				field = "nodes"
+				field.Field = "nodes"
 			}
-			return apiutil.Conflict("request conflicts with existing data", err, gatewayapi.FieldError{Field: field, Message: "already in-use"})
+			return apiutil.Conflict("request conflicts with existing data", err, field)
 		}
 	}
 

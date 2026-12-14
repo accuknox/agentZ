@@ -1,7 +1,7 @@
 import { useReducedMotion } from "@/hooks/use-media-query"
 import type { LegendListProps } from "@legendapp/list/react"
 import { type LegendListRef } from "@legendapp/list/react"
-import { queryOptions, useQueryClient } from "@tanstack/react-query"
+import { useQueryClient } from "@tanstack/react-query"
 import type { RefObject } from "react"
 import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { ChatIdentity } from "./chat-context"
@@ -44,14 +44,11 @@ export function useTimelineScroll(
 
   const timelineRef = useRef<LegendListRef>(null)
   const timelineLoadedRef = useRef(false)
-  const scrollQuery = useMemo(
-    () =>
-      queryOptions({
-        queryKey: ["chatScroll", workspaceId, agentName, userID, sessionId],
-      }),
+  const scrollKey = useMemo(
+    () => ["chatScroll", workspaceId, agentName, userID, sessionId],
     [workspaceId, agentName, userID, sessionId]
   )
-  const [initialScroll] = useState(() => queryClient.getQueryData<ChatScroll>(scrollQuery.queryKey))
+  const [initialScroll] = useState(() => queryClient.getQueryData<ChatScroll>(scrollKey))
   const scrollRef = useRef(initialScroll)
   const timelineHeaderHeightRef = useRef(0)
   const timelineFooterHeightRef = useRef(0)
@@ -123,7 +120,7 @@ export function useTimelineScroll(
       const [size] = Object.values(state?.getAverageItemSizes() ?? {})
       const key =
         state && [...state.sizes.keys()].find((key) => state.indexByKey(key) === state.start)
-      queryClient.setQueryData<ChatScroll>(scrollQuery.queryKey, {
+      queryClient.setQueryData<ChatScroll>(scrollKey, {
         ...scrollRef.current,
         atEnd: followingRef.current,
         estimatedItemSize: size?.average,
@@ -141,7 +138,7 @@ export function useTimelineScroll(
             : undefined,
       })
     },
-    [agentName, queryClient, scrollQuery.queryKey, sessionId, workspaceId]
+    [agentName, queryClient, scrollKey, sessionId, workspaceId]
   )
 
   const initialAnchorIndex = initialScroll?.anchor

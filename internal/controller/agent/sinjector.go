@@ -18,8 +18,10 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -41,6 +43,8 @@ import (
 
 const sinjectorProvisionInterval = 15 * time.Minute
 
+var errOpenBaoUnconfigured = errors.New("openbao provisioner is not configured")
+
 func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, allowedHosts []string) error {
 	hosts, err := sandboxutil.ParseHostList(allowedHosts)
 	if err != nil {
@@ -55,7 +59,7 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 		return err
 	}
 	if r.Bao == nil {
-		return fmt.Errorf("openbao provisioner is not configured")
+		return errOpenBaoUnconfigured
 	}
 	opts := sinjectorOpenBaoOptions(agt)
 	last, ok := r.provisioned.Load(opts)
@@ -72,15 +76,12 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas, hosts); err != nil {
 		return err
 	}
-	if err := r.reconcileSinjectorPolicy(ctx, agt, hosts); err != nil {
-		return err
-	}
-	return nil
+	return r.reconcileSinjectorPolicy(ctx, agt, hosts)
 }
 
 func (r *Reconciler) cleanupSinjector(ctx context.Context, agt *agentzv1alpha1.Agent) error {
 	if r.Bao == nil {
-		return fmt.Errorf("openbao provisioner is not configured")
+		return errOpenBaoUnconfigured
 	}
 	opts := sinjectorOpenBaoOptions(agt)
 	r.provisioned.Delete(opts)
@@ -99,13 +100,17 @@ func sinjectorOpenBaoOptions(agt *agentzv1alpha1.Agent) SinjectorOpenBaoOptions 
 }
 
 func (r *Reconciler) reconcileServiceAccount(ctx context.Context, agt *agentzv1alpha1.Agent, name string, labels map[string]string) error {
-	account := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	account := &corev1.ServiceAccount{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace},
+	}
 	return r.apply(ctx, agt, account, labels, func() error { return nil })
 }
 
 func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, agt *agentzv1alpha1.Agent) error {
 	name := agt.Name + gatewayRoleNameSuffix
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace},
+	}
 	err := r.apply(ctx, agt, role, resourceLabels(agt), func() error {
 		role.Rules = []rbacv1.PolicyRule{{
 			APIGroups:     []string{agentzv1alpha1.SchemeGroupVersion.Group},
@@ -143,7 +148,9 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, agt *agentzv1al
 	if err != nil {
 		return err
 	}
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace},
+	}
 	return r.apply(ctx, agt, binding, resourceLabels(agt), func() error {
 		ctrlutil.BindRole(binding, name, agt.Name, agt.Namespace)
 		return nil
@@ -151,7 +158,9 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, agt *agentzv1al
 }
 
 func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	service := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: agt.Namespace}}
+	service := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: agt.Namespace},
+	}
 	return r.apply(ctx, agt, service, sinjectorLabels(agt), func() error {
 		service.Spec.Type = corev1.ServiceTypeClusterIP
 		service.Spec.Selector = sinjectorSelectorLabels(agt)
@@ -166,7 +175,8 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 }
 
 func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host) error {
-	if _, err := r.applyDeployment(ctx, agt, r.buildSinjectorDeployment(agt, tier, replicas, hosts)); err != nil {
+	_, err := r.applyDeployment(ctx, agt, r.buildSinjectorDeployment(agt, tier, replicas, hosts))
+	if err != nil {
 		return fmt.Errorf("create or patch sinjector deployment: %w", err)
 	}
 	return nil
@@ -174,7 +184,9 @@ func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agen
 
 func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1alpha1.Agent) error {
 	name := sinjectorName(agt)
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	role := &rbacv1.Role{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace},
+	}
 	err := r.apply(ctx, agt, role, sinjectorLabels(agt), func() error {
 		role.Rules = []rbacv1.PolicyRule{
 			{
@@ -193,7 +205,9 @@ func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1
 	if err != nil {
 		return err
 	}
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace}}
+	binding := &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace},
+	}
 	return r.apply(ctx, agt, binding, sinjectorLabels(agt), func() error {
 		ctrlutil.BindRole(binding, name, name, agt.Namespace)
 		return nil
@@ -201,12 +215,12 @@ func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1
 }
 
 func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, hosts []sandboxutil.Host) error {
-	dnsHosts := append([]sandboxutil.Host{}, hosts...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.Config.OpenBaoAddr)...)
+	dnsHosts := slices.Concat(hosts, dnsHostForEndpoint(r.Config.OpenBaoAddr))
 	egress := buildHostEgressRules(uniqueHosts(hosts), uniqueHosts(dnsHosts))
-	egress = append(egress, openBaoEgressRule())
-	egress = append(egress, networkpolicy.KubeAPIServerEgress())
-	policy := &ciliumv2.CiliumNetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: agt.Namespace}}
+	egress = append(egress, openBaoEgressRule(), networkpolicy.KubeAPIServerEgress())
+	policy := &ciliumv2.CiliumNetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: agt.Namespace},
+	}
 	return r.apply(ctx, agt, policy, sinjectorLabels(agt), func() error {
 		policy.Spec = &ciliumapi.Rule{
 			EndpointSelector: ciliumapi.NewESFromLabels(
@@ -276,17 +290,27 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 	}
 
 	name := sinjectorName(agt)
-	spec := ctrlutil.CredentialProxy(name, labels, sinjectorSelectorLabels(agt), replicas, tier.Placement, corev1.Container{
-		Name: "sinjector", Image: r.Config.ControllerImage, ImagePullPolicy: agt.Spec.ImagePullPolicy,
-		Args: args, Resources: *r.Config.TenantPods.Sinjector.DeepCopy(),
-		Ports:        []corev1.ContainerPort{{Name: "http", ContainerPort: 4096, Protocol: corev1.ProtocolTCP}},
-		VolumeMounts: []corev1.VolumeMount{{Name: sinjectorCAVolume, MountPath: sinjectorCAMountPath, ReadOnly: true}},
+	container := corev1.Container{
+		Name:            "sinjector",
+		Image:           r.Config.ControllerImage,
+		ImagePullPolicy: agt.Spec.ImagePullPolicy,
+		Args:            args,
+		Resources:       *r.Config.TenantPods.Sinjector.DeepCopy(),
+		Ports:           []corev1.ContainerPort{{Name: "http", ContainerPort: 4096, Protocol: corev1.ProtocolTCP}},
+		VolumeMounts: []corev1.VolumeMount{{
+			Name:      sinjectorCAVolume,
+			MountPath: sinjectorCAMountPath,
+			ReadOnly:  true,
+		}},
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler:   corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(4096)}},
+			ProbeHandler: corev1.ProbeHandler{
+				TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(4096)},
+			},
 			PeriodSeconds:  2,
 			TimeoutSeconds: 1,
 		},
-	})
+	}
+	spec := ctrlutil.CredentialProxy(name, labels, sinjectorSelectorLabels(agt), replicas, tier.Placement, container)
 	spec.Template.Annotations = maps.Clone(agt.Annotations)
 	spec.Template.Spec.PriorityClassName = tier.Agents.PriorityClassName
 	spec.Template.Spec.Volumes = []corev1.Volume{{
@@ -300,8 +324,13 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 		}},
 	}}
 	return &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace, Labels: labels, Annotations: agt.Annotations},
-		Spec:       spec,
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        name,
+			Namespace:   agt.Namespace,
+			Labels:      labels,
+			Annotations: agt.Annotations,
+		},
+		Spec: spec,
 	}
 }
 

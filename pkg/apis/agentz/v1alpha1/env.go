@@ -36,7 +36,10 @@ var (
 // ignored or would break the runtime and its egress.
 func IsPlatformEnvName(name string) bool {
 	name = strings.ToUpper(name)
-	return slices.Contains(platformEnvNames, name) || slices.ContainsFunc(platformEnvPrefixes, func(prefix string) bool {
+	if slices.Contains(platformEnvNames, name) {
+		return true
+	}
+	return slices.ContainsFunc(platformEnvPrefixes, func(prefix string) bool {
 		return strings.HasPrefix(name, prefix)
 	})
 }

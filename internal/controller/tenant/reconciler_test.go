@@ -1,18 +1,15 @@
 package tenant
 
 import (
-	"context"
 	"testing"
 
-	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
-
-	corev1 "k8s.io/api/core/v1"
-
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -38,7 +35,7 @@ func TestTenantIsolationExcludesPrivateRuntimes(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace).Build()
 	r := &Reconciler{
-		Client:                         c,
+		Direct:                         c,
 		Scheme:                         scheme,
 		ManagerServiceAccountNamespace: "custom-system",
 	}
@@ -48,8 +45,7 @@ func TestTenantIsolationExcludesPrivateRuntimes(t *testing.T) {
 			UID:  "tenant-uid",
 		},
 	}
-	err := r.reconcileIsolationPolicy(context.Background(), tenant, tenant.Name)
-	if err != nil {
+	if err := r.reconcileIsolationPolicy(t.Context(), tenant); err != nil {
 		t.Fatalf("reconcileIsolationPolicy() error = %v", err)
 	}
 
@@ -58,7 +54,7 @@ func TestTenantIsolationExcludesPrivateRuntimes(t *testing.T) {
 		Name:      agentzv1alpha1.TenantIsolationPolicyName,
 		Namespace: tenant.Name,
 	}
-	if err := c.Get(context.Background(), key, policy); err != nil {
+	if err := c.Get(t.Context(), key, policy); err != nil {
 		t.Fatalf("get CiliumNetworkPolicy: %v", err)
 	}
 	if err := policy.Spec.EndpointSelector.Sanitize(); err != nil {

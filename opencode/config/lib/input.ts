@@ -8,7 +8,7 @@ const storageKey = (sessionID: string) => `step-input/${sessionID}`
 /** The newest gateway-admitted input in a model request window, if any. */
 export function admittedInput(messages: readonly SessionRequestMessage[]) {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const input = zInput.safeParse(messages[i]!.metadata?.["agentz.dev/input-id"])
+    const input = zInput.safeParse(messages[i].metadata?.["agentz.dev/input-id"])
     if (input.success) return input.data
   }
   return undefined

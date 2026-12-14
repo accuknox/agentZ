@@ -124,15 +124,27 @@ func TestSubscriptionCacheIsolatedByRevisionAndProvider(t *testing.T) {
 		if req.Method != http.MethodGet {
 			return nil, fmt.Errorf("unexpected method %s", req.Method)
 		}
-		body := fmt.Sprintf(`{"data":{"data":{"kind":%q,"token":{"access_token":"token-%d","expiry":"2100-01-01T00:00:00Z"}},"metadata":{"version":1}}}`, agentzv1alpha1.InferenceProviderKindOpenAICodex, calls.Add(1))
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
+		body := fmt.Sprintf(
+			`{"data":{"data":{"kind":%q,"token":{"access_token":"token-%d","expiry":"2100-01-01T00:00:00Z"}},"metadata":{"version":1}}}`,
+			agentzv1alpha1.InferenceProviderKindOpenAICodex, calls.Add(1),
+		)
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(bytes.NewBufferString(body)),
+		}, nil
 	})}
 	bao, err := baoapi.NewClient(&baoapi.Config{Address: "http://bao.invalid", HttpClient: client})
 	if err != nil {
 		t.Fatal(err)
 	}
 	kv := bao.KVv2("secrets")
-	provider := &agentzv1alpha1.InferenceProvider{ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "a", UID: "one"}, Spec: agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICodex, CredentialRevision: "first"}}
+	provider := &agentzv1alpha1.InferenceProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "a", UID: "one"},
+		Spec: agentzv1alpha1.InferenceProviderSpec{
+			Kind:               agentzv1alpha1.InferenceProviderKindOpenAICodex,
+			CredentialRevision: "first",
+		},
+	}
 	check := func(want string) {
 		t.Helper()
 		record, refreshed, err := ResolveSubscription(t.Context(), client, kv, provider)

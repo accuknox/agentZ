@@ -53,7 +53,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !pool.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, pool)
 	}
-	if err := ctrlutil.AddFinalizer(ctx, r.Client, pool, agentzv1alpha1.InferencePoolFinalizer); err != nil {
+	err := ctrlutil.AddFinalizer(ctx, r.Client, pool, agentzv1alpha1.InferencePoolFinalizer)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -297,19 +298,18 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, pool *agentzv1alpha1.I
 		ObjectMeta: metav1.ObjectMeta{Name: pool.Name, Namespace: pool.Namespace},
 	}
 	err = r.Get(ctx, client.ObjectKeyFromObject(backend), backend)
-	if err == nil && !metav1.IsControlledBy(backend, pool) {
+	switch {
+	case apierrors.IsNotFound(err):
+		return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, pool, agentzv1alpha1.InferencePoolFinalizer)
+	case err != nil:
+		return ctrl.Result{}, fmt.Errorf("read pool backend for cleanup: %w", err)
+	case !metav1.IsControlledBy(backend, pool):
 		return ctrl.Result{}, errors.New("pool backend name is owned by another resource")
 	}
-	if err == nil {
-		if err := r.Delete(ctx, backend); err != nil && !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, fmt.Errorf("delete pool backend: %w", err)
-		}
-		return ctrl.Result{RequeueAfter: 500 * time.Millisecond}, nil
+	if err := r.Delete(ctx, backend); err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, fmt.Errorf("delete pool backend: %w", err)
 	}
-	if !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("read pool backend for cleanup: %w", err)
-	}
-	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, pool, agentzv1alpha1.InferencePoolFinalizer)
+	return ctrl.Result{RequeueAfter: 500 * time.Millisecond}, nil
 }
 
 func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.InferencePool, definition inference.PoolDefinition, backend *agentgatewayv1alpha1.AgentgatewayBackend, reconcileErr error) error {
@@ -339,12 +339,10 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 			if !ready {
 				reason = "ProviderNotReady"
 				message = "provider is not ready"
-				for _, condition := range member.Provider.Status.Conditions {
-					if condition.Type == string(agentzv1alpha1.InferenceProviderConditionReady) {
-						reason = condition.Reason
-						message = condition.Message
-						break
-					}
+				condition := meta.FindStatusCondition(member.Provider.Status.Conditions, string(agentzv1alpha1.InferenceProviderConditionReady))
+				if condition != nil {
+					reason = condition.Reason
+					message = condition.Message
 				}
 			}
 			if ready && member.Provider.Namespace != pool.Namespace {
@@ -388,13 +386,10 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 
 		var accepted, backendRejected bool
 		if backend != nil {
-			for _, condition := range backend.Status.Conditions {
-				if condition.Type != "Accepted" {
-					continue
-				}
+			condition := meta.FindStatusCondition(backend.Status.Conditions, "Accepted")
+			if condition != nil {
 				accepted = condition.Status == metav1.ConditionTrue
 				backendRejected = condition.Status == metav1.ConditionFalse
-				break
 			}
 		}
 		switch {
@@ -416,7 +411,9 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 			acceptedReason = "ReconcileFailed"
 			acceptedMessage = reconcileErr.Error()
 		}
-		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferencePoolConditionAccepted), acceptedStatus, acceptedReason, acceptedMessage))
+		generation := current.Generation
+		acceptedType := string(agentzv1alpha1.InferencePoolConditionAccepted)
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(generation, acceptedType, acceptedStatus, acceptedReason, acceptedMessage))
 		backendStatus := metav1.ConditionFalse
 		backendReason := "BackendPending"
 		backendMessage := "waiting for AgentGateway to accept the backend"
@@ -429,7 +426,8 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 			backendReason = "BackendRejected"
 			backendMessage = "AgentGateway rejected the backend"
 		}
-		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferencePoolConditionBackendReady), backendStatus, backendReason, backendMessage))
+		backendType := string(agentzv1alpha1.InferencePoolConditionBackendReady)
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(generation, backendType, backendStatus, backendReason, backendMessage))
 		membersStatus := metav1.ConditionFalse
 		membersReason := "MembersNotReady"
 		membersMessage := fmt.Sprintf("%d of %d members are ready", readyMembers, len(definition.Members))
@@ -438,13 +436,15 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 			membersReason = "MembersReady"
 			membersMessage = "all members are ready"
 		}
-		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferencePoolConditionMembersReady), membersStatus, membersReason, membersMessage))
-		poolReady := status.State == agentzv1alpha1.InferencePoolStateReady
+		membersType := string(agentzv1alpha1.InferencePoolConditionMembersReady)
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(generation, membersType, membersStatus, membersReason, membersMessage))
 		readyStatus := metav1.ConditionFalse
-		if poolReady {
+		if status.State == agentzv1alpha1.InferencePoolStateReady {
 			readyStatus = metav1.ConditionTrue
 		}
-		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferencePoolConditionReady), readyStatus, string(status.State), "pool state is "+string(status.State)))
+		state := string(status.State)
+		readyType := string(agentzv1alpha1.InferencePoolConditionReady)
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(generation, readyType, readyStatus, state, "pool state is "+state))
 		if reflect.DeepEqual(current.Status, status) {
 			return nil
 		}

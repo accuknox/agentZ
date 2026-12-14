@@ -100,9 +100,7 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 	if err != nil {
 		return Runtime{}, err
 	}
-	labels := map[string]string{
-		ProviderLabel: provider.Name,
-	}
+	labels := map[string]string{ProviderLabel: provider.Name}
 	backend := &agentgatewayv1alpha1.AgentgatewayBackend{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: agentgatewayv1alpha1.GroupVersion.String(),
@@ -194,7 +192,6 @@ func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionN
 	}
 	sum := sha256.Sum256([]byte(identity))
 	name := fmt.Sprintf("inference-auth-%x", sum[:8])
-	extAuthPort := mcp.ExtAuthPort
 	contextExtensions := map[string]string{
 		"agentz.namespace":          namespace,
 		"agentz.inference_provider": provider,
@@ -218,7 +215,7 @@ func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionN
 				ExtAuth: &agentgatewayv1alpha1.ExtAuth{
 					BackendRef: &gwv1.BackendObjectReference{
 						Name: gwv1.ObjectName(mcp.ExtAuthServiceName),
-						Port: &extAuthPort,
+						Port: new(mcp.ExtAuthPort),
 					},
 					GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{ContextExtensions: contextExtensions},
 				},
@@ -348,8 +345,7 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 		}
 	case agentzv1alpha1.InferenceProviderKindVertexAI:
 		if modelRef != nil {
-			value := vertexModelName(provider, *modelRef)
-			modelRef = &value
+			modelRef = new(vertexModelName(provider, *modelRef))
 		}
 		target.LLM.VertexAI = &agentgatewayv1alpha1.VertexAIConfig{
 			VertexAISettings: agentgatewayv1alpha1.VertexAISettings{
@@ -381,8 +377,10 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 			target.Policies.AI = &agentgatewayv1alpha1.BackendAI{ModelAliases: aliases}
 		}
 		target.secretKeys[secretCredentials] = credentialServiceAccountJSON
-		kind := agentgatewayv1alpha1.GcpAuthTypeAccessToken
-		auth.GCP = &agentgatewayv1alpha1.GcpAuth{Type: &kind, SecretRef: secretRef}
+		auth.GCP = &agentgatewayv1alpha1.GcpAuth{
+			Type:      new(agentgatewayv1alpha1.GcpAuthTypeAccessToken),
+			SecretRef: secretRef,
+		}
 	case agentzv1alpha1.InferenceProviderKindBedrock:
 		target.LLM.Bedrock = &agentgatewayv1alpha1.BedrockConfig{
 			BedrockSettings: agentgatewayv1alpha1.BedrockSettings{Region: provider.Spec.Bedrock.Region},
@@ -422,12 +420,10 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 		target.LLM.Port = 443
 		target.Policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
 		if azure.Project != "" {
-			value := azure.Project
-			target.LLM.Azure.ProjectName = &value
+			target.LLM.Azure.ProjectName = new(azure.Project)
 		}
 		if azure.APIVersion != "" {
-			value := azure.APIVersion
-			target.LLM.Azure.ApiVersion = &value
+			target.LLM.Azure.ApiVersion = new(azure.APIVersion)
 		}
 		switch azure.AuthMode {
 		case agentzv1alpha1.AzureAuthModeAPIKey:
@@ -452,14 +448,7 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 			Formats: Formats(provider.Spec),
 			Model:   modelRef,
 		}
-		err := applyEndpoint(
-			&target.LLM,
-			target.Policies,
-			custom.BaseURL,
-			custom.Path,
-			custom.PathPrefix,
-			custom.SkipTLSVerify,
-		)
+		err := applyEndpoint(&target.LLM, target.Policies, custom.BaseURL, custom.Path, custom.PathPrefix, custom.SkipTLSVerify)
 		if err != nil {
 			return ProviderTarget{}, err
 		}
@@ -552,8 +541,7 @@ func applyEndpoint(llm *agentgatewayv1alpha1.LLMProvider, policies *agentgateway
 	}
 	policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
 	if skipTLSVerify {
-		mode := agentgatewayv1alpha1.InsecureTLSModeAll
-		policies.TLS.InsecureSkipVerify = &mode
+		policies.TLS.InsecureSkipVerify = new(agentgatewayv1alpha1.InsecureTLSModeAll)
 	}
 	return nil
 }

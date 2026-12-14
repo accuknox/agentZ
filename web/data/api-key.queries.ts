@@ -63,7 +63,6 @@ export async function listUserAPIKeysCachedQuery() {
       creatorName: schema.users.name,
       creatorEmail: schema.users.email,
       enabled: schema.apikeys.enabled,
-
       revokedAt: schema.apiKeyScopes.revokedAt,
       revokedReason: schema.apiKeyScopes.revokedReason,
       target: {
@@ -93,16 +92,23 @@ export async function listUserAPIKeysCachedQuery() {
     .orderBy(desc(schema.apikeys.createdAt), desc(schema.apikeys.id))
 
   const now = Date.now()
-  return Array.from(Map.groupBy(rows, (row) => row.id).values(), (group): UserAPIKey => {
-    const { target, ...key } = group[0]!
-    return {
+  const keys = new Map<string, UserAPIKey>()
+  for (const { target, ...key } of rows) {
+    const existing = keys.get(key.id)
+    if (existing) {
+      existing.targets.push(target)
+      continue
+    }
+    keys.set(key.id, {
       ...key,
       expired: key.expiresAt !== null && key.expiresAt.getTime() <= now,
       revokedAt: key.revokedAt ? dayjs(key.revokedAt).toISOString() : null,
-      targets: [target, ...group.slice(1).map((row) => row.target)],
-    }
-  })
+      targets: [target],
+    })
+  }
+  return [...keys.values()]
 }
+
 /** Every member's webhook keys that can start this agent's workflows. */
 export async function listWebhookAPIKeyDisplaysCachedQuery(
   workspaceId: string,

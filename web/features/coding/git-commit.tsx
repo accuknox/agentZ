@@ -37,6 +37,11 @@ export function CommitComposer({
   syncDisabled,
 }: GitState["commit"]) {
   if (stash) return null
+  let commitHint: string | undefined
+  if (!stagedFiles.length) commitHint = "Stage changes to include them in this commit."
+  if (!data.head) commitHint = "This repository has no initial commit."
+  if (!data.tree) commitHint = "Resolve conflicts before committing."
+  const messageTooLong = commitMessage.length > 20_000
 
   return (
     <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
@@ -129,15 +134,7 @@ export function CommitComposer({
             })}
           >
             <FieldGroup className="gap-4 overflow-y-auto p-4">
-              {!data.tree || !data.head || !stagedFiles.length ? (
-                <FieldDescription>
-                  {!data.tree
-                    ? "Resolve conflicts before committing."
-                    : !data.head
-                      ? "This repository has no initial commit."
-                      : "Stage changes to include them in this commit."}
-                </FieldDescription>
-              ) : null}
+              {commitHint ? <FieldDescription>{commitHint}</FieldDescription> : null}
               <Controller
                 name="message"
                 control={commitForm.control}
@@ -193,7 +190,7 @@ export function CommitComposer({
                 name="description"
                 control={commitForm.control}
                 render={({ field, fieldState }) => (
-                  <Field data-invalid={fieldState.invalid || commitMessage.length > 20_000}>
+                  <Field data-invalid={fieldState.invalid || messageTooLong}>
                     <FieldLabel htmlFor={`commit-description-${thread.worktree.id}`}>
                       Extended description
                     </FieldLabel>
@@ -219,15 +216,15 @@ export function CommitComposer({
                       }}
                       maxLength={20_000}
                       disabled={busy || suggestion.isPending}
-                      aria-invalid={fieldState.invalid || commitMessage.length > 20_000}
+                      aria-invalid={fieldState.invalid || messageTooLong}
                       aria-describedby={
-                        fieldState.invalid || commitMessage.length > 20_000
+                        fieldState.invalid || messageTooLong
                           ? `commit-error-${thread.worktree.id}`
                           : undefined
                       }
                       className="h-32 min-h-24 resize-y font-mono"
                     />
-                    {fieldState.invalid || commitMessage.length > 20_000 ? (
+                    {fieldState.invalid || messageTooLong ? (
                       <FieldError id={`commit-error-${thread.worktree.id}`}>
                         Keep the message and description within 20,000 characters combined.
                       </FieldError>
@@ -266,13 +263,7 @@ export function CommitComposer({
                 pending={sync.isPending && sync.variables.action === "commit"}
                 type="submit"
                 size="sm"
-                disabled={
-                  stagingDisabled ||
-                  suggestion.isPending ||
-                  !data.tree ||
-                  !data.head ||
-                  !stagedFiles.length
-                }
+                disabled={stagingDisabled || suggestion.isPending || commitHint !== undefined}
               >
                 <GitCommitHorizontal /> Commit staged
               </LoadingButton>

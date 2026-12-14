@@ -41,7 +41,11 @@ func Snapshot(reader client.Reader) client.Reader {
 	if _, ok := reader.(*snapshot); ok {
 		return reader
 	}
-	return &snapshot{Reader: reader, namespaces: make(map[string]*corev1.Namespace), workspaces: make(map[string]*agentzv1alpha1.Workspace)}
+	return &snapshot{
+		Reader:     reader,
+		namespaces: map[string]*corev1.Namespace{},
+		workspaces: map[string]*agentzv1alpha1.Workspace{},
+	}
 }
 
 type snapshot struct {

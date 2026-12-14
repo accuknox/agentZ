@@ -343,13 +343,13 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
             </DialogClose>
             <LoadingButton
               pending={pending}
-              pendingLabel={"Creating…"}
+              pendingLabel="Creating…"
               data-dialog-submit
               form="workspace-form"
               type="submit"
             >
               <Plus data-icon="inline-start" />
-              {"Confirm and create"}
+              Confirm and create
             </LoadingButton>
           </DialogFooter>
         </DialogContent>

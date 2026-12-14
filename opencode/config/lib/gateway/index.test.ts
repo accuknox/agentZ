@@ -18,7 +18,7 @@ test("retries PATCH requests with JSON bodies across ECONNREFUSED and 503", asyn
   const delays: number[] = []
 
   const retryingFetch = createGatewayFetch(
-    (async (input: RequestInfo | URL) => {
+    async (input: RequestInfo | URL) => {
       attempts += 1
       assert.ok(input instanceof Request)
       bodies.push(await input.text())
@@ -29,7 +29,7 @@ test("retries PATCH requests with JSON bodies across ECONNREFUSED and 503", asyn
         return new Response("unavailable", { status: 503 })
       }
       return new Response(JSON.stringify({ ok: true }), { status: 200 })
-    }) as typeof fetch,
+    },
     {
       budgetMs: 5_000,
       initialDelayMs: 100,
@@ -59,13 +59,13 @@ test("retries POST on ECONNREFUSED but does not retry POST on ECONNRESET or 503"
   let clock = 0
   let refusedAttempts = 0
   const retryPreConnect = createGatewayFetch(
-    (async () => {
+    async () => {
       refusedAttempts += 1
       if (refusedAttempts === 1) {
         throw connectionRefusedError()
       }
       return new Response("created", { status: 201 })
-    }) as typeof fetch,
+    },
     {
       budgetMs: 1_000,
       initialDelayMs: 50,
@@ -84,10 +84,10 @@ test("retries POST on ECONNREFUSED but does not retry POST on ECONNRESET or 503"
 
   let resetAttempts = 0
   const noRetryReset = createGatewayFetch(
-    (async () => {
+    async () => {
       resetAttempts += 1
       throw connectionResetError()
-    }) as typeof fetch,
+    },
     { budgetMs: 1_000, initialDelayMs: 50 }
   )
   await assert.rejects(
@@ -98,10 +98,10 @@ test("retries POST on ECONNREFUSED but does not retry POST on ECONNRESET or 503"
 
   let unavailableAttempts = 0
   const noRetry503 = createGatewayFetch(
-    (async () => {
+    async () => {
       unavailableAttempts += 1
       return new Response("unavailable", { status: 503 })
-    }) as typeof fetch,
+    },
     { budgetMs: 1_000, initialDelayMs: 50 }
   )
   const unavailable = await noRetry503(
@@ -114,10 +114,10 @@ test("retries POST on ECONNREFUSED but does not retry POST on ECONNRESET or 503"
 test("does not retry client 4xx errors or aborted requests", async () => {
   let statusAttempts = 0
   const noRetry409 = createGatewayFetch(
-    (async () => {
+    async () => {
       statusAttempts += 1
       return new Response("conflict", { status: 409 })
-    }) as typeof fetch,
+    },
     { budgetMs: 1_000, initialDelayMs: 50 }
   )
   const conflict = await noRetry409(
@@ -129,11 +129,11 @@ test("does not retry client 4xx errors or aborted requests", async () => {
   const controller = new AbortController()
   let abortAttempts = 0
   const abortedFetch = createGatewayFetch(
-    (async () => {
+    async () => {
       abortAttempts += 1
       controller.abort(new Error("canceled"))
       throw connectionRefusedError()
-    }) as typeof fetch,
+    },
     { budgetMs: 1_000, initialDelayMs: 50 }
   )
   await assert.rejects(

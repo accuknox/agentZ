@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -39,22 +40,15 @@ import (
 )
 
 const (
-	extAuthConditionType       = mcp.ConditionExtAuthReady
-	extAuthLabelName           = "agentz-extauth"
-	extAuthTokenPath           = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-	extAuthReplicas      int32 = 2
+	extAuthLabelName       = "agentz-extauth"
+	extAuthTokenPath       = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	extAuthReplicas  int32 = 2
 )
 
 //go:embed policies/extauth.hcl
 var extAuthPolicyTemplate string
 
 var extAuthPolicy = template.Must(template.New("extauth-policy").Parse(extAuthPolicyTemplate))
-
-type extAuthStatus struct {
-	serviceRef    *agentzv1alpha1.MCPConnectionManagedResourceRef
-	deploymentRef *agentzv1alpha1.MCPConnectionManagedResourceRef
-	ready         bool
-}
 
 type extAuthPolicyData struct {
 	MCPDataPath           string
@@ -139,7 +133,8 @@ func (r *ExtAuthRuntimeReconciler) namespacesForTenant(ctx context.Context, obj 
 }
 
 func (r *ExtAuthRuntimeReconciler) namespaceForObject(_ context.Context, obj client.Object) []reconcile.Request {
-	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: obj.GetNamespace()}}}
+	key := types.NamespacedName{Name: obj.GetNamespace()}
+	return []reconcile.Request{{NamespacedName: key}}
 }
 
 func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string) (bool, error) {
@@ -209,7 +204,8 @@ func (r *ExtAuthRuntimeReconciler) reconcileSpec(ctx context.Context, ns *corev1
 	if r.ControllerImage == "" {
 		return errors.New("controller image is required for ext auth runtime")
 	}
-	ownerRefs := []metav1.OwnerReference{*metav1.NewControllerRef(ns, corev1.SchemeGroupVersion.WithKind("Namespace"))}
+	owner := metav1.NewControllerRef(ns, corev1.SchemeGroupVersion.WithKind("Namespace"))
+	ownerRefs := []metav1.OwnerReference{*owner}
 
 	labels := map[string]string{
 		"app.kubernetes.io/name":       extAuthLabelName,
@@ -308,9 +304,12 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 	}
 	return r.apply(ctx, deployment, labels, ownerRefs, func() {
 		templateAnnotations := maps.Clone(deployment.Spec.Template.Annotations)
-		deployment.Spec = ctrlutil.CredentialProxy(mcp.ExtAuthServiceName, labels, labels, extAuthReplicas, scope.placement, corev1.Container{
-			Name: "extauth", Image: r.ControllerImage, ImagePullPolicy: corev1.PullIfNotPresent,
-			Args: args, Resources: *r.Resources.DeepCopy(),
+		container := corev1.Container{
+			Name:            "extauth",
+			Image:           r.ControllerImage,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Args:            args,
+			Resources:       *r.Resources.DeepCopy(),
 			Ports: []corev1.ContainerPort{
 				{Name: "grpc", ContainerPort: mcp.ExtAuthPort, Protocol: corev1.ProtocolTCP},
 				{Name: "mcp", ContainerPort: mcp.ExtAuthMCPPort, Protocol: corev1.ProtocolTCP},
@@ -320,7 +319,8 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 				PeriodSeconds:  2,
 				TimeoutSeconds: 1,
 			},
-		})
+		}
+		deployment.Spec = ctrlutil.CredentialProxy(mcp.ExtAuthServiceName, labels, labels, extAuthReplicas, scope.placement, container)
 		if len(templateAnnotations) > 0 {
 			deployment.Spec.Template.Annotations = templateAnnotations
 		}
@@ -329,8 +329,10 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
 					Weight: 100,
 					PodAffinityTerm: corev1.PodAffinityTerm{
-						LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": extAuthLabelName}},
-						TopologyKey:   corev1.LabelHostname,
+						LabelSelector: &metav1.LabelSelector{
+							MatchLabels: map[string]string{"app.kubernetes.io/name": extAuthLabelName},
+						},
+						TopologyKey: corev1.LabelHostname,
 					},
 				}},
 			},
@@ -402,9 +404,11 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 	return r.apply(ctx, policy, labels, ownerRefs, func() {
 		policy.Spec = extAuthPolicySpec(ns, workspaces)
 		if r.DelegationNamespace != "" {
-			policy.Spec.Ingress = append(policy.Spec.Ingress, networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{
-				networkpolicy.NamespacedGateway(ns, mcp.GatewayName), networkpolicy.NamespacedGateway(ns, inference.GatewayName),
-			}, "18084"))
+			gateways := []ciliumapi.EndpointSelector{
+				networkpolicy.NamespacedGateway(ns, mcp.GatewayName),
+				networkpolicy.NamespacedGateway(ns, inference.GatewayName),
+			}
+			policy.Spec.Ingress = append(policy.Spec.Ingress, networkpolicy.TCPIngress(gateways, "18084"))
 		}
 		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(targets)...)
 		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
@@ -497,13 +501,14 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthOpenBao(ctx context.Context, 
 }
 
 func renderExtAuthPolicy(mount, namespace string) (string, error) {
+	mount = strings.Trim(mount, "/")
 	mcpPrefix := mcp.SecretPath(namespace, "*")
 	inferencePrefix := namespace + "/" + inference.SubscriptionCredentialPathDir + "/*"
 	data := extAuthPolicyData{
-		MCPDataPath:           fmt.Sprintf("%s/data/%s", strings.Trim(mount, "/"), mcpPrefix),
-		MCPMetadataPath:       fmt.Sprintf("%s/metadata/%s", strings.Trim(mount, "/"), mcpPrefix),
-		InferenceDataPath:     fmt.Sprintf("%s/data/%s", strings.Trim(mount, "/"), inferencePrefix),
-		InferenceMetadataPath: fmt.Sprintf("%s/metadata/%s", strings.Trim(mount, "/"), inferencePrefix),
+		MCPDataPath:           mount + "/data/" + mcpPrefix,
+		MCPMetadataPath:       mount + "/metadata/" + mcpPrefix,
+		InferenceDataPath:     mount + "/data/" + inferencePrefix,
+		InferenceMetadataPath: mount + "/metadata/" + inferencePrefix,
 	}
 
 	var out bytes.Buffer
@@ -538,6 +543,7 @@ func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns 
 	}
 
 	accessName := mcp.ExtAuthOpenBaoName(ns)
+	accessNames := []string{accessName, accessName + "-scope-reader-guardrails"}
 	managed := client.MatchingLabels{
 		"app.kubernetes.io/managed-by": "agentz-extauth-controller",
 	}
@@ -546,7 +552,7 @@ func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns 
 		return fmt.Errorf("list workspace ext auth role bindings: %w", err)
 	}
 	for i := range bindings.Items {
-		if bindings.Items[i].Name != accessName && bindings.Items[i].Name != accessName+"-scope-reader-guardrails" {
+		if !slices.Contains(accessNames, bindings.Items[i].Name) {
 			continue
 		}
 		if err := r.Delete(ctx, &bindings.Items[i]); err != nil && !apierrors.IsNotFound(err) {
@@ -558,7 +564,7 @@ func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns 
 		return fmt.Errorf("list workspace ext auth roles: %w", err)
 	}
 	for i := range roles.Items {
-		if roles.Items[i].Name != accessName && roles.Items[i].Name != accessName+"-scope-reader-guardrails" {
+		if !slices.Contains(accessNames, roles.Items[i].Name) {
 			continue
 		}
 		if err := r.Delete(ctx, &roles.Items[i]); err != nil && !apierrors.IsNotFound(err) {

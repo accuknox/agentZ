@@ -111,6 +111,8 @@ func (h *harness) step(wf *wfv1.Workflow, name string, phase wfv1.NodePhase) {
 	}
 }
 
+// mustReconcile runs one reconciliation that must succeed and returns the
+// stored run.
 func (h *harness) mustReconcile() *agentzv1alpha1.WorkflowRun {
 	h.t.Helper()
 	run, err := h.reconcile()
@@ -150,7 +152,8 @@ func TestStepNotifiedOnce(t *testing.T) {
 	first := h.agent.notifications[0]
 	queued := first.session == run.Status.SessionID &&
 		*first.body.Delivery == gatewayapi.OpencodeSessionInboxDeliveryQueue
-	if !queued || !strings.Contains(first.body.Text, "\n- a [Succeeded] "+wf.Name+".a\n") || *first.body.Description != "a finished" {
+	listed := strings.Contains(first.body.Text, "\n- a [Succeeded] "+wf.Name+".a\n")
+	if !queued || !listed || *first.body.Description != "a finished" {
 		t.Fatalf("notification = %+v %q", first, first.body.Text)
 	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
@@ -171,7 +174,8 @@ func TestStepNotifiedOnce(t *testing.T) {
 
 	// With everything delivered, only the run's outcome is missing.
 	run = h.mustReconcile()
-	if h.agent.synthetics != 4 || len(h.resumes()) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+	running := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning
+	if h.agent.synthetics != 4 || len(h.resumes()) != 1 || !running {
 		t.Fatalf("sent %d, resumed %d, phase %q once everything was delivered", h.agent.synthetics, len(h.resumes()), run.Status.Phase)
 	}
 }
@@ -207,7 +211,8 @@ func TestNotificationNamesAttempts(t *testing.T) {
 		t.Fatalf("notifications %d", len(h.agent.notifications))
 	}
 	body := h.agent.notifications[1].body
-	if !strings.Contains(body.Text, "\n- a #2 [Succeeded] "+second.Name+".a\n") || *body.Description != "a #2 finished" {
+	listed := strings.Contains(body.Text, "\n- a #2 [Succeeded] "+second.Name+".a\n")
+	if !listed || *body.Description != "a #2 finished" {
 		t.Fatalf("notification %q (%s), want the second attempt of a", body.Text, *body.Description)
 	}
 }
@@ -233,7 +238,8 @@ func TestBusySessionHoldsNotifications(t *testing.T) {
 		t.Fatalf("notifications %d, phase %q", len(h.agent.notifications), run.Status.Phase)
 	}
 	text := h.agent.notifications[0].body.Text
-	if !strings.Contains(text, "2 finished: 2 Succeeded\n- a [Succeeded] "+wf.Name+".a\n- b [Succeeded] "+wf.Name+".b\n") {
+	want := "2 finished: 2 Succeeded\n- a [Succeeded] " + wf.Name + ".a\n- b [Succeeded] " + wf.Name + ".b\n"
+	if !strings.Contains(text, want) {
 		t.Fatalf("notification = %q", text)
 	}
 }
@@ -271,7 +277,7 @@ func TestInlineStepIsNeverNotified(t *testing.T) {
 	wf := h.batch(run, "a")
 	h.step(wf, "a", wfv1.NodeSucceeded)
 	raced := false
-	h.r.Client = interceptor.NewClient(h.r.Client.(client.WithWatch), interceptor.Funcs{
+	h.r.Client = interceptor.NewClient(h.cluster, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			if !raced {
 				raced = true
@@ -412,7 +418,8 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	shown := strings.Count(text, "... (truncated, use get_steps)")
 	hidden := strings.Count(text, "result: not shown, use get_steps")
 	refs := strings.Count(text, "/report\n")
-	if !strings.Contains(text, "  outputs: "+wf.Name+".s07/report\n") || refs != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
+	listed := strings.Contains(text, "  outputs: "+wf.Name+".s07/report\n")
+	if !listed || refs != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
 		t.Fatalf("outputs %d, shown %d, hidden %d in %q", refs, shown, hidden, text)
 	}
 	if !utf8.ValidString(text) || len(text) > 2*steps.SummaryBudget {
@@ -428,7 +435,7 @@ func TestReportBeatsResume(t *testing.T) {
 	h.start()
 	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
 	raced := false
-	h.r.Client = interceptor.NewClient(h.r.Client.(client.WithWatch), interceptor.Funcs{
+	h.r.Client = interceptor.NewClient(h.cluster, interceptor.Funcs{
 		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
 			if !raced {
 				raced = true

@@ -30,7 +30,7 @@ const selectedMcpConnectionSchema = z.object({
     .min(1, "Select at least one MCP tool"),
 })
 
-const sandboxNameInputSchema = z
+export const sandboxNameSchema = z
   .string({ error: "Sandbox name is required" })
   .trim()
   .min(1, "Sandbox name is required")
@@ -55,7 +55,6 @@ function parseSandboxHost(value: string, ctx: z.RefinementCtx) {
   return host
 }
 
-export const sandboxNameSchema = sandboxNameInputSchema
 export const sandboxAllowedHostSchema = z
   .string({ error: "Host is required" })
   .trim()

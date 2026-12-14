@@ -114,10 +114,6 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldConn, newConn *agentzv1
 
 // ValidateDelete validates MCPConnection deletion.
 func (v *Validator) ValidateDelete(ctx context.Context, conn *agentzv1alpha1.MCPConnection) (admission.Warnings, error) {
-	if v.kubeClient == nil {
-		return nil, nil
-	}
-
 	sandboxes := &agentzv1alpha1.SandboxList{}
 	selector := client.MatchingFields{mcp.SandboxByMCPConnectionIndex: conn.Name}
 	err := v.kubeClient.List(ctx, sandboxes, client.InNamespace(conn.Namespace), selector)
@@ -158,7 +154,9 @@ func validateEndpoint(endpoint agentzv1alpha1.MCPConnectionEndpoint, path *field
 		}
 		if strings.TrimSpace(value) == "" {
 			fields = append(fields, field.Invalid(headerPath, value, "header value must not be empty"))
-		} else if !httpguts.ValidHeaderFieldValue(value) {
+			continue
+		}
+		if !httpguts.ValidHeaderFieldValue(value) {
 			fields = append(fields, field.Invalid(headerPath, value, "header value must not contain control characters"))
 		}
 	}
@@ -311,12 +309,15 @@ func validateOptionalHTTPSURL(raw string, path *field.Path) field.ErrorList {
 	if parsed.User != nil {
 		fields = append(fields, field.Invalid(path, raw, "must not include credentials"))
 	}
-	if host := parsed.Hostname(); host != "" {
-		if err := networkpolicy.CheckHost(host); err != nil {
-			fields = append(fields, field.Invalid(path, raw, "host "+err.Error()))
-		} else if networkpolicy.IsPrivateHost(host) {
-			fields = append(fields, field.Invalid(path, raw, "host must be public"))
-		}
+	host := parsed.Hostname()
+	if host == "" {
+		return fields
+	}
+	if err := networkpolicy.CheckHost(host); err != nil {
+		return append(fields, field.Invalid(path, raw, "host "+err.Error()))
+	}
+	if networkpolicy.IsPrivateHost(host) {
+		fields = append(fields, field.Invalid(path, raw, "host must be public"))
 	}
 
 	return fields

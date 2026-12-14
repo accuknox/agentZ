@@ -19,8 +19,9 @@ import (
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// One operation is a burst of 32 callers that all observe the same expired token.
-// Claude's exchange uses the injected transport without an external DNS lookup.
+// BenchmarkResolveSubscriptionContention runs bursts of 32 callers that all
+// observe the same expired token. Claude's exchange uses the injected
+// transport without an external DNS lookup.
 func BenchmarkResolveSubscriptionContention(b *testing.B) {
 	const callers = 32
 	provider := &api.InferenceProvider{
@@ -28,8 +29,12 @@ func BenchmarkResolveSubscriptionContention(b *testing.B) {
 		Spec:       api.InferenceProviderSpec{Kind: api.InferenceProviderKindClaudeSubscription},
 	}
 	expired, err := json.Marshal(SubscriptionRecord{
-		Kind:  provider.Spec.Kind,
-		Token: &oauth2.Token{AccessToken: "expired", RefreshToken: "original", Expiry: time.Unix(1, 0)},
+		Kind: provider.Spec.Kind,
+		Token: &oauth2.Token{
+			AccessToken:  "expired",
+			RefreshToken: "original",
+			Expiry:       time.Unix(1, 0),
+		},
 	})
 	if err != nil {
 		b.Fatal(err)
@@ -63,7 +68,10 @@ func BenchmarkResolveSubscriptionContention(b *testing.B) {
 		default:
 			return nil, fmt.Errorf("unexpected request %s %s", r.Method, r.URL)
 		}
-		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}, nil
 	})}
 	bao, err := baoapi.NewClient(&baoapi.Config{Address: "http://bao.invalid", HttpClient: client})
 	if err != nil {

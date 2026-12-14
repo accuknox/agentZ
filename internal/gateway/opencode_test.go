@@ -47,26 +47,17 @@ type chatQueries struct {
 	unprocessed []string
 }
 
+// GatewayUnprocessedSteps returns the configured unprocessed step IDs.
 func (q *chatQueries) GatewayUnprocessedSteps(context.Context, uuid.UUID) ([]string, error) {
 	return q.unprocessed, nil
 }
 
-// v2Agent behaves like an OpenCode v2 server: a repeated message id returns
-// the first admission instead of adding a message. lose drops the next response
-// after the server has already admitted the message.
-type v2Agent struct {
-	gatewayapi.ClientWithResponsesInterface
-	messages  map[string]string
-	prompts   []gatewayapi.SessionPromptJSONRequestBody
-	synthetic []gatewayapi.SessionSyntheticJSONRequestBody
-	status    int
-	lose      bool
-}
-
+// GatewayGetChatSession reports that no chat session is stored.
 func (q *chatQueries) GatewayGetChatSession(context.Context, gatewaydb.GatewayGetChatSessionParams) (gatewaydb.ChatSession, error) {
 	return gatewaydb.ChatSession{}, pgx.ErrNoRows
 }
 
+// GatewayUpdateChatInput records the saved input and bumps its revision.
 func (q *chatQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.GatewayUpdateChatInputRow, error) {
 	row := gatewaydb.ChatInput{
 		ID:        arg.ID,
@@ -82,8 +73,21 @@ func (q *chatQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.Ga
 	return gatewaydb.GatewayUpdateChatInputRow(row), nil
 }
 
+// GatewayNotifyChatInputs accepts notifications without a listener.
 func (*chatQueries) GatewayNotifyChatInputs(context.Context, gatewaydb.GatewayNotifyChatInputsParams) error {
 	return nil
+}
+
+// v2Agent behaves like an OpenCode v2 server: a repeated message id returns
+// the first admission instead of adding a message. lose drops the next response
+// after the server has already admitted the message.
+type v2Agent struct {
+	gatewayapi.ClientWithResponsesInterface
+	messages  map[string]string
+	prompts   []gatewayapi.SessionPromptJSONRequestBody
+	synthetic []gatewayapi.SessionSyntheticJSONRequestBody
+	status    int
+	lose      bool
 }
 
 func (a *v2Agent) admit(id *string, text string) (*http.Response, error) {
@@ -100,6 +104,7 @@ func (a *v2Agent) admit(id *string, text string) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK}, nil
 }
 
+// SessionPromptWithResponse records and admits a prompt.
 func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, _ gatewayapi.OpencodeSessionID, body gatewayapi.SessionPromptJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionPromptResp, error) {
 	a.prompts = append(a.prompts, body)
 	response, err := a.admit(body.Id, body.Text)
@@ -109,6 +114,7 @@ func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, _ gatew
 	return &gatewayapi.SessionPromptResp{HTTPResponse: response}, nil
 }
 
+// SessionSyntheticWithResponse records and admits a synthetic message.
 func (a *v2Agent) SessionSyntheticWithResponse(_ context.Context, _ string, _ gatewayapi.OpencodeSessionID, body gatewayapi.SessionSyntheticJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionSyntheticResp, error) {
 	a.synthetic = append(a.synthetic, body)
 	response, err := a.admit(body.Id, body.Text)
@@ -227,19 +233,37 @@ func TestProxyAuthenticatesAsAgent(t *testing.T) {
 	}
 }
 
+type passwordRotationCase struct {
+	name     string
+	body     io.Reader
+	accepted string
+	status   int
+	attempts int
+}
+
 // TestProxyRereadsRotatedPassword replays a request OpenCode refused under a
 // rotated password, and never passes the refusal on as the caller's own 401.
 func TestProxyRereadsRotatedPassword(t *testing.T) {
-	cases := []struct {
-		name     string
-		body     io.Reader
-		accepted string
-		status   int
-		attempts int
-	}{
-		{name: "replayable", accepted: "agent-password", status: http.StatusOK, attempts: 2},
-		{name: "streamed body", body: strings.NewReader("{}"), accepted: "agent-password", status: http.StatusBadGateway, attempts: 1},
-		{name: "still refused", accepted: "unknown", status: http.StatusBadGateway, attempts: 2},
+	cases := []passwordRotationCase{
+		{
+			name:     "replayable",
+			accepted: "agent-password",
+			status:   http.StatusOK,
+			attempts: 2,
+		},
+		{
+			name:     "streamed body",
+			body:     strings.NewReader("{}"),
+			accepted: "agent-password",
+			status:   http.StatusBadGateway,
+			attempts: 1,
+		},
+		{
+			name:     "still refused",
+			accepted: "unknown",
+			status:   http.StatusBadGateway,
+			attempts: 2,
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -278,7 +302,8 @@ func TestProxyRereadsRotatedPassword(t *testing.T) {
 			router.ServeHTTP(response, request)
 
 			if response.Code != test.status || attempts != test.attempts {
-				t.Fatalf("status = %d after %d attempts, want %d after %d: %s", response.Code, attempts, test.status, test.attempts, response.Body)
+				t.Fatalf("status = %d after %d attempts, want %d after %d: %s",
+					response.Code, attempts, test.status, test.attempts, response.Body)
 			}
 			if got := service.agents.cached(resolved); got != "agent-password" {
 				t.Fatalf("cached password = %q, want the Secret's", got)
@@ -323,8 +348,11 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret, agent).Build()
 	return &Service{
-		db:     database{queries: &chatQueries{}},
-		kube:   kubeClients{client: k8sClient, resolver: &resolver{targetOverride: target, cache: k8sClient}},
+		db: database{queries: &chatQueries{}},
+		kube: kubeClients{
+			client:   k8sClient,
+			resolver: &resolver{targetOverride: target, cache: k8sClient},
+		},
 		agents: agentConnections{http: &http.Client{Transport: agentTransport()}},
 	}
 }
@@ -350,7 +378,9 @@ func TestPromptAttribution(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadata := *body.Metadata
-	if _, forged := metadata[opencodeInputMetadataKey]; forged || metadata[unprocessedStepsKey] != nil || metadata[inputworkflow.RunMetadataKey] != nil || metadata["client"] != "tui" {
+	_, forgedInput := metadata[opencodeInputMetadataKey]
+	forgedQueue := forgedInput || metadata[unprocessedStepsKey] != nil || metadata[inputworkflow.RunMetadataKey] != nil
+	if forgedQueue || metadata["client"] != "tui" {
 		t.Fatalf("metadata = %v", metadata)
 	}
 	want := gatewayapi.MessageActor{
@@ -479,24 +509,41 @@ type metadataQueries struct {
 	request gatewaydb.GatewaySessionMetadataParams
 }
 
+// GatewayUpsertChatSession records the stored session.
 func (q *metadataQueries) GatewayUpsertChatSession(_ context.Context, data gatewaydb.GatewayUpsertChatSessionParams) error {
 	q.stored = append(q.stored, data)
 	return nil
 }
 
+// GatewaySessionMetadata records the request and returns the first stored session.
 func (q *metadataQueries) GatewaySessionMetadata(_ context.Context, arg gatewaydb.GatewaySessionMetadataParams) ([]gatewaydb.GatewaySessionMetadataRow, error) {
 	q.request = arg
 	session := q.stored[0]
-	return []gatewaydb.GatewaySessionMetadataRow{{SessionID: session.SessionID, Title: session.Title, SourceCreatedAt: session.SourceCreatedAt, SourceUpdatedAt: session.SourceUpdatedAt}}, nil
+	row := gatewaydb.GatewaySessionMetadataRow{
+		SessionID:       session.SessionID,
+		Title:           session.Title,
+		SourceCreatedAt: session.SourceCreatedAt,
+		SourceUpdatedAt: session.SourceUpdatedAt,
+	}
+	return []gatewaydb.GatewaySessionMetadataRow{row}, nil
 }
 
 func TestSessionGetAndUnchangedListReuseMetadata(t *testing.T) {
 	q := new(metadataQueries)
 	s := &Service{db: database{queries: q}}
-	route := &opencodeRouteMatch{Method: http.MethodGet, ID: "session.get", Params: map[string]string{"sessionID": "ses_one"}}
+	route := &opencodeRouteMatch{
+		Method: http.MethodGet,
+		ID:     "session.get",
+		Params: map[string]string{"sessionID": "ses_one"},
+	}
 	target := &url.URL{Scheme: "http", Host: "agent.invalid"}
 	check := func(body string) error {
-		resp := &http.Response{StatusCode: 200, Header: make(http.Header), Request: &http.Request{URL: target}, Body: io.NopCloser(strings.NewReader(body))}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Request:    &http.Request{URL: target},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
 		err := s.openCodeModifyResponse(t.Context(), route, target, requestAuth{}, "ws", "agent")(resp)
 		if err == nil {
 			got, readErr := io.ReadAll(resp.Body)
@@ -514,10 +561,12 @@ func TestSessionGetAndUnchangedListReuseMetadata(t *testing.T) {
 	}
 	route.ID = "session.list"
 	route.Params = nil
-	if err := check(`{"data":[{"id":"ses_one","title":"one"},{"id":"ses_one","title":"one"}]}`); err != nil {
+	listed := `{"data":[{"id":"ses_one","title":"one"},{"id":"ses_one","title":"one"}]}`
+	if err := check(listed); err != nil {
 		t.Fatal(err)
 	}
-	if len(q.stored) != 1 || q.request.WorkspaceID != "ws" || q.request.AgentName != "agent" || !slices.Equal(q.request.SessionIds, []string{"ses_one"}) {
+	scoped := q.request.WorkspaceID == "ws" && q.request.AgentName == "agent"
+	if len(q.stored) != 1 || !scoped || !slices.Equal(q.request.SessionIds, []string{"ses_one"}) {
 		t.Fatalf("stored %v, request %+v", q.stored, q.request)
 	}
 }
@@ -528,15 +577,25 @@ type pendingChats struct {
 	started chan string
 }
 
+// GatewayPendingChatInputs returns a slow input, and a fast one from the second pass.
 func (q *pendingChats) GatewayPendingChatInputs(context.Context, string) ([]gatewaydb.ChatInput, error) {
 	q.pass++
-	rows := []gatewaydb.ChatInput{{SessionID: "slow", AgentName: "slow", Origin: gatewaydb.ChatInputOriginWorkflowResult}}
+	rows := []gatewaydb.ChatInput{{
+		SessionID: "slow",
+		AgentName: "slow",
+		Origin:    gatewaydb.ChatInputOriginWorkflowResult,
+	}}
 	if q.pass > 1 {
-		rows = append(rows, gatewaydb.ChatInput{SessionID: "fast", AgentName: "fast", Origin: gatewaydb.ChatInputOriginWorkflowResult})
+		rows = append(rows, gatewaydb.ChatInput{
+			SessionID: "fast",
+			AgentName: "fast",
+			Origin:    gatewaydb.ChatInputOriginWorkflowResult,
+		})
 	}
 	return rows, nil
 }
 
+// GatewayGetAgentOwner reports the started delivery and blocks until cancellation.
 func (q *pendingChats) GatewayGetAgentOwner(ctx context.Context, arg gatewaydb.GatewayGetAgentOwnerParams) (gatewaydb.AgentOwner, error) {
 	q.started <- arg.AgentName
 	<-ctx.Done()

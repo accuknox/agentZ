@@ -93,12 +93,11 @@ export function ProductTour({
       observer?.disconnect()
       if (signal.aborted) return
 
-      const steps =
-        scope === "organization"
-          ? organizationSteps
-          : scope === "workspace-settings"
-            ? workspaceSettingsSteps
-            : workspaceSteps
+      const steps = {
+        organization: organizationSteps,
+        "workspace-settings": workspaceSettingsSteps,
+        workspace: workspaceSteps,
+      }[scope]
       const available = steps.flatMap<DriveStep>(([id, title, description]) => {
         const element = sidebar.querySelector(`[data-tour="${id}"]`)
         if (!element?.checkVisibility({ visibilityProperty: true })) return []

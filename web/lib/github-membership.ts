@@ -20,6 +20,11 @@ export const socialOAuthStateSchema = z.object({
   provider: z.enum(["github", "google"]),
 })
 
+function missingAsNull(error: unknown): null {
+  if (error instanceof RequestError && error.status === 404) return null
+  throw error
+}
+
 async function isGithubUserAllowed(octokit: Octokit, profile: GithubProfile) {
   const env = getEnv()
 
@@ -35,12 +40,7 @@ async function isGithubUserAllowed(octokit: Octokit, profile: GithubProfile) {
     .getMembershipForAuthenticatedUser({
       org: env.GITHUB_ORG,
     })
-    .catch((error: RequestError) => {
-      if (error.status === 404) {
-        return null
-      }
-      throw error
-    })
+    .catch(missingAsNull)
 
   if (!orgMembership || orgMembership.data.state !== "active") {
     console.warn("github sign-in rejected: organisation membership not active")
@@ -57,12 +57,7 @@ async function isGithubUserAllowed(octokit: Octokit, profile: GithubProfile) {
       team_slug: env.GITHUB_TEAM_SLUG,
       username: profile.login,
     })
-    .catch((error: RequestError) => {
-      if (error.status === 404) {
-        return null
-      }
-      throw error
-    })
+    .catch(missingAsNull)
 
   if (!teamMembership || teamMembership.data.state !== "active") {
     console.warn("github sign-in rejected: team membership not active")
@@ -99,12 +94,7 @@ async function matchesSocialAdmissionRule(octokit: Octokit, profile: GithubProfi
   for (const rule of rules) {
     const organization = await octokit.rest.orgs
       .getMembershipForAuthenticatedUser({ org: rule.organization })
-      .catch((error: RequestError) => {
-        if (error.status === 404) {
-          return null
-        }
-        throw error
-      })
+      .catch(missingAsNull)
     if (organization?.data.state !== "active") {
       continue
     }
@@ -118,12 +108,7 @@ async function matchesSocialAdmissionRule(octokit: Octokit, profile: GithubProfi
         team_slug: rule.team,
         username: profile.login,
       })
-      .catch((error: RequestError) => {
-        if (error.status === 404) {
-          return null
-        }
-        throw error
-      })
+      .catch(missingAsNull)
     if (team?.data.state === "active") {
       return true
     }

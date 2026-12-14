@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -14,7 +13,6 @@ import (
 	baoapi "github.com/openbao/openbao/api/v2"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/accuknox/agentz/internal/authorization"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -92,6 +90,7 @@ func TestRetriedMCPConnectionCreateKeepsCredentials(t *testing.T) {
 	}
 	svc.baoKV = bao.KVv2("secrets")
 
+	router := sandboxTestRouter(svc)
 	create := func(token string) int {
 		body, err := json.Marshal(gatewayapi.CreateMCPConnectionRequest{
 			Name:     "tracker",
@@ -105,13 +104,7 @@ func TestRetriedMCPConnectionCreateKeepsCredentials(t *testing.T) {
 			t.Fatal(err)
 		}
 		response := httptest.NewRecorder()
-		request := httptest.NewRequest(http.MethodPost, "/api/mcp-connection", bytes.NewReader(body))
-		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			scope, _ := authorization.OperationCreateMCPConnection.BearerScope()
-			ctx := context.WithValue(r.Context(), gatewayapi.GatewayBearerScopes, []string{scope}) //nolint:staticcheck
-			svc.CreateMCPConnection(w, r.WithContext(ctx), gatewayapi.CreateMCPConnectionParams{})
-		})
-		sandboxTestAuth(handler).ServeHTTP(response, request)
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/mcp-connection", bytes.NewReader(body)))
 		return response.Code
 	}
 
@@ -122,8 +115,8 @@ func TestRetriedMCPConnectionCreateKeepsCredentials(t *testing.T) {
 		t.Fatalf("retried create returned %d, want 409", code)
 	}
 	conn := &agentzv1alpha1.MCPConnection{}
-	err = svc.kube.client.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "tracker"}, conn)
-	if err != nil {
+	key := ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "tracker"}
+	if err := svc.kube.client.Get(t.Context(), key, conn); err != nil {
 		t.Fatal(err)
 	}
 	stored := store.secrets[conn.Spec.Auth.Bearer.SecretRef.Path]

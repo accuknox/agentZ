@@ -9,6 +9,8 @@ export function NewItemsPill({
   visible,
   latestId,
   scope,
+  className,
+  style,
   ...props
 }: Omit<ComponentProps<typeof Button>, "children"> & {
   visible: boolean
@@ -32,14 +34,13 @@ export function NewItemsPill({
     <div
       className={cn(
         "slide-in-from-bottom-1.5 animate-in duration-200 fade-in-0 zoom-in-95",
-        props.className
+        className
       )}
-      style={props.style}
+      style={style}
     >
       <Button
         {...props}
         className="rounded-full bg-background/80 shadow-sm backdrop-blur-md"
-        style={undefined}
         aria-label={label}
         title={label}
       >

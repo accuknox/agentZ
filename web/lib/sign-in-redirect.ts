@@ -4,14 +4,7 @@ import type { Route } from "next"
  * signInReturnTo keeps post-auth redirects on internal app paths only.
  */
 export function signInReturnTo(value?: string): Route | undefined {
-  if (!value) {
-    return
-  }
-
-  if (!value.startsWith("/") || value.startsWith("//")) {
-    return
-  }
-
+  if (!value?.startsWith("/") || value.startsWith("//")) return
   return value as Route
 }
 

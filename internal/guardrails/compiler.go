@@ -225,10 +225,8 @@ func resolve(ctx context.Context, reader client.Reader, namespace, orgNamespace 
 	seen := make(map[string]bool, len(refs))
 	for index, ref := range refs {
 		mandatory := index < len(settings.MandatoryPolicies)
-		if !mandatory && ref.Scope == api.ResourceScopeOrganisation {
-			if slices.Contains(settings.MandatoryPolicies, ref.Name) {
-				continue
-			}
+		if !mandatory && ref.Scope == api.ResourceScopeOrganisation && slices.Contains(settings.MandatoryPolicies, ref.Name) {
+			continue
 		}
 		selected := scope.Selection{
 			Scope: ref.Scope,
@@ -292,11 +290,11 @@ func (b *Bundle) compile(namespace string) error {
 			action = agw.AUDIT
 			rejectAction = agw.RejectAuditAudit
 		}
-		failure := agw.FailureMode("FailClosed")
+		failure := agw.FailClosed
 		if check.FailureMode == "open" {
-			failure = "FailOpen"
+			failure = agw.FailOpen
 		}
-		context := gatewayapi.GuardrailContext{
+		guardrail := gatewayapi.GuardrailContext{
 			CheckId:   check.ID,
 			CheckName: check.Name,
 			Guard:     "regex",
@@ -305,16 +303,16 @@ func (b *Bundle) compile(namespace string) error {
 			Scopes:    make([]gatewayapi.GuardrailContextScopes, 0, len(check.Scopes)),
 		}
 		if resolved.Policy != nil {
-			context.PolicyId = resolved.Policy.Name
-			context.PolicyName = resolved.Policy.Spec.DisplayName
+			guardrail.PolicyId = resolved.Policy.Name
+			guardrail.PolicyName = resolved.Policy.Spec.DisplayName
 		}
 		if check.Phase == "output" {
-			context.Phase = gatewayapi.GuardrailContextPhaseResponse
+			guardrail.Phase = gatewayapi.GuardrailContextPhaseResponse
 		}
 		request := agw.PromptguardRequest{}
 		response := agw.PromptguardResponse{}
 		for _, value := range check.Scopes {
-			context.Scopes = append(context.Scopes, gatewayapi.GuardrailContextScopes(value))
+			guardrail.Scopes = append(guardrail.Scopes, gatewayapi.GuardrailContextScopes(value))
 			switch value {
 			case "instructions":
 				request.Scope = append(request.Scope, agw.ContentScopeSystemPrompt)
@@ -346,7 +344,7 @@ func (b *Bundle) compile(namespace string) error {
 			}
 			switch connection.Spec.Provider {
 			case "OpenAI":
-				context.Guard = "openAIModeration"
+				guardrail.Guard = "openAIModeration"
 				if check.Phase == "output" {
 					return errors.New("OpenAI moderation currently supports input checks only")
 				}
@@ -356,7 +354,7 @@ func (b *Bundle) compile(namespace string) error {
 					Policies:    &agw.OpenAIModerationPolicy{Auth: &agw.OpenAIModerationAuth{SecretRef: secret}},
 				}
 			case "Bedrock":
-				context.Guard = "bedrockGuardrails"
+				guardrail.Guard = "bedrockGuardrails"
 				if check.GuardrailID == "" || check.GuardrailVersion == "" {
 					return errors.New("guardrail ID and version are required for Bedrock")
 				}
@@ -375,7 +373,7 @@ func (b *Bundle) compile(namespace string) error {
 				request.BedrockGuardrails = bedrock
 				response.BedrockGuardrails = bedrock
 			case "ModelArmor":
-				context.Guard = "googleModelArmor"
+				guardrail.Guard = "googleModelArmor"
 				parts := strings.Split(check.Template, "/")
 				valid := len(parts) == 6 && parts[0] == "projects" && parts[2] == "locations" && parts[4] == "templates"
 				if !valid {
@@ -396,7 +394,7 @@ func (b *Bundle) compile(namespace string) error {
 				request.GoogleModelArmor = armor
 				response.GoogleModelArmor = armor
 			case "AccuKnox", "Webhook":
-				context.Guard = "webhook"
+				guardrail.Guard = "webhook"
 				webhook := &agw.Webhook{
 					BackendRef: gwv1.BackendObjectReference{
 						Group:     new(gwv1.Group("agentgateway.dev")),
@@ -412,18 +410,18 @@ func (b *Bundle) compile(namespace string) error {
 			}
 		}
 		message := "Blocked by policy"
-		if context.PolicyName != "" {
-			message = fmt.Sprintf("Blocked by policy named %q", context.PolicyName)
+		if guardrail.PolicyName != "" {
+			message = fmt.Sprintf("Blocked by policy named %q", guardrail.PolicyName)
 		}
-		if context.Message != "" {
-			message += ": " + context.Message
+		if guardrail.Message != "" {
+			message += ": " + guardrail.Message
 		}
 		body, err := json.Marshal(gatewayapi.GuardrailRejection{
 			Error: gatewayapi.GuardrailError{
 				Type:      gatewayapi.GuardrailErrorTypeInvalidRequestError,
 				Code:      gatewayapi.ContentPolicyViolation,
 				Message:   message,
-				Guardrail: context,
+				Guardrail: guardrail,
 			},
 		})
 		if err != nil {
@@ -441,7 +439,11 @@ func (b *Bundle) compile(namespace string) error {
 			// AgentGateway cannot mask a stream, so a match it left unmasked
 			// blocks instead. A masked complete response no longer matches.
 			block := response
-			block.Regex = &agw.Regex{Matches: response.Regex.Matches, Builtins: response.Regex.Builtins, Action: new(agw.REJECT)}
+			block.Regex = &agw.Regex{
+				Matches:  response.Regex.Matches,
+				Builtins: response.Regex.Builtins,
+				Action:   new(agw.REJECT),
+			}
 			guard.Response = append(guard.Response, block)
 		}
 	}

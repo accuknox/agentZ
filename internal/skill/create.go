@@ -25,7 +25,7 @@ const (
 const KubernetesDNSLabelMax = 63
 
 var (
-	namePattern        = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+	dnsLabel           = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 	errInvalidResource = errors.New("resource must be one of scripts, references, assets")
 )
 
@@ -43,11 +43,6 @@ type skillFrontmatter struct {
 	License       string            `yaml:"license,omitempty"`
 	Compatibility string            `yaml:"compatibility,omitempty"`
 	Metadata      map[string]string `yaml:"metadata,omitempty"`
-}
-
-type skillFile struct {
-	Frontmatter skillFrontmatter
-	Body        string
 }
 
 // Init creates a new skill directory and writes its initial SKILL.md.
@@ -93,16 +88,12 @@ func Init(cfg InitConfig) (string, error) {
 		}
 	}
 
-	doc := skillFile{
-		Frontmatter: skillFrontmatter{
-			Name:          name,
-			Description:   "Use when [TODO: describe the exact trigger and workflow].",
-			Compatibility: compatibility,
-		},
-		Body: buildBody(name, cfg.Examples),
+	metadata := skillFrontmatter{
+		Name:          name,
+		Description:   "Use when [TODO: describe the exact trigger and workflow].",
+		Compatibility: compatibility,
 	}
-
-	content, err := render(doc)
+	content, err := render(metadata, buildBody(name, cfg.Examples))
 	if err != nil {
 		return "", err
 	}
@@ -141,7 +132,7 @@ func ValidateName(name string) error {
 	if len(name) > KubernetesDNSLabelMax {
 		return errors.New(kubernetesNameLimitError)
 	}
-	if !namePattern.MatchString(name) {
+	if !dnsLabel.MatchString(name) {
 		return errors.New("skill names may contain lowercase ASCII letters, " +
 			"digits, and single hyphens, and cannot start or end with a hyphen")
 	}
@@ -152,9 +143,6 @@ func buildBody(name string, examples bool) string {
 	var b strings.Builder
 	words := strings.Split(name, "-")
 	for i, word := range words {
-		if word == "" {
-			continue
-		}
 		words[i] = strings.ToUpper(word[:1]) + word[1:]
 	}
 	title := strings.Join(words, " ")
@@ -174,11 +162,11 @@ func buildBody(name string, examples bool) string {
 	return b.String()
 }
 
-func render(doc skillFile) ([]byte, error) {
+func render(metadata skillFrontmatter, body string) ([]byte, error) {
 	var front bytes.Buffer
 	enc := yaml.NewEncoder(&front)
 	enc.SetIndent(2)
-	if err := enc.Encode(doc.Frontmatter); err != nil {
+	if err := enc.Encode(metadata); err != nil {
 		return nil, fmt.Errorf("encoding frontmatter: %w", err)
 	}
 	if err := enc.Close(); err != nil {
@@ -189,7 +177,7 @@ func render(doc skillFile) ([]byte, error) {
 	out.WriteString("---\n")
 	out.Write(front.Bytes())
 	out.WriteString("---\n\n")
-	out.WriteString(strings.TrimSpace(doc.Body))
+	out.WriteString(strings.TrimSpace(body))
 	out.WriteString("\n")
 	return out.Bytes(), nil
 }

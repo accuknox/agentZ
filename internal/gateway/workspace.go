@@ -19,6 +19,7 @@ import (
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -62,9 +63,16 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 		return
 	}
 	organizationScope := authorization.Scope{OrganizationID: claims.OrganizationID}
-	rows, err := s.workspaceAccessPage(r.Context(), claims, cursor, cursorSet, limit+1)
+	rows, err := s.db.queries.GatewayListAccessibleWorkspaces(r.Context(), gatewaydb.GatewayListAccessibleWorkspacesParams{
+		OrganizationID: claims.OrganizationID,
+		CursorSet:      cursorSet,
+		CursorName:     cursor.Name,
+		CursorID:       cursor.ID,
+		PageSize:       int32(limit + 1),
+		UserID:         claims.UserID,
+	})
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list accessible workspaces: %w", err)))
 		return
 	}
 	var next string
@@ -104,10 +112,8 @@ func (s *Service) ListWorkspaceMemberCandidates(w http.ResponseWriter, r *http.R
 		return
 	}
 	if !allowed {
-		apiutil.WriteError(w, r, apiutil.Forbidden(
-			"Superadmin authority is required",
-			errors.New("workspace member list requires Superadmin authority"),
-		))
+		cause := errors.New("workspace member list requires Superadmin authority")
+		apiutil.WriteError(w, r, apiutil.Forbidden("Superadmin authority is required", cause))
 		return
 	}
 
@@ -206,10 +212,8 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit denied workspace create: %w", err)))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.Forbidden(
-			"Superadmin authority is required",
-			errors.New("workspace creation requires Superadmin authority"),
-		))
+		cause := errors.New("workspace creation requires Superadmin authority")
+		apiutil.WriteError(w, r, apiutil.Forbidden("Superadmin authority is required", cause))
 		return
 	}
 	selected := agentzv1alpha1.SelectedOrganizationResources{
@@ -384,15 +388,16 @@ func (s *Service) writeAccessibleWorkspace(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	for _, row := range rows {
-		if row.Workspace.ID == workspaceID {
-			capabilities, err := s.resolveResourceCapabilities(r.Context(), claims, row.Workspace.ID)
-			if err != nil {
-				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-				return
-			}
-			apiutil.WriteJSON(w, http.StatusOK, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
+		if row.Workspace.ID != workspaceID {
+			continue
+		}
+		capabilities, err := s.resolveResourceCapabilities(r.Context(), claims, row.Workspace.ID)
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
+		apiutil.WriteJSON(w, http.StatusOK, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
+		return
 	}
 	apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
 }
@@ -428,15 +433,13 @@ func (s *Service) WatchExternalAgents(w http.ResponseWriter, r *http.Request, _ 
 		send := invalidations(func(revision string) any {
 			return gatewayapi.WatchExternalAgentsEvent{Revision: revision}
 		})
-		return &stream{
-			update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
-				if checkAccess(ctx) != nil {
-					return 0, io.EOF
-				}
-				return send(ctx, out)
-			},
-			recheck: checkAccess,
-		}, nil
+		update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
+			if checkAccess(ctx) != nil {
+				return 0, io.EOF
+			}
+			return send(ctx, out)
+		}
+		return &stream{update: update, recheck: checkAccess}, nil
 	})
 }
 
@@ -513,16 +516,15 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		}
 		switch {
 		case !allowed:
-			apiutil.WriteError(w, r, apiutil.Forbidden(
-				"Superadmin authority is required",
-				errors.New("workspace retry requires Superadmin authority"),
-			))
+			cause := errors.New("workspace retry requires Superadmin authority")
+			apiutil.WriteError(w, r, apiutil.Forbidden("Superadmin authority is required", cause))
 		case errors.Is(getErr, pgx.ErrNoRows):
 			apiutil.WriteError(w, r, workspaceNotFound(workspaceID))
 		case getErr != nil:
 			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get workspace for retry: %w", getErr)))
 		default:
-			apiutil.WriteError(w, r, apiutil.Conflict("only failed Workspace provisioning can be retried", errors.New("workspace is not failed")))
+			cause := errors.New("workspace is not failed")
+			apiutil.WriteError(w, r, apiutil.Conflict("only failed Workspace provisioning can be retried", cause))
 		}
 		return
 	}
@@ -538,7 +540,8 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		return
 	}
 	if changed != 1 {
-		apiutil.WriteError(w, r, apiutil.Conflict("Workspace provisioning state changed", errors.New("workspace retry compare-and-set failed")))
+		cause := errors.New("workspace retry compare-and-set failed")
+		apiutil.WriteError(w, r, apiutil.Conflict("Workspace provisioning state changed", cause))
 		return
 	}
 	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
@@ -594,10 +597,8 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Request, workspaceID gatewayapi.WorkspaceIDPath) {
 	auth, ok := requestAuthState(r.Context())
 	if !ok || auth.claims != nil || auth.tenantNamespace == "" {
-		apiutil.WriteError(w, r, apiutil.Forbidden(
-			"Workspace lifecycle is restricted to internal controllers",
-			errors.New("external caller cannot update workspace lifecycle"),
-		))
+		cause := errors.New("external caller cannot update workspace lifecycle")
+		apiutil.WriteError(w, r, apiutil.Forbidden("Workspace lifecycle is restricted to internal controllers", cause))
 		return
 	}
 	tenant, err := tenantObject(r.Context())
@@ -614,19 +615,17 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 	state := gatewaydb.WorkspaceStateReady
 	reason := pgtype.Text{}
 	if req.State == gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed {
-		if req.FailureReason == nil || strings.TrimSpace(*req.FailureReason) == "" {
-			apiutil.WriteError(w, r, apiutil.BadRequest(
-				"failure_reason is required for a failed Workspace",
-				errBadRequest,
-				gatewayapi.FieldError{
-					Field:   "failure_reason",
-					Message: "is required when state is failed",
-				},
-			))
+		failure := strings.TrimSpace(ptr.Deref(req.FailureReason, ""))
+		if failure == "" {
+			field := gatewayapi.FieldError{
+				Field:   "failure_reason",
+				Message: "is required when state is failed",
+			}
+			apiutil.WriteError(w, r, apiutil.BadRequest("failure_reason is required for a failed Workspace", errBadRequest, field))
 			return
 		}
 		state = gatewaydb.WorkspaceStateFailed
-		reason = pgtype.Text{String: strings.TrimSpace(*req.FailureReason), Valid: true}
+		reason = pgtype.Text{String: failure, Valid: true}
 	}
 
 	tx, err := s.db.pool.Begin(r.Context())
@@ -669,6 +668,15 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("transition workspace lifecycle: %w", err)))
 		return
 	}
+	attempt := strconv.FormatInt(req.ProvisioningAttempt, 10)
+	before := []gatewayapi.EventTrailField{
+		{Field: gatewayapi.EventTrailFieldProvisioningAttempt, Value: attempt},
+		{Field: gatewayapi.EventTrailFieldState, Value: string(previous.State)},
+	}
+	after := []gatewayapi.EventTrailField{
+		{Field: gatewayapi.EventTrailFieldProvisioningAttempt, Value: attempt},
+		{Field: gatewayapi.EventTrailFieldState, Value: string(state)},
+	}
 	if changed == 0 {
 		err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
 			organizationID: tenant.Spec.OrganizationID,
@@ -676,20 +684,8 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 			actorType:      gatewaydb.EventTrailActorSystem,
 			action:         "workspace.lifecycle",
 			result:         gatewaydb.EventTrailResultDenied,
-			before: []gatewayapi.EventTrailField{
-				{
-					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-					Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
-				},
-				{Field: gatewayapi.EventTrailFieldState, Value: string(previous.State)},
-			},
-			after: []gatewayapi.EventTrailField{
-				{
-					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-					Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
-				},
-				{Field: gatewayapi.EventTrailFieldState, Value: string(state)},
-			},
+			before:         before,
+			after:          after,
 		})
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -699,10 +695,8 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit denied workspace lifecycle: %w", err)))
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.Conflict(
-			"Workspace provisioning attempt is stale",
-			errors.New("workspace lifecycle compare-and-set failed"),
-		))
+		cause := errors.New("workspace lifecycle compare-and-set failed")
+		apiutil.WriteError(w, r, apiutil.Conflict("Workspace provisioning attempt is stale", cause))
 		return
 	}
 	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
@@ -711,20 +705,8 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		actorType:      gatewaydb.EventTrailActorSystem,
 		action:         "workspace." + string(state),
 		result:         gatewaydb.EventTrailResultSucceeded,
-		before: []gatewayapi.EventTrailField{
-			{
-				Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-				Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
-			},
-			{Field: gatewayapi.EventTrailFieldState, Value: string(previous.State)},
-		},
-		after: []gatewayapi.EventTrailField{
-			{
-				Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-				Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
-			},
-			{Field: gatewayapi.EventTrailFieldState, Value: string(state)},
-		},
+		before:         before,
+		after:          after,
 	})
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -743,21 +725,6 @@ func externalWorkspaceClaims(ctx context.Context) (gatewayClaims, *apiutil.APIEr
 		return gatewayClaims{}, apiutil.Unauthorized("missing bearer claims", errors.New("missing bearer claims"))
 	}
 	return *auth.claims, nil
-}
-
-func (s *Service) workspaceAccessPage(ctx context.Context, claims gatewayClaims, cursor workspacePageCursor, cursorSet bool, limit int) ([]gatewaydb.GatewayListAccessibleWorkspacesRow, error) {
-	rows, err := s.db.queries.GatewayListAccessibleWorkspaces(ctx, gatewaydb.GatewayListAccessibleWorkspacesParams{
-		OrganizationID: claims.OrganizationID,
-		CursorSet:      cursorSet,
-		CursorName:     cursor.Name,
-		CursorID:       cursor.ID,
-		PageSize:       int32(limit),
-		UserID:         claims.UserID,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list accessible workspaces: %w", err)
-	}
-	return rows, nil
 }
 
 func workspaceView(row gatewaydb.Workspace, workspaceAdminCount int64, canAdminister bool, capabilities resourceCapabilitySet) gatewayapi.Workspace {
@@ -803,17 +770,13 @@ func (s *Service) requireWorkspaceFeatures(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		workspaceID := auth.workspaceID
+		workspaceID, organizationID := auth.workspaceID, auth.organizationID
 		if auth.claims != nil {
-			workspaceID = auth.claims.WorkspaceID
+			workspaceID, organizationID = auth.claims.WorkspaceID, auth.claims.OrganizationID
 		}
 		if workspaceID == "" {
 			next.ServeHTTP(w, r)
 			return
-		}
-		organizationID := auth.organizationID
-		if auth.claims != nil {
-			organizationID = auth.claims.OrganizationID
 		}
 		// SQL is authoritative while the controller reconciles the Workspace.
 		// A stale Kubernetes projection must not relax coding project privacy.
@@ -832,7 +795,8 @@ func (s *Service) requireWorkspaceFeatures(next http.Handler) http.Handler {
 			strings.HasPrefix(path, "/api/agent/{agentName}/steps/") ||
 			strings.HasPrefix(path, "/api/agent/{agentName}/dashboard")
 		if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && disabledInCoding {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "workflows and dashboards are disabled in coding workspaces", nil))
+			message := "workflows and dashboards are disabled in coding workspaces"
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", message, nil))
 			return
 		}
 		ctx := context.WithValue(r.Context(), authContextKey{}, auth)
@@ -855,6 +819,7 @@ func (s *Service) ensureWorkspaceResource(ctx context.Context, row gatewaydb.Wor
 		if err != nil {
 			return err
 		}
+		owner := metav1.NewControllerRef(tenant, agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant"))
 		workspace = agentzv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: row.Namespace,
@@ -862,11 +827,8 @@ func (s *Service) ensureWorkspaceResource(ctx context.Context, row gatewaydb.Wor
 					agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
 					agentzv1alpha1.WorkspaceNameLabel:        row.Namespace,
 				},
-				Annotations: map[string]string{agentzv1alpha1.WorkspaceIDAnnotation: row.ID},
-				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(
-					tenant,
-					agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant"),
-				)},
+				Annotations:     map[string]string{agentzv1alpha1.WorkspaceIDAnnotation: row.ID},
+				OwnerReferences: []metav1.OwnerReference{*owner},
 			},
 			Spec: agentzv1alpha1.WorkspaceSpec{
 				Type:                          agentzv1alpha1.WorkspaceType(row.Type),
@@ -885,7 +847,7 @@ func (s *Service) ensureWorkspaceResource(ctx context.Context, row gatewaydb.Wor
 	organizationMismatch := workspace.Spec.OrganizationID != row.OrganizationID
 	typeMismatch := workspace.Spec.Type != agentzv1alpha1.WorkspaceType(row.Type)
 	if workspaceMismatch || organizationMismatch || typeMismatch {
-		return fmt.Errorf("workspace resource identity conflicts with database state")
+		return errors.New("workspace resource identity conflicts with database state")
 	}
 	selected, err := s.workspaceResourceSelection(ctx, row.ID, row.OrganizationID)
 	if err != nil {
@@ -986,16 +948,13 @@ func createWorkspaceEventTrail(ctx context.Context, q gatewaydb.Querier, eventTr
 		Category:       "workspace",
 		Action:         eventTrail.action,
 		Result:         eventTrail.result,
-	}
-	if eventTrail.actorID != "" {
-		params.ActorID = pgtype.Text{String: eventTrail.actorID, Valid: true}
-	}
-	if eventTrail.workspaceID != "" {
-		params.WorkspaceID = pgtype.Text{String: eventTrail.workspaceID, Valid: true}
+		ActorID:        pgtype.Text{String: eventTrail.actorID, Valid: eventTrail.actorID != ""},
+		WorkspaceID:    pgtype.Text{String: eventTrail.workspaceID, Valid: eventTrail.workspaceID != ""},
 	}
 	return recordChange(ctx, q, params, eventTrail.before, eventTrail.after)
 }
 
 func workspaceNotFound(value string) *apiutil.APIError {
-	return apiutil.NewError(http.StatusNotFound, "workspace_not_found", "Workspace was not found", fmt.Errorf("workspace %q was not found", value))
+	cause := fmt.Errorf("workspace %q was not found", value)
+	return apiutil.NewError(http.StatusNotFound, "workspace_not_found", "Workspace was not found", cause)
 }

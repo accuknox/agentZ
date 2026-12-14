@@ -1,7 +1,7 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import { type CellContext, type ColumnDef, useTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { AdministrationState } from "@/components/administration"
 import {
   AdminDataGrid,
@@ -132,32 +132,33 @@ export function EventTrailEvents({
           </>
         ),
       },
-      ...(workspace
-        ? []
-        : [
-            {
-              id: "workspace",
-              header: "Workspace",
-              cell: ({ row }: CellContext<AdminTableFeatures, EventTrailEvent, unknown>) => (
-                <span
-                  className="block truncate"
-                  title={row.original.workspace?.name ?? row.original.workspace?.id}
-                >
-                  {row.original.workspace?.name ?? row.original.workspace?.id ?? "Organization"}
-                </span>
-              ),
-            } satisfies ColumnDef<AdminTableFeatures, EventTrailEvent>,
-          ]),
+      {
+        id: "workspace",
+        header: "Workspace",
+        cell: ({ row }) => (
+          <span
+            className="block truncate"
+            title={row.original.workspace?.name ?? row.original.workspace?.id}
+          >
+            {row.original.workspace?.name ?? row.original.workspace?.id ?? "Organization"}
+          </span>
+        ),
+      },
       {
         accessorKey: "result",
         header: "Result",
         cell: ({ row }) => <ResultBadge result={row.original.result} />,
       },
     ],
-    [actorImages, workspace]
+    [actorImages]
   )
   const events = trail?.eventTrail.events ?? []
-  const table = useTable({ columns, data: events, features: adminTableFeatures })
+  const table = useTable({
+    columns,
+    data: events,
+    features: adminTableFeatures,
+    state: { columnVisibility: { workspace: !workspace } },
+  })
 
   return (
     <Sheet open={selected !== undefined} onOpenChange={(open) => !open && setSelected(undefined)}>

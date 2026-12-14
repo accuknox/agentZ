@@ -362,24 +362,25 @@ function Skills({
     if (!first || exporting) {
       return
     }
-    const request =
-      type === "mutable"
-        ? selectedAgent
-          ? exportAgentMutableSkills({
-              body: { skill_names: targets.map((skill) => skill.name) },
-              headers: scopeHeaders,
-              path: { agentName: selectedAgent.name },
-            })
-          : undefined
-        : exportImmutableSkills({
-            body: {
-              skills: targets.flatMap((skill) =>
-                skill.type === "immutable" ? [{ name: skill.name, scope: skill.scope }] : []
-              ),
-            },
-            headers: scopeHeaders,
-          })
-    if (!request) return
+    let request
+    if (type === "immutable") {
+      request = exportImmutableSkills({
+        body: {
+          skills: targets.flatMap((skill) =>
+            skill.type === "immutable" ? [{ name: skill.name, scope: skill.scope }] : []
+          ),
+        },
+        headers: scopeHeaders,
+      })
+    } else if (selectedAgent) {
+      request = exportAgentMutableSkills({
+        body: { skill_names: targets.map((skill) => skill.name) },
+        headers: scopeHeaders,
+        path: { agentName: selectedAgent.name },
+      })
+    } else {
+      return
+    }
     setError(undefined)
     setExporting(true)
     try {
@@ -416,20 +417,21 @@ function Skills({
     setError(undefined)
 
     const namesToDelete = deleteTargets.map((skill) => skill.name)
-    const request =
-      type === "mutable"
-        ? selectedAgent
-          ? deleteAgentMutableSkills({
-              body: { skill_names: namesToDelete },
-              headers: scopeHeaders,
-              path: { agentName: selectedAgent.name },
-            })
-          : undefined
-        : deleteImmutableSkills({
-            body: { skill_names: namesToDelete },
-            headers: scopeHeaders,
-          })
-    if (!request) return
+    let request
+    if (type === "immutable") {
+      request = deleteImmutableSkills({
+        body: { skill_names: namesToDelete },
+        headers: scopeHeaders,
+      })
+    } else if (selectedAgent) {
+      request = deleteAgentMutableSkills({
+        body: { skill_names: namesToDelete },
+        headers: scopeHeaders,
+        path: { agentName: selectedAgent.name },
+      })
+    } else {
+      return
+    }
     const result = await request
     if (result.error) {
       setError(result.error.message)
@@ -588,7 +590,7 @@ function Skills({
           <SkillImportDialog
             agents={liveAgents}
             canImportImmutable={canCreateImmutable && canReadImmutable}
-            open={importOpen}
+            open
             setOpen={setImportOpen}
             onImported={refreshSkills}
             workspaceId={workspaceId}
@@ -640,11 +642,9 @@ function SkillsActions({
   onExport: () => void
   onImport: () => void
 }) {
-  const blocker = disabled
-    ? "Wait for the agent to become ready before managing its skills."
-    : !hasSelection
-      ? "Select one or more skills to export or delete."
-      : undefined
+  let blocker: string | undefined
+  if (!hasSelection) blocker = "Select one or more skills to export or delete."
+  if (disabled) blocker = "Wait for the agent to become ready before managing its skills."
   const trigger = (
     <Button variant="ghost" size="icon" disabled={Boolean(blocker)}>
       <span className="sr-only">Open skills menu</span>
@@ -714,6 +714,7 @@ function EditSkillDialog({
   }
   const versions = [...versionValues].toSorted((a, b) => a - b)
   const versionsByValue = new Map(versions.map((item) => [String(item), item]))
+  const message = error ?? versionsQuery.error?.message
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -782,10 +783,10 @@ function EditSkillDialog({
               </Select>
             </Field>
           </FieldGroup>
-          {(error ?? versionsQuery.error?.message) ? (
+          {message ? (
             <Alert variant="destructive">
               <CircleAlert aria-hidden="true" />
-              <AlertDescription>{error ?? versionsQuery.error?.message}</AlertDescription>
+              <AlertDescription>{message}</AlertDescription>
             </Alert>
           ) : null}
           <DialogFooter>

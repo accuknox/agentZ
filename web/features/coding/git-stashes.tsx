@@ -18,7 +18,14 @@ import {
 } from "@/components/ui/dialog"
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
+import type { CodingGitComparison } from "@/lib/gateway/client"
 import { comparisons, type GitState } from "./use-git-changes"
+
+const stashScopeDescriptions = {
+  all: "Includes untracked files. Ignored files stay in place.",
+  staged: "Saves only staged content, leaving unstaged edits in place.",
+  unstaged: "Saves tracked changes, including newly staged files.",
+} satisfies Record<CodingGitComparison, string>
 
 export function StashDialogs({
   thread,
@@ -45,6 +52,30 @@ export function StashDialogs({
   conflicts,
   confirmStash,
 }: GitState["stashes"]) {
+  const copy = {
+    stash_create: {
+      title: "Stash changes",
+      description: "Save local changes before moving on to another task.",
+      confirm: "Stash changes",
+    },
+    stash_drop: {
+      title: "Drop saved changes?",
+      description:
+        "This removes the saved entry without applying it. This action cannot be undone here.",
+      confirm: "Hold to drop stash",
+    },
+    stash_pop: {
+      title: "Apply and remove stash?",
+      description: `Restore into ${data.branch || thread.worktree.branch}. The entry is removed only after a successful apply.`,
+      confirm: "Apply and remove",
+    },
+    stash_apply: {
+      title: "Apply saved changes",
+      description: `Restore into ${data.branch || thread.worktree.branch}. The saved entry will be kept.`,
+      confirm: "Apply and keep",
+    },
+  }[stashAction ?? "stash_apply"]
+
   return (
     <>
       <Dialog open={stashPicker} onOpenChange={setStashPicker}>
@@ -70,9 +101,8 @@ export function StashDialogs({
               </Button>
             </Alert>
           ) : null}
-          {stashes.isPending ? (
-            <Spinner />
-          ) : filteredStashes?.length ? (
+          {stashes.isPending ? <Spinner /> : null}
+          {filteredStashes?.length ? (
             <div className="h-80 min-w-0">
               <LegendList
                 data={filteredStashes}
@@ -102,7 +132,8 @@ export function StashDialogs({
                 )}
               />
             </div>
-          ) : !stashes.error ? (
+          ) : null}
+          {!stashes.isPending && !filteredStashes?.length && !stashes.error ? (
             <Empty>
               <EmptyHeader>
                 <EmptyTitle>{stashFilter ? "No matching stashes" : "No saved changes"}</EmptyTitle>
@@ -136,22 +167,8 @@ export function StashDialogs({
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>
-              {stashAction === "stash_create"
-                ? "Stash changes"
-                : stashAction === "stash_drop"
-                  ? "Drop saved changes?"
-                  : stashAction === "stash_pop"
-                    ? "Apply and remove stash?"
-                    : "Apply saved changes"}
-            </DialogTitle>
-            <DialogDescription>
-              {stashAction === "stash_create"
-                ? "Save local changes before moving on to another task."
-                : stashAction === "stash_drop"
-                  ? "This removes the saved entry without applying it. This action cannot be undone here."
-                  : `Restore into ${data.branch || thread.worktree.branch}. ${stashAction === "stash_pop" ? "The entry is removed only after a successful apply." : "The saved entry will be kept."}`}
-            </DialogDescription>
+            <DialogTitle>{copy.title}</DialogTitle>
+            <DialogDescription>{copy.description}</DialogDescription>
           </DialogHeader>
           {stashAction === "stash_create" ? (
             <FieldGroup>
@@ -182,13 +199,7 @@ export function StashDialogs({
                     ))}
                   </TabsList>
                 </Tabs>
-                <FieldDescription>
-                  {stashScope === "all"
-                    ? "Includes untracked files. Ignored files stay in place."
-                    : stashScope === "staged"
-                      ? "Saves only staged content, leaving unstaged edits in place."
-                      : "Saves tracked changes, including newly staged files."}
-                </FieldDescription>
+                <FieldDescription>{stashScopeDescriptions[stashScope]}</FieldDescription>
               </Field>
             </FieldGroup>
           ) : (
@@ -215,16 +226,12 @@ export function StashDialogs({
             {stashAction === "stash_drop" ? (
               <HoldToConfirm pending={busy} variant="destructive" onConfirm={confirmStash}>
                 <Trash2 />
-                Hold to drop stash
+                {copy.confirm}
               </HoldToConfirm>
             ) : (
               <LoadingButton pending={busy} onClick={confirmStash}>
                 <ArchiveRestore />
-                {stashAction === "stash_create"
-                  ? "Stash changes"
-                  : stashAction === "stash_pop"
-                    ? "Apply and remove"
-                    : "Apply and keep"}
+                {copy.confirm}
               </LoadingButton>
             )}
           </DialogFooter>

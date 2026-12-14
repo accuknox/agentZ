@@ -48,11 +48,13 @@ type benchmarkKube struct {
 	calls atomic.Int64
 }
 
+// Get counts a Kubernetes read.
 func (k *benchmarkKube) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 	k.calls.Add(1)
 	return k.Client.Get(ctx, key, obj, opts...)
 }
 
+// List counts a Kubernetes list.
 func (k *benchmarkKube) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
 	k.calls.Add(1)
 	return k.Client.List(ctx, list, opts...)
@@ -65,66 +67,79 @@ type benchmarkQueries struct {
 	shares []db.AgentShare
 }
 
+// GatewayGetDelegationAPIKeyGrant counts a read of the delegation fixture.
 func (q *benchmarkQueries) GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash string) (db.GatewayGetDelegationAPIKeyGrantRow, error) {
 	q.calls.Add(1)
 	return q.delegationQueries.GatewayGetDelegationAPIKeyGrant(ctx, hash)
 }
 
+// GatewayGetDelegationGrant counts a read of the delegation fixture.
 func (q *benchmarkQueries) GatewayGetDelegationGrant(ctx context.Context, arg db.GatewayGetDelegationGrantParams) (db.GatewayGetDelegationGrantRow, error) {
 	q.calls.Add(1)
 	return q.delegationQueries.GatewayGetDelegationGrant(ctx, arg)
 }
 
+// GatewayGetDelegationAgent counts a read of the delegation fixture.
 func (q *benchmarkQueries) GatewayGetDelegationAgent(ctx context.Context, id string) (db.GatewayGetDelegationAgentRow, error) {
 	q.calls.Add(1)
 	return q.delegationQueries.GatewayGetDelegationAgent(ctx, id)
 }
 
+// GatewayGetClientGuardrails counts a read of the delegation fixture.
 func (q *benchmarkQueries) GatewayGetClientGuardrails(ctx context.Context, arg db.GatewayGetClientGuardrailsParams) (db.GatewayGetClientGuardrailsRow, error) {
 	q.calls.Add(1)
 	return q.delegationQueries.GatewayGetClientGuardrails(ctx, arg)
 }
 
+// GatewayResolvePermissions counts a read of the delegation fixture.
 func (q *benchmarkQueries) GatewayResolvePermissions(ctx context.Context, arg db.GatewayResolvePermissionsParams) ([]db.GatewayResolvePermissionsRow, error) {
 	q.calls.Add(1)
 	return q.delegationQueries.GatewayResolvePermissions(ctx, arg)
 }
 
+// GatewayGetWorkspace counts a read of the delegation fixture.
 func (q *benchmarkQueries) GatewayGetWorkspace(ctx context.Context, arg db.GatewayGetWorkspaceParams) (db.Workspace, error) {
 	q.calls.Add(1)
 	return q.delegationQueries.GatewayGetWorkspace(ctx, arg)
 }
 
+// GatewayIsActiveOrganizationMember counts a read and admits every member.
 func (q *benchmarkQueries) GatewayIsActiveOrganizationMember(context.Context, db.GatewayIsActiveOrganizationMemberParams) (bool, error) {
 	q.calls.Add(1)
 	return true, nil
 }
 
+// GatewayListAgents counts a read and returns the fixture Agents.
 func (q *benchmarkQueries) GatewayListAgents(context.Context, db.GatewayListAgentsParams) ([]db.Agent, error) {
 	q.calls.Add(1)
 	return q.agents, nil
 }
 
+// GatewayListAgentRelationships counts a read and reports the fixture owner.
 func (q *benchmarkQueries) GatewayListAgentRelationships(context.Context, db.GatewayListAgentRelationshipsParams) ([]db.GatewayListAgentRelationshipsRow, error) {
 	q.calls.Add(1)
 	return []db.GatewayListAgentRelationshipsRow{{AgentName: "coder", OwnerUserID: testUserID}}, nil
 }
 
+// GatewayListAgentsByName counts a read and returns the fixture Agents.
 func (q *benchmarkQueries) GatewayListAgentsByName(context.Context, db.GatewayListAgentsByNameParams) ([]db.Agent, error) {
 	q.calls.Add(1)
 	return q.agents, nil
 }
 
+// GatewayListUsersByID counts a read of the delegation fixture.
 func (q *benchmarkQueries) GatewayListUsersByID(ctx context.Context, ids []string) ([]db.GatewayListUsersByIDRow, error) {
 	q.calls.Add(1)
 	return q.delegationQueries.GatewayListUsersByID(ctx, ids)
 }
 
+// GatewayListAgentShares counts a read and returns the fixture shares.
 func (q *benchmarkQueries) GatewayListAgentShares(context.Context, db.GatewayListAgentSharesParams) ([]db.AgentShare, error) {
 	q.calls.Add(1)
 	return q.shares, nil
 }
 
+// GatewayListAgentShareGrants counts a read and grants shared use on each share.
 func (q *benchmarkQueries) GatewayListAgentShareGrants(_ context.Context, arg db.GatewayListAgentShareGrantsParams) ([]db.AgentShareGrant, error) {
 	q.calls.Add(1)
 	grants := make([]db.AgentShareGrant, len(arg.ShareIds))
@@ -155,47 +170,85 @@ func (g *benchmarkGateway) report(b *testing.B) {
 func newBenchmarkGateway(b *testing.B, guarded bool) *benchmarkGateway {
 	b.Helper()
 	scheme := k8sruntime.NewScheme()
-	for _, install := range []func(*k8sruntime.Scheme) error{api.AddToScheme, corev1.AddToScheme, gwv1.Install, agw.Install} {
+	installs := []func(*k8sruntime.Scheme) error{api.AddToScheme, corev1.AddToScheme, gwv1.Install, agw.Install}
+	for _, install := range installs {
 		if err := install(scheme); err != nil {
 			b.Fatal(err)
 		}
 	}
 	org := api.ScopeNamespace(api.ResourceScopeOrganisation, testOrganizationID)
 	ns := api.ScopeNamespace(api.ResourceScopeWorkspace, testWorkspaceID)
+	ready := metav1.Condition{Type: api.TenantConditionReady, Status: metav1.ConditionTrue}
 	tenant := &api.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: org, Labels: map[string]string{api.TenantOrganizationIDLabel: org}},
-		Spec:       api.TenantSpec{OrganizationID: testOrganizationID},
-		Status:     api.TenantStatus{Namespace: org, Conditions: []metav1.Condition{{Type: api.TenantConditionReady, Status: metav1.ConditionTrue}}},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   org,
+			Labels: map[string]string{api.TenantOrganizationIDLabel: org},
+		},
+		Spec: api.TenantSpec{OrganizationID: testOrganizationID},
+		Status: api.TenantStatus{
+			Namespace:  org,
+			Conditions: []metav1.Condition{ready},
+		},
 	}
 	workspace := &api.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: ns},
-		Spec:       api.WorkspaceSpec{WorkspaceID: testWorkspaceID, OrganizationID: testOrganizationID},
-		Status:     api.WorkspaceStatus{Namespace: ns},
+		Spec: api.WorkspaceSpec{
+			WorkspaceID:    testWorkspaceID,
+			OrganizationID: testOrganizationID,
+		},
+		Status: api.WorkspaceStatus{Namespace: ns},
 	}
 	workspace.Spec.SelectedOrganizationResources.InferenceProviders = []string{"selected"}
-	objects := []client.Object{tenant, workspace,
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{
-			api.WorkspaceNameLabel: ns, api.TenantOrganizationIDLabel: org,
-		}}},
+	namespace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: ns,
+			Labels: map[string]string{
+				api.WorkspaceNameLabel:        ns,
+				api.TenantOrganizationIDLabel: org,
+			},
+		},
 	}
+	objects := []client.Object{tenant, workspace, namespace}
 	if guarded {
 		tenant.Spec.Guardrails.MandatoryPolicies = []string{"baseline"}
+		check := api.GuardrailCheck{
+			ID:          "mandatory",
+			Name:        "Mandatory detector",
+			Phase:       "input",
+			Scopes:      []string{"instructions", "conversation"},
+			Mode:        "enforce",
+			FailureMode: "closed",
+			Action:      "deny",
+			Regex:       &api.GuardrailRegex{Patterns: []string{"forbidden"}},
+		}
 		objects = append(objects, &api.GuardrailPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: "baseline", Namespace: org, UID: "baseline-id", Generation: 1},
-			Spec: api.GuardrailPolicySpec{DisplayName: "Baseline", Checks: []api.GuardrailCheck{{
-				ID: "mandatory", Name: "Mandatory detector", Phase: "input", Scopes: []string{"instructions", "conversation"},
-				Mode: "enforce", FailureMode: "closed", Action: "deny", Regex: &api.GuardrailRegex{Patterns: []string{"forbidden"}},
-			}}},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       "baseline",
+				Namespace:  org,
+				UID:        "baseline-id",
+				Generation: 1,
+			},
+			Spec: api.GuardrailPolicySpec{
+				DisplayName: "Baseline",
+				Checks:      []api.GuardrailCheck{check},
+			},
 		})
 	}
-	kube := &benchmarkKube{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()}
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	kube := &benchmarkKube{Client: base}
 	q := &benchmarkQueries{}
-	q.workspace = db.Workspace{ID: testWorkspaceID, OrganizationID: testOrganizationID, State: db.WorkspaceStateReady, Namespace: ns}
+	q.workspace = db.Workspace{
+		ID:             testWorkspaceID,
+		OrganizationID: testOrganizationID,
+		State:          db.WorkspaceStateReady,
+		Namespace:      ns,
+	}
 	permission := func(resource db.PermissionResource, action db.PermissionAction) db.GatewayResolvePermissionsRow {
 		return db.GatewayResolvePermissionsRow{
-			Active: true, WorkspaceID: pgtype.Text{String: testWorkspaceID, Valid: true},
-			Resource: db.NullPermissionResource{PermissionResource: resource, Valid: true},
-			Action:   db.NullPermissionAction{PermissionAction: action, Valid: true},
+			Active:      true,
+			WorkspaceID: pgtype.Text{String: testWorkspaceID, Valid: true},
+			Resource:    db.NullPermissionResource{PermissionResource: resource, Valid: true},
+			Action:      db.NullPermissionAction{PermissionAction: action, Valid: true},
 		}
 	}
 	q.permissions = []db.GatewayResolvePermissionsRow{
@@ -212,11 +265,13 @@ func newBenchmarkGateway(b *testing.B, guarded bool) *benchmarkGateway {
 }
 
 func (g *benchmarkGateway) seedProjection(b *testing.B, namespace, revision string) {
-	const gateway = inference.GatewayName
 	b.Helper()
+	const gateway = inference.GatewayName
 	const name = "d-grant-1-model-0"
 	meta := metav1.ObjectMeta{
-		Name: name, Namespace: namespace, Generation: 1,
+		Name:       name,
+		Namespace:  namespace,
+		Generation: 1,
 		Annotations: map[string]string{
 			"agentz.accuknox.com/guardrail-workspace-id": testWorkspaceID,
 			"agentz.accuknox.com/selection":              fmt.Sprintf("%x", sha256.Sum256(g.sql.grant.Selection)),
@@ -231,7 +286,11 @@ func (g *benchmarkGateway) seedProjection(b *testing.B, namespace, revision stri
 	parent := gwv1.ParentReference{Name: gwv1.ObjectName(gateway)}
 	const controller = "agentgateway.dev/agentgateway"
 	route := &gwv1.HTTPRoute{ObjectMeta: meta}
-	route.Status.Parents = []gwv1.RouteParentStatus{{ParentRef: parent, ControllerName: controller, Conditions: conditions}}
+	route.Status.Parents = []gwv1.RouteParentStatus{{
+		ParentRef:      parent,
+		ControllerName: controller,
+		Conditions:     conditions,
+	}}
 	backend := &agw.AgentgatewayBackend{ObjectMeta: meta}
 	backend.Status.Conditions = conditions
 	names := []string{gateway + "-delegation-tracing", name + "-telemetry"}
@@ -243,7 +302,11 @@ func (g *benchmarkGateway) seedProjection(b *testing.B, namespace, revision stri
 		if revision != "" && policyName == name+"-telemetry" {
 			policy.Spec.Backend = &agw.BackendFull{AI: &agw.BackendAI{PromptGuard: &agw.AIPromptGuard{}}}
 		}
-		policy.Status.Ancestors = []gwv1.PolicyAncestorStatus{{AncestorRef: parent, ControllerName: controller, Conditions: conditions}}
+		policy.Status.Ancestors = []gwv1.PolicyAncestorStatus{{
+			AncestorRef:    parent,
+			ControllerName: controller,
+			Conditions:     conditions,
+		}}
 		objects = append(objects, policy)
 	}
 	for _, obj := range objects {
@@ -255,12 +318,17 @@ func (g *benchmarkGateway) seedProjection(b *testing.B, namespace, revision stri
 
 type benchmarkUpstream struct{}
 
+// RoundTrip drains the request and answers 200 like a provider.
 func (benchmarkUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
 	defer req.Body.Close()
 	if _, err := io.Copy(io.Discard, req.Body); err != nil {
 		return nil, err
 	}
-	return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: http.NoBody}, nil
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     make(http.Header),
+		Body:       http.NoBody,
+	}, nil
 }
 
 func (g *benchmarkGateway) seedDelegation(b *testing.B, inherited, guarded bool) string {
@@ -271,35 +339,58 @@ func (g *benchmarkGateway) seedDelegation(b *testing.B, inherited, guarded bool)
 	}
 	provider := &api.InferenceProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "selected", Namespace: ns, UID: "original"},
-		Spec:       api.InferenceProviderSpec{Kind: api.InferenceProviderKindOpenAI, OpenAI: &api.OpenAIProviderConfig{}, Models: []api.InferenceModel{{ID: "model"}}},
+		Spec: api.InferenceProviderSpec{
+			Kind:   api.InferenceProviderKindOpenAI,
+			OpenAI: &api.OpenAIProviderConfig{},
+			Models: []api.InferenceModel{{ID: "model"}},
+		},
 	}
 	if err := g.kube.Create(b.Context(), provider); err != nil {
 		b.Fatal(err)
 	}
 	model := gatewayapi.DelegationModel{
-		Id: testWorkspaceID + "/original/model", WorkspaceId: testWorkspaceID, Provider: provider.Name,
-		Namespace: ns, Uid: string(provider.UID), Model: "model",
+		Id:          testWorkspaceID + "/original/model",
+		WorkspaceId: testWorkspaceID,
+		Provider:    provider.Name,
+		Namespace:   ns,
+		Uid:         string(provider.UID),
+		Model:       "model",
 	}
 	selection, err := json.Marshal(gatewayapi.DelegationCatalog{Models: []gatewayapi.DelegationModel{model}})
 	if err != nil {
 		b.Fatal(err)
 	}
 	grant := db.DelegationGrant{
-		ID: "grant-1", ClientID: "client-1", UserID: testUserID, Selection: selection,
+		ID:             "grant-1",
+		ClientID:       "client-1",
+		UserID:         testUserID,
+		Selection:      selection,
 		OrganizationID: pgtype.Text{String: testOrganizationID, Valid: true},
-		Scopes:         []string{"inference:use"}, Resources: []string{g.cfg.ExternalJWTIssuer + "/api/inference/v1"},
+		Scopes:         []string{"inference:use"},
+		Resources:      []string{g.cfg.ExternalJWTIssuer + "/api/inference/v1"},
 	}
 	g.sql.grant = grant
-	g.sql.externalAgent = &db.ExternalAgent{ClientID: grant.ClientID, UserID: testUserID, OrganizationID: testOrganizationID, WorkspaceID: testWorkspaceID}
+	g.sql.externalAgent = &db.ExternalAgent{
+		ClientID:       grant.ClientID,
+		UserID:         testUserID,
+		OrganizationID: testOrganizationID,
+		WorkspaceID:    testWorkspaceID,
+	}
 	g.sql.apiKeys = map[string]db.GatewayGetDelegationAPIKeyGrantRow{
-		delegationAPIKeyHash("azk_benchmark"): {ID: grant.ID, ClientID: grant.ClientID, UserID: grant.UserID, Scopes: grant.Scopes},
+		delegationAPIKeyHash("azk_benchmark"): {
+			ID:       grant.ID,
+			ClientID: grant.ClientID,
+			UserID:   grant.UserID,
+			Scopes:   grant.Scopes,
+		},
 	}
 	g.cfg.DelegationNamespace = "private"
 	g.delegation.transport = benchmarkUpstream{}
 	g.delegation.bodies = semaphore.NewWeighted(128 << 20)
 	var revision string
 	if guarded {
-		bundle, err := g.resolveClientGuardrails(b.Context(), g.Service.kube.client, testOrganizationID, testWorkspaceID, grant.ClientID)
+		reader := g.Service.kube.client
+		bundle, err := g.resolveClientGuardrails(b.Context(), reader, testOrganizationID, testWorkspaceID, grant.ClientID)
 		if err != nil || bundle.Guard == nil || bundle.Revision == "" {
 			b.Fatalf("expected compiled guardrails, err = %v", err)
 		}
@@ -309,23 +400,40 @@ func (g *benchmarkGateway) seedDelegation(b *testing.B, inherited, guarded bool)
 	return model.Id
 }
 
+// admissionCase is one shape of delegated inference request.
+type admissionCase struct {
+	name       string
+	inherited  bool
+	guarded    bool
+	chunked    bool
+	compressed bool
+	large      bool
+}
+
+// validationCase is one management request checked against the API contract.
+type validationCase struct {
+	name   string
+	method string
+	target string
+	body   string
+}
+
 func BenchmarkExternalInferenceAdmission(b *testing.B) {
-	for _, tc := range []struct {
-		name                                    string
-		inherited, guarded, chunked, compressed bool
-	}{
-		{name: "Workspace"}, {name: "2MiB"},
+	cases := []admissionCase{
+		{name: "Workspace"},
+		{name: "2MiB", large: true},
 		{name: "Workspace/Guardrails", guarded: true},
 		{name: "Inherited", inherited: true},
 		{name: "Inherited/Guardrails", inherited: true, guarded: true},
 		{name: "Concurrent/Chunked", chunked: true},
 		{name: "Concurrent/Gzip", compressed: true},
-	} {
+	}
+	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
 			g := newBenchmarkGateway(b, tc.guarded)
 			model := g.seedDelegation(b, tc.inherited, tc.guarded)
-			body := []byte(fmt.Sprintf(`{"model":%q,"max_tokens":512,"messages":[{"role":"user","content":"Hello!"}]}`, model))
-			if tc.name == "2MiB" {
+			body := fmt.Appendf(nil, `{"model":%q,"max_tokens":512,"messages":[{"role":"user","content":"Hello!"}]}`, model)
+			if tc.large {
 				body = bytes.Replace(body, []byte("Hello!"), bytes.Repeat([]byte("x"), 2<<20), 1)
 			}
 			template := httptest.NewRequestWithContext(b.Context(), http.MethodPost, "/api/inference/v1/messages", nil)
@@ -357,23 +465,21 @@ func BenchmarkExternalInferenceAdmission(b *testing.B) {
 					b.Errorf("admission returned %d: %s", rec.Code, rec.Body)
 				}
 			}
-			g.reset(b)
+			workers := 1
 			if tc.chunked || tc.compressed {
 				// Four full 32 MiB reservations fit the production body budget.
-				var wg sync.WaitGroup
-				for worker := range 4 {
-					wg.Go(func() {
-						for i := worker; i < b.N; i += 4 {
-							run()
-						}
-					})
-				}
-				wg.Wait()
-			} else {
-				for range b.N {
-					run()
-				}
+				workers = 4
 			}
+			g.reset(b)
+			var wg sync.WaitGroup
+			for worker := range workers {
+				wg.Go(func() {
+					for i := worker; i < b.N; i += workers {
+						run()
+					}
+				})
+			}
+			wg.Wait()
 			g.report(b)
 		})
 	}
@@ -381,8 +487,11 @@ func BenchmarkExternalInferenceAdmission(b *testing.B) {
 
 func benchmarkClaims() gatewayClaims {
 	return gatewayClaims{
-		OrganizationID: testOrganizationID, UserID: testUserID, ScopeType: gatewayScopeWorkspace,
-		ScopeID: testWorkspaceID, WorkspaceID: testWorkspaceID,
+		OrganizationID: testOrganizationID,
+		UserID:         testUserID,
+		ScopeType:      gatewayScopeWorkspace,
+		ScopeID:        testWorkspaceID,
+		WorkspaceID:    testWorkspaceID,
 	}
 }
 
@@ -402,10 +511,12 @@ func BenchmarkManagementMiddleware(b *testing.B) {
 		b.Fatal(err)
 	}
 	g.cfg.ExternalJWTAudience = "gateway"
-	g.externalJWTKeyfunc = func(context.Context) jwt.Keyfunc { return func(*jwt.Token) (any, error) { return &key.PublicKey, nil } }
+	var verify jwt.Keyfunc = func(*jwt.Token) (any, error) { return &key.PublicKey, nil }
+	g.externalJWTKeyfunc = func(context.Context) jwt.Keyfunc { return verify }
 	claims := benchmarkClaims()
 	claims.RegisteredClaims = jwt.RegisteredClaims{
-		Issuer: g.cfg.ExternalJWTIssuer, Audience: jwt.ClaimStrings{g.cfg.ExternalJWTAudience},
+		Issuer:    g.cfg.ExternalJWTIssuer,
+		Audience:  jwt.ClaimStrings{g.cfg.ExternalJWTAudience},
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 	}
 	token, err := jwt.NewWithClaims(jwt.SigningMethodES256, claims).SignedString(key)
@@ -448,6 +559,7 @@ type benchmarkWatchWriter struct {
 	ready chan struct{}
 }
 
+// Flush signals ready once the stream has written its first event.
 func (w *benchmarkWatchWriter) Flush() {
 	w.ResponseRecorder.Flush()
 	if w.ready != nil && w.Body.Len() > 0 {
@@ -463,13 +575,15 @@ func BenchmarkAgentWatchFanout(b *testing.B) {
 	ns := g.sql.workspace.Namespace
 	g.sql.agents = []db.Agent{{TenantNamespace: ns, AgentName: "coder"}}
 	agent := &api.Agent{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "coder"}}
-	agent.Spec.CreatedByUserID, agent.Spec.LastModifiedByUserID = testUserID, testUserID
+	agent.Spec.CreatedByUserID = testUserID
+	agent.Spec.LastModifiedByUserID = testUserID
 	if err := g.Service.kube.client.Create(b.Context(), agent); err != nil {
 		b.Fatal(err)
 	}
 	g.Service.kube.resolver = &resolver{cache: g.Service.kube.client}
 	claims := benchmarkClaims()
-	ctx, stop := context.WithCancel(context.WithValue(b.Context(), authContextKey{}, requestAuth{claims: &claims, authority: g.streams.authority.Load()}))
+	auth := requestAuth{claims: &claims, authority: g.streams.authority.Load()}
+	ctx, stop := context.WithCancel(context.WithValue(b.Context(), authContextKey{}, auth))
 	var wg sync.WaitGroup
 	for range streams {
 		ready := make(chan struct{})
@@ -484,7 +598,9 @@ func BenchmarkAgentWatchFanout(b *testing.B) {
 		})
 		<-ready
 	}
-	other := &api.Agent{ObjectMeta: metav1.ObjectMeta{Name: "coder", Namespace: "other-workspace"}}
+	other := &api.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "coder", Namespace: "other-workspace"},
+	}
 	g.reset(b)
 	for range b.N {
 		g.Service.kube.resolver.agents.publish(other, false)
@@ -498,21 +614,31 @@ func BenchmarkAgentWatchFanout(b *testing.B) {
 func BenchmarkAgentSharesList(b *testing.B) {
 	g := newBenchmarkGateway(b, false)
 	query := agentShareQuery{
-		access:    resourceAccess{userID: testUserID, organizationID: testOrganizationID, workspaceID: testWorkspaceID},
-		agentName: "coder", limit: 50, manageAll: true,
+		access: resourceAccess{
+			userID:         testUserID,
+			organizationID: testOrganizationID,
+			workspaceID:    testWorkspaceID,
+		},
+		agentName: "coder",
+		limit:     50,
+		manageAll: true,
 	}
 	for i := range query.limit {
 		g.sql.shares = append(g.sql.shares, db.AgentShare{
-			ID: "share-" + strconv.Itoa(i), AgentName: query.agentName, CreatedBy: testUserID,
-			OrganizationID: testOrganizationID, WorkspaceID: testWorkspaceID,
-			TargetUserID: pgtype.Text{String: "recipient-" + strconv.Itoa(i), Valid: true},
+			ID:             "share-" + strconv.Itoa(i),
+			AgentName:      query.agentName,
+			CreatedBy:      testUserID,
+			OrganizationID: testOrganizationID,
+			WorkspaceID:    testWorkspaceID,
+			TargetUserID:   pgtype.Text{String: "recipient-" + strconv.Itoa(i), Valid: true},
 		})
 	}
 	ctx := b.Context()
 	g.reset(b)
 	for b.Loop() {
 		items, next, err := g.agentShares(ctx, query)
-		if err != nil || len(items) != query.limit || next != "" || len(items[0].Capabilities) != 1 {
+		listed := err == nil && len(items) == query.limit && next == ""
+		if !listed || len(items[0].Capabilities) != 1 {
 			b.Fatalf("shares = %d, next = %q, err = %v", len(items), next, err)
 		}
 	}
@@ -533,10 +659,20 @@ func BenchmarkManagementRequestValidation(b *testing.B) {
 		`"modalities":{"input":["text"],"output":["text"]},"limits":{"context":1,"output":1}}],` +
 		`"openai_compatible":{"base_url":"https://llm.example","auth_mode":"None","formats":[{"type":"Completions"}]},` +
 		`"credentials":{}}}`
-	for _, tc := range []struct{ name, method, target, body string }{
-		{"GET", http.MethodGet, "/api/agent?limit=20", ""},
-		{"POST", http.MethodPost, "/api/inference/provider", provider},
-	} {
+	cases := []validationCase{
+		{
+			name:   "GET",
+			method: http.MethodGet,
+			target: "/api/agent?limit=20",
+		},
+		{
+			name:   "POST",
+			method: http.MethodPost,
+			target: "/api/inference/provider",
+			body:   provider,
+		},
+	}
+	for _, tc := range cases {
 		b.Run(tc.name, func(b *testing.B) {
 			for b.Loop() {
 				req := httptest.NewRequestWithContext(b.Context(), tc.method, tc.target, strings.NewReader(tc.body))
@@ -566,6 +702,7 @@ type benchmarkChat struct {
 	httpCalls, sqlCalls atomic.Int64
 }
 
+// Do answers an Agent API call after a millisecond of simulated latency.
 func (c *benchmarkChat) Do(r *http.Request) (*http.Response, error) {
 	c.httpCalls.Add(1)
 	time.Sleep(time.Millisecond)
@@ -573,16 +710,25 @@ func (c *benchmarkChat) Do(r *http.Request) (*http.Response, error) {
 	if strings.Contains(r.URL.Path, "permission") || strings.Contains(r.URL.Path, "form") {
 		data = "[]"
 	}
-	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"data":` + data + "}"))}, nil
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"data":` + data + "}")),
+	}, nil
 }
+
+// GatewayUnprocessedSteps reports no pending steps.
 func (*benchmarkChat) GatewayUnprocessedSteps(context.Context, uuid.UUID) ([]string, error) {
 	return nil, nil
 }
 
+// GatewayUpdateChatInput counts a chat input write.
 func (c *benchmarkChat) GatewayUpdateChatInput(_ context.Context, arg db.GatewayUpdateChatInputParams) (db.GatewayUpdateChatInputRow, error) {
 	c.sqlCalls.Add(1)
 	return db.GatewayUpdateChatInputRow{State: arg.State}, nil
 }
+
+// GatewayNotifyChatInputs counts a chat input notification.
 func (c *benchmarkChat) GatewayNotifyChatInputs(context.Context, db.GatewayNotifyChatInputsParams) error {
 	c.sqlCalls.Add(1)
 	return nil
@@ -595,7 +741,12 @@ func BenchmarkChatInputDelivery(b *testing.B) {
 		b.Fatal(err)
 	}
 	s := &Service{db: database{queries: c}}
-	row := db.ChatInput{AgentName: "agent", SessionID: "ses_1", Delivery: "queue", Origin: db.ChatInputOriginUser}
+	row := db.ChatInput{
+		AgentName: "agent",
+		SessionID: "ses_1",
+		Delivery:  "queue",
+		Origin:    db.ChatInputOriginUser,
+	}
 	ctx := b.Context()
 	for b.Loop() {
 		ready, err := s.chatInputReady(ctx, client, row)
@@ -617,10 +768,13 @@ type benchmarkCharts struct {
 	points []dashboarddb.DashboardBucketTimeSeriesRow
 }
 
+// DashboardCountInvalidRecords counts a read and reports no invalid records.
 func (q *benchmarkCharts) DashboardCountInvalidRecords(context.Context, dashboarddb.DashboardCountInvalidRecordsParams) ([]dashboarddb.DashboardCountInvalidRecordsRow, error) {
 	q.calls++
 	return nil, nil
 }
+
+// DashboardBucketTimeSeries counts a read and returns the fixture points.
 func (q *benchmarkCharts) DashboardBucketTimeSeries(_ context.Context, arg dashboarddb.DashboardBucketTimeSeriesParams) ([]dashboarddb.DashboardBucketTimeSeriesRow, error) {
 	q.calls++
 	return q.points, nil
@@ -630,13 +784,16 @@ func BenchmarkDashboardQuery(b *testing.B) {
 	q := &benchmarkCharts{}
 	req := gatewayapi.QueryDashboardRequest{From: time.Unix(0, 0), To: time.Unix(3600, 0)}
 	widgets := make([]dashboarddb.DashboardWidget, 20)
-
 	for i := range widgets {
 		widgets[i].Revision = uuid.UUID{byte(i + 1)}
 		widgets[i].Name = "widget-" + strconv.Itoa(i)
 		widgets[i].Kind = string(gatewayapi.Line)
 		for j := range 60 {
-			q.points = append(q.points, dashboarddb.DashboardBucketTimeSeriesRow{Revision: widgets[i].Revision, Bucket: req.From.Add(time.Duration(j) * time.Minute), Values: []float64{1, 2}})
+			q.points = append(q.points, dashboarddb.DashboardBucketTimeSeriesRow{
+				Revision: widgets[i].Revision,
+				Bucket:   req.From.Add(time.Duration(j) * time.Minute),
+				Values:   []float64{1, 2},
+			})
 		}
 	}
 	for b.Loop() {
@@ -644,7 +801,8 @@ func BenchmarkDashboardQuery(b *testing.B) {
 		if err != nil || len(results) != 20 || cells != 3600 {
 			b.Fatalf("results %d, cells %d, err %v", len(results), cells, err)
 		}
-		if _, err := json.Marshal(gatewayapi.QueryDashboardResponse{From: req.From, To: req.To, Widgets: results}); err != nil {
+		response := gatewayapi.QueryDashboardResponse{From: req.From, To: req.To, Widgets: results}
+		if _, err := json.Marshal(response); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -655,21 +813,29 @@ type mixedCharts struct {
 	benchmarkCharts
 }
 
+// DashboardCountInvalidRecords marks the second widget invalid.
 func (q *mixedCharts) DashboardCountInvalidRecords(_ context.Context, arg dashboarddb.DashboardCountInvalidRecordsParams) ([]dashboarddb.DashboardCountInvalidRecordsRow, error) {
 	return []dashboarddb.DashboardCountInvalidRecordsRow{{Revision: arg.WidgetRevisions[1], InvalidCount: 1}}, nil
 }
 
+// DashboardReadRecords returns one record for the single expected widget.
 func (q *mixedCharts) DashboardReadRecords(_ context.Context, arg dashboarddb.DashboardReadRecordsParams) ([]dashboarddb.DashboardReadRecordsRow, error) {
 	if len(arg.WidgetRevisions) != 1 || arg.TenantNamespace != "tenant" {
 		return nil, fmt.Errorf("unexpected scope: %+v", arg)
 	}
-	return []dashboarddb.DashboardReadRecordsRow{{Revision: arg.WidgetRevisions[0], Payload: []byte(`{"values":[12]}`)}}, nil
+	record := dashboarddb.DashboardReadRecordsRow{
+		Revision: arg.WidgetRevisions[0],
+		Payload:  []byte(`{"values":[12]}`),
+	}
+	return []dashboarddb.DashboardReadRecordsRow{record}, nil
 }
 
 func TestDashboardBatchesPreserveOrderAndSkipInvalidWidgets(t *testing.T) {
 	widgets := []dashboarddb.DashboardWidget{
-		{Revision: uuid.UUID{1}, Kind: "gauge"}, {Revision: uuid.UUID{2}, Kind: "gauge"},
-		{Revision: uuid.UUID{3}, Kind: "line"}, {Revision: uuid.UUID{4}, Kind: "area"},
+		{Revision: uuid.UUID{1}, Kind: "gauge"},
+		{Revision: uuid.UUID{2}, Kind: "gauge"},
+		{Revision: uuid.UUID{3}, Kind: "line"},
+		{Revision: uuid.UUID{4}, Kind: "area"},
 	}
 	q := new(mixedCharts)
 	q.points = []dashboarddb.DashboardBucketTimeSeriesRow{{Revision: widgets[3].Revision, Values: []float64{2, 3}}}
@@ -678,7 +844,9 @@ func TestDashboardBatchesPreserveOrderAndSkipInvalidWidgets(t *testing.T) {
 	if err != nil || cells != 4 || len(results) != 4 || q.calls != 1 {
 		t.Fatalf("results %v cells %d series reads %d err %v", results, cells, q.calls, err)
 	}
-	if *results[0].Value != 12 || results[1].Status != gatewayapi.InvalidData || results[2].Status != gatewayapi.Empty || len(results[3].Points) != 1 {
+	ordered := *results[0].Value == 12 && results[1].Status == gatewayapi.InvalidData
+	ordered = ordered && results[2].Status == gatewayapi.Empty && len(results[3].Points) == 1
+	if !ordered {
 		t.Fatalf("wrong widget order or data %+v", results)
 	}
 }

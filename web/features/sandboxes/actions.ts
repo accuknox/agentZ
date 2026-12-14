@@ -18,7 +18,6 @@ import * as z from "zod"
 import { zSandboxName } from "@/lib/gateway/client/zod.gen"
 import { sandboxesTag, skillsTag } from "@/data/cache"
 
-type SandboxFormValues = Omit<z.input<typeof createSandboxFormSchema>, "name">
 export type SandboxActionScope = {
   basePath: string
   workspaceId?: string
@@ -70,29 +69,25 @@ export async function saveSandboxAction(
     "Sandbox configuration is invalid",
     [sandboxesTag, skillsTag],
     (call, values) => {
-      const body = sandboxRequestBody(values)
+      const body = {
+        guardrails: values.guardrails,
+        allowed_hosts: values.allowedHosts,
+        inference: values.inference,
+        mcp_connection_refs: values.mcpConnectionRefs.map((ref): McpConnectionRef => ({
+          name: ref.name,
+          scope: ref.scope,
+          tools: ref.tools.map((tool) => ({
+            name: tool.name,
+            require_consent: tool.requireConsent,
+          })),
+        })),
+        packages: values.packages,
+        skills: values.skills,
+      }
       return mode === "update"
         ? updateSandbox({ ...call, path: { sandboxName: values.name }, body })
         : createSandbox({ ...call, body: { name: values.name, ...body } })
     }
   )
   return result.error ? { error: result.error } : { success: true }
-}
-
-function sandboxRequestBody(values: SandboxFormValues) {
-  return {
-    guardrails: values.guardrails,
-    allowed_hosts: values.allowedHosts,
-    inference: values.inference,
-    mcp_connection_refs: values.mcpConnectionRefs.map((ref): McpConnectionRef => ({
-      name: ref.name,
-      scope: ref.scope,
-      tools: ref.tools.map((tool) => ({
-        name: tool.name,
-        require_consent: tool.requireConsent,
-      })),
-    })),
-    packages: values.packages,
-    skills: values.skills,
-  }
 }

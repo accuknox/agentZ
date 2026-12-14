@@ -138,13 +138,12 @@ export function SocialAdmissionForm({ data, orgSlug }: { data: SocialAdmission; 
   const hasProvider = googleEnabled || githubEnabled
   const googleInvalid =
     googleEnabled && (domains.length === 0 || !data.googleConfigured || domainError !== undefined)
-  const googleError =
-    domainError ??
-    (validationVisible && googleInvalid
-      ? !data.googleConfigured
-        ? "Google sign-in is not configured for this deployment."
-        : "Add at least one Google email domain."
-      : undefined)
+  let googleError = domainError
+  if (googleError === undefined && validationVisible && googleInvalid) {
+    googleError = data.googleConfigured
+      ? "Add at least one Google email domain."
+      : "Google sign-in is not configured for this deployment."
+  }
   const qualifiedWorkspaces = useMemo(
     () =>
       data.workspaces.flatMap((workspace) => {
@@ -403,7 +402,7 @@ export function SocialAdmissionForm({ data, orgSlug }: { data: SocialAdmission; 
                     checked={googleEnabled}
                     configured={data.googleConfigured}
                     description="Permit Google accounts with one of the listed email domains."
-                    icon=<GoogleIcon aria-hidden className="size-5" />
+                    icon={<GoogleIcon aria-hidden className="size-5" />}
                     id="google-enabled"
                     onCheckedChange={(checked) => {
                       field.onChange(checked)
@@ -470,9 +469,9 @@ export function SocialAdmissionForm({ data, orgSlug }: { data: SocialAdmission; 
                         </Fragment>
                       ))}
                     </div>
-                  ) : !validationVisible ? (
+                  ) : validationVisible ? null : (
                     <FieldDescription>No Google domains configured.</FieldDescription>
-                  ) : null}
+                  )}
                 </Field>
               ) : null}
             </div>
@@ -488,11 +487,7 @@ export function SocialAdmissionForm({ data, orgSlug }: { data: SocialAdmission; 
                     checked={githubEnabled}
                     configured={data.githubConfigured}
                     description="Permit members of a listed GitHub organization or team."
-                    icon={
-                      <>
-                        <GitHubIcon aria-hidden className="size-5" />
-                      </>
-                    }
+                    icon={<GitHubIcon aria-hidden className="size-5" />}
                     id="github-enabled"
                     onCheckedChange={(checked) => {
                       field.onChange(checked)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -236,19 +237,16 @@ func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID
 		row.ResourceKind, row.SpanClass = "agent", "session"
 	case "chat":
 		row.ResourceKind, row.SpanClass = "inference", "llm"
-		selected := false
-		for _, model := range models {
-			if model.Id != row.Model {
-				continue
-			}
-			row.ResourceNamespace, row.ResourceName = model.Namespace, model.Provider
-			row.ResourceUid, row.TargetID = model.Uid, model.Id
-			row.Model, selected = model.Model, true
-			break
-		}
-		if !selected {
+		index := slices.IndexFunc(models, func(model gatewayapi.DelegationModel) bool {
+			return model.Id == row.Model
+		})
+		if index < 0 {
 			return nil, nil
 		}
+		model := models[index]
+		row.ResourceNamespace, row.ResourceName = model.Namespace, model.Provider
+		row.ResourceUid, row.TargetID = model.Uid, model.Id
+		row.Model = model.Model
 		usage := map[string]*pgtype.Int8{
 			"gen_ai.usage.input_tokens":             &row.InputTokens,
 			"gen_ai.usage.output_tokens":            &row.OutputTokens,

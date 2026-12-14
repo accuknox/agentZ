@@ -18,7 +18,8 @@ import { randomBytes, timingSafeEqual } from "node:crypto"
 import { lookup } from "node:dns/promises"
 import ipaddr from "ipaddr.js"
 import * as z from "zod"
-import type { JsonObject, McpConnectionAuth } from "@/lib/gateway/client"
+import type { McpConnectionAuth } from "@/lib/gateway/client"
+import { zJsonObject } from "@/lib/gateway/client/zod.gen"
 import {
   defaultMcpAuthLocation,
   oauthCredentialsFromTokens,
@@ -35,11 +36,6 @@ import {
 import { openOAuthState, sealOAuthState } from "@/lib/oauth-state"
 
 export type PendingOAuthOperation = z.infer<typeof pendingOAuthOperationSchema>
-type PendingOAuthInitiator = {
-  organizationId: string
-  sessionId: string
-  userId: string
-}
 
 // URL checks must abort before the refinement constructs a URL.
 const httpsURLSchema = z.url({ abort: true }).superRefine((value, ctx) => {
@@ -64,7 +60,7 @@ const storedOAuthProtectedResourceMetadataSchema = z
     authorization_servers: z.array(httpsURLSchema).optional(),
     scopes_supported: z.array(z.string().min(1)).optional(),
   })
-  .passthrough()
+  .loose()
 
 const storedAuthorizationServerMetadataSchema = z
   .object({
@@ -88,7 +84,16 @@ const storedAuthorizationServerMetadataSchema = z
     code_challenge_methods_supported: z.array(z.string().min(1)).optional(),
     client_id_metadata_document_supported: z.boolean().optional(),
   })
-  .passthrough()
+  .loose()
+
+const authLocationSchema = z.object({
+  header: z
+    .object({
+      name: z.string().min(1),
+      prefix: z.string().min(1).optional(),
+    })
+    .optional(),
+})
 
 const parsedMcpFormSchema: z.ZodType<ParsedMcpForm> = z.object({
   name: z.string().min(1),
@@ -100,16 +105,7 @@ const parsedMcpFormSchema: z.ZodType<ParsedMcpForm> = z.object({
   }),
   authMode: z.enum(["bearer", "oauth"]),
   bearerToken: z.string().min(1).optional(),
-  bearerLocation: z
-    .object({
-      header: z
-        .object({
-          name: z.string().min(1),
-          prefix: z.string().min(1).optional(),
-        })
-        .optional(),
-    })
-    .optional(),
+  bearerLocation: authLocationSchema.optional(),
   oauth: z.object({
     issuer: httpsURLSchema.optional(),
     authorizationEndpoint: httpsURLSchema.optional(),
@@ -117,16 +113,7 @@ const parsedMcpFormSchema: z.ZodType<ParsedMcpForm> = z.object({
     registrationEndpoint: httpsURLSchema.optional(),
     resource: httpsURLSchema.optional(),
     scopes: z.array(z.string().min(1)).optional(),
-    location: z
-      .object({
-        header: z
-          .object({
-            name: z.string().min(1),
-            prefix: z.string().min(1).optional(),
-          })
-          .optional(),
-      })
-      .optional(),
+    location: authLocationSchema.optional(),
     clientId: z.string().min(1).optional(),
     clientSecret: z.string().min(1).optional(),
   }),
@@ -162,7 +149,7 @@ const oauthClientInformationMixedSchema = z
     client_id: z.string().min(1),
     client_secret: z.string().optional(),
   })
-  .passthrough()
+  .loose()
 
 const oauthDiscoveryStateSchema = z.object({
   authorizationServerUrl: httpsURLSchema,
@@ -187,17 +174,10 @@ const pendingOAuthStateSchema = z.object({
   clientInformation: oauthClientInformationMixedSchema,
 })
 
-export type PendingOAuthState = {
-  version: 1
-  flowId: string
-  initiator: PendingOAuthInitiator
-  operation: PendingOAuthOperation
-  state: string
-  redirectURL?: string
-  codeVerifier: string
-  discoveryState?: StoredOAuthDiscoveryState
-  clientInformation: OAuthClientInformationMixed
-}
+export type PendingOAuthState = Omit<
+  z.infer<typeof pendingOAuthStateSchema>,
+  "clientInformation"
+> & { clientInformation: OAuthClientInformationMixed }
 
 export type StoredOAuthDiscoveryState = z.infer<typeof oauthDiscoveryStateSchema>
 type DiscoverOAuthAuthValue = NonNullable<McpConnectionAuth["oauth"]>
@@ -254,17 +234,6 @@ type RuntimeOAuthState = {
   tokens?: OAuthTokens
   discoveryState?: StoredOAuthDiscoveryState
 }
-
-const jsonValueSchema: z.ZodType<JsonObject[keyof JsonObject]> = z.lazy(() =>
-  z.union([
-    z.boolean(),
-    z.number(),
-    z.string(),
-    z.array(jsonValueSchema),
-    z.record(z.string(), jsonValueSchema),
-  ])
-)
-const jsonObjectSchema = z.record(z.string(), jsonValueSchema)
 
 export function parseStoredOAuthDiscoveryState(input: unknown): StoredOAuthDiscoveryState {
   return oauthDiscoveryStateSchema.parse(input)
@@ -451,9 +420,6 @@ function applyProviderAuthorizationURLCompat(authorizationUrl: URL) {
 }
 
 function requiresManualClientInput(form: ParsedMcpForm) {
-  if (form.oauth.clientId && form.oauth.clientSecret) {
-    return false
-  }
   return !form.oauth.clientId && !form.oauth.clientSecret
 }
 
@@ -676,47 +642,26 @@ export function oauthCookieOptions() {
 }
 
 function oauthFlowErrorFrom(error: unknown, fallback: OAuthFlowErrorCode): OAuthFlowError {
-  if (error instanceof OAuthError) {
-    if (
-      error.code === OAuthErrorCode.InvalidClient &&
-      error.message.includes("Client ID and client secret are required")
-    ) {
-      return {
-        code: "manual_client_credentials_required",
-        field: oauthErrorFieldNames[0],
-        message:
-          "Re-authorizing with this OAuth server requires a client ID and client secret. Enter both to continue.",
-      }
-    }
+  if (
+    error instanceof OAuthError &&
+    error.code === OAuthErrorCode.InvalidClient &&
+    error.message.includes("Client ID and client secret are required")
+  ) {
     return {
-      code: fallback,
-      message: error.message,
+      code: "manual_client_credentials_required",
+      field: oauthErrorFieldNames[0],
+      message:
+        "Re-authorizing with this OAuth server requires a client ID and client secret. Enter both to continue.",
     }
   }
-
-  if (error instanceof Error) {
-    return {
-      code: fallback,
-      message: error.message,
-    }
-  }
-
   return {
     code: fallback,
-    message: "OAuth flow could not be completed.",
+    message: error instanceof Error ? error.message : "OAuth flow could not be completed.",
   }
-}
-
-function registrationPayload(clientInformation: OAuthClientInformationMixed) {
-  const parsed = jsonObjectSchema.safeParse(clientInformation)
-  if (!parsed.success) {
-    return undefined
-  }
-  return parsed.data satisfies JsonObject
 }
 
 export async function beginOAuthFlow(input: {
-  initiator: PendingOAuthInitiator
+  initiator: PendingOAuthState["initiator"]
   operation: PendingOAuthOperation
 }): Promise<OAuthResult<BeginOAuthFlowValue>> {
   const state = randomBytes(24).toString("base64url")
@@ -954,7 +899,7 @@ export async function completeOAuthFlow(input: {
           registration:
             "registration_access_token" in input.pending.clientInformation ||
             "client_secret_expires_at" in input.pending.clientInformation
-              ? registrationPayload(input.pending.clientInformation)
+              ? zJsonObject.safeParse(input.pending.clientInformation).data
               : undefined,
         }),
         message: refreshWarning ?? "OAuth flow completed.",
@@ -985,20 +930,14 @@ function discoveredOAuthAuth(discoveryState: StoredOAuthDiscoveryState): Discove
 
 export function discoveredOAuth(discoveryState: StoredOAuthDiscoveryState): OAuthDiscoveryValue {
   const defaultScopes = discoveryState.resourceMetadata?.scopes_supported
-  const supportedScopeSet = new Set<string>(defaultScopes ?? [])
-  for (const scope of discoveryState.authorizationServerMetadata?.scopes_supported ?? []) {
-    supportedScopeSet.add(scope)
-  }
-
-  let supportedScopes: string[] | undefined
-  if (supportedScopeSet.size > 0) {
-    supportedScopes = Array.from(supportedScopeSet)
-  }
-
+  const supportedScopes = new Set([
+    ...(defaultScopes ?? []),
+    ...(discoveryState.authorizationServerMetadata?.scopes_supported ?? []),
+  ])
   return {
     oauth: discoveredOAuthAuth(discoveryState),
     defaultScopes,
-    supportedScopes,
+    supportedScopes: supportedScopes.size ? [...supportedScopes] : undefined,
   }
 }
 
@@ -1006,7 +945,7 @@ function oauthAuthFromPending(
   discoveryState: StoredOAuthDiscoveryState,
   form: ParsedMcpForm
 ): McpConnectionAuth {
-  const discovered = discoveredOAuth(discoveryState).oauth
+  const discovered = discoveredOAuthAuth(discoveryState)
 
   return {
     oauth: {

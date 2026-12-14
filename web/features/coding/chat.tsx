@@ -22,6 +22,7 @@ import { CheckoutPicker } from "./projects"
 import { sessionDrafts, useSessionDraft, type DraftMetadata } from "../chat/drafts"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Info } from "lucide-react"
+import type { WorkspacePath } from "@/data/types"
 
 export function CodingChat({
   project,
@@ -36,7 +37,7 @@ export function CodingChat({
   agentNames: string[]
   chatPreferences: ChatSessionPreference
   workspaceId: string
-  workspacePath: `/orgs/${string}/workspaces/${string}`
+  workspacePath: WorkspacePath
 }) {
   const { data: actor } = authClient.useSession()
   const scope = actor ? `${actor.user.id}:${workspaceId}` : ""

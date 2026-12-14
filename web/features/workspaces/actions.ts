@@ -113,7 +113,6 @@ export async function updateWorkspaceAction(
   }
   revalidatePath(`/orgs/${orgSlug}/workspaces`)
   revalidatePath(`/orgs/${orgSlug}/workspaces/manage`)
-  revalidatePath(`/orgs/${orgSlug}/workspaces`)
   return { saved: true }
 }
 

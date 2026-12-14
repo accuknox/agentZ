@@ -248,8 +248,7 @@ export function useTimelineRows(
   const showStarter =
     !hasSession && !isPending && rows.length === 0 && !sending && pendingInputs.length === 0
 
-  const showHistorySkeleton =
-    isPending && rows.length === 0 && !showStarter && pendingInputs.length === 0
+  const showHistorySkeleton = isPending && rows.length === 0 && pendingInputs.length === 0
   return {
     activity,
     reverted,

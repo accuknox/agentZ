@@ -1,12 +1,14 @@
 package observer
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -20,12 +22,6 @@ import (
 	"google.golang.org/grpc"
 
 	observerdb "github.com/accuknox/agentz/internal/observer/db"
-)
-
-var (
-	errTraceAgentNameMissing       = errors.New("agentz.agent_name missing")
-	errTraceSessionIDMissing       = errors.New("session.id missing")
-	errTraceTenantNamespaceMissing = errors.New("tenant namespace missing")
 )
 
 const (
@@ -125,7 +121,7 @@ func (r *traceReceiver) run(ctx context.Context, cfg Config) error {
 		err = <-errCh
 	case err = <-errCh:
 	}
-	if err != nil && err != grpc.ErrServerStopped {
+	if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return fmt.Errorf("serve otlp trace grpc: %w", err)
 	}
 	return nil
@@ -155,7 +151,7 @@ func (r *traceReceiver) Export(ctx context.Context, req *tracev1.ExportTraceServ
 }
 
 func traceEventsFromOTLPRequest(req *tracev1.ExportTraceServiceRequest, app bool) ([]event, int) {
-	events := make([]event, 0)
+	var events []event
 	rejected := 0
 	for _, rs := range req.GetResourceSpans() {
 		resourceAttrs := attrsMap(rs.GetResource().GetAttributes())
@@ -328,14 +324,14 @@ func appOperationFromOTLPSpan(sp *tracepb.Span) (observerdb.InsertAppOperationPa
 
 func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb.AnyValue) (traceSpanEvent, error) {
 	if sp == nil || len(sp.GetTraceId()) != 16 || len(sp.GetSpanId()) != 8 {
-		return traceSpanEvent{}, errTraceAgentNameMissing
+		return traceSpanEvent{}, errors.New("invalid trace or span id")
 	}
 
 	spanAttrs := attrsMap(sp.GetAttributes())
 
 	agentName := strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrAgentZAgentName))
 	if agentName == "" {
-		return traceSpanEvent{}, errTraceAgentNameMissing
+		return traceSpanEvent{}, errors.New("agentz.agent_name missing")
 	}
 
 	sessionID := cmp.Or(
@@ -346,7 +342,7 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 	// identify only the Agent.
 	mcpGateway := resourceAttrs["service.name"].GetStringValue() == "agentz-mcp-gateway"
 	if sessionID == "" && !mcpGateway {
-		return traceSpanEvent{}, errTraceSessionIDMissing
+		return traceSpanEvent{}, errors.New("session.id missing")
 	}
 
 	tenantNamespace := cmp.Or(
@@ -355,7 +351,7 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 		strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrServiceNamespace)),
 	)
 	if tenantNamespace == "" {
-		return traceSpanEvent{}, errTraceTenantNamespaceMissing
+		return traceSpanEvent{}, errors.New("tenant namespace missing")
 	}
 
 	start := unixNano(sp.GetStartTimeUnixNano())
@@ -534,10 +530,7 @@ func attrsMap(attrs []*commonpb.KeyValue) map[string]*commonpb.AnyValue {
 }
 
 func anyValue(v *commonpb.AnyValue) any {
-	if v == nil {
-		return nil
-	}
-	switch x := v.Value.(type) {
+	switch x := v.GetValue().(type) {
 	case *commonpb.AnyValue_StringValue:
 		return x.StringValue
 	case *commonpb.AnyValue_BoolValue:
@@ -570,9 +563,6 @@ func anyValue(v *commonpb.AnyValue) any {
 }
 
 func jsonValue(v any) []byte {
-	if v == nil {
-		return []byte(null)
-	}
 	switch value := v.(type) {
 	case []byte:
 		if json.Valid(value) {
@@ -603,12 +593,7 @@ func firstStringAttr(first, second map[string]*commonpb.AnyValue, key string) st
 }
 
 func attrFloat64(attrs map[string]*commonpb.AnyValue, key string) float64 {
-	v, ok := attrs[key]
-	if !ok || v == nil {
-		return 0
-	}
-
-	switch x := v.Value.(type) {
+	switch x := attrs[key].GetValue().(type) {
 	case *commonpb.AnyValue_DoubleValue:
 		return x.DoubleValue
 	case *commonpb.AnyValue_IntValue:
@@ -627,7 +612,7 @@ func attrsForStorage(attrs map[string]*commonpb.AnyValue) map[string]any {
 }
 
 func unixNano(v uint64) time.Time {
-	if v > uint64(1<<63-1) {
+	if v > math.MaxInt64 {
 		return time.Unix(0, 0).UTC()
 	}
 	return time.Unix(0, int64(v)).UTC()
@@ -662,9 +647,6 @@ func statusCode(status *tracepb.Status) string {
 }
 
 func hasPayloadValue(raw []byte) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	trimmed := strings.TrimSpace(string(raw))
-	return trimmed != "" && trimmed != null
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && string(trimmed) != null
 }

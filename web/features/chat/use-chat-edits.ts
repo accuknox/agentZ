@@ -4,10 +4,9 @@ import { userMessageContent } from "@/features/transcript/timeline"
 import type { ChatInputs } from "@/lib/gateway/client"
 import { type ChatInput } from "@/lib/gateway/client"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
-import { opencodeErrorMessage } from "@/lib/opencode/errors"
 import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-query"
 import type { RefObject } from "react"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import { toast } from "sonner"
 import { uploadChatAttachments } from "./attachments"
 import type { ChatIdentity, ChatScope } from "./chat-context"
@@ -29,13 +28,9 @@ export function useTurnRevert(
     async (messageID?: string) => {
       if (!sessionId || isStopping || !session) return
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const revert = await (
-        messageID
-          ? client.session.revert.stage({ sessionID: sessionId, messageID })
-          : client.session.revert.clear({ sessionID: sessionId }).then(() => undefined)
-      ).catch((error) => {
-        throw new Error(opencodeErrorMessage(error, "Failed to update session"))
-      })
+      const revert = await (messageID
+        ? client.session.revert.stage({ sessionID: sessionId, messageID })
+        : client.session.revert.clear({ sessionID: sessionId }).then(() => undefined))
       await updateSessionInfo(queryClient, agentName, workspaceId, {
         ...session,
         revert,
@@ -177,6 +172,17 @@ export function useQueueEdits(
   const queueEdit = editMetadata ? storedQueueEdit : undefined
   const editBusy = useRef(false)
   const [editSaving, setEditSaving] = useState(false)
+  const resumeQueueEdit = useEffectEvent((edit: SessionDraft) => {
+    // Preserve new typing if disk hydration finishes after the first input.
+    const current = composerRef.current?.getMessage()
+    const normal = queryClient.getQueryData<PromptInputMessage>(draftKey)
+    if (!normal?.text && !normal?.files.length)
+      queryClient.setQueryData(
+        draftKey,
+        current?.text || current?.files.length ? current : edit.queueEdit?.draft
+      )
+    setQueueEdit(edit)
+  })
   useEffect(() => {
     if (!sessionId || !userID) return
     let mounted = true
@@ -187,24 +193,13 @@ export function useQueueEdits(
         const edit = drafts.find(
           (draft) => draft.agentName === agentName && draft.queueEdit?.sessionID === sessionId
         )
-        if (!edit) return
-        // Preserve new typing if disk hydration finishes after the first input.
-        const current = composerRef.current?.getMessage()
-        const normal = queryClient.getQueryData<PromptInputMessage>(draftKey)
-        if (!normal?.text && !normal?.files.length)
-          queryClient.setQueryData(
-            draftKey,
-            current?.text || current?.files.length ? current : edit.queueEdit?.draft
-          )
-        setQueueEdit(edit)
+        if (edit) resumeQueueEdit(edit)
       })
       .catch(() => toast.error("Could not recover queued-message edits"))
     return () => {
       mounted = false
     }
-    // Route-scoped hydration runs once. Typing never subscribes the chat.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [agentName, queueEditScope, sessionId])
+  }, [agentName, queueEditScope, sessionId, userID])
   const beginQueueEdit = async (item: ChatInput) => {
     if (!sessionId || queueEdit || editBusy.current || blocked) return
     editBusy.current = true

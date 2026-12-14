@@ -83,10 +83,7 @@ function applyServerErrors(
   setError: UseFormReturn<McpFormInput, undefined, McpFormValues>["setError"],
   state: McpFormState
 ) {
-  if (!state.error?.errors) {
-    return
-  }
-
+  if (!state.error?.errors) return
   const messages = new Map<FieldPath<McpFormInput>, string[]>()
   for (const error of state.error.errors) {
     // Admission rejects the stored URL under the resource's field path.
@@ -98,27 +95,9 @@ function applyServerErrors(
       messages.set(error.field, [...(messages.get(error.field) ?? []), error.message])
       continue
     }
-
-    if (!error.field.startsWith("extra_headers.")) {
-      continue
-    }
-
-    const match = /^extra_headers\.(\d+)\.(key|value)$/.exec(error.field)
-    if (!match) {
-      continue
-    }
-
-    const index = Number(match[1])
-    if (!Number.isInteger(index)) {
-      continue
-    }
-
-    const key = match[2]
-    if (key !== "key" && key !== "value") {
-      continue
-    }
-
-    const field = `extra_headers.${index}.${key}` as const
+    const [, index, key] = /^extra_headers\.(\d+)\.(key|value)$/.exec(error.field) ?? []
+    if (key !== "key" && key !== "value") continue
+    const field = `extra_headers.${Number(index)}.${key}` as const
     messages.set(field, [...(messages.get(field) ?? []), error.message])
   }
   for (const [field, errors] of messages) {
@@ -137,10 +116,6 @@ export function McpSheet({
 }) {
   const router = useRouter()
   const [isRefreshing, startTransition] = React.useTransition()
-  const [submitState, submitAction, isSubmitting] = React.useActionState(
-    submitMcpAction,
-    initialSubmitState
-  )
   const form = useForm<McpFormInput, undefined, McpFormValues>({
     resolver: zodResolver(mcpFormSchema),
     mode: "onSubmit",
@@ -171,6 +146,25 @@ export function McpSheet({
     flowId: oauthPopupFlowId,
     open: openOAuthPopup,
   } = useOAuthPopup("mcp-oauth")
+  function finish() {
+    toast.success("MCP connection created")
+    setClientSubmitError(undefined)
+    reset(defaultFormValues)
+    setOpen(false)
+    startTransition(() => router.refresh())
+  }
+  const [submitState, submitAction, isSubmitting] = React.useActionState(
+    async (previous: McpFormState, input: McpFormInput) => {
+      const state = await submitMcpAction(previous, input)
+      applyServerErrors(setError, state)
+      if (state.oauth) {
+        openOAuthPopup(state.oauth, { onError: setClientSubmitError, onSuccess: finish })
+      }
+      if (state.success) finish()
+      return state
+    },
+    initialSubmitState
+  )
   const endpointURL = useWatch({
     control: form.control,
     name: "endpoint_url",
@@ -192,43 +186,6 @@ export function McpSheet({
     trimmedEndpointURL,
     oauthDiscoveryState
   )
-  React.useEffect(() => {
-    applyServerErrors(setError, submitState)
-
-    if (submitState.error) {
-      return
-    }
-
-    if (submitState.oauth) {
-      openOAuthPopup(submitState.oauth, {
-        onError: setClientSubmitError,
-        onSuccess() {
-          toast.success("MCP connection created")
-          setClientSubmitError(undefined)
-          reset(defaultFormValues)
-          setOpen(false)
-          startTransition(() => {
-            router.refresh()
-          })
-        },
-      })
-      return
-    }
-
-    if (!submitState.success) {
-      return
-    }
-
-    toast.success("MCP connection created")
-    queueMicrotask(() => {
-      setClientSubmitError(undefined)
-      reset(defaultFormValues)
-      setOpen(false)
-      startTransition(() => {
-        router.refresh()
-      })
-    })
-  }, [setOpen, openOAuthPopup, reset, router, setError, startTransition, submitState])
 
   const submitError = clientSubmitError ?? submitState.error?.message
 
@@ -254,7 +211,6 @@ export function McpSheet({
   }
 
   const title = "Add MCP connection"
-  const submitLabel = "Add connection"
   const submitPending =
     isSubmitting ||
     isRefreshing ||
@@ -265,33 +221,30 @@ export function McpSheet({
       ? !form.getValues("bearer_token")?.trim()
       : authMode === "oauth" &&
         requiredConditionalFields.some((fieldName) => !form.getValues(fieldName)?.trim())
-  const submitDisabledReason =
-    submitPending || isValid
-      ? undefined
-      : !trimmedEndpointURL
-        ? "Enter the MCP endpoint URL."
-        : !validEndpointURL
-          ? "Enter a valid HTTPS endpoint URL."
-          : authenticationIncomplete
-            ? "Complete the required authentication fields."
-            : authMode === "oauth" &&
-                (oauthDiscoveryState === "idle" || oauthDiscoveryState === "discovering")
-              ? "Complete OAuth discovery for this endpoint or enter the required fields manually."
-              : authMode === "oauth" && discoveryFailed
-                ? "OAuth discovery failed for this endpoint. Refresh discovery or enter the required fields manually."
-                : !form.getValues("name").trim()
-                  ? "Enter a connection name."
-                  : "Fix the invalid header or provider fields before adding the connection."
+  function submitBlocker() {
+    if (submitPending || isValid) return undefined
+    if (!trimmedEndpointURL) return "Enter the MCP endpoint URL."
+    if (!validEndpointURL) return "Enter a valid HTTPS endpoint URL."
+    if (authenticationIncomplete) return "Complete the required authentication fields."
+    const discovering = oauthDiscoveryState === "idle" || oauthDiscoveryState === "discovering"
+    if (authMode === "oauth" && discovering) {
+      return "Complete OAuth discovery for this endpoint or enter the required fields manually."
+    }
+    if (authMode === "oauth" && discoveryFailed) {
+      return "OAuth discovery failed for this endpoint. Refresh discovery or enter the required fields manually."
+    }
+    if (!form.getValues("name").trim()) return "Enter a connection name."
+    return "Fix the invalid header or provider fields before adding the connection."
+  }
+  const submitDisabledReason = submitBlocker()
+  let submitLabel = "Add connection"
+  if (isSubmitting || isRefreshing) submitLabel = "Adding connection…"
+  if (isDiscoveryPendingForCurrentURL) submitLabel = "Discovering OAuth…"
+  if (oauthPopupFlowId) submitLabel = "Waiting for OAuth…"
   const submitButton = (
     <LoadingButton pending={submitPending} type="submit" disabled={!isValid || submitPending}>
       <Save data-icon="inline-start" />
-      {oauthPopupFlowId
-        ? "Waiting for OAuth…"
-        : isDiscoveryPendingForCurrentURL
-          ? "Discovering OAuth…"
-          : isSubmitting || isRefreshing
-            ? "Adding connection…"
-            : submitLabel}
+      {submitLabel}
     </LoadingButton>
   )
 
@@ -301,16 +254,10 @@ export function McpSheet({
         <SheetContent
           size="half"
           onPointerDownOutside={(event) => {
-            if (!oauthPopupFlowId) {
-              return
-            }
-            event.preventDefault()
+            if (oauthPopupFlowId) event.preventDefault()
           }}
           onEscapeKeyDown={(event) => {
-            if (!oauthPopupFlowId) {
-              return
-            }
-            event.preventDefault()
+            if (oauthPopupFlowId) event.preventDefault()
           }}
         >
           <SheetHeader>
@@ -370,7 +317,6 @@ export function McpSheet({
                   control={form.control}
                   authMode={authMode}
                   endpointError={errors.endpoint_url}
-
                   {...endpoint}
                 />
                 {authMode === "none" ? null : (

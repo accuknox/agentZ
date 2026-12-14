@@ -278,7 +278,7 @@ function CopilotStudioConnection({
                 input,
                 integration?.id
               )
-              if (result.data === undefined) {
+              if ("error" in result) {
                 form.setError("root", { message: result.error })
                 return
               }

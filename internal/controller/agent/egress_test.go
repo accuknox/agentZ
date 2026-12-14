@@ -15,8 +15,12 @@ import (
 // hosts an Agent uses and nothing else, and never reaches metadata.
 func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 	t.Parallel()
-	agt := &agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1"}}
-	r := &Reconciler{Config: RuntimeConfig{GatewayURL: "http://gateway.agentz-system.svc.cluster.local:8090"}}
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1"},
+	}
+	r := &Reconciler{
+		Config: RuntimeConfig{GatewayURL: "http://gateway.agentz-system.svc.cluster.local:8090"},
+	}
 	spec, err := r.buildEgressPolicySpec(agt, sandboxConfig{
 		WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding,
 		AllowedHosts:  []string{"api.example.com", "*.github.com", "203.0.113.0/24"},
@@ -45,13 +49,15 @@ func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Fatalf("DNS names = %v, want %v", names, want)
 	}
-	if !slices.EqualFunc(spec.EgressDeny, networkpolicy.MetadataEgressDeny(), func(a, b ciliumapi.EgressDenyRule) bool {
+	metadataDenied := slices.EqualFunc(spec.EgressDeny, networkpolicy.MetadataEgressDeny(), func(a, b ciliumapi.EgressDenyRule) bool {
 		return a.DeepEqual(&b)
-	}) {
+	})
+	if !metadataDenied {
 		t.Fatalf("egress deny = %+v, want metadata denied", spec.EgressDeny)
 	}
 
-	if _, err := r.buildEgressPolicySpec(agt, sandboxConfig{AllowedHosts: []string{"169.254.169.254/32"}}); err == nil {
+	metadata := sandboxConfig{AllowedHosts: []string{"169.254.169.254/32"}}
+	if _, err := r.buildEgressPolicySpec(agt, metadata); err == nil {
 		t.Fatal("a metadata CIDR produced an egress policy")
 	}
 }

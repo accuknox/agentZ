@@ -54,14 +54,18 @@ func (r *Reconciler) reconcileGateway(ctx context.Context, namespace string) err
 	if err != nil {
 		return err
 	}
-	if len(owners) == 0 && delegated {
-		return nil
-	}
 	if len(owners) == 0 {
+		if delegated {
+			return nil
+		}
 		gateway := metav1.ObjectMeta{Name: mcp.GatewayName, Namespace: namespace}
 		return ctrlutil.Delete(ctx, r.Client,
-			&agentgatewayv1alpha1.AgentgatewayPolicy{ObjectMeta: metav1.ObjectMeta{Name: tracePolicyName, Namespace: namespace}},
-			&agentgatewayv1alpha1.AgentgatewayBackend{ObjectMeta: metav1.ObjectMeta{Name: traceBackendName, Namespace: namespace}},
+			&agentgatewayv1alpha1.AgentgatewayPolicy{
+				ObjectMeta: metav1.ObjectMeta{Name: tracePolicyName, Namespace: namespace},
+			},
+			&agentgatewayv1alpha1.AgentgatewayBackend{
+				ObjectMeta: metav1.ObjectMeta{Name: traceBackendName, Namespace: namespace},
+			},
 			&ciliumv2.CiliumNetworkPolicy{ObjectMeta: gateway},
 			&gwv1.Gateway{ObjectMeta: gateway},
 			&agentgatewayv1alpha1.AgentgatewayParameters{
@@ -146,11 +150,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 	if err != nil {
 		return err
 	}
-	targetCount := len(conns)
-	if targetCount == 1 {
-		targetCount++
-	}
-	targets := make([]agentgatewayv1alpha1.McpTargetSelector, 0, targetCount)
+	targets := make([]agentgatewayv1alpha1.McpTargetSelector, 0, len(conns)+1)
 	matchExpressions := make([]agentgatewayv1alpha1.CELExpression, 0, len(sandbox.Spec.MCPConnectionRefs))
 	for _, conn := range conns {
 		target, err := mcp.ParseTarget(&conn)
@@ -214,7 +214,10 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 	}
 
 	backend := &agentgatewayv1alpha1.AgentgatewayBackend{
-		ObjectMeta: metav1.ObjectMeta{Name: mcp.SandboxBackendName(sandbox.Name), Namespace: sandbox.Namespace},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      mcp.SandboxBackendName(sandbox.Name),
+			Namespace: sandbox.Namespace,
+		},
 	}
 	_, err = controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
 		backend.Spec = agentgatewayv1alpha1.AgentgatewayBackendSpec{
@@ -245,9 +248,12 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 }
 
 func (r *Reconciler) reconcileRoute(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
-	route := &gwv1.HTTPRoute{}
-	route.Name = mcp.SandboxRouteName(sandbox.Name)
-	route.Namespace = sandbox.Namespace
+	route := &gwv1.HTTPRoute{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      mcp.SandboxRouteName(sandbox.Name),
+			Namespace: sandbox.Namespace,
+		},
+	}
 	agents, err := r.referencingAgents(ctx, sandbox)
 	if err != nil {
 		return fmt.Errorf("find sandbox agents: %w", err)
@@ -316,9 +322,17 @@ func (r *Reconciler) reconcileRoute(ctx context.Context, sandbox *agentzv1alpha1
 
 func (r *Reconciler) cleanupSandboxRuntime(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
 	return ctrlutil.Delete(ctx, r.Client,
-		&gwv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: mcp.SandboxRouteName(sandbox.Name), Namespace: sandbox.Namespace}},
+		&gwv1.HTTPRoute{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      mcp.SandboxRouteName(sandbox.Name),
+				Namespace: sandbox.Namespace,
+			},
+		},
 		&agentgatewayv1alpha1.AgentgatewayBackend{
-			ObjectMeta: metav1.ObjectMeta{Name: mcp.SandboxBackendName(sandbox.Name), Namespace: sandbox.Namespace},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      mcp.SandboxBackendName(sandbox.Name),
+				Namespace: sandbox.Namespace,
+			},
 		},
 	)
 }
@@ -341,7 +355,9 @@ func (r *Reconciler) delegated(ctx context.Context, namespace, gateway string) (
 // applyGateway moves the Gateway to desired, keeping the listener the
 // delegation runtime adds. A delegated Gateway keeps its owners.
 func (r *Reconciler) applyGateway(ctx context.Context, desired *gwv1.Gateway, owners []agentzv1alpha1.Sandbox, delegated bool) error {
-	gateway := &gwv1.Gateway{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
+	gateway := &gwv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace},
+	}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, gateway, func() error {
 		for _, listener := range gateway.Spec.Listeners {
 			if listener.Name == "delegation" {
@@ -544,10 +560,13 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 				routePath := mcp.AgentRoutePath(owners[i].Name, agt.Namespace, agt.Name)
 				// Cilium matches the path and query string. OpenCode adds ?codemode=false.
 				path := "^" + regexp.QuoteMeta(routePath) + "([/?].*)?$"
+				routes := ciliumapi.PortRulesHTTP{
+					{Method: "GET", Path: path},
+					{Method: "POST", Path: path},
+					{Method: "DELETE", Path: path},
+				}
 				// Chat workers never reach MCP. Their parent calls connectors under chat consent.
-				ingress = append(ingress, networkpolicy.SandboxIngress(agt, ciliumapi.PortRulesHTTP{
-					{Method: "GET", Path: path}, {Method: "POST", Path: path}, {Method: "DELETE", Path: path},
-				}, agentzv1alpha1.StepWorkerSuffix))
+				ingress = append(ingress, networkpolicy.SandboxIngress(agt, routes, agentzv1alpha1.StepWorkerSuffix))
 			}
 		}
 		policy.OwnerReferences = sandboxOwnerReferences(owners)
@@ -556,11 +575,9 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(targets)...)
 		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
 		slices.Sort(extAuthNamespaces)
-		for _, namespace := range slices.Compact(extAuthNamespaces) {
-			policy.Spec.Egress = append(
-				policy.Spec.Egress,
-				networkpolicy.ServiceEgress(namespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort, mcp.ExtAuthMCPPort)...,
-			)
+		for _, authNamespace := range slices.Compact(extAuthNamespaces) {
+			egress := networkpolicy.ServiceEgress(authNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort, mcp.ExtAuthMCPPort)
+			policy.Spec.Egress = append(policy.Spec.Egress, egress...)
 		}
 		return nil
 	})
@@ -632,5 +649,7 @@ func ProxyDeployment(placement agentzv1alpha1.Placement) (*agentgatewayv1alpha1.
 	if err != nil {
 		return nil, fmt.Errorf("marshal proxy deployment overlay: %w", err)
 	}
-	return &agentgatewayv1alpha1.KubernetesResourceOverlay{Spec: &apiextensionsv1.JSON{Raw: raw}}, nil
+	return &agentgatewayv1alpha1.KubernetesResourceOverlay{
+		Spec: &apiextensionsv1.JSON{Raw: raw},
+	}, nil
 }

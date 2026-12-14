@@ -11,11 +11,12 @@ import (
 
 func TestDestinationsPermitOnlySandboxHosts(t *testing.T) {
 	t.Parallel()
-	allowed, err := parseDestinations([]string{"api.example.com", "*.github.com", "**.example.org", "10.20.0.0/16"})
+	hosts := []string{"api.example.com", "*.github.com", "**.example.org", "10.20.0.0/16"}
+	allowed, err := parseDestinations(hosts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for authority, want := range map[string]bool{
+	permitted := map[string]bool{
 		"api.example.com:443":                    true,
 		"API.Example.com.:443":                   true,
 		"raw.github.com:443":                     true,
@@ -30,7 +31,8 @@ func TestDestinationsPermitOnlySandboxHosts(t *testing.T) {
 		"evil.example.com:443":                   false,
 		"api.example.com.attacker.net:443":       false,
 		"[::1]:443":                              false,
-	} {
+	}
+	for authority, want := range permitted {
 		if got := allowed.permits(authority); got != want {
 			t.Errorf("permits(%q) = %v, want %v", authority, got, want)
 		}
@@ -43,7 +45,7 @@ func TestDestinationsRefuseResolvedClusterAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for address, want := range map[string]bool{
+	public := map[string]bool{
 		"203.0.113.7:443":         true,
 		"[2001:db8::1]:443":       true,
 		"10.20.3.4:443":           false,
@@ -54,7 +56,8 @@ func TestDestinationsRefuseResolvedClusterAddresses(t *testing.T) {
 		"169.254.169.254:80":      false,
 		"[::1]:443":               false,
 		"[64:ff9b::a9fe:a9fe]:80": false,
-	} {
+	}
+	for address, want := range public {
 		if got := allowed.control("tcp", address, nil) == nil; got != want {
 			t.Errorf("control(%s) allowed = %v, want %v", address, got, want)
 		}
@@ -83,11 +86,12 @@ func TestProxyRefusesPlatformDestinations(t *testing.T) {
 	server := httptest.NewServer(p)
 	t.Cleanup(server.Close)
 
-	for authority, want := range map[string]string{
+	statuses := map[string]string{
 		upstream.Listener.Addr().String():   "403",
 		"openbao.openbao.svc:8200":          "403",
 		net.JoinHostPort("localhost", port): "502",
-	} {
+	}
+	for authority, want := range statuses {
 		conn, err := net.Dial("tcp", server.Listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)

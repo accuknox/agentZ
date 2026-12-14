@@ -17,7 +17,6 @@ import {
   type AppPayload,
   type AppSpan,
   type AppTrace,
-  type Error,
   type FileObservabilityEventAggregated,
   type GetMcpGraphData,
   type ListSpansData,
@@ -89,8 +88,7 @@ export async function listTraces(
   }
 }
 
-/** Resolve an exact trace even when it is outside the first list page. */
-// ponytail: scan session pages. Add a server trace filter if large sessions need it.
+/** findTrace scans list pages for an exact trace because the list API has no trace filter. */
 export async function findTrace(
   subject: TraceSubject,
   traceID: string,
@@ -250,9 +248,9 @@ export async function readSpanDetail(
       payload: [
         payloadSection("input_messages", "Input", payload.input_messages),
         payloadSection("output_messages", "Output", payload.output_messages),
-        payloadSection("tool_arguments", "Tool arguments", payload.tool_arguments),
-        payloadSection("tool_result", "Tool result", payload.tool_result),
-        payloadSection("tool_error", "Tool error", toolError),
+        payloadSection("tool_arguments", "Tool arguments", payload.tool_arguments, "arguments"),
+        payloadSection("tool_result", "Tool result", payload.tool_result, "result"),
+        payloadSection("tool_error", "Tool error", toolError, "error"),
       ],
     },
     error: undefined,
@@ -301,44 +299,30 @@ function telemetryRequest({ agentName, from, to, pageToken }: TelemetryQuery) {
   }
 }
 
-const telemetryEvents = {
-  process: listProcessObservability,
-  file: listFileObservability,
-  network: listNetworkObservability,
-}
-
 /** listTelemetryEvents pages the raw runtime events recorded during a trace. */
 export async function listTelemetryEvents(
   tab: RuntimeTelemetryTab,
   query: TelemetryQuery,
   call: GatewayCall
 ): Promise<GatewayResult<RuntimeTelemetryPage>> {
-  const result = await telemetryEvents[tab]({ ...call, ...telemetryRequest(query) })
-  if (result.error) return { data: undefined, error: result.error as Error }
-  return {
-    data: {
-      tab,
-      events: result.data.events,
-      nextPageToken: result.data.next_page_token,
-    } as RuntimeTelemetryPage,
-    error: undefined,
-  }
-}
-
-async function telemetrySummaryPage(
-  tab: RuntimeTelemetryTab,
-  request: GatewayCall & ReturnType<typeof telemetryRequest>
-) {
+  const request = { ...call, ...telemetryRequest(query) }
   if (tab === "process") {
-    const result = await listProcessObservabilitySummary(request)
-    return result.error ? result : { ...result, rows: result.data.events.map(processRow) }
+    const result = await listProcessObservability(request)
+    if (result.error) return { data: undefined, error: result.error }
+    return { data: { tab, ...telemetryPage(result.data) }, error: undefined }
   }
   if (tab === "file") {
-    const result = await listFileObservabilitySummary(request)
-    return result.error ? result : { ...result, rows: result.data.events.map(fileRow) }
+    const result = await listFileObservability(request)
+    if (result.error) return { data: undefined, error: result.error }
+    return { data: { tab, ...telemetryPage(result.data) }, error: undefined }
   }
-  const result = await listNetworkObservabilitySummary(request)
-  return result.error ? result : { ...result, rows: result.data.events.map(networkRow) }
+  const result = await listNetworkObservability(request)
+  if (result.error) return { data: undefined, error: result.error }
+  return { data: { tab, ...telemetryPage(result.data) }, error: undefined }
+}
+
+function telemetryPage<Event>(page: { events: Event[]; next_page_token: string }) {
+  return { events: page.events, nextPageToken: page.next_page_token }
 }
 
 /** listTelemetrySummary reads one page of aggregated runtime telemetry and its chart. */
@@ -347,17 +331,30 @@ export async function listTelemetrySummary(
   query: TelemetryQuery,
   call: GatewayCall
 ): Promise<GatewayResult<TelemetrySummary>> {
-  const result = await telemetrySummaryPage(tab, { ...call, ...telemetryRequest(query) })
-  if (result.error) return { data: undefined, error: result.error }
-  return {
-    data: {
-      tab,
-      rows: result.rows,
-      chart: telemetryChart(result.data.events),
-      nextPageToken: result.data.next_page_token,
-    } as TelemetrySummary,
-    error: undefined,
+  const request = { ...call, ...telemetryRequest(query) }
+  if (tab === "process") {
+    const result = await listProcessObservabilitySummary(request)
+    if (result.error) return { data: undefined, error: result.error }
+    const rows = result.data.events.map(processRow)
+    return { data: { tab, rows, ...summaryPage(result.data) }, error: undefined }
   }
+  if (tab === "file") {
+    const result = await listFileObservabilitySummary(request)
+    if (result.error) return { data: undefined, error: result.error }
+    const rows = result.data.events.map(fileRow)
+    return { data: { tab, rows, ...summaryPage(result.data) }, error: undefined }
+  }
+  const result = await listNetworkObservabilitySummary(request)
+  if (result.error) return { data: undefined, error: result.error }
+  const rows = result.data.events.map(networkRow)
+  return { data: { tab, rows, ...summaryPage(result.data) }, error: undefined }
+}
+
+function summaryPage(page: {
+  events: { last_seen: string; occurrences: number }[]
+  next_page_token: string
+}) {
+  return { chart: telemetryChart(page.events), nextPageToken: page.next_page_token }
 }
 
 function processRow(event: ProcessObservabilityEventAggregated) {
@@ -402,12 +399,14 @@ function telemetryChart(events: { last_seen: string; occurrences: number }[]): E
     return { points: [{ label: dayjs(from).format(chartLabel), count: total }], total }
 
   const bucketMs = totalMs / maxTelemetryChartPoints
-  const buckets = Array.from({ length: maxTelemetryChartPoints }, () => 0)
-  events.forEach((event, index) => {
-    const bucket = Math.floor((times[index]! - from) / bucketMs)
-    buckets[Math.min(Math.max(bucket, 0), maxTelemetryChartPoints - 1)]! += event.occurrences
-  })
-  const points = buckets.flatMap((count, index) => {
+  const buckets = new Map<number, number>()
+  for (const event of events) {
+    const offsetMs = dayjs(event.last_seen).valueOf() - from
+    const bucket = Math.min(Math.floor(offsetMs / bucketMs), maxTelemetryChartPoints - 1)
+    buckets.set(bucket, (buckets.get(bucket) ?? 0) + event.occurrences)
+  }
+  const sorted = [...buckets].sort(([left], [right]) => left - right)
+  const points = sorted.flatMap(([index, count]) => {
     if (count === 0) return []
     const start = dayjs(from + index * bucketMs)
     const end = start.add(bucketMs)
@@ -550,11 +549,13 @@ function spanListItem(
   }
 }
 
-function payloadSection(key: string, label: string, json: string): SpanDetailPayloadSection {
-  const kind = (
-    { tool_arguments: "arguments", tool_result: "result", tool_error: "error" } as const
-  )[key as "tool_arguments" | "tool_result" | "tool_error"]
-  const tool = kind ? readToolContent(json, kind) : undefined
+function payloadSection(
+  key: string,
+  label: string,
+  json: string,
+  toolKind?: "arguments" | "result" | "error"
+): SpanDetailPayloadSection {
+  const tool = toolKind && readToolContent(json, toolKind)
   const content = tool?.format === "text" ? { text: tool.text } : { code: json }
   return { key, label, content, empty: json === "null" || json === "[]" || json === "{}" }
 }

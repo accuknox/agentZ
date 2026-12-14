@@ -191,7 +191,8 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 	target, err := s.filesystemTarget(resolved)
 	if err != nil {
 		if skillRequest {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", err))
+			apiErr := apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", err)
+			apiutil.WriteError(w, r, apiErr)
 			return
 		}
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -199,7 +200,8 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 	}
 
 	if r.ContentLength > filesystemProxyBodyLimit {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum allowed size", nil))
+		message := "request body exceeds the maximum allowed size"
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, nil))
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit)
@@ -224,11 +226,12 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
 			if _, ok := errors.AsType[*http.MaxBytesError](proxyErr); ok {
-				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large",
-					"request body exceeds the maximum allowed size", proxyErr))
+				message := "request body exceeds the maximum allowed size"
+				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, proxyErr))
 				return
 			}
-			apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", proxyErr))
+			apiErr := apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", proxyErr)
+			apiutil.WriteError(rw, req, apiErr)
 		},
 	}
 	proxy.ServeHTTP(w, r)

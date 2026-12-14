@@ -602,7 +602,6 @@ function ImportPreviewRow({
                     disabled={pending}
                     aria-invalid={fieldState.invalid}
                     placeholder="new-skill-name"
-                    onChange={field.onChange}
                   />
                   {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
                 </Field>

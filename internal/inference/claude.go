@@ -26,13 +26,17 @@ const (
 	claudeClientID      = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 	claudeResponseLimit = 1 << 20
 	// ClaudeTokenEndpoint exchanges and refreshes Claude subscription credentials.
-	ClaudeTokenEndpoint = "https://platform.claude.com/v1/oauth/token"
+	ClaudeTokenEndpoint   = "https://platform.claude.com/v1/oauth/token"
+	claudeProfileEndpoint = "https://api.anthropic.com/api/oauth/profile"
+	claudeRolesEndpoint   = "https://api.anthropic.com/api/oauth/claude_cli/roles"
 )
 
 type claudeProfile struct {
-	Account struct {
-		UUID string `json:"uuid"`
-	} `json:"account"`
+	Account claudeAccount `json:"account"`
+}
+
+type claudeAccount struct {
+	UUID string `json:"uuid"`
 }
 
 type claudeTokens struct {
@@ -97,7 +101,7 @@ func claudeOAuthRequest(ctx context.Context, client *http.Client, method, endpoi
 		req.Header.Set("Cache-Control", "no-cache")
 	}
 	oauthClient := *client
-	oauthClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
+	oauthClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := oauthClient.Do(req)
 	if err != nil {
 		return nil, err

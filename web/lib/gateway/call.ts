@@ -22,7 +22,7 @@ export function browserCall(workspaceId: string | undefined, signal?: AbortSigna
 export async function unwrap<T>(result: Promise<GatewayResult<T>>): Promise<T> {
   const { data, error } = await result
   if (error) throw error
-  return data as T
+  return data
 }
 
 export async function allPages<Result extends GatewayResult<{ next_page_token: string }>, Item>(

@@ -110,7 +110,8 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 		return apiutil.Internal("unexpected server error", err)
 	}
 	pod := &corev1.Pod{}
-	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Namespace: account.namespace, Name: podName[0]}, pod)
+	podKey := ctrlclient.ObjectKey{Namespace: account.namespace, Name: podName[0]}
+	err := s.kube.client.Get(ctx, podKey, pod)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", unreadable(err)
 	}
@@ -187,12 +188,18 @@ func (s *Service) signArtifact(ctx context.Context, key string, put bool, size i
 	expires := time.Now().Add(artifactURLTTL)
 	var signed *v4.PresignedHTTPRequest
 	var err error
-	if put {
+	switch {
+	case put:
 		// S3 signs the length, so the upload must be exactly the size
 		// checked against the cap.
-		in := &s3.PutObjectInput{Bucket: bucket, Key: &key, ContentLength: &size, ChecksumSHA256: digest}
+		in := &s3.PutObjectInput{
+			Bucket:         bucket,
+			Key:            &key,
+			ContentLength:  &size,
+			ChecksumSHA256: digest,
+		}
 		signed, err = s.storage.fileSigner.PresignPutObject(ctx, in, s3.WithPresignExpires(artifactURLTTL))
-	} else {
+	default:
 		in := &s3.GetObjectInput{Bucket: bucket, Key: &key}
 		signed, err = s.storage.fileSigner.PresignGetObject(ctx, in, s3.WithPresignExpires(artifactURLTTL))
 	}
@@ -289,6 +296,7 @@ func (s *Service) archiveSkill(ctx context.Context, version, key string) error {
 	return err
 }
 
+// CreateArtifactDownload handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download.
 func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, params gatewayapi.CreateArtifactDownloadParams) {
 	auth, _ := requestAuthState(r.Context())
 	if auth.actorType != requestActorSystem {
@@ -298,6 +306,7 @@ func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request,
 	s.downloadStepFile(w, r, agent, scope, id, params.XAgentZSessionID, params.XAgentZInputID, false)
 }
 
+// CreateRunFileDownload handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/files/download.
 func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string) {
 	s.downloadStepFile(w, r, agent, scope, id, nil, nil, true)
 }
@@ -362,11 +371,12 @@ func (s *Service) downloadStepFile(w http.ResponseWriter, r *http.Request, agent
 			options.BaseEndpoint = aws.String(s.cfg.FilesPublicEndpoint)
 		}
 	})
-	signed, err := s.storage.fileSigner.PresignGetObject(ctx, &s3.GetObjectInput{
+	in := &s3.GetObjectInput{
 		Bucket:                     aws.String(s.cfg.SkillStore.Bucket),
 		Key:                        &key,
 		ResponseContentDisposition: &disposition,
-	}, public, s3.WithPresignExpires(artifactURLTTL))
+	}
+	signed, err := s.storage.fileSigner.PresignGetObject(ctx, in, public, s3.WithPresignExpires(artifactURLTTL))
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("sign %s: %w", key, err)))
 		return
@@ -391,6 +401,7 @@ func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.StepRun, ref g
 	return file, nil
 }
 
+// CreateArtifactUpload handles POST /api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/upload.
 func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, agent string, scope gatewayapi.StepScope, id string, params gatewayapi.CreateArtifactUploadParams) {
 	var req gatewayapi.ArtifactUploadRequest
 	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
@@ -408,7 +419,8 @@ func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	defer release()
-	if run := target.run; target.workflow == nil && !run.Status.Active {
+	run := target.run
+	if target.workflow == nil && !run.Status.Active {
 		before := ctrlclient.MergeFromWithOptions(run.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
 		run.Status.IdleSince = new(metav1.Now())
 		if err := s.kube.client.Status().Patch(r.Context(), run, before); err != nil {
@@ -416,13 +428,14 @@ func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, a
 			return
 		}
 	}
-	prefix, err := s.runPrefix(r.Context(), target.run)
+	prefix, err := s.runPrefix(r.Context(), run)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("step run", err))
 		return
 	}
 	file, _ := steps.Locate(gatewayapi.ArtifactRef{Upload: &req.Name}, nil)
-	url, err := s.signArtifact(r.Context(), prefix+file.Key, true, req.Size, new(base64.StdEncoding.EncodeToString(digest)))
+	checksum := base64.StdEncoding.EncodeToString(digest)
+	url, err := s.signArtifact(r.Context(), prefix+file.Key, true, req.Size, &checksum)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -517,7 +530,8 @@ func (s *Service) deletePrefix(ctx context.Context, prefix string) error {
 			return fmt.Errorf("list %s: %w", prefix, err)
 		}
 		for _, obj := range page.Contents {
-			if _, err := s.storage.files.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: obj.Key}); err != nil {
+			_, err := s.storage.files.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: obj.Key})
+			if err != nil {
 				return fmt.Errorf("delete %s: %w", aws.ToString(obj.Key), err)
 			}
 		}

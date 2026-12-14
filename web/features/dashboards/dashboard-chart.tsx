@@ -314,12 +314,11 @@ export function DashboardChart({
   const value = result.value ?? minimum
   const percent = Math.max(0, Math.min(100, ((value - minimum) / (maximum - minimum)) * 100))
   const tone = widget.thresholds.findLast((threshold) => value >= threshold.value)?.tone
-  const fill =
-    tone === "critical"
-      ? "var(--destructive)"
-      : tone === "warning"
-        ? "var(--warning)"
-        : `var(${chartColorProperty(0)})`
+  const fill = {
+    critical: "var(--destructive)",
+    warning: "var(--warning)",
+    neutral: `var(${chartColorProperty(0)})`,
+  }[tone ?? "neutral"]
 
   return (
     <ChartContainer className="h-full w-full" resizeDebounce={resizeDebounce}>

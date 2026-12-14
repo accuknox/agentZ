@@ -32,23 +32,15 @@ export function InferenceSheetSkeleton({
   editing?: boolean
   onOpenChange: (open: boolean) => void
 }) {
-  const title = pool
-    ? editing
-      ? "Edit Pool"
-      : "New Pool"
-    : editing
-      ? "Edit inference provider"
-      : "Add inference provider"
+  let title = editing ? "Edit inference provider" : "Add inference provider"
+  if (pool) title = editing ? "Edit Pool" : "New Pool"
   return (
     <Sheet open onOpenChange={onOpenChange}>
       <SheetContent size="half">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
-            {pool ? (
-              <Layers3 className="size-4" />
-            ) : editing ? (
-              <Skeleton className="size-4" />
-            ) : null}
+            {pool && <Layers3 className="size-4" />}
+            {editing && !pool && <Skeleton className="size-4" />}
             {title}
           </SheetTitle>
           <SheetDescription className={pool ? undefined : "sr-only"}>

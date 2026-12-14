@@ -196,7 +196,7 @@ export function useAgentSnapshot(name: string, workspaceId: string) {
   const watch = useQuery({
     ...watchAgentsQueryOptions(workspaceId),
     enabled: false,
-    select: (agents) => agents.find((agent) => agent.name === name) ?? null,
+    select: (agents) => agents.find((agent) => agent.name === name),
   })
   const snapshot = useQuery({
     ...listAgentsOptions({

@@ -185,7 +185,6 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 		return fmt.Errorf("sandbox %q does not include pool %q", sandboxName, poolName)
 	}
 	pool := &agentzv1alpha1.InferencePool{}
-	key.Namespace = sandboxNamespace
 	key.Name = poolName
 	if err := s.authorityReader().Get(ctx, key, pool); err != nil {
 		return fmt.Errorf("get inference pool: %w: %w", err, errCredentialUnavailable)

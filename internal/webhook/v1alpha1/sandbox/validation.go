@@ -67,10 +67,6 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldSandbox, newSandbox *
 
 // ValidateDelete validates Sandbox deletion.
 func (v *Validator) ValidateDelete(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) (admission.Warnings, error) {
-	if v.client == nil {
-		return nil, nil
-	}
-
 	agentNames, err := sandboxutil.ReferencingAgentNames(ctx, v.client, sandbox.Namespace, sandbox.Name)
 	if err != nil {
 		return nil, err
@@ -86,9 +82,7 @@ func (v *Validator) ValidateDelete(ctx context.Context, sandbox *agentzv1alpha1.
 
 func (v *Validator) validateSandbox(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
 	fields := validateAllowedHostFields(sandbox)
-	if v.client != nil {
-		fields = append(fields, skill.ValidateReferences(ctx, v.client, sandbox.Namespace, sandbox.Spec.Skills)...)
-	}
+	fields = append(fields, skill.ValidateReferences(ctx, v.client, sandbox.Namespace, sandbox.Spec.Skills)...)
 	fields = append(fields, v.validateMCPConnectionRefs(ctx, sandbox)...)
 	fields = append(fields, v.validateInference(ctx, sandbox)...)
 	if len(fields) == 0 {
@@ -145,9 +139,6 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 			fields = append(fields, field.Invalid(path.Child("smallModel"), smallModel, notAllowed))
 		}
 	}
-	if v.client == nil {
-		return fields
-	}
 	poolNamespace, poolErr := scope.Namespace(ctx, v.client, sandbox.Namespace, agentzv1alpha1.ResourceScopeWorkspace)
 	for poolID := range pools {
 		if poolErr != nil {
@@ -169,12 +160,17 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 		if !pool.DeletionTimestamp.IsZero() {
 			fields = append(fields, field.Forbidden(modelsPath, fmt.Sprintf("pool %q is terminating", poolID)))
 		}
-		if contract := pool.Status.Contract; contract != nil {
-			selected := agentzv1alpha1.InferenceModelRef{
-				Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: agentzv1alpha1.InferencePoolProvider, Model: poolID,
-			}
-			fields = append(fields, validateAttachmentModel(path, sandbox, selected, contract.Capabilities, contract.Modalities)...)
+		contract := pool.Status.Contract
+		if contract == nil {
+			continue
 		}
+		selected := agentzv1alpha1.InferenceModelRef{
+			Scope:    agentzv1alpha1.ResourceScopeWorkspace,
+			Provider: agentzv1alpha1.InferencePoolProvider,
+			Model:    poolID,
+		}
+		acceptsImages := inference.AcceptsImages(contract.Capabilities, contract.Modalities)
+		fields = append(fields, validateAttachmentModel(path, sandbox, selected, acceptsImages)...)
 	}
 
 	for ref, modelIDs := range byProvider {
@@ -220,16 +216,19 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 			}
 			selected := agentzv1alpha1.InferenceModelRef{Scope: ref.Scope, Provider: ref.Name, Model: modelID}
 			if inference.ChatModel(model) {
-				fields = append(fields, validateAttachmentModel(path, sandbox, selected, model.Capabilities, model.Modalities)...)
+				acceptsImages := inference.AcceptsImages(model.Capabilities, model.Modalities)
+				fields = append(fields, validateAttachmentModel(path, sandbox, selected, acceptsImages)...)
 				continue
 			}
 			if selected == sandbox.Spec.Inference.DefaultModel {
 				fields = append(fields, field.Invalid(path.Child("defaultModel"), selected, "must be a chat model"))
 			}
-			if small := sandbox.Spec.Inference.SmallModel; small != nil && selected == *small {
+			small := sandbox.Spec.Inference.SmallModel
+			if small != nil && selected == *small {
 				fields = append(fields, field.Invalid(path.Child("smallModel"), selected, "must be a chat model"))
 			}
-			if attachment := sandbox.Spec.Inference.AttachmentModel; attachment != nil && selected == *attachment {
+			attachment := sandbox.Spec.Inference.AttachmentModel
+			if attachment != nil && selected == *attachment {
 				fields = append(fields, field.Invalid(path.Child("attachmentModel"), selected, "must be a chat model"))
 			}
 		}
@@ -237,15 +236,9 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 	return fields
 }
 
-func validateAttachmentModel(
-	path *field.Path,
-	sandbox *agentzv1alpha1.Sandbox,
-	selected agentzv1alpha1.InferenceModelRef,
-	capabilities agentzv1alpha1.InferenceModelCapabilities,
-	modalities agentzv1alpha1.InferenceModelModalities,
-) field.ErrorList {
+func validateAttachmentModel(path *field.Path, sandbox *agentzv1alpha1.Sandbox, selected agentzv1alpha1.InferenceModelRef, acceptsImages bool) field.ErrorList {
 	attachment := sandbox.Spec.Inference.AttachmentModel
-	if attachment == nil || *attachment != selected || inference.AcceptsImages(capabilities, modalities) {
+	if attachment == nil || *attachment != selected || acceptsImages {
 		return nil
 	}
 	return field.ErrorList{field.Invalid(path.Child("attachmentModel"), selected, "must accept image attachments")}
@@ -256,7 +249,7 @@ func validateAllowedHostFields(sandbox *agentzv1alpha1.Sandbox) field.ErrorList 
 	path := field.NewPath("spec").Child("allowedHosts")
 	for i, entry := range sandbox.Spec.AllowedHosts {
 		if _, err := sandboxutil.ParseHost(entry); err != nil {
-			fields = append(fields, field.Invalid(path.Index(i), entry, fmt.Sprintf("%v", err)))
+			fields = append(fields, field.Invalid(path.Index(i), entry, err.Error()))
 		}
 	}
 	return fields
@@ -282,9 +275,6 @@ func (v *Validator) validateMCPConnectionRefs(ctx context.Context, sandbox *agen
 		}
 		seen[key] = i
 
-		if v.client == nil {
-			continue
-		}
 		ns, err := scope.SelectedNamespace(ctx, v.client, sandbox.Namespace, scope.Selection{
 			Scope: ref.Scope,
 			Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,

@@ -8,12 +8,13 @@ import { Spinner } from "@/components/ui/spinner"
 import { type InferenceProvider, type InferenceProviderKind } from "@/lib/gateway/client"
 import { Check, CircleAlert, ExternalLink, KeyRound } from "lucide-react"
 import * as React from "react"
-import type { InferenceOAuthResult, SubscriptionStart } from "./actions"
 import {
   completeClaudeSubscriptionOAuthAction,
   pollInferenceProviderOAuthAction,
   startInferenceProviderOAuthAction,
+  type InferenceOAuthResult,
   type InferenceProviderActionScope,
+  type SubscriptionStart,
 } from "./actions"
 import { FormSection } from "./provider-form"
 import { ProviderIcon, providerKindLabels } from "./provider-shared"

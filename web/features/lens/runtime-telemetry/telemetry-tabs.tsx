@@ -3,13 +3,14 @@
 import type { Route } from "next"
 import { useSearchParams } from "next/navigation"
 import { RouteTabs, type RouteTab } from "@/components/route-tabs"
+import type { RuntimeTelemetryTab } from "@/data/types"
 import { tabsListVariants } from "@/components/ui/tabs"
 import { cn } from "@/lib/utils"
 
 export function TelemetryTabs({ basePath }: { basePath: string }) {
   const searchParams = useSearchParams()
 
-  const href = (tab: "process" | "file" | "network"): Route => {
+  const href = (tab: RuntimeTelemetryTab): Route => {
     const next = new URLSearchParams(searchParams.toString())
     next.delete("agent_name")
     next.delete("telemetry_page_token")

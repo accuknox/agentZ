@@ -6,11 +6,6 @@ import dynamic from "next/dynamic"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import * as React from "react"
-import {
-  experimental_streamedQuery as streamedQuery,
-  queryOptions,
-  useQuery,
-} from "@tanstack/react-query"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { Brain, CircleAlert, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
@@ -52,6 +47,8 @@ import {
 } from "@/features/inference/providers/actions"
 
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall } from "@/lib/gateway/call"
+import { useStreamedRows } from "@/lib/use-streamed-rows"
 import {
   watchInferenceProviders,
   type InferenceProvider,
@@ -72,53 +69,6 @@ const layout = {
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
-const watchProvidersQueryOptions = (
-  providers: InferenceProvider[],
-  scope: InferenceProviderActionScope
-) =>
-  queryOptions({
-    queryKey: [
-      "watchInferenceProviders",
-      scope.workspaceId ?? "organization",
-      providers.map(({ id, scope }) => ({ id, scope })),
-    ] as const,
-    enabled: providers.length > 0,
-    placeholderData: providers,
-    queryFn: streamedQuery<
-      WatchInferenceProvidersEvent,
-      InferenceProvider[],
-      readonly ["watchInferenceProviders", string, Pick<InferenceProvider, "id" | "scope">[]]
-    >({
-      initialValue: providers,
-      reducer: (rows, event) => {
-        const updates = new Map(
-          event.providers.map((provider) => [
-            JSON.stringify([provider.scope, provider.id]),
-            provider,
-          ])
-        )
-        return rows.map(
-          (provider) => updates.get(JSON.stringify([provider.scope, provider.id])) ?? provider
-        )
-      },
-      refetchMode: "reset",
-      streamFn: async ({ signal }) => {
-        const result = await watchInferenceProviders({
-          baseUrl: await getGatewayBaseURL(),
-          body: {},
-          headers: scope.workspaceId ? { "X-AgentZ-Workspace-ID": scope.workspaceId } : undefined,
-          signal,
-        })
-        return result.stream
-      },
-    }),
-    refetchOnMount: "always",
-    refetchOnReconnect: "always",
-    refetchOnWindowFocus: false,
-    retry: true,
-    staleTime: Infinity,
-  })
-
 /** Without a page, the grid holds its loading layout. */
 export function InferenceProviderTable({
   canCreate,
@@ -132,7 +82,24 @@ export function InferenceProviderTable({
   "use no memo"
 
   const providers = page?.providers ?? []
-  const watched = useQuery(watchProvidersQueryOptions(providers, scope)).data ?? providers
+  const watched = useStreamedRows({
+    queryKey: [
+      "watchInferenceProviders",
+      scope.workspaceId ?? "organization",
+      providers.map(({ id, scope }) => ({ id, scope })),
+    ],
+    rows: providers,
+    id: (provider) => JSON.stringify([provider.scope, provider.id]),
+    updates: (event: WatchInferenceProvidersEvent) => event.providers,
+    stream: async (signal) => {
+      const result = await watchInferenceProviders({
+        baseUrl: await getGatewayBaseURL(),
+        body: {},
+        ...browserCall(scope.workspaceId, signal),
+      })
+      return result.stream
+    },
+  })
   const [editing, setEditing] = React.useState<InferenceProvider>()
   const columns = React.useMemo<ColumnDef<AdminTableFeatures, InferenceProvider>[]>(
     () => [

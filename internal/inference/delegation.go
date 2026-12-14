@@ -59,10 +59,7 @@ func (input *DelegatedRequest) ValidateProvider(spec agentzv1alpha1.InferencePro
 	if input.nativeTools && !nativeResponses {
 		return errors.New("custom, namespaced and search tools require a native Responses provider")
 	}
-	if kind != agentzv1alpha1.InferenceProviderKindOpenAICodex {
-		return nil
-	}
-	if !input.Stream {
+	if kind == agentzv1alpha1.InferenceProviderKindOpenAICodex && !input.Stream {
 		return errors.New("this Codex model requires stream:true")
 	}
 	return nil
@@ -74,12 +71,14 @@ type inferenceTool struct {
 	Tools     []inferenceTool `json:"tools"`
 }
 
-// Decode array input in place. Inline strings need syntax validation only.
+// responseInput decodes array input in place. Inline strings need syntax
+// validation only.
 type responseInput struct {
 	items  []inferenceInputItem
 	ignore bool
 }
 
+// UnmarshalJSONFrom decodes array input unless the operation ignores it.
 func (in *responseInput) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	if in.ignore || d.PeekKind() != '[' {
 		return d.SkipValue()
@@ -87,17 +86,20 @@ func (in *responseInput) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	return jsonv2.UnmarshalDecode(d, &in.items)
 }
 
+// inlineContent retains array content for validation and skips string content.
 type inlineContent json.RawMessage
 
+// UnmarshalJSONFrom retains array content and skips any other value.
 func (c *inlineContent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	if d.PeekKind() != '[' {
 		return d.SkipValue()
 	}
 	value, err := d.ReadValue()
-	if err == nil {
-		*c = inlineContent(value.Clone())
+	if err != nil {
+		return err
 	}
-	return err
+	*c = inlineContent(value.Clone())
+	return nil
 }
 
 type inferenceInputItem struct {
@@ -321,7 +323,8 @@ func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedReque
 	defaultStore := input.Store == nil && operation == Responses
 	storedResponse := responses && (defaultStore || input.Background || input.PreviousResponseID != "")
 	conversation := len(input.Conversation) != 0 && string(input.Conversation) != "null"
-	if input.Store != nil && *input.Store || storedResponse || responses && conversation {
+	explicitStore := input.Store != nil && *input.Store
+	if explicitStore || storedResponse || responses && conversation {
 		return nil, errors.New("stored and background responses are unavailable, so use store:false and explicit conversation input")
 	}
 	// A model grant never authorizes the owner's stored data or hosted tools.

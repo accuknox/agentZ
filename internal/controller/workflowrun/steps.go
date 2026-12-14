@@ -145,18 +145,16 @@ Treat step results as evidence. Use get_steps for full results and artifact_get 
 	if len(ids) == 1 {
 		description = names[0] + " finished"
 	}
-	resp, err := r.GatewayClient.SessionSyntheticWithResponse(
-		ctx, run.Spec.AgentName, run.Status.SessionID,
-		gatewayapi.SessionSyntheticJSONRequestBody{
-			Id:          &message,
-			Text:        text,
-			Description: &description,
-			Metadata:    &map[string]any{"agentz.dev/steps": ids},
-			// steer would discard the reply the agent is writing.
-			Delivery: new(gatewayapi.OpencodeSessionInboxDeliveryQueue),
-		},
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	body := gatewayapi.SessionSyntheticJSONRequestBody{
+		Id:          &message,
+		Text:        text,
+		Description: &description,
+		Metadata:    &map[string]any{"agentz.dev/steps": ids},
+		// steer would discard the reply the agent is writing.
+		Delivery: new(gatewayapi.OpencodeSessionInboxDeliveryQueue),
+	}
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	resp, err := r.GatewayClient.SessionSyntheticWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, body, editor)
 	if err != nil {
 		return fmt.Errorf("notify finished steps: %w", err)
 	}

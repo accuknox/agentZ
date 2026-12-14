@@ -567,7 +567,9 @@ function credentialMode(
   }
 }
 
-export function providerSchema(provider?: InferenceProvider) {
+export function providerSchema(
+  provider?: InferenceProvider | InferenceProviderWriteDiscriminatorWritable
+) {
   return providerFormSchema.superRefine((value, ctx) => {
     if (!("credentials" in value)) return
     const mode = credentialMode(value)

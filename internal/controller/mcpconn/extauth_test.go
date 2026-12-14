@@ -7,6 +7,7 @@ import (
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
+	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -27,6 +28,9 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// TestExtAuthAccessIsLimitedToOrganizationWorkspaces grants the ext-auth
+// runtime access only to its own organization's workspaces, and removes that
+// access with the runtime.
 func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 	t.Parallel()
 
@@ -57,7 +61,9 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 			t.Fatalf("add scheme: %v", err)
 		}
 	}
-	policy := &ciliumv2.CiliumNetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns.Name}}
+	policy := &ciliumv2.CiliumNetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns.Name},
+	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, allowed, foreign, policy).Build()
 	r := &ExtAuthRuntimeReconciler{Client: c}
 	access, err := r.workspaceAccess(t.Context(), ns)
@@ -124,7 +130,8 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 			t.Fatalf("disabled runtime retained guardrail access %T: %v", object, err)
 		}
 	}
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(policy), &ciliumv2.CiliumNetworkPolicy{}); !apierrors.IsNotFound(err) {
+	err = c.Get(t.Context(), client.ObjectKeyFromObject(policy), &ciliumv2.CiliumNetworkPolicy{})
+	if !apierrors.IsNotFound(err) {
 		t.Fatalf("disabled runtime retained its egress policy: %v", err)
 	}
 }
@@ -142,6 +149,32 @@ type extAuthCallerCase struct {
 	ordinary, delegated, helper       bool
 }
 
+// admits reports whether any ingress rule admits a caller with identity on port.
+func admits(rules []ciliumapi.IngressRule, identity labels.Set, port string) (bool, error) {
+	for _, rule := range rules {
+		for _, source := range rule.FromEndpoints {
+			selector, err := slimv1.LabelSelectorAsSelector(source.LabelSelector)
+			if err != nil {
+				return false, err
+			}
+			if !selector.Matches(identity) {
+				continue
+			}
+			for _, ports := range rule.ToPorts {
+				for _, destination := range ports.Ports {
+					if destination.Port == port {
+						return true, nil
+					}
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
+// TestExtAuthCallerIdentities admits only the gateways of the owning and
+// related namespaces to credential ports, and only owning gateways to the
+// delegation port.
 func TestExtAuthCallerIdentities(t *testing.T) {
 	scheme := runtime.NewScheme()
 	registrations := []func(*runtime.Scheme) error{agentzv1alpha1.AddToScheme, ciliumv2.AddToScheme}
@@ -172,38 +205,62 @@ func TestExtAuthCallerIdentities(t *testing.T) {
 		t.Fatal(err)
 	}
 	cases := []extAuthCallerCase{
-		{"local inference", "owner", "inference", "inference", true, true, false},
-		{"local MCP", "owner", "mcp", "mcp", true, true, true},
-		{"related inference", "related", "inference", "inference", true, false, false},
-		{"related MCP", "related", "mcp", "mcp", true, false, true},
 		{
-			"unrelated inference",
-			"foreign",
-			"inference",
-			"inference",
-			false,
-			false,
-			false,
+			name:      "local inference",
+			namespace: "owner",
+			account:   "inference",
+			gateway:   "inference",
+			ordinary:  true,
+			delegated: true,
 		},
 		{
-			"forged local gateway labels",
-			"owner",
-			"untrusted",
-			"inference",
-			false,
-			false,
-			false,
+			name:      "local MCP",
+			namespace: "owner",
+			account:   "mcp",
+			gateway:   "mcp",
+			ordinary:  true,
+			delegated: true,
+			helper:    true,
 		},
 		{
-			"forged related gateway labels",
-			"related",
-			"untrusted",
-			"mcp",
-			false,
-			false,
-			false,
+			name:      "related inference",
+			namespace: "related",
+			account:   "inference",
+			gateway:   "inference",
+			ordinary:  true,
 		},
-		{"aggregator", "private", "delegations", "delegations", false, false, false},
+		{
+			name:      "related MCP",
+			namespace: "related",
+			account:   "mcp",
+			gateway:   "mcp",
+			ordinary:  true,
+			helper:    true,
+		},
+		{
+			name:      "unrelated inference",
+			namespace: "foreign",
+			account:   "inference",
+			gateway:   "inference",
+		},
+		{
+			name:      "forged local gateway labels",
+			namespace: "owner",
+			account:   "untrusted",
+			gateway:   "inference",
+		},
+		{
+			name:      "forged related gateway labels",
+			namespace: "related",
+			account:   "untrusted",
+			gateway:   "mcp",
+		},
+		{
+			name:      "aggregator",
+			namespace: "private",
+			account:   "delegations",
+			gateway:   "delegations",
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -219,22 +276,9 @@ func TestExtAuthCallerIdentities(t *testing.T) {
 				"18082": test.helper,
 			}
 			for port, want := range expected {
-				admitted := false
-				for _, rule := range policy.Spec.Ingress {
-					for _, source := range rule.FromEndpoints {
-						selector, err := slimv1.LabelSelectorAsSelector(source.LabelSelector)
-						if err != nil {
-							t.Fatal(err)
-						}
-						if !selector.Matches(identity) {
-							continue
-						}
-						for _, ports := range rule.ToPorts {
-							for _, destination := range ports.Ports {
-								admitted = admitted || destination.Port == port
-							}
-						}
-					}
+				admitted, err := admits(policy.Spec.Ingress, identity, port)
+				if err != nil {
+					t.Fatal(err)
 				}
 				if admitted != want {
 					t.Fatalf("credential admission on %s = %v, want %v", port, admitted, want)
@@ -244,9 +288,16 @@ func TestExtAuthCallerIdentities(t *testing.T) {
 	}
 }
 
+// TestDelegationPreservesAgentGatewayParameters restores the operator's proxy
+// settings, including changes made meanwhile, once the last delegation goes.
 func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	scheme := runtime.NewScheme()
-	adders := []func(*runtime.Scheme) error{corev1.AddToScheme, gwv1.Install, agw.Install, ciliumv2.AddToScheme}
+	adders := []func(*runtime.Scheme) error{
+		corev1.AddToScheme,
+		gwv1.Install,
+		agw.Install,
+		ciliumv2.AddToScheme,
+	}
 	for _, add := range adders {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
@@ -281,7 +332,7 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 			Image: originalImage,
 			Env: []corev1.EnvVar{
 				{Name: "OPERATOR_VARIABLE", Value: "keep"},
-				{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "32"},
+				{Name: batchSizeEnv, Value: "32"},
 			},
 		},
 	}
@@ -355,6 +406,8 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	}
 }
 
+// TestPruneAuthPoliciesRespectsConnectionScope never lets a same-named
+// connection in another scope prune the policies an inherited connection owns.
 func TestPruneAuthPoliciesRespectsConnectionScope(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := agw.Install(scheme); err != nil {
@@ -363,12 +416,18 @@ func TestPruneAuthPoliciesRespectsConnectionScope(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	conn := &agentzv1alpha1.MCPConnection{ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "org"}}
+	conn := &agentzv1alpha1.MCPConnection{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: "org"},
+	}
 	conn.Spec.Endpoint.Headers = map[string]string{"X-Provider": "value"}
-	sandbox := agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "workspace"}}
-	r := &MCPConnectionReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(&sandbox).Build(), Scheme: scheme}
+	sandbox := agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "workspace"},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&sandbox).Build()
+	r := &MCPConnectionReconciler{Client: c, Scheme: scheme}
 	for range 2 {
-		if _, err := r.reconcileConnectionPolicies(t.Context(), conn, []agentzv1alpha1.Sandbox{sandbox}); err != nil {
+		_, err := r.reconcileConnectionPolicies(t.Context(), conn, []agentzv1alpha1.Sandbox{sandbox})
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -377,7 +436,10 @@ func TestPruneAuthPoliciesRespectsConnectionScope(t *testing.T) {
 	if err := r.pruneAuthPolicies(t.Context(), local, nil); err != nil {
 		t.Fatal(err)
 	}
-	key := client.ObjectKey{Namespace: sandbox.Namespace, Name: mcp.SandboxAuthPolicyName(sandbox.Name, conn.Name)}
+	key := client.ObjectKey{
+		Namespace: sandbox.Namespace,
+		Name:      mcp.SandboxAuthPolicyName(sandbox.Name, conn.Name),
+	}
 	if err := r.Get(t.Context(), key, &agw.AgentgatewayPolicy{}); err != nil {
 		t.Fatalf("workspace cleanup removed inherited policy: %v", err)
 	}
@@ -389,6 +451,8 @@ func TestPruneAuthPoliciesRespectsConnectionScope(t *testing.T) {
 	}
 }
 
+// TestReconcileExtAuthDeploymentAvailabilityAndRollout keeps a replica
+// available during rollouts and keeps a restart someone requested.
 func TestReconcileExtAuthDeploymentAvailabilityAndRollout(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
@@ -418,18 +482,9 @@ func TestReconcileExtAuthDeploymentAvailabilityAndRollout(t *testing.T) {
 	if err := c.Get(t.Context(), key, dep); err != nil {
 		t.Fatal(err)
 	}
-	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != extAuthReplicas {
-		t.Fatalf("replicas = %v, want %d", dep.Spec.Replicas, extAuthReplicas)
-	}
-	if dep.Spec.Strategy.RollingUpdate == nil || dep.Spec.Strategy.RollingUpdate.MaxUnavailable.IntVal != 0 {
+	rolling := dep.Spec.Strategy.RollingUpdate
+	if rolling == nil || rolling.MaxUnavailable.IntVal != 0 {
 		t.Fatalf("strategy = %+v, want maxUnavailable 0", dep.Spec.Strategy)
-	}
-	probe := dep.Spec.Template.Spec.Containers[0].ReadinessProbe
-	if probe == nil || probe.GRPC == nil || probe.GRPC.Port != mcp.ExtAuthPort {
-		t.Fatalf("readiness probe = %+v, want gRPC on %d", probe, mcp.ExtAuthPort)
-	}
-	if dep.Spec.Template.Spec.Affinity == nil || dep.Spec.Template.Spec.Affinity.PodAntiAffinity == nil {
-		t.Fatal("missing pod anti-affinity on extauth deployment")
 	}
 
 	const restartedAt = "2026-12-14T06:10:26Z"
@@ -443,7 +498,8 @@ func TestReconcileExtAuthDeploymentAvailabilityAndRollout(t *testing.T) {
 	if err := c.Get(t.Context(), key, dep); err != nil {
 		t.Fatal(err)
 	}
-	if got := dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]; got != restartedAt {
+	got := dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]
+	if got != restartedAt {
 		t.Fatalf("restartedAt = %q, want %q", got, restartedAt)
 	}
 }

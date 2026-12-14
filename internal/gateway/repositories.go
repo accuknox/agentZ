@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,7 +12,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -102,7 +100,8 @@ func (s *Service) ListCodingRefs(w http.ResponseWriter, r *http.Request, project
 	if params.Cursor != nil {
 		revision, value, ok := strings.Cut(*params.Cursor, ":")
 		if !ok || revision != snapshot.Revision {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "snapshot_changed", "Branches changed. Restart the search", nil))
+			apiErr := apiutil.NewError(http.StatusConflict, "snapshot_changed", "Branches changed. Restart the search", nil)
+			apiutil.WriteError(w, r, apiErr)
 			return
 		}
 		offset, err = strconv.Atoi(value)
@@ -191,8 +190,10 @@ func (s *Service) AdoptCodingWorktree(w http.ResponseWriter, r *http.Request, pr
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "deleting", "Project deletion has started", nil))
 		return
 	}
-	root := path.Join("Projects", base64.RawURLEncoding.EncodeToString([]byte(project.OwnerID)), "github", project.ID)
-	tree := gatewaydb.CodingWorktree{AgentName: input.AgentName, Directory: root + "/repo"}
+	tree := gatewaydb.CodingWorktree{
+		AgentName: input.AgentName,
+		Directory: codingProjectRoot(project) + "/repo",
+	}
 	discover := gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitDiscover}
 	result, err := s.codingFilesystem(r.Context(), access.namespace, tree, project, false, discover)
 	if err != nil {
@@ -224,7 +225,8 @@ func (s *Service) AdoptCodingWorktree(w http.ResponseWriter, r *http.Request, pr
 			return
 		}
 	}
-	apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "worktree_unavailable", "Worktree changed or is outside this project", nil))
+	apiErr = apiutil.NewError(http.StatusConflict, "worktree_unavailable", "Worktree changed or is outside this project", nil)
+	apiutil.WriteError(w, r, apiErr)
 }
 
 func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.CodingSnapshot) {
@@ -271,19 +273,19 @@ func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.
 		failures = snapshot.Failures + 1
 		interval = min(30*time.Second*time.Duration(1<<min(failures-1, 5)), 15*time.Minute)
 		message := err.Error()
-		var rate *github.RateLimitError
-		var abuse *github.AbuseRateLimitError
+		rate, limited := errors.AsType[*github.RateLimitError](err)
+		abuse, cooling := errors.AsType[*github.AbuseRateLimitError](err)
 		switch {
-		case errors.As(err, &rate):
+		case limited:
 			interval = max(interval, time.Until(rate.Rate.Reset.Time))
 			message = "GitHub rate limit reached. Refresh will retry automatically"
-		case errors.As(err, &abuse):
+		case cooling:
 			if abuse.RetryAfter != nil {
 				interval = max(interval, *abuse.RetryAfter)
 			}
 			message = "GitHub requested a cooldown. Refresh will retry automatically"
 		}
-		if rate != nil || abuse != nil {
+		if limited || cooling {
 			retry := now.Add(interval)
 			err = s.db.queries.GatewayDelayCodingGitHub(ctx, gatewaydb.GatewayDelayCodingGitHubParams{
 				OwnerID:    project.CodingProject.OwnerID,
@@ -362,10 +364,9 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 	if project.Deleting {
 		return errors.New("project deletion has started")
 	}
-	root := path.Join("Projects", base64.RawURLEncoding.EncodeToString([]byte(project.OwnerID)), "github", project.ID)
 	tree := gatewaydb.CodingWorktree{
 		AgentName: snapshot.AgentName,
-		Directory: root + "/repo",
+		Directory: codingProjectRoot(project) + "/repo",
 	}
 	if snapshot.WorktreeID != "" {
 		row, err := s.db.queries.GatewayGetCodingWorktree(ctx, gatewaydb.GatewayGetCodingWorktreeParams{

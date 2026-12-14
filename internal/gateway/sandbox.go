@@ -44,14 +44,15 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list sandbox references: %w", err)))
 		return
 	}
-	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindSandbox, func(scope resourceAccess, selected map[string]struct{}) ([]gatewayapi.Sandbox, error) {
-		list := &agentzv1alpha1.SandboxList{}
-		if err := s.kube.client.List(r.Context(), list, ctrlclient.InNamespace(scope.namespace)); err != nil {
+	list := func(scope resourceAccess, selected map[string]struct{}) ([]gatewayapi.Sandbox, error) {
+		sandboxes := &agentzv1alpha1.SandboxList{}
+		err := s.kube.client.List(r.Context(), sandboxes, ctrlclient.InNamespace(scope.namespace))
+		if err != nil {
 			return nil, err
 		}
-		userIDs := make([]string, 0, len(list.Items)*2)
-		visible := list.Items[:0]
-		for _, item := range list.Items {
+		userIDs := make([]string, 0, len(sandboxes.Items)*2)
+		visible := sandboxes.Items[:0]
+		for _, item := range sandboxes.Items {
 			if _, ok := selected[item.Name]; selected != nil && !ok {
 				continue
 			}
@@ -67,16 +68,18 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 			items[i] = sandboxFromCRD(item, refs[item.Name], scope, actors)
 		}
 		return items, nil
-	}, func(item *gatewayapi.Sandbox) {
+	}
+	readOnly := func(item *gatewayapi.Sandbox) {
 		item.CanDelete = false
 		item.CanModify = false
-	})
+	}
+	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindSandbox, list, readOnly)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	byCreatedAt := params.SortBy != nil && *params.SortBy == gatewayapi.ListSandboxesParamsSortByResourceSortCreatedAt
-	descending := params.SortOrder != nil && *params.SortOrder == gatewayapi.ListSandboxesParamsSortOrderDesc
+	byCreatedAt := ptr.Deref(params.SortBy, "") == gatewayapi.ListSandboxesParamsSortByResourceSortCreatedAt
+	descending := ptr.Deref(params.SortOrder, "") == gatewayapi.ListSandboxesParamsSortOrderDesc
 	slices.SortFunc(items, func(a, b gatewayapi.Sandbox) int {
 		order := cmp.Compare(a.Name, b.Name)
 		if byCreatedAt {
@@ -92,7 +95,10 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 	})
 
 	page, next := offsetPage(items, offset, limit)
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListSandboxesResponse{Sandboxes: page, NextPageToken: next})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListSandboxesResponse{
+		Sandboxes:     page,
+		NextPageToken: next,
+	})
 }
 
 // CreateSandbox handles POST /api/sandbox.
@@ -217,7 +223,8 @@ func (s *Service) DeleteSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 		return
 	}
 	if len(agentNames) > 0 {
-		referenced := apiutil.NewError(http.StatusConflict, "sandbox_referenced", "sandbox is referenced by agent "+agentNames[0], errBadRequest)
+		message := "sandbox is referenced by agent " + agentNames[0]
+		referenced := apiutil.NewError(http.StatusConflict, "sandbox_referenced", message, errBadRequest)
 		s.rejectResource(w, r, access, name, referenced)
 		return
 	}
@@ -364,7 +371,10 @@ func sandboxMCPConnectionRefs(refs []gatewayapi.MCPConnectionRef) []agentzv1alph
 	for _, ref := range refs {
 		tools := make([]agentzv1alpha1.SandboxMCPTool, 0, len(ref.Tools))
 		for _, tool := range ref.Tools {
-			tools = append(tools, agentzv1alpha1.SandboxMCPTool{Name: tool.Name, RequireConsent: tool.RequireConsent})
+			tools = append(tools, agentzv1alpha1.SandboxMCPTool{
+				Name:           tool.Name,
+				RequireConsent: tool.RequireConsent,
+			})
 		}
 		out = append(out, agentzv1alpha1.MCPConnectionRef{
 			ResourceReference: agentzv1alpha1.ResourceReference{
@@ -390,7 +400,10 @@ func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceA
 	for _, ref := range sb.Spec.MCPConnectionRefs {
 		tools := make([]gatewayapi.MCPConnectionToolRef, 0, len(ref.Tools))
 		for _, tool := range ref.Tools {
-			tools = append(tools, gatewayapi.MCPConnectionToolRef{Name: tool.Name, RequireConsent: tool.RequireConsent})
+			tools = append(tools, gatewayapi.MCPConnectionToolRef{
+				Name:           tool.Name,
+				RequireConsent: tool.RequireConsent,
+			})
 		}
 		mcpConnectionRefs = append(mcpConnectionRefs, gatewayapi.MCPConnectionRef{
 			Scope: gatewayapi.ResourceScope(ref.Scope),

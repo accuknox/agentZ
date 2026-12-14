@@ -93,6 +93,8 @@ export function ExternalAgentDetails({
     })
   )
   const selected = query.data
+  const showGuardrails =
+    (organization.superadmin || workspace.capabilities.administer) && selected?.connected
   return (
     <Sheet
       open
@@ -120,10 +122,7 @@ export function ExternalAgentDetails({
                 {selected.kind !== "microsoft-copilot-studio" ? (
                   <TabsTrigger value="access">Access</TabsTrigger>
                 ) : null}
-                {(organization.superadmin || workspace.capabilities.administer) &&
-                selected.connected ? (
-                  <TabsTrigger value="guardrails">Guardrails</TabsTrigger>
-                ) : null}
+                {showGuardrails ? <TabsTrigger value="guardrails">Guardrails</TabsTrigger> : null}
               </TabsList>
               <TabsContent value="setup" className="flex-none">
                 <AgentSetup agent={selected} />
@@ -171,8 +170,7 @@ export function ExternalAgentDetails({
                   </Empty>
                 )}
               </TabsContent>
-              {(organization.superadmin || workspace.capabilities.administer) &&
-              selected.connected ? (
+              {showGuardrails ? (
                 <TabsContent className="flex-none" value="guardrails">
                   <GuardrailsPanel
                     subject={{

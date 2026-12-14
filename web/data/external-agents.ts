@@ -1,4 +1,3 @@
-import { invalidateResource } from "@/data/page-selection"
 import "server-only"
 
 import { and, asc, count, eq, inArray, isNotNull, ne, sql } from "drizzle-orm"
@@ -9,6 +8,7 @@ import { getAuth, getAuthSession } from "@/lib/auth"
 import { resolveWorkspace } from "@/data/workspaces"
 import { delegationScopes, externalAgentInput } from "@/lib/validation/delegation"
 import { revokeOAuthApplication } from "@/data/delegations"
+import { invalidateResource } from "@/data/page-selection"
 import type { DelegationCatalog } from "@/lib/gateway/client"
 
 /** listExternalAgents lists workspace registrations and their approved resource grants. */

@@ -239,23 +239,28 @@ func (s *Service) authorizeStream(ctx context.Context) (context.Context, context
 	if browser {
 		// Subscribe before reading the session so a concurrent logout cannot be missed.
 		revoked = make(chan struct{}, 1)
-		s.streams.revocations.subscribe(ctx, fmt.Sprintf("%x", sha256.Sum256([]byte(auth.claims.BrowserSessionID))), revoked)
+		session := fmt.Sprintf("%x", sha256.Sum256([]byte(auth.claims.BrowserSessionID)))
+		s.streams.revocations.subscribe(ctx, session, revoked)
 		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		expiry, err := s.db.queries.GatewayGetBrowserSessionExpiry(checkCtx, gatewaydb.GatewayGetBrowserSessionExpiryParams{
 			ID:     auth.claims.BrowserSessionID,
 			UserID: auth.claims.UserID,
 		})
 		cancel()
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, apiutil.Unauthorized("Browser session has expired", err)
+		}
 		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, nil, apiutil.Unauthorized("Browser session has expired", err)
-			}
-			return nil, nil, apiutil.NewError(http.StatusServiceUnavailable, "authorization_unavailable", "Stream authorization is unavailable", err)
+			return nil, nil, apiutil.NewError(
+				http.StatusServiceUnavailable, "authorization_unavailable", "Stream authorization is unavailable", err,
+			)
 		}
 		deadline = expiry
 	}
 	if auth.authority == nil || auth.authority != s.streams.authority.Load() {
-		return nil, nil, apiutil.NewError(http.StatusServiceUnavailable, "authorization_unavailable", "Stream authorization is unavailable", nil)
+		return nil, nil, apiutil.NewError(
+			http.StatusServiceUnavailable, "authorization_unavailable", "Stream authorization is unavailable", nil,
+		)
 	}
 	var cancel context.CancelFunc
 	switch {

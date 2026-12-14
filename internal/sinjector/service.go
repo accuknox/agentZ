@@ -246,23 +246,23 @@ func Serve(ctx context.Context, cfg Config) error {
 }
 
 func validate(cfg Config) error {
-	if strings.TrimSpace(cfg.OpenBaoAddr) == "" {
-		return fmt.Errorf("openbao addr is required")
+	if cfg.OpenBaoAddr == "" {
+		return errors.New("openbao addr is required")
 	}
-	if strings.TrimSpace(cfg.OpenBaoSecretMountPath) == "" {
-		return fmt.Errorf("openbao secret mount path is required")
+	if cfg.OpenBaoSecretMountPath == "" {
+		return errors.New("openbao secret mount path is required")
 	}
-	if strings.TrimSpace(cfg.OpenBaoK8sAuthRole) == "" {
-		return fmt.Errorf("openbao k8s auth role is required")
+	if cfg.OpenBaoK8sAuthRole == "" {
+		return errors.New("openbao k8s auth role is required")
 	}
-	if strings.TrimSpace(cfg.AgentName) == "" {
-		return fmt.Errorf("agent name is required")
+	if cfg.AgentName == "" {
+		return errors.New("agent name is required")
 	}
-	if strings.TrimSpace(cfg.CACertPath) == "" {
-		return fmt.Errorf("ca cert path is required")
+	if cfg.CACertPath == "" {
+		return errors.New("ca cert path is required")
 	}
-	if strings.TrimSpace(cfg.CAKeyPath) == "" {
-		return fmt.Errorf("ca key path is required")
+	if cfg.CAKeyPath == "" {
+		return errors.New("ca key path is required")
 	}
 	return nil
 }
@@ -337,8 +337,7 @@ func (r *resolver) resolveOAuth(ctx context.Context, key string, raw map[string]
 		r.writeStatusForKey(ctx, key, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
 		return resolvedSecret{}, err
 	}
-	now := time.Now().UTC()
-	if oauth.TokenUsable(record.Token, now) {
+	if oauth.TokenUsable(record.Token, time.Now().UTC()) {
 		return resolvedSecret{value: record.Token.AccessToken, hosts: hosts}, nil
 	}
 
@@ -358,11 +357,6 @@ func (r *resolver) resolveOAuth(ctx context.Context, key string, raw map[string]
 }
 
 func (r *resolver) refreshOAuth(ctx context.Context, key string, record secretstore.OAuthRecord) (secretstore.OAuthRecord, error) {
-	now := time.Now().UTC()
-	if oauth.TokenUsable(record.Token, now) {
-		return record, nil
-	}
-
 	auth := oauth.AuthConfig{
 		TokenEndpoint: record.Config.TokenEndpoint,
 		Resource:      record.Config.Resource,
@@ -377,7 +371,7 @@ func (r *resolver) refreshOAuth(ctx context.Context, key string, record secretst
 	if len(scopes) > 0 {
 		record.Scopes = scopes
 	}
-	record.UpdatedAt = now
+	record.UpdatedAt = time.Now().UTC()
 
 	data, err := secretstore.RecordData(record)
 	if err != nil {
@@ -408,27 +402,25 @@ func rewriteRequest(req *http.Request, res secretResolver, target string) *http.
 	ctx := req.Context()
 	res = &requestSecrets{secretResolver: res}
 
-	if req.URL != nil {
-		path, changed := replacePath(ctx, req.URL.Path, res, target)
-		if changed {
-			req.URL.Path = path
-			req.URL.RawPath = ""
-		}
+	path, changed := replaceSecretRefs(ctx, req.URL.Path, res, target, true)
+	if changed {
+		req.URL.Path = path
+		req.URL.RawPath = ""
+	}
 
-		values := req.URL.Query()
-		changed = false
-		for key, items := range values {
-			for i, item := range items {
-				next, ok := replacePlaceholders(ctx, item, res, target)
-				if ok {
-					values[key][i] = next
-					changed = true
-				}
+	values := req.URL.Query()
+	changed = false
+	for key, items := range values {
+		for i, item := range items {
+			next, ok := replaceSecretRefs(ctx, item, res, target, false)
+			if ok {
+				values[key][i] = next
+				changed = true
 			}
 		}
-		if changed {
-			req.URL.RawQuery = values.Encode()
-		}
+	}
+	if changed {
+		req.URL.RawQuery = values.Encode()
 	}
 
 	for key, items := range req.Header {
@@ -445,12 +437,12 @@ func rewriteRequest(req *http.Request, res secretResolver, target string) *http.
 
 func replaceHeaderValue(ctx context.Context, key, value string, res secretResolver, target string) (string, bool) {
 	if !strings.EqualFold(key, "Authorization") {
-		return replacePlaceholders(ctx, value, res, target)
+		return replaceSecretRefs(ctx, value, res, target, false)
 	}
 
 	scheme, raw, ok := strings.Cut(value, " ")
 	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return replacePlaceholders(ctx, value, res, target)
+		return replaceSecretRefs(ctx, value, res, target, false)
 	}
 	raw = strings.TrimSpace(raw)
 	decoded, err := base64.StdEncoding.DecodeString(raw)
@@ -458,7 +450,7 @@ func replaceHeaderValue(ctx context.Context, key, value string, res secretResolv
 		slog.WarnContext(ctx, "failed to decode basic auth header", slog.Any("err", err))
 		return value, false
 	}
-	next, changed := replacePlaceholders(ctx, string(decoded), res, target)
+	next, changed := replaceSecretRefs(ctx, string(decoded), res, target, false)
 	if !changed {
 		return value, false
 	}

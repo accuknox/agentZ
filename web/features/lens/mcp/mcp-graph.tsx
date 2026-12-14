@@ -232,46 +232,26 @@ function McpAutoLayout({
 }) {
   const nodesInitialized = useNodesInitialized()
   const reactFlow = useReactFlow<McpCanvasNode, McpCanvasEdge>()
-  const lastLayoutRef = React.useRef<string | null>(null)
-  const fitViewport = React.useEffectEvent(async () => {
-    await reactFlow.fitView({
-      duration: 200,
-      maxZoom: 1,
-      padding: fitViewPadding,
-    })
-  })
+  const lastLayoutRef = React.useRef<{ edges: McpCanvasEdge[]; signature: string }>(undefined)
 
   React.useEffect(() => {
-    lastLayoutRef.current = null
-  }, [edges])
-
-  React.useEffect(() => {
-    if (!nodesInitialized) {
-      return
-    }
+    if (!nodesInitialized) return
 
     const measuredNodes = reactFlow.getNodes()
-    const signature = measuredNodes.reduce<string | null>((value, node) => {
-      if (value === null) {
-        return null
-      }
+    const measured = measuredNodes.every(
+      (node) => node.measured?.width !== undefined && node.measured.height !== undefined
+    )
+    if (!measured) return
+    const signature = measuredNodes
+      .map((node) => `${node.id}:${node.measured?.width}x${node.measured?.height}`)
+      .join("|")
+    const last = lastLayoutRef.current
+    if (last?.edges === edges && last.signature === signature) return
 
-      const width = node.measured?.width
-      const height = node.measured?.height
-      if (width === undefined || height === undefined) {
-        return null
-      }
-
-      return `${value}${value === "" ? "" : "|"}${node.id}:${width}x${height}`
-    }, "")
-    if (signature === null || lastLayoutRef.current === signature) {
-      return
-    }
-
-    lastLayoutRef.current = signature
+    lastLayoutRef.current = { edges, signature }
     setNodes(applyLayout(edges, measuredNodes))
     requestAnimationFrame(() => {
-      void fitViewport()
+      void reactFlow.fitView({ duration: 200, maxZoom: 1, padding: fitViewPadding })
     })
   }, [edges, nodesInitialized, reactFlow, setNodes])
 

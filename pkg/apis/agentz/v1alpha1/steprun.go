@@ -18,6 +18,7 @@ package v1alpha1
 
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+// StepRunSpec fixes the Agent session and environment a StepRun executes in.
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="the execution scope and environment are immutable"
 type StepRunSpec struct {
 	AgentName   string             `json:"agentName"`
@@ -26,6 +27,7 @@ type StepRunSpec struct {
 	Environment SandboxEnvironment `json:"environment"`
 }
 
+// StepRunStatus reports whether a StepRun still has batches running.
 type StepRunStatus struct {
 	Active    bool         `json:"active,omitempty"`
 	IdleSince *metav1.Time `json:"idleSince,omitempty"`
@@ -48,6 +50,7 @@ type StepRun struct {
 
 // +kubebuilder:object:root=true
 
+// StepRunList contains a list of StepRun.
 type StepRunList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitzero"`

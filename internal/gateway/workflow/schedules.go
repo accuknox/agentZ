@@ -29,63 +29,31 @@ var ErrScheduleAgentMismatch = errors.New("workflow schedule agent mismatch")
 
 const defaultRunsHistoryLimit int32 = 3
 
-type scheduleSpecInput struct {
-	schedule                   string
-	timeZone                   *string
-	inputs                     *gatewayapi.JSONValue
-	timeoutSeconds             int32
-	suspend                    *bool
-	successfulRunsHistoryLimit *int32
-	failedRunsHistoryLimit     *int32
-}
-
 // ValidateScheduleCreateRequest trims and validates a new schedule definition.
 func ValidateScheduleCreateRequest(agtName, wfName string, req *gatewayapi.CreateWorkflowScheduleRequest) []gatewayapi.FieldError {
 	req.Name = strings.TrimSpace(req.Name)
-	var timeZone *string
+	req.Schedule = strings.TrimSpace(req.Schedule)
 	if req.TimeZone != nil {
-		name := strings.TrimSpace(*req.TimeZone)
-		if name != "" {
-			timeZone = &name
+		timeZone := strings.TrimSpace(*req.TimeZone)
+		req.TimeZone = nil
+		if timeZone != "" {
+			req.TimeZone = &timeZone
 		}
 	}
-	specInput := scheduleSpecInput{
-		schedule:                   strings.TrimSpace(req.Schedule),
-		timeZone:                   timeZone,
-		inputs:                     req.Inputs,
-		timeoutSeconds:             req.TimeoutSeconds,
-		suspend:                    req.Suspend,
-		successfulRunsHistoryLimit: req.SuccessfulRunsHistoryLimit,
-		failedRunsHistoryLimit:     req.FailedRunsHistoryLimit,
-	}
-	req.Schedule = specInput.schedule
-	req.TimeZone = specInput.timeZone
-
-	return validateScheduleRequest(agtName, wfName, req.Name, specInput)
+	return validateScheduleRequest(agtName, wfName, req.Name, req.Schedule, req.TimeZone)
 }
 
 // ValidateScheduleUpdateRequest trims and validates a replacement schedule.
 func ValidateScheduleUpdateRequest(agtName, wfName, name string, req *gatewayapi.UpdateWorkflowScheduleRequest) []gatewayapi.FieldError {
-	var timeZone *string
+	req.Schedule = strings.TrimSpace(req.Schedule)
 	if req.TimeZone != nil {
-		name := strings.TrimSpace(*req.TimeZone)
-		if name != "" {
-			timeZone = &name
+		timeZone := strings.TrimSpace(*req.TimeZone)
+		req.TimeZone = nil
+		if timeZone != "" {
+			req.TimeZone = &timeZone
 		}
 	}
-	specInput := scheduleSpecInput{
-		schedule:                   strings.TrimSpace(req.Schedule),
-		timeZone:                   timeZone,
-		inputs:                     req.Inputs,
-		timeoutSeconds:             req.TimeoutSeconds,
-		suspend:                    req.Suspend,
-		successfulRunsHistoryLimit: req.SuccessfulRunsHistoryLimit,
-		failedRunsHistoryLimit:     req.FailedRunsHistoryLimit,
-	}
-	req.Schedule = specInput.schedule
-	req.TimeZone = specInput.timeZone
-
-	return validateScheduleRequest(agtName, wfName, name, specInput)
+	return validateScheduleRequest(agtName, wfName, name, req.Schedule, req.TimeZone)
 }
 
 // ValidateScheduleLookup checks the names identifying a schedule.
@@ -154,17 +122,17 @@ func ValidateRunInputs(ctx context.Context, db workflowdb.DBTX, tenantNamespace,
 
 // CreateSchedule stores a schedule owned by its agent and returns the stored object.
 func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, req gatewayapi.CreateWorkflowScheduleRequest, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowSchedule, error) {
-	specInput := scheduleSpecInput{
-		schedule:                   req.Schedule,
-		timeZone:                   req.TimeZone,
-		inputs:                     req.Inputs,
-		timeoutSeconds:             req.TimeoutSeconds,
-		suspend:                    req.Suspend,
-		successfulRunsHistoryLimit: req.SuccessfulRunsHistoryLimit,
-		failedRunsHistoryLimit:     req.FailedRunsHistoryLimit,
+	spec := gatewayapi.UpdateWorkflowScheduleRequest{
+		Schedule:                   req.Schedule,
+		TimeZone:                   req.TimeZone,
+		Inputs:                     req.Inputs,
+		TimeoutSeconds:             req.TimeoutSeconds,
+		Suspend:                    req.Suspend,
+		SuccessfulRunsHistoryLimit: req.SuccessfulRunsHistoryLimit,
+		FailedRunsHistoryLimit:     req.FailedRunsHistoryLimit,
 	}
 
-	inputsJSON, err := marshalInputsJSON(specInput.inputs)
+	inputsJSON, err := marshalInputsJSON(spec.Inputs)
 	if err != nil {
 		return gatewayapi.WorkflowSchedule{}, err
 	}
@@ -189,7 +157,7 @@ func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 			},
 		},
 	}
-	applyScheduleSpec(&schedule.Spec, agtName, wfName, specInput, inputsJSON)
+	applyScheduleSpec(&schedule.Spec, agtName, wfName, spec, inputsJSON)
 	schedule.Spec.Delivery = delivery
 
 	if err := k8sClient.Create(ctx, schedule); err != nil {
@@ -310,17 +278,7 @@ func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 	current := &agentzv1alpha1.WorkflowSchedule{}
 	key := ctrlclient.ObjectKey{Name: name, Namespace: ns}
 
-	specInput := scheduleSpecInput{
-		schedule:                   req.Schedule,
-		timeZone:                   req.TimeZone,
-		inputs:                     req.Inputs,
-		timeoutSeconds:             req.TimeoutSeconds,
-		suspend:                    req.Suspend,
-		successfulRunsHistoryLimit: req.SuccessfulRunsHistoryLimit,
-		failedRunsHistoryLimit:     req.FailedRunsHistoryLimit,
-	}
-
-	inputsJSON, err := marshalInputsJSON(specInput.inputs)
+	inputsJSON, err := marshalInputsJSON(req.Inputs)
 	if err != nil {
 		return gatewayapi.WorkflowSchedule{}, err
 	}
@@ -334,7 +292,7 @@ func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 			return ErrScheduleAgentMismatch
 		}
 
-		applyScheduleSpec(&current.Spec, agtName, wfName, specInput, inputsJSON)
+		applyScheduleSpec(&current.Spec, agtName, wfName, req, inputsJSON)
 		if delivery != nil {
 			current.Spec.Delivery = delivery
 		}
@@ -395,22 +353,22 @@ func marshalInputsJSON(value *gatewayapi.JSONValue) ([]byte, error) {
 	return raw, nil
 }
 
-func validateScheduleRequest(agtName, wfName, name string, specInput scheduleSpecInput) []gatewayapi.FieldError {
+func validateScheduleRequest(agtName, wfName, name, schedule string, timeZone *string) []gatewayapi.FieldError {
 	fields := make([]gatewayapi.FieldError, 0, 5)
 	fields = append(fields, validateScheduleDNSLabel("agentName", agtName)...)
 	fields = append(fields, validateScheduleDNSLabel("workflowName", wfName)...)
 	fields = append(fields, validateScheduleDNSLabel("scheduleName", name)...)
-	if specInput.schedule == "" {
+	if schedule == "" {
 		fields = append(fields, gatewayapi.FieldError{Field: "schedule", Message: "required"})
 	}
-	if specInput.schedule != "" {
-		err := inputworkflow.ValidateCronSchedule(specInput.schedule)
+	if schedule != "" {
+		err := inputworkflow.ValidateCronSchedule(schedule)
 		if err != nil {
 			fields = append(fields, gatewayapi.FieldError{Field: "schedule", Message: err.Error()})
 		}
 	}
-	if specInput.timeZone != nil {
-		err := inputworkflow.ValidateTimeZone(*specInput.timeZone)
+	if timeZone != nil {
+		err := inputworkflow.ValidateTimeZone(*timeZone)
 		if err != nil {
 			fields = append(fields, gatewayapi.FieldError{Field: "time_zone", Message: err.Error()})
 		}
@@ -418,27 +376,29 @@ func validateScheduleRequest(agtName, wfName, name string, specInput scheduleSpe
 	return fields
 }
 
-func applyScheduleSpec(spec *agentzv1alpha1.WorkflowScheduleSpec, agtName, wfName string, specInput scheduleSpecInput, inputsJSON []byte) {
+// applyScheduleSpec writes the schedule fields of req to spec. Delivery is
+// bound separately.
+func applyScheduleSpec(spec *agentzv1alpha1.WorkflowScheduleSpec, agtName, wfName string, req gatewayapi.UpdateWorkflowScheduleRequest, inputsJSON []byte) {
 	spec.AgentName = agtName
 	spec.WorkflowName = wfName
-	spec.Schedule = specInput.schedule
+	spec.Schedule = req.Schedule
 	spec.TimeZone = ""
-	if specInput.timeZone != nil {
-		spec.TimeZone = *specInput.timeZone
+	if req.TimeZone != nil {
+		spec.TimeZone = *req.TimeZone
 	}
 	spec.Inputs = apiextensionsv1.JSON{Raw: inputsJSON}
-	spec.TimeoutSeconds = specInput.timeoutSeconds
+	spec.TimeoutSeconds = req.TimeoutSeconds
 	spec.Suspend = false
-	if specInput.suspend != nil {
-		spec.Suspend = *specInput.suspend
+	if req.Suspend != nil {
+		spec.Suspend = *req.Suspend
 	}
-	spec.SuccessfulRunsHistoryLimit = specInput.successfulRunsHistoryLimit
+	spec.SuccessfulRunsHistoryLimit = req.SuccessfulRunsHistoryLimit
 	if spec.SuccessfulRunsHistoryLimit != nil && *spec.SuccessfulRunsHistoryLimit == 0 {
 		value := defaultRunsHistoryLimit
 		spec.SuccessfulRunsHistoryLimit = &value
 	}
 
-	spec.FailedRunsHistoryLimit = specInput.failedRunsHistoryLimit
+	spec.FailedRunsHistoryLimit = req.FailedRunsHistoryLimit
 	if spec.FailedRunsHistoryLimit != nil && *spec.FailedRunsHistoryLimit == 0 {
 		value := defaultRunsHistoryLimit
 		spec.FailedRunsHistoryLimit = &value

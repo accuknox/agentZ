@@ -23,15 +23,12 @@ import { findMcpServerByURL, mcpServers, renderMcpServerIcon, type McpServer } f
 
 const initialServerResults = 8
 const discoveryURLSchema = mcpFormSchema.shape.endpoint_url
-type McpCatalogResult =
-  | {
-      kind: "catalog"
-      server: McpServer
-    }
-  | {
-      kind: "custom"
-      mcpUrl: string
-    }
+const discoveryIcons = {
+  loading: <Spinner aria-hidden="true" />,
+  success: <Check />,
+  error: <CircleAlert />,
+  idle: <RefreshCw />,
+}
 
 const mcpServerSearch = new Fuse(mcpServers, {
   keys: ["name", "mcpUrl"],
@@ -53,7 +50,7 @@ export function ServerURLField({
   control: Control<McpFormInput, undefined, McpFormValues>
   authMode: McpFormInput["auth_mode"]
   endpointError?: RHFFieldError
-  discoveryIconState: "idle" | "loading" | "error" | "success"
+  discoveryIconState: keyof typeof discoveryIcons
   isRefreshingDiscovery: boolean
   discoveryURLOverride?: string
   onDiscoveryURLOverrideChangeAction: (value: string | undefined) => void
@@ -68,56 +65,36 @@ export function ServerURLField({
   const serverFieldRef = React.useRef<HTMLDivElement | null>(null)
   const serverInputRef = React.useRef<HTMLInputElement | null>(null)
   const serverPopoverRef = React.useRef<HTMLDivElement | null>(null)
-  const typedURL = (field.value ?? "").trim()
+  const typedURL = field.value.trim()
   const deferredEndpointURL = React.useDeferredValue(typedURL)
-  const serverResults = React.useMemo(() => {
+  const serverResults = React.useMemo<McpServer[]>(() => {
     const query = deferredEndpointURL
-    const catalogResults = query
-      ? mcpServerSearch.search(query).map((result) => result.item)
-      : mcpServers.slice(0, initialServerResults)
-    const results: McpCatalogResult[] = catalogResults.map((server) => ({
-      kind: "catalog",
-      server,
-    }))
-    const hasExactCatalogURL = findMcpServerByURL(query) !== undefined
-
-    if (!query) {
-      return results
-    }
-
+    if (!query) return mcpServers.slice(0, initialServerResults)
+    const results: McpServer[] = mcpServerSearch.search(query).map((result) => result.item)
     const customURL = discoveryURLSchema.safeParse(query)
-    if (customURL.success && !hasExactCatalogURL) {
-      results.unshift({
-        kind: "custom",
-        mcpUrl: customURL.data,
-      })
+    if (customURL.success && !findMcpServerByURL(query)) {
+      results.unshift({ name: "Custom Server", mcpUrl: customURL.data, icon: Settings2 })
     }
-
     return results
   }, [deferredEndpointURL])
-  const activeURL = highlightedURL ?? (typedURL || resultURL(serverResults[0]))
-  const activeResultIndex = serverResults.findIndex((result) => resultURL(result) === activeURL)
+  const activeURL = highlightedURL ?? (typedURL || serverResults[0]?.mcpUrl)
+  const activeResultIndex = serverResults.findIndex((result) => result.mcpUrl === activeURL)
 
   function highlightResult(index: number) {
     const result = serverResults[index]
-    if (result) {
-      setHighlightedURL(resultURL(result))
-    }
+    if (result) setHighlightedURL(result.mcpUrl)
   }
 
   function isInServerField(target: EventTarget | null) {
-    if (!(target instanceof Node)) {
-      return false
-    }
-
+    if (!(target instanceof Node)) return false
     return (
       serverFieldRef.current?.contains(target) === true ||
       serverPopoverRef.current?.contains(target) === true
     )
   }
 
-  function selectServer(result: McpCatalogResult) {
-    field.onChange(resultURL(result))
+  function selectServer(result: McpServer) {
+    field.onChange(result.mcpUrl)
     setServerPickerOpen(false)
     serverInputRef.current?.focus()
   }
@@ -131,7 +108,7 @@ export function ServerURLField({
         <PopoverAnchor asChild>
           <InputGroup ref={serverFieldRef}>
             <InputGroupAddon className="pr-0">
-              {renderMcpServerIcon((field.value ?? "").trim(), {
+              {renderMcpServerIcon(typedURL, {
                 className: "pointer-events-none size-4",
               })}
             </InputGroupAddon>
@@ -142,7 +119,7 @@ export function ServerURLField({
                 field.ref(node)
                 serverInputRef.current = node
               }}
-              value={field.value ?? ""}
+              value={field.value}
               onFocus={() => {
                 setHighlightedURL(undefined)
                 setServerPickerOpen(true)
@@ -200,15 +177,7 @@ export function ServerURLField({
                   aria-label="Discover OAuth metadata"
                   aria-busy={isRefreshingDiscovery}
                 >
-                  {discoveryIconState === "loading" ? (
-                    <Spinner aria-hidden="true" />
-                  ) : discoveryIconState === "success" ? (
-                    <Check />
-                  ) : discoveryIconState === "error" ? (
-                    <CircleAlert />
-                  ) : (
-                    <RefreshCw />
-                  )}
+                  {discoveryIcons[discoveryIconState]}
                 </InputGroupButton>
               ) : null}
               <ChevronDown className="pointer-events-none size-4" aria-hidden="true" />
@@ -243,58 +212,25 @@ export function ServerURLField({
                 No known MCP servers match. You can still use the typed URL.
               </CommandEmpty>
               <CommandGroup>
-                {serverResults.map((result) => {
-                  if (result.kind === "catalog") {
-                    const Icon = result.server.icon
-                    return (
-                      <CommandItem
-                        key={result.server.mcpUrl}
-                        value={result.server.mcpUrl}
-                        className="cursor-pointer"
-                        onMouseDown={(event) => {
-                          event.preventDefault()
-                        }}
-                        onSelect={() => {
-                          selectServer(result)
-                        }}
-                      >
-                        <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background">
-                          <Icon />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate font-medium">{result.server.name}</span>
-                          <span className="block truncate text-xs text-muted-foreground">
-                            {result.server.mcpUrl}
-                          </span>
-                        </span>
-                      </CommandItem>
-                    )
-                  }
-
-                  return (
-                    <CommandItem
-                      key={result.mcpUrl}
-                      value={result.mcpUrl}
-                      className="cursor-pointer"
-                      onMouseDown={(event) => {
-                        event.preventDefault()
-                      }}
-                      onSelect={() => {
-                        selectServer(result)
-                      }}
-                    >
-                      <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background">
-                        <Settings2 />
+                {serverResults.map((server) => (
+                  <CommandItem
+                    key={server.mcpUrl}
+                    value={server.mcpUrl}
+                    className="cursor-pointer"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onSelect={() => selectServer(server)}
+                  >
+                    <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background">
+                      <server.icon />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate font-medium">{server.name}</span>
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {server.mcpUrl}
                       </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">Custom Server</span>
-                        <span className="block truncate text-xs text-muted-foreground">
-                          {result.mcpUrl}
-                        </span>
-                      </span>
-                    </CommandItem>
-                  )
-                })}
+                    </span>
+                  </CommandItem>
+                ))}
               </CommandGroup>
             </CommandList>
           </Command>
@@ -303,11 +239,4 @@ export function ServerURLField({
       {endpointError ? <FieldError errors={[endpointError]} id="mcp-endpoint-url-error" /> : null}
     </Field>
   )
-}
-
-function resultURL(result: McpCatalogResult | undefined) {
-  if (!result) {
-    return undefined
-  }
-  return result.kind === "catalog" ? result.server.mcpUrl : result.mcpUrl
 }

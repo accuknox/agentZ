@@ -20,7 +20,7 @@ import {
   type GuardrailConnection,
   type GuardrailPolicy,
 } from "@/lib/gateway/client"
-import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall } from "@/lib/gateway/call"
 import { useRefreshWhenSettled } from "@/hooks/use-refresh-when-settled"
 import { GuardrailSheetSkeleton } from "./guardrail-sheet-skeleton"
 import dynamic from "next/dynamic"
@@ -426,11 +426,7 @@ export function GuardrailRolloutRefresh({
     pending,
     queryKey: ["guardrail-rollout", scope.workspaceId, pendingConnections, pendingPolicies],
     settled: async (signal) => {
-      const options = {
-        baseUrl: await getGatewayBaseURL(),
-        headers: scope.workspaceId ? { "X-AgentZ-Workspace-ID": scope.workspaceId } : undefined,
-        signal,
-      }
+      const options = browserCall(scope.workspaceId, signal)
       const [connectionResult, policyResult] = await Promise.all([
         pendingConnections ? listGuardrailConnections(options) : undefined,
         pendingPolicies ? listGuardrailPolicies(options) : undefined,

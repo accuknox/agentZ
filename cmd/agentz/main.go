@@ -33,11 +33,6 @@ import (
 	"github.com/accuknox/agentz/cmd/agentz/subcommands"
 )
 
-type silentExitCoder interface {
-	ExitCode() int
-	Silent() bool
-}
-
 func newLogger(level, format string, withSource bool) *slog.Logger {
 	var slogLvl slog.Level
 	switch level {
@@ -63,12 +58,6 @@ var cmd = &cli.Command{
 	Usage:                 "Zero-trust agentic AI platform. Secure by design.",
 	EnableShellCompletion: true,
 	Authors:               []any{"Murtaza U <murtaza@accuknox.com>"},
-	ExitErrHandler: func(_ context.Context, _ *cli.Command, err error) {
-		if e, ok := err.(silentExitCoder); ok && e.Silent() {
-			os.Exit(e.ExitCode())
-		}
-		cli.HandleExitCoder(err)
-	},
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:  "delegation-namespace",

@@ -1,3 +1,5 @@
+type Page = EventTarget & { readonly hidden: boolean }
+
 // A dropped stream retries quietly. It counts as an outage only once it stays down.
 const outageAfterMs = 3000
 
@@ -16,21 +18,22 @@ const outageAfterMs = 3000
 export async function* follow<T>(
   signal: AbortSignal,
   open: (signal: AbortSignal) => Promise<AsyncIterable<T>>,
-  onOutage: (down: boolean) => void = () => {}
+  onOutage: (down: boolean) => void = () => {},
+  page: Page = document
 ): AsyncGenerator<T> {
   let failures = 0
   let outage: ReturnType<typeof setTimeout> | undefined
   let connection = new AbortController()
   try {
     while (!signal.aborted) {
-      await shown(signal)
+      await shown(page, signal)
       if (signal.aborted) return
       connection = new AbortController()
       const hide = () => {
-        if (document.hidden) connection.abort()
+        if (page.hidden) connection.abort()
       }
       const stop = () => connection.abort()
-      document.addEventListener("visibilitychange", hide)
+      page.addEventListener("visibilitychange", hide)
       signal.addEventListener("abort", stop)
       try {
         for await (const event of await open(connection.signal)) {
@@ -45,7 +48,7 @@ export async function* follow<T>(
       } catch {
         // A failed stream retries like one that ended.
       } finally {
-        document.removeEventListener("visibilitychange", hide)
+        page.removeEventListener("visibilitychange", hide)
         signal.removeEventListener("abort", stop)
       }
       if (signal.aborted) return
@@ -69,15 +72,15 @@ export async function* follow<T>(
 }
 
 // shown resolves once the page is visible or signal aborts.
-function shown(signal: AbortSignal) {
+function shown(page: Page, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
     const check = () => {
-      if (document.hidden && !signal.aborted) return
-      document.removeEventListener("visibilitychange", check)
+      if (page.hidden && !signal.aborted) return
+      page.removeEventListener("visibilitychange", check)
       signal.removeEventListener("abort", check)
       resolve()
     }
-    document.addEventListener("visibilitychange", check)
+    page.addEventListener("visibilitychange", check)
     signal.addEventListener("abort", check)
     check()
   })

@@ -48,9 +48,7 @@ export function FileTabs({
 
   const setSelectedDraft = React.useCallback(
     (draft: Draft) => {
-      if (!selected) {
-        return
-      }
+      if (!selected) return
       setDrafts((current) => ({ ...current, [selected]: draft }))
     },
     [selected, setDrafts]
@@ -117,9 +115,7 @@ export function FileTabs({
     [reducedMotion]
   )
 
-  React.useEffect(() => {
-    return stopTabScroll
-  }, [stopTabScroll])
+  React.useEffect(() => stopTabScroll, [stopTabScroll])
 
   React.useEffect(() => {
     const element = tabsRef.current
@@ -136,14 +132,10 @@ export function FileTabs({
   }, [tabs.length, updateTabOverflow])
 
   React.useEffect(() => {
-    if (!selected) {
-      stopTabScroll()
-      return
-    }
-    const element = tabsRef.current
-    if (!element) return
-
     stopTabScroll()
+    const element = tabsRef.current
+    if (!selected || !element) return
+
     const tab = Array.from(element.querySelectorAll<HTMLElement>("[data-file-tab]")).find(
       (item) => item.dataset.fileTab === selected
     )
@@ -187,12 +179,9 @@ export function FileTabs({
                 if (!canScroll) return
 
                 event.preventDefault()
-                const unit =
-                  event.deltaMode === WheelEvent.DOM_DELTA_LINE
-                    ? 32
-                    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
-                      ? element.clientWidth
-                      : 1
+                let unit = 1
+                if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) unit = 32
+                if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) unit = element.clientWidth
                 scrollTabsBy(event.deltaY * unit)
               }}
               role="tablist"

@@ -44,11 +44,9 @@ export function SocialAuthButtons({
         >
           <input type="hidden" name="authPath" value={authPath} />
           {returnTo ? <input type="hidden" name="returnTo" value={returnTo} /> : null}
-          {hiddenFields
-            ? Object.entries(hiddenFields).map(([name, value]) =>
-                value ? <input key={name} type="hidden" name={name} value={value} /> : null
-              )
-            : null}
+          {Object.entries(hiddenFields ?? {}).map(([name, value]) =>
+            value ? <input key={name} type="hidden" name={name} value={value} /> : null
+          )}
           <LoadingButton
             pending={pendingProvider === provider}
             type="submit"
@@ -59,9 +57,7 @@ export function SocialAuthButtons({
             disabled={disabled}
           >
             {provider === "github" ? (
-              <>
-                <GitHubIcon data-icon="inline-start" />
-              </>
+              <GitHubIcon data-icon="inline-start" />
             ) : (
               <GoogleIcon data-icon="inline-start" />
             )}

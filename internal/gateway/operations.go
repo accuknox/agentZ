@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -80,6 +81,7 @@ func (s *Service) StartCodingOperation(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get checkout", pgx.ErrNoRows))
 		return
 	}
+	now := time.Now().UTC()
 	result := gatewayapi.CodingOperation{
 		Id:         input.Id,
 		ProjectId:  row.CodingProject.ID,
@@ -89,8 +91,8 @@ func (s *Service) StartCodingOperation(w http.ResponseWriter, r *http.Request) {
 		Action:     input.Action,
 		State:      gatewayapi.CodingOperationQueued,
 		Stage:      "Queued",
-		CreatedAt:  time.Now().UTC(),
-		UpdatedAt:  time.Now().UTC(),
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	request, err := json.Marshal(input)
 	if err != nil {
@@ -127,7 +129,8 @@ func (s *Service) StartCodingOperation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !bytes.Equal(canonical, request) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "operation_conflict", "Operation ID already belongs to another request", nil))
+		message := "Operation ID already belongs to another request"
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "operation_conflict", message, nil))
 		return
 	}
 	if err := json.Unmarshal(job.Result, &result); err != nil {
@@ -169,21 +172,20 @@ func (s *Service) ListCodingOperations(w http.ResponseWriter, r *http.Request) {
 		if !allowed {
 			continue
 		}
-
 		result = append(result, operation)
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
 }
 
 // GetCodingOperation reads a persisted result on any gateway replica.
-func (s *Service) GetCodingOperation(w http.ResponseWriter, r *http.Request, operationId string) {
+func (s *Service) GetCodingOperation(w http.ResponseWriter, r *http.Request, operationID string) {
 	access, apiErr := s.codingAccess(r.Context(), "")
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	job, err := s.db.queries.GatewayGetCodingOperation(r.Context(), gatewaydb.GatewayGetCodingOperationParams{
-		ID:          operationId,
+		ID:          operationID,
 		WorkspaceID: access.workspaceID,
 		OwnerID:     access.userID,
 	})
@@ -434,11 +436,9 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		return err
 	}
 	defer os.RemoveAll(repo.dir)
-	message := ""
-	if input.Message != nil {
-		message = strings.TrimSpace(*input.Message)
-	}
-	if input.FeatureBranch != nil && *input.FeatureBranch {
+	sessionID := row.CodingThread.SessionID.String
+	message := strings.TrimSpace(ptr.Deref(input.Message, ""))
+	if ptr.Deref(input.FeatureBranch, false) {
 		if err := publish("Creating feature branch"); err != nil {
 			return err
 		}
@@ -449,10 +449,8 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 				text += "\n" + file.Path
 			}
 		}
-		suggestion, err := s.codingSuggestion(
-			ctx, access, row.CodingWorktree, row.CodingProject, row.CodingThread.SessionID.String,
-			gatewayapi.CodingTextRequest{Purpose: gatewayapi.CodingTextBranch, Text: &text},
-		)
+		prompt := gatewayapi.CodingTextRequest{Purpose: gatewayapi.CodingTextBranch, Text: &text}
+		suggestion, err := s.codingSuggestion(ctx, access, row.CodingWorktree, row.CodingProject, sessionID, prompt)
 		if err != nil {
 			return err
 		}
@@ -520,17 +518,11 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 			if err := publish("Generating commit message"); err != nil {
 				return err
 			}
-			suggestion, err := s.codingSuggestion(
-				ctx,
-				access,
-				row.CodingWorktree,
-				row.CodingProject,
-				row.CodingThread.SessionID.String,
-				gatewayapi.CodingTextRequest{
-					Purpose:      gatewayapi.CodingTextCommit,
-					ExpectedTree: current.Tree,
-				},
-			)
+			prompt := gatewayapi.CodingTextRequest{
+				Purpose:      gatewayapi.CodingTextCommit,
+				ExpectedTree: current.Tree,
+			}
+			suggestion, err := s.codingSuggestion(ctx, access, row.CodingWorktree, row.CodingProject, sessionID, prompt)
 			if err != nil {
 				return err
 			}
@@ -715,10 +707,8 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		commits[:min(len(commits), 6000)],
 		patch[:min(len(patch), 40000)],
 	)
-	suggestion, err := s.codingSuggestion(
-		ctx, access, row.CodingWorktree, row.CodingProject, row.CodingThread.SessionID.String,
-		gatewayapi.CodingTextRequest{Purpose: gatewayapi.CodingTextPR, Text: &text},
-	)
+	prompt := gatewayapi.CodingTextRequest{Purpose: gatewayapi.CodingTextPR, Text: &text}
+	suggestion, err := s.codingSuggestion(ctx, access, row.CodingWorktree, row.CodingProject, sessionID, prompt)
 	if err != nil || suggestion.PullRequest == nil {
 		return errors.New("could not generate PR content")
 	}
@@ -786,18 +776,12 @@ func (s *Service) nameCodingBranch(ctx context.Context, job gatewaydb.CodingOper
 	if err := publish("Naming branch"); err != nil {
 		return err
 	}
-	suggestion, err := s.codingSuggestion(
-		ctx,
-		access,
-		row.CodingWorktree,
-		row.CodingProject,
-		row.CodingThread.SessionID.String,
-		gatewayapi.CodingTextRequest{
-			Purpose: gatewayapi.CodingTextBranch,
-			Text:    input.Text,
-			Model:   input.Model,
-		},
-	)
+	prompt := gatewayapi.CodingTextRequest{
+		Purpose: gatewayapi.CodingTextBranch,
+		Text:    input.Text,
+		Model:   input.Model,
+	}
+	suggestion, err := s.codingSuggestion(ctx, access, row.CodingWorktree, row.CodingProject, row.CodingThread.SessionID.String, prompt)
 	if err != nil {
 		return err
 	}
@@ -821,17 +805,11 @@ func (s *Service) nameCodingBranch(ctx context.Context, job gatewaydb.CodingOper
 	if _, err := s.codingWorkerAccess(ctx, project, input.AgentName); err != nil {
 		return err
 	}
-	renamed, err := s.codingFilesystem(
-		ctx,
-		access.namespace,
-		current.CodingWorktree,
-		current.CodingProject,
-		false,
-		gatewayapi.CodingGitRequest{
-			Operation: gatewayapi.CodingGitRename,
-			Ref:       &suggestion.Text,
-		},
-	)
+	rename := gatewayapi.CodingGitRequest{
+		Operation: gatewayapi.CodingGitRename,
+		Ref:       &suggestion.Text,
+	}
+	renamed, err := s.codingFilesystem(ctx, access.namespace, current.CodingWorktree, current.CodingProject, false, rename)
 	if err != nil {
 		return err
 	}

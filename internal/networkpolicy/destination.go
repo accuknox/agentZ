@@ -95,13 +95,14 @@ func CheckHost(host string) error {
 	}
 	labels := strings.Split(host, ".")
 	last := labels[len(labels)-1]
+	clusterDomain := host == "cluster.local" || strings.HasSuffix(host, ".cluster.local")
+	serviceName := last == "svc" || last == "pod" || len(labels) > 2 && labels[2] == "svc"
 	switch {
 	case last == "localhost":
 		return errors.New("must not be localhost")
 	case len(labels) == 1:
 		return errors.New("must be a fully qualified domain name")
-	case last == "svc" || last == "pod" || host == "cluster.local" || strings.HasSuffix(host, ".cluster.local") ||
-		len(labels) > 2 && labels[2] == "svc":
+	case clusterDomain || serviceName:
 		return errors.New("must not be a cluster service name")
 	}
 	if _, err := strconv.ParseUint(last, 0, 64); err == nil {

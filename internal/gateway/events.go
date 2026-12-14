@@ -18,6 +18,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // guardrailEventReader caches parameter types while planning each filter combination.
@@ -42,7 +43,9 @@ func (c guardrailEventPageCursor) valid() bool { return !c.At.IsZero() && c.ID !
 
 func (s *Service) guardrailEventAccess(r *http.Request, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
 	return s.resolveResourceAccess(r.Context(), resourceAccessRequest{
-		resource: "Guardrail Event", workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"), operation: operation,
+		resource:    "Guardrail Event",
+		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
+		operation:   operation,
 	})
 }
 
@@ -340,7 +343,7 @@ func (s *Service) guardrailTraceSource(ctx context.Context, access resourceAcces
 		if !allowed {
 			return nil, nil
 		}
-		if source.WorkspaceType == "coding" {
+		if source.WorkspaceType == string(agentzv1alpha1.WorkspaceTypeCoding) {
 			_, err := s.resolveCodingSession(ctx, target, source.AgentName, source.SessionID)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return nil, nil

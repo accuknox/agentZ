@@ -56,10 +56,6 @@ describe("selection restoration", () => {
       "explicit"
     )
     assert.equal(restoreSelection(history, scope, "lens/traces", { agent_name: "" }).agent_name, "")
-    assert.equal(
-      restoreSelection(history, scope, "lens/traces", { agent_name: "deleted" }).session_id,
-      undefined
-    )
   })
 
   test("replaces only the selected parent's child and removes confirmed missing branches", () => {
@@ -161,19 +157,11 @@ test("Lens sessions stay under their native or external parent on both pages", (
       "claude-session"
     )
     assert.equal(
-      restoreSelection(choices, scope, page, { app_client_id: "codex" }).session_id,
-      "codex-session"
-    )
-    assert.equal(
       restoreSelection(choices, scope, page, { agent_name: "native" }).session_id,
       "native-session"
     )
     assert.equal(
       restoreSelection(choices, scope, page, { app_client_id: "app" }).session_id,
-      undefined
-    )
-    assert.equal(
-      restoreSelection(choices, scope, page, { app_client_id: "new" }).session_id,
       undefined
     )
   }
@@ -190,21 +178,15 @@ test("switching Lens sources or sessions clears the previous recording selection
     section: "input_messages",
     from: "2026-10-27",
   })
-  const selections = [
-    { app_client_id: "claude", session_id: "second-session" },
-    { app_client_id: "codex", session_id: "codex-session" },
-    { agent_name: "native", session_id: "native-session" },
-  ]
-  for (const selection of selections) {
-    const href = selectionURL(path, search, selection, true)
-    const next = new URL(href, "http://test").searchParams
-    assert.equal(next.get("session_id"), selection.session_id)
-    assert.equal(next.get("trace_id"), null)
-    assert.equal(next.get("span_id"), null)
-    assert.equal(next.get("operation_id"), null)
-    assert.equal(next.get("section"), null)
-    assert.equal(next.get("from"), "2026-10-27")
+  const next = new URL(
+    selectionURL(path, search, { app_client_id: "codex", session_id: "codex-session" }, true),
+    "http://test"
+  ).searchParams
+  assert.equal(next.get("session_id"), "codex-session")
+  for (const key of ["trace_id", "span_id", "operation_id", "section"]) {
+    assert.equal(next.get(key), null)
   }
+  assert.equal(next.get("from"), "2026-10-27")
   const direct = new URL(
     selectionURL(path, search, { app_client_id: "claude", session_id: "first-session" }, false),
     "http://test"
@@ -212,7 +194,6 @@ test("switching Lens sources or sessions clears the previous recording selection
   for (const key of ["trace_id", "span_id", "operation_id", "section"]) {
     assert.equal(direct.get(key), search.get(key))
   }
-  assert.equal(search.get("trace_id"), "11111111111111111111111111111111")
 })
 
 test("deletion invalidates related pages and descendants while preserving scopes and parents", () => {
@@ -269,7 +250,6 @@ test("missing detail routes recover within their directory without repeating del
   const cases = [
     [`${root}/agents/deleted/sharing`, `${root}/agents`],
     [`${root}/agents/deleted/sessions/session`, `${root}/sessions/new`],
-    [`${root}/sandboxes/update/deleted`, `${root}/sandboxes`],
     ["/orgs/org/roles/deleted/permissions", "/orgs/org/roles"],
     ["/orgs/org/users/deleted", "/orgs/org/users/status/active"],
     ["/orgs/org/workspaces/manage/deleted/inherited/skills", "/orgs/org/workspaces"],

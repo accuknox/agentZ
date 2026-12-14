@@ -39,6 +39,24 @@ export type Draft = {
   version: string
 }
 
+const binaryPreviews = new Map<string, BinaryPreview>([
+  ["application/pdf", "pdf"],
+  ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "document"],
+  ["application/vnd.ms-excel", "spreadsheet"],
+  ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "spreadsheet"],
+])
+
+function draftFromFile(file: Pick<Draft, "content" | "truncated" | "version">): Draft {
+  return {
+    conflict: false,
+    content: file.content.replaceAll("\r\n", "\n"),
+    dirty: false,
+    lineEnding: file.content.includes("\r\n") ? "\r\n" : "\n",
+    truncated: file.truncated,
+    version: file.version,
+  }
+}
+
 export function EditorPane({
   agentName,
   draft,
@@ -64,16 +82,8 @@ export function EditorPane({
   const image = mediaType?.startsWith("image/") === true
   const presentation =
     mediaType === "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-  const binaryPreview: BinaryPreview | undefined = image
-    ? "image"
-    : mediaType === "application/pdf"
-      ? "pdf"
-      : mediaType === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-        ? "document"
-        : mediaType === "application/vnd.ms-excel" ||
-            mediaType === "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          ? "spreadsheet"
-          : undefined
+  let binaryPreview = mediaType ? binaryPreviews.get(mediaType) : undefined
+  if (image) binaryPreview = "image"
   const readText = mediaType !== undefined && binaryPreview === undefined && !presentation
   const fileQuery = useQuery({
     ...readAgentFileOptions({ headers, path: { agentName }, query: { path } }),
@@ -145,14 +155,7 @@ export function EditorPane({
       ) {
         return
       }
-      setDraft({
-        conflict: false,
-        content: file.content.replaceAll("\r\n", "\n"),
-        dirty: false,
-        lineEnding: file.content.includes("\r\n") ? "\r\n" : "\n",
-        truncated: file.truncated,
-        version: file.version,
-      })
+      setDraft(draftFromFile(file))
       return
     }
     if (draft.version !== file.version && !draft.conflict) {
@@ -212,7 +215,7 @@ export function EditorPane({
     )
   }
 
-  if (statQuery.isPending || (readText && fileQuery.isPending) || (text && !draft)) {
+  if (statQuery.isPending || (readText && fileQuery.isPending)) {
     return (
       <div
         aria-live="polite"
@@ -249,6 +252,24 @@ export function EditorPane({
       </div>
     )
   }
+
+  let previewContent: React.ReactNode = null
+  if (markdown)
+    previewContent = (
+      <MessageResponse className="mx-auto max-w-3xl px-8 py-6">{draft.content}</MessageResponse>
+    )
+  else if (json) previewContent = <JSONPreview content={draft.content} />
+  else if (csv || tsv)
+    previewContent = <DelimitedPreview content={draft.content} delimiter={tsv ? "\t" : ","} />
+  else if (html)
+    previewContent = (
+      <iframe
+        className="h-full w-full bg-white"
+        sandbox="allow-scripts"
+        srcDoc={draft.content}
+        title={`Preview of ${filename}`}
+      />
+    )
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -339,16 +360,7 @@ export function EditorPane({
             <Button
               onClick={() =>
                 void fileQuery.refetch().then((result) => {
-                  if (result.data) {
-                    setDraft({
-                      conflict: false,
-                      content: result.data.content.replaceAll("\r\n", "\n"),
-                      dirty: false,
-                      lineEnding: result.data.content.includes("\r\n") ? "\r\n" : "\n",
-                      truncated: result.data.truncated,
-                      version: result.data.version,
-                    })
-                  }
+                  if (result.data) setDraft(draftFromFile(result.data))
                 })
               }
               size="sm"
@@ -375,22 +387,7 @@ export function EditorPane({
       <div className="min-h-0 flex-1 overflow-hidden">
         {preview && canPreview ? (
           <div className="h-full animate-in overflow-auto duration-120 fade-in-0" key="preview">
-            {markdown ? (
-              <MessageResponse className="mx-auto max-w-3xl px-8 py-6">
-                {draft.content}
-              </MessageResponse>
-            ) : json ? (
-              <JSONPreview content={draft.content} />
-            ) : csv || tsv ? (
-              <DelimitedPreview content={draft.content} delimiter={tsv ? "\t" : ","} />
-            ) : html ? (
-              <iframe
-                className="h-full w-full bg-white"
-                sandbox="allow-scripts"
-                srcDoc={draft.content}
-                title={`Preview of ${filename}`}
-              />
-            ) : null}
+            {previewContent}
           </div>
         ) : (
           <div className="h-full animate-in duration-120 fade-in-0" key="editor">

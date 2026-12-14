@@ -1,12 +1,14 @@
 package observer
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -20,12 +22,6 @@ import (
 	"google.golang.org/grpc"
 
 	observerdb "github.com/accuknox/agentz/internal/observer/db"
-)
-
-var (
-	errTraceAgentNameMissing       = errors.New("agentz.agent_name missing")
-	errTraceSessionIDMissing       = errors.New("session.id missing")
-	errTraceTenantNamespaceMissing = errors.New("tenant namespace missing")
 )
 
 const (
@@ -125,7 +121,7 @@ func (r *traceReceiver) run(ctx context.Context, cfg Config) error {
 		err = <-errCh
 	case err = <-errCh:
 	}
-	if err != nil && err != grpc.ErrServerStopped {
+	if err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return fmt.Errorf("serve otlp trace grpc: %w", err)
 	}
 	return nil
@@ -155,7 +151,7 @@ func (r *traceReceiver) Export(ctx context.Context, req *tracev1.ExportTraceServ
 }
 
 func traceEventsFromOTLPRequest(req *tracev1.ExportTraceServiceRequest, app bool) ([]event, int) {
-	events := make([]event, 0)
+	var events []event
 	rejected := 0
 	for _, rs := range req.GetResourceSpans() {
 		resourceAttrs := attrsMap(rs.GetResource().GetAttributes())
@@ -217,6 +213,7 @@ func appOperationFromOTLPSpan(sp *tracepb.Span) (observerdb.InsertAppOperationPa
 		return observerdb.InsertAppOperationParams{}, errors.New("invalid app operation span")
 	}
 	attrs := attrsMap(sp.GetAttributes())
+	model := cmp.Or(attrs[attrGenAIResponseModel].GetStringValue(), attrs[attrGenAIRequestModel].GetStringValue())
 	operation := observerdb.InsertAppOperationParams{
 		OrganizationID:    attrs["agentz.organization_id"].GetStringValue(),
 		WorkspaceID:       attrs["agentz.workspace_id"].GetStringValue(),
@@ -239,7 +236,7 @@ func appOperationFromOTLPSpan(sp *tracepb.Span) (observerdb.InsertAppOperationPa
 		StatusCode:        statusCode(sp.GetStatus()),
 		ErrorType:         attrs[attrErrorType].GetStringValue(),
 		ErrorMessage:      cmp.Or(attrs[attrErrorMessage].GetStringValue(), sp.GetStatus().GetMessage()),
-		Model:             cmp.Or(attrs[attrGenAIResponseModel].GetStringValue(), attrs[attrGenAIRequestModel].GetStringValue()),
+		Model:             model,
 		ToolName:          attrs[attrGenAIToolName].GetStringValue(),
 	}
 	switch kind := attrs["agentz.agent_kind"].GetStringValue(); kind {
@@ -327,24 +324,25 @@ func appOperationFromOTLPSpan(sp *tracepb.Span) (observerdb.InsertAppOperationPa
 
 func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb.AnyValue) (traceSpanEvent, error) {
 	if sp == nil || len(sp.GetTraceId()) != 16 || len(sp.GetSpanId()) != 8 {
-		return traceSpanEvent{}, errTraceAgentNameMissing
+		return traceSpanEvent{}, errors.New("invalid trace or span id")
 	}
 
 	spanAttrs := attrsMap(sp.GetAttributes())
 
-	agentName := strings.TrimSpace(
-		firstStringAttr(spanAttrs, resourceAttrs, attrAgentZAgentName),
-	)
+	agentName := strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrAgentZAgentName))
 	if agentName == "" {
-		return traceSpanEvent{}, errTraceAgentNameMissing
+		return traceSpanEvent{}, errors.New("agentz.agent_name missing")
 	}
 
 	sessionID := cmp.Or(
 		strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrSessionID)),
 		strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrMCPSessionID)),
 	)
-	if sessionID == "" {
-		return traceSpanEvent{}, errTraceSessionIDMissing
+	// MCP from revision 2026-07-28 has no sessions, so its gateway spans
+	// identify only the Agent.
+	mcpGateway := resourceAttrs["service.name"].GetStringValue() == "agentz-mcp-gateway"
+	if sessionID == "" && !mcpGateway {
+		return traceSpanEvent{}, errors.New("session.id missing")
 	}
 
 	tenantNamespace := cmp.Or(
@@ -353,7 +351,7 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 		strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrServiceNamespace)),
 	)
 	if tenantNamespace == "" {
-		return traceSpanEvent{}, errTraceTenantNamespaceMissing
+		return traceSpanEvent{}, errors.New("tenant namespace missing")
 	}
 
 	start := unixNano(sp.GetStartTimeUnixNano())
@@ -379,110 +377,100 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 		spanAttrs[attrMCPToolName].GetStringValue(),
 	)
 
-	payload, strippedAttrs := extractSpanPayload(spanClass, spanAttrs)
+	payload, toolError, strippedAttrs := extractSpanPayload(spanClass, spanAttrs)
 	storedResourceAttrs := attrsForStorage(resourceAttrs)
 	delete(storedResourceAttrs, "os.type")
 	delete(storedResourceAttrs, "host.arch")
-	resourceJSON := marshalJSON(storedResourceAttrs)
-	spanJSON := marshalJSON(strippedAttrs)
-	var mcpToolCall *mcpToolCallEvent
+	traceID := append([]byte{}, sp.GetTraceId()...)
+	spanID := append([]byte{}, sp.GetSpanId()...)
+	payload.TraceID = traceID
+	payload.SpanID = spanID
+	payload.StartTime = start
+	var mcpToolCall *observerdb.InsertMCPToolInvocationParams
 	if spanClass == spanClassTool && toolName != "" {
-		connectionName := cmp.Or(
-			spanAttrs[attrMCPConnectionName].GetStringValue(),
-			spanAttrs[attrMCPDefaultTarget].GetStringValue(),
-		)
-		mcpToolName := cmp.Or(
-			spanAttrs[attrMCPToolName].GetStringValue(),
-			spanAttrs[attrGenAIToolName].GetStringValue(),
-		)
+		connectionName := cmp.Or(spanAttrs[attrMCPConnectionName].GetStringValue(), spanAttrs[attrMCPDefaultTarget].GetStringValue())
+		mcpToolName := cmp.Or(spanAttrs[attrMCPToolName].GetStringValue(), spanAttrs[attrGenAIToolName].GetStringValue())
 		if connectionName != "" && mcpToolName != "" {
 			failed := status == statusError
 			if !failed {
-				failed = hasPayloadValue(payload.toolError)
+				failed = hasPayloadValue(toolError)
 			}
 			if !failed {
 				result := mcpToolResult{}
-				err := json.Unmarshal(payload.toolResult, &result)
+				err := json.Unmarshal(payload.ToolResult, &result)
 				failed = err == nil && result.IsError
 			}
-			mcpToolCall = &mcpToolCallEvent{
-				agentName:         agentName,
-				traceID:           append([]byte{}, sp.GetTraceId()...),
-				spanID:            append([]byte{}, sp.GetSpanId()...),
-				startTime:         start,
-				endTime:           end,
-				durationNS:        durationNS,
-				mcpConnectionName: connectionName,
-				toolName:          mcpToolName,
-				sessionID:         sessionID,
-				failed:            failed,
+			mcpToolCall = &observerdb.InsertMCPToolInvocationParams{
+				TenantNamespace:   tenantNamespace,
+				AgentName:         agentName,
+				TraceID:           traceID,
+				SpanID:            spanID,
+				StartTime:         start,
+				EndTime:           end,
+				DurationNs:        durationNS,
+				McpConnectionName: connectionName,
+				ToolName:          mcpToolName,
+				SessionID:         sessionID,
+				Failed:            failed,
 			}
 		}
 	}
 
 	return traceSpanEvent{
-		tenantNamespace: tenantNamespace,
-		agentName:       agentName,
-		sessionID:       sessionID,
-		traceID:         append([]byte{}, sp.GetTraceId()...),
-		spanID:          append([]byte{}, sp.GetSpanId()...),
-		parentSpanID:    append([]byte{}, sp.GetParentSpanId()...),
-		startTime:       start,
-		endTime:         end,
-		durationNS:      durationNS,
-		name:            sp.GetName(),
-		spanClass:       spanClass,
-		operationName:   operationName,
-		kind:            spanKind(sp.GetKind()),
-		statusCode:      status,
-		errorType:       firstStringAttr(spanAttrs, resourceAttrs, attrErrorType),
-		errorMessage:    errorMessage,
-		model:           model,
-		toolName:        toolName,
-		inputTokens: cmp.Or(
-			spanAttrs[attrLLMTokenPrompt].GetIntValue(),
-			spanAttrs[attrGenAIInputTokens].GetIntValue(),
-		),
-		outputTokens: cmp.Or(
-			spanAttrs[attrLLMTokenCompletion].GetIntValue(),
-			spanAttrs[attrGenAIOutputTokens].GetIntValue(),
-		),
-		cachedInputTokens: cmp.Or(
-			spanAttrs[attrLLMTokenCacheRead].GetIntValue(),
-			spanAttrs[attrGenAICacheRead].GetIntValue(),
-		),
-		cachedWriteTokens: cmp.Or(
-			spanAttrs[attrLLMTokenCacheWrite].GetIntValue(),
-			spanAttrs[attrGenAICacheWrite].GetIntValue(),
-		),
-		costUSD:            attrFloat64(spanAttrs, attrLLMCostTotal),
-		llmFinishReason:    spanAttrs[attrLLMFinishReason].GetStringValue(),
-		resourceAttributes: resourceJSON,
-		spanAttributes:     spanJSON,
-		payload:            payload,
-		mcpToolCall:        mcpToolCall,
+		span: observerdb.InsertTraceSpanParams{
+			TenantNamespace:    tenantNamespace,
+			AgentName:          agentName,
+			SessionID:          sessionID,
+			TraceID:            traceID,
+			SpanID:             spanID,
+			ParentSpanID:       append([]byte{}, sp.GetParentSpanId()...),
+			StartTime:          start,
+			EndTime:            end,
+			DurationNs:         durationNS,
+			Name:               sp.GetName(),
+			SpanClass:          spanClass,
+			OperationName:      operationName,
+			Kind:               spanKind(sp.GetKind()),
+			StatusCode:         status,
+			ErrorType:          firstStringAttr(spanAttrs, resourceAttrs, attrErrorType),
+			ErrorMessage:       errorMessage,
+			Model:              model,
+			ToolName:           toolName,
+			InputTokens:        cmp.Or(spanAttrs[attrLLMTokenPrompt].GetIntValue(), spanAttrs[attrGenAIInputTokens].GetIntValue()),
+			OutputTokens:       cmp.Or(spanAttrs[attrLLMTokenCompletion].GetIntValue(), spanAttrs[attrGenAIOutputTokens].GetIntValue()),
+			CachedInputTokens:  cmp.Or(spanAttrs[attrLLMTokenCacheRead].GetIntValue(), spanAttrs[attrGenAICacheRead].GetIntValue()),
+			CachedWriteTokens:  cmp.Or(spanAttrs[attrLLMTokenCacheWrite].GetIntValue(), spanAttrs[attrGenAICacheWrite].GetIntValue()),
+			CostUsd:            attrFloat64(spanAttrs, attrLLMCostTotal),
+			LlmFinishReason:    spanAttrs[attrLLMFinishReason].GetStringValue(),
+			ResourceAttributes: marshalJSON(storedResourceAttrs),
+			SpanAttributes:     marshalJSON(strippedAttrs),
+		},
+		payload:     payload,
+		mcpToolCall: mcpToolCall,
 	}, nil
 }
 
-func extractSpanPayload(spanClass string, attrs map[string]*commonpb.AnyValue) (traceSpanPayload, map[string]any) {
-	out := attrsForStorage(attrs)
+func extractSpanPayload(spanClass string, attrs map[string]*commonpb.AnyValue) (payload observerdb.InsertTraceSpanPayloadParams, toolError []byte, out map[string]any) {
+	out = attrsForStorage(attrs)
 	// Captured guardrail evidence has its own permission and expiry contract.
 	// Keeping it in generic span attributes would bypass event retention.
 	delete(out, attrGuardrailEvaluations)
 	delete(out, "agentz.guardrail_request")
-	inputMessages := []byte(null)
-	outputMessages := []byte(null)
+	payload = observerdb.InsertTraceSpanPayloadParams{
+		InputMessages:  []byte(null),
+		OutputMessages: []byte(null),
+		ToolArguments:  []byte(null),
+		ToolResult:     []byte(null),
+	}
 	if spanClass == spanClassLLM {
-		inputMessages = extractJSONPayload(out, attrLLMInputMessages)
-		outputMessages = extractJSONPayload(out, attrLLMOutputMessages)
+		payload.InputMessages = extractJSONPayload(out, attrLLMInputMessages)
+		payload.OutputMessages = extractJSONPayload(out, attrLLMOutputMessages)
 	}
 
-	toolArguments := []byte(null)
-	toolResult := []byte(null)
-	toolError := []byte(null)
+	toolError = []byte(null)
 	if spanClass == spanClassTool {
-		toolArguments = extractJSONPayload(out, attrToolParameters)
-		toolResult = extractJSONPayload(out, attrOutputValue)
+		payload.ToolArguments = extractJSONPayload(out, attrToolParameters)
+		payload.ToolResult = extractJSONPayload(out, attrOutputValue)
 		toolError = extractJSONPayload(out, attrToolError)
 
 		delete(out, attrInputValue)
@@ -490,13 +478,7 @@ func extractSpanPayload(spanClass string, attrs map[string]*commonpb.AnyValue) (
 		delete(out, attrOutputMimeType)
 	}
 
-	return traceSpanPayload{
-		inputMessages:  inputMessages,
-		outputMessages: outputMessages,
-		toolArguments:  toolArguments,
-		toolResult:     toolResult,
-		toolError:      toolError,
-	}, out
+	return payload, toolError, out
 }
 
 func extractJSONPayload(attrs map[string]any, key string) []byte {
@@ -548,10 +530,7 @@ func attrsMap(attrs []*commonpb.KeyValue) map[string]*commonpb.AnyValue {
 }
 
 func anyValue(v *commonpb.AnyValue) any {
-	if v == nil {
-		return nil
-	}
-	switch x := v.Value.(type) {
+	switch x := v.GetValue().(type) {
 	case *commonpb.AnyValue_StringValue:
 		return x.StringValue
 	case *commonpb.AnyValue_BoolValue:
@@ -584,9 +563,6 @@ func anyValue(v *commonpb.AnyValue) any {
 }
 
 func jsonValue(v any) []byte {
-	if v == nil {
-		return []byte(null)
-	}
 	switch value := v.(type) {
 	case []byte:
 		if json.Valid(value) {
@@ -617,12 +593,7 @@ func firstStringAttr(first, second map[string]*commonpb.AnyValue, key string) st
 }
 
 func attrFloat64(attrs map[string]*commonpb.AnyValue, key string) float64 {
-	v, ok := attrs[key]
-	if !ok || v == nil {
-		return 0
-	}
-
-	switch x := v.Value.(type) {
+	switch x := attrs[key].GetValue().(type) {
 	case *commonpb.AnyValue_DoubleValue:
 		return x.DoubleValue
 	case *commonpb.AnyValue_IntValue:
@@ -641,7 +612,7 @@ func attrsForStorage(attrs map[string]*commonpb.AnyValue) map[string]any {
 }
 
 func unixNano(v uint64) time.Time {
-	if v > uint64(1<<63-1) {
+	if v > math.MaxInt64 {
 		return time.Unix(0, 0).UTC()
 	}
 	return time.Unix(0, int64(v)).UTC()
@@ -676,9 +647,6 @@ func statusCode(status *tracepb.Status) string {
 }
 
 func hasPayloadValue(raw []byte) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	trimmed := strings.TrimSpace(string(raw))
-	return trimmed != "" && trimmed != null
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && string(trimmed) != null
 }

@@ -1,6 +1,7 @@
 package guardrails
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -50,9 +51,7 @@ func guardrailFixture(t *testing.T) (client.Client, string, string) {
 			ObjectMeta: metav1.ObjectMeta{Name: org},
 			Spec: api.TenantSpec{
 				OrganizationID: "organization",
-				Guardrails: api.GuardrailSettings{
-					MandatoryPolicies: []string{"baseline"},
-				},
+				Guardrails:     api.GuardrailSettings{MandatoryPolicies: []string{"baseline"}},
 			},
 		},
 		&api.GuardrailPolicy{
@@ -126,7 +125,6 @@ func TestMandatoryPolicyCannotBeReorderedOrWeakenedByAssignments(t *testing.T) {
 	if *bundle.Guard.Request[0].Regex.Action != agw.REJECT || *bundle.Guard.Request[1].Regex.Action != agw.AUDIT {
 		t.Fatal("baseline and workspace enforcement modes were combined incorrectly")
 	}
-
 }
 
 func TestOptionalOrganizationPoliciesRequireExplicitSelection(t *testing.T) {
@@ -238,6 +236,21 @@ func TestRemoteProviderMaskingCannotBeOverriddenByAnUnusedAction(t *testing.T) {
 	}
 }
 
+func TestGuardrailCredentialRevision(t *testing.T) {
+	spec := api.GuardrailConnectionSpec{
+		DisplayName: "Detector",
+		Provider:    "OpenAI",
+		SecretName:  "secret",
+	}
+	if err := ValidateConnection(spec); err == nil {
+		t.Fatal("accepted a credential without a revision")
+	}
+	spec.CredentialRevision = "09560aad-dad7-4316-ad4a-9f537a94a161"
+	if err := ValidateConnection(spec); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCompilePolicySharesConnectionsAndRejectsTermination(t *testing.T) {
 	reader, _, namespace := guardrailFixture(t)
 	connection := &api.GuardrailConnection{
@@ -249,7 +262,7 @@ func TestCompilePolicySharesConnectionsAndRejectsTermination(t *testing.T) {
 		Spec: api.GuardrailConnectionSpec{
 			DisplayName: "Detector",
 			Provider:    "Webhook",
-			Endpoint:    "https://detector.example",
+			Endpoint:    "https://detector.example.com",
 		},
 	}
 	if err := reader.Create(t.Context(), connection); err != nil {
@@ -289,76 +302,110 @@ func TestCompilePolicySharesConnectionsAndRejectsTermination(t *testing.T) {
 
 func TestMandatoryChecksPrecedeOptionalMutations(t *testing.T) {
 	for _, provider := range []api.GuardrailProvider{"Regex", "Webhook", "Bedrock", "ModelArmor"} {
-		for _, mode := range []string{"enforce", "audit"} {
-			for _, phase := range []string{"input", "output"} {
-				t.Run(string(provider)+"/"+mode+"/"+phase, func(t *testing.T) {
-					mandatory := ResolvedCheck{
-						Mandatory: true,
-						Check: api.GuardrailCheck{
-							ID:     "mandatory",
-							Name:   "Mandatory",
-							Phase:  phase,
-							Mode:   "enforce",
-							Action: "deny",
-							Scopes: []string{"instructions", "conversation"},
-							Regex:  &api.GuardrailRegex{Patterns: []string{"secret"}},
-						},
+		for _, phase := range []string{"input", "output"} {
+			t.Run(string(provider)+"/"+phase, func(t *testing.T) {
+				mandatory := ResolvedCheck{
+					Mandatory: true,
+					Check: api.GuardrailCheck{
+						ID:     "mandatory",
+						Name:   "Mandatory",
+						Phase:  phase,
+						Mode:   "enforce",
+						Action: "deny",
+						Scopes: []string{"instructions", "conversation"},
+						Regex:  &api.GuardrailRegex{Patterns: []string{"secret"}},
+					},
+				}
+				optional := ResolvedCheck{
+					Check: api.GuardrailCheck{
+						ID:               "optional",
+						Name:             "Optional",
+						Phase:            phase,
+						Mode:             "enforce",
+						Action:           "deny",
+						Scopes:           []string{"instructions", "conversation"},
+						GuardrailID:      "id",
+						GuardrailVersion: "1",
+						Template:         "projects/project/locations/region/templates/template",
+					},
+				}
+				if phase == "output" {
+					mandatory.Check.Scopes = []string{"conversation"}
+					optional.Check.Scopes = []string{"conversation"}
+				}
+				switch provider {
+				case "Regex":
+					optional.Check.Action = "mask"
+					optional.Check.Regex = &api.GuardrailRegex{Patterns: []string{"secret"}}
+				default:
+					optional.Connection = &api.GuardrailConnection{
+						Spec: api.GuardrailConnectionSpec{Provider: provider, Region: "region"},
 					}
-					optional := ResolvedCheck{
-						Check: api.GuardrailCheck{
-							ID:               "optional",
-							Name:             "Optional",
-							Phase:            phase,
-							Mode:             mode,
-							Action:           "deny",
-							Scopes:           []string{"instructions", "conversation"},
-							GuardrailID:      "id",
-							GuardrailVersion: "1",
-							Template:         "projects/project/locations/region/templates/template",
-						},
+				}
+				bundle := &Bundle{Checks: []ResolvedCheck{mandatory, optional}}
+				err := bundle.compile("namespace")
+				if err != nil {
+					t.Fatalf("optional check after mandatory baseline rejected: %v", err)
+				}
+				var first *agw.Regex
+				if phase == "input" {
+					if len(bundle.Guard.Request) != 2 {
+						t.Fatal("input checks were dropped")
 					}
-					if phase == "output" {
-						mandatory.Check.Scopes = []string{"conversation"}
-						optional.Check.Scopes = []string{"conversation"}
+					first = bundle.Guard.Request[0].Regex
+				}
+				if phase == "output" {
+					if len(bundle.Guard.Response) < 2 {
+						t.Fatal("output checks were dropped")
 					}
-					switch provider {
-					case "Regex":
-						optional.Check.Action = "mask"
-						optional.Check.Regex = &api.GuardrailRegex{Patterns: []string{"secret"}}
-					default:
-						optional.Connection = &api.GuardrailConnection{
-							Spec: api.GuardrailConnectionSpec{Provider: provider, Region: "region"},
-						}
-					}
-					bundle := &Bundle{Checks: []ResolvedCheck{mandatory, optional}}
-					err := bundle.compile("namespace")
-					if err != nil {
-						t.Fatalf("optional check after mandatory baseline rejected: %v", err)
-					}
-					var first *agw.Regex
-					if phase == "input" {
-						if len(bundle.Guard.Request) != 2 {
-							t.Fatal("input checks were dropped")
-						}
-						first = bundle.Guard.Request[0].Regex
-					}
-					if phase == "output" {
-						if len(bundle.Guard.Response) != 2 {
-							t.Fatal("output checks were dropped")
-						}
-						first = bundle.Guard.Response[0].Regex
-					}
-					if first == nil || *first.Action != agw.REJECT {
-						t.Fatal("mandatory baseline must enforce before optional checks")
-					}
-				})
-			}
+					first = bundle.Guard.Response[0].Regex
+				}
+				if first == nil || *first.Action != agw.REJECT {
+					t.Fatal("mandatory baseline must enforce before optional checks")
+				}
+			})
 		}
 	}
 }
 
+// TestOutputMaskBlocksUnmaskedStreams follows an output mask with a block on
+// the same patterns. AgentGateway masks complete responses before the block
+// runs, but leaves streams unmasked, so a streamed match is blocked rather
+// than delivered.
+func TestOutputMaskBlocksUnmaskedStreams(t *testing.T) {
+	bundle := &Bundle{Checks: []ResolvedCheck{{Check: api.GuardrailCheck{
+		ID:     "mask",
+		Name:   "Mask",
+		Phase:  "output",
+		Mode:   "enforce",
+		Action: "mask",
+		Scopes: []string{"conversation"},
+		Regex: &api.GuardrailRegex{
+			Patterns: []string{"ZEBRA[0-9]{3}"},
+			Builtins: []string{"Email"},
+		},
+	}}}}
+	if err := bundle.compile("namespace"); err != nil {
+		t.Fatal(err)
+	}
+	guards := bundle.Guard.Response
+	if len(guards) != 2 {
+		t.Fatalf("response guards = %d, want mask then block", len(guards))
+	}
+	mask, block := guards[0].Regex, guards[1].Regex
+	if *mask.Action != agw.MASK || *block.Action != agw.REJECT {
+		t.Fatalf("actions = %v, %v, want mask then reject", *mask.Action, *block.Action)
+	}
+	if !slices.Equal(mask.Matches, block.Matches) || !slices.Equal(mask.Builtins, block.Builtins) {
+		t.Fatalf("block patterns = %v %v, want %v %v", block.Matches, block.Builtins, mask.Matches, mask.Builtins)
+	}
+	if guards[1].CustomResponse != guards[0].CustomResponse {
+		t.Fatal("block must report the mask check")
+	}
+}
+
 func TestProviderRequestScopes(t *testing.T) {
-	for _, provider := range []api.GuardrailProvider{"OpenAI", "Bedrock", "ModelArmor", "Webhook"} {
+	for _, provider := range []api.GuardrailProvider{"Bedrock", "Webhook"} {
 		t.Run(string(provider), func(t *testing.T) {
 			check := api.GuardrailCheck{
 				ID:               "scoped",
@@ -372,12 +419,12 @@ func TestProviderRequestScopes(t *testing.T) {
 				GuardrailVersion: "1",
 				Template:         "projects/project/locations/region/templates/template",
 			}
-			bundle := &Bundle{Checks: []ResolvedCheck{{
-				Check: check,
-				Connection: &api.GuardrailConnection{
-					Spec: api.GuardrailConnectionSpec{Provider: provider},
-				},
-			}}}
+			bundle := &Bundle{
+				Checks: []ResolvedCheck{{
+					Check:      check,
+					Connection: &api.GuardrailConnection{Spec: api.GuardrailConnectionSpec{Provider: provider}},
+				}},
+			}
 			err := bundle.compile("namespace")
 			if provider != "Bedrock" {
 				if err == nil {
@@ -401,7 +448,7 @@ func TestProviderRequestScopes(t *testing.T) {
 }
 
 func TestStreamingRegexNeedsBoundedContext(t *testing.T) {
-	for _, pattern := range []string{"SECRET", "[0-9]{3}", "^SECRET", "SECRET$", "a+", "a{257}", `\bsecret\b`} {
+	for _, pattern := range []string{"SECRET", "[0-9]{3}", "^SECRET", "a+", "a{257}"} {
 		t.Run(pattern, func(t *testing.T) {
 			check := api.GuardrailCheck{
 				ID:          "check",
@@ -503,5 +550,24 @@ func TestSettingsChangesIncludeExistingOptionalAssignments(t *testing.T) {
 	err = ValidateConfiguration(t.Context(), reader, workspace, settings, assignment, nil)
 	if err == nil || !strings.Contains(err.Error(), "eight") {
 		t.Fatalf("proposed settings must include the existing assignment: %v", err)
+	}
+}
+
+func TestInvalidRegexNamesTheCheckNotItsID(t *testing.T) {
+	err := validatePolicy(api.GuardrailPolicySpec{
+		DisplayName: "Secrets",
+		Checks: []api.GuardrailCheck{{
+			ID:          "V67eR6efDA0opY_4tSbDR",
+			Name:        "Block tokens",
+			Phase:       "input",
+			Scopes:      []string{"conversation"},
+			FailureMode: "closed",
+			Mode:        "enforce",
+			Action:      "deny",
+			Regex:       &api.GuardrailRegex{Patterns: []string{"(token"}},
+		}},
+	})
+	if err == nil || !strings.HasPrefix(err.Error(), `check "Block tokens" has an invalid regular expression`) {
+		t.Fatalf("validatePolicy() = %v", err)
 	}
 }

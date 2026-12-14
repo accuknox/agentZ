@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
-	"time"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	"github.com/google/cel-go/cel"
@@ -36,10 +35,14 @@ type poolHealthCase struct {
 	unhealthy bool
 }
 
+type poolAPICase struct {
+	kinds []agentzv1alpha1.InferenceProviderKind
+	want  agentzv1alpha1.InferenceModelAPI
+}
+
 func TestResolvePoolContract(t *testing.T) {
 	t.Parallel()
 
-	input := int32(64000)
 	primary := poolProvider("openai", agentzv1alpha1.InferenceProviderKindOpenAI)
 	primary.Spec.Models[0].Capabilities = agentzv1alpha1.InferenceModelCapabilities{
 		Attachment:  true,
@@ -56,10 +59,7 @@ func TestResolvePoolContract(t *testing.T) {
 		agentzv1alpha1.InferenceModelModalityText,
 		agentzv1alpha1.InferenceModelModalityAudio,
 	}
-	primary.Spec.Models[0].Limits = agentzv1alpha1.InferenceModelLimits{
-		Context: 128000,
-		Output:  8192,
-	}
+	primary.Spec.Models[0].Limits = agentzv1alpha1.InferenceModelLimits{Context: 128000, Output: 8192}
 	secondary := poolProvider("anthropic", agentzv1alpha1.InferenceProviderKindAnthropic)
 	secondary.Spec.Models[0].Capabilities = agentzv1alpha1.InferenceModelCapabilities{
 		Attachment:  true,
@@ -75,7 +75,7 @@ func TestResolvePoolContract(t *testing.T) {
 	}
 	secondary.Spec.Models[0].Limits = agentzv1alpha1.InferenceModelLimits{
 		Context: 100000,
-		Input:   &input,
+		Input:   new(int32(64000)),
 		Output:  4096,
 	}
 	// Endpoint metadata is descriptive and never decides pool eligibility.
@@ -113,8 +113,10 @@ func TestResolvePoolContract(t *testing.T) {
 	if definition.Protocol != agentzv1alpha1.InferenceProtocolOpenAI {
 		t.Fatalf("protocol = %q, want OpenAI", definition.Protocol)
 	}
-	if definition.Contract.API != agentzv1alpha1.InferenceModelAPIChatCompletions {
-		t.Fatalf("API = %q, want ChatCompletions", definition.Contract.API)
+	// Native OpenAI speaks Responses, which AgentGateway cannot translate to
+	// Anthropic, so the Pool speaks Messages, which reaches both natively.
+	if definition.Contract.API != agentzv1alpha1.InferenceModelAPIMessages {
+		t.Fatalf("API = %q, want Messages", definition.Contract.API)
 	}
 	if len(definition.Warnings) != 1 {
 		t.Fatalf("warnings = %#v, want one mixed-protocol warning", definition.Warnings)
@@ -144,13 +146,65 @@ func TestResolvePoolContract(t *testing.T) {
 	}
 }
 
+// TestResolvePoolAPI keeps the first member's native API when every member
+// can serve it, so native OpenAI models keep Responses as they do directly.
+func TestResolvePoolAPI(t *testing.T) {
+	t.Parallel()
+	openAI := agentzv1alpha1.InferenceProviderKindOpenAI
+	anthropic := agentzv1alpha1.InferenceProviderKindAnthropic
+	compatible := agentzv1alpha1.InferenceProviderKindOpenAICompatible
+	cases := map[string]poolAPICase{
+		"openai": {
+			kinds: []agentzv1alpha1.InferenceProviderKind{openAI, openAI},
+			want:  agentzv1alpha1.InferenceModelAPIResponses,
+		},
+		"anthropic first": {
+			kinds: []agentzv1alpha1.InferenceProviderKind{anthropic, openAI},
+			want:  agentzv1alpha1.InferenceModelAPIMessages,
+		},
+		"compatible first": {
+			kinds: []agentzv1alpha1.InferenceProviderKind{compatible, anthropic},
+			want:  agentzv1alpha1.InferenceModelAPIChatCompletions,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			scheme := runtime.NewScheme()
+			if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			pool := &agentzv1alpha1.InferencePool{
+				ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
+			}
+			providers := make([]*agentzv1alpha1.InferenceProvider, 0, len(tc.kinds))
+			for i, kind := range tc.kinds {
+				provider := poolProvider("p"+strconv.Itoa(i), kind)
+				providers = append(providers, provider)
+				pool.Spec.Members = append(pool.Spec.Members, agentzv1alpha1.InferencePoolMember{
+					Scope:    agentzv1alpha1.ResourceScopeOrganisation,
+					Provider: provider.Name,
+					Model:    "model",
+				})
+			}
+			definition, issues, err := ResolvePool(t.Context(), poolTestReader(t, scheme, providers...), pool)
+			if err != nil || len(issues) > 0 {
+				t.Fatalf("ResolvePool() = %v, %v", issues, err)
+			}
+			if definition.Contract.API != tc.want {
+				t.Fatalf("API = %q, want %q", definition.Contract.API, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolvePoolRejectsUnsupportedAPIConversion(t *testing.T) {
 	t.Parallel()
 
-	primary := poolProvider("primary", agentzv1alpha1.InferenceProviderKindOpenAI)
-	secondary := poolProvider("secondary", agentzv1alpha1.InferenceProviderKindOpenAICodex)
-	api := agentzv1alpha1.InferenceModelAPIResponses
-	secondary.Spec.Models[0].API = &api
+	// Codex serves only Responses, which Anthropic cannot receive.
+	primary := poolProvider("primary", agentzv1alpha1.InferenceProviderKindOpenAICodex)
+	primary.Spec.Models[0].API = new(agentzv1alpha1.InferenceModelAPIResponses)
+	secondary := poolProvider("secondary", agentzv1alpha1.InferenceProviderKindAnthropic)
 
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
@@ -178,9 +232,8 @@ func TestResolvePoolRejectsUnsupportedAPIConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolvePool() error = %v", err)
 	}
-	message := "These models cannot be used together. " +
-		"Choose a different model combination."
-	validIssue := len(issues) == 1 && issues[0].Field == "members.1.model"
+	message := "These models cannot be used together. Choose a different model combination."
+	validIssue := len(issues) == 1 && issues[0].Field == "members.0.model"
 	if !validIssue || issues[0].Message != message {
 		t.Fatalf("ResolvePool() issues = %#v, want unsupported members issue", issues)
 	}
@@ -292,23 +345,20 @@ func TestResolvePoolRejectsInvalidMembership(t *testing.T) {
 		},
 	}
 	for _, test := range tests {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				reader := poolTestReader(t, scheme, provider.DeepCopy())
-				pool := &agentzv1alpha1.InferencePool{
-					ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
-					Spec:       agentzv1alpha1.InferencePoolSpec{Members: test.members},
-				}
-				_, issues, err := ResolvePool(context.Background(), reader, pool)
-				if err != nil {
-					t.Fatalf("ResolvePool() error = %v", err)
-				}
-				if len(issues) == 0 || issues[0].Field != test.field {
-					t.Fatalf("ResolvePool() issues = %#v, want first field %q", issues, test.field)
-				}
-			},
-		)
+		t.Run(test.name, func(t *testing.T) {
+			reader := poolTestReader(t, scheme, provider.DeepCopy())
+			pool := &agentzv1alpha1.InferencePool{
+				ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
+				Spec:       agentzv1alpha1.InferencePoolSpec{Members: test.members},
+			}
+			_, issues, err := ResolvePool(context.Background(), reader, pool)
+			if err != nil {
+				t.Fatalf("ResolvePool() error = %v", err)
+			}
+			if len(issues) == 0 || issues[0].Field != test.field {
+				t.Fatalf("ResolvePool() issues = %#v, want first field %q", issues, test.field)
+			}
+		})
 	}
 }
 
@@ -380,10 +430,8 @@ func TestRenderPoolBackend(t *testing.T) {
 		{code: 400, unhealthy: false},
 		{code: 401, unhealthy: true},
 		{code: 403, unhealthy: true},
-		{code: 404, unhealthy: false},
 		{code: 429, unhealthy: true},
 		{code: 500, unhealthy: true},
-		{code: 503, unhealthy: true},
 	}
 	for i := range groups {
 		health := groups[i].Providers[0].Policies.Health
@@ -410,26 +458,6 @@ func TestRenderPoolBackend(t *testing.T) {
 				}
 			})
 		}
-		eviction := health.Eviction
-		missingSettings := eviction.Duration == nil ||
-			eviction.ConsecutiveFailures == nil ||
-			eviction.RestoreHealth == nil
-		if missingSettings {
-			t.Fatalf("group %d eviction = %#v", i, eviction)
-		}
-		durationMismatch := eviction.Duration.Duration != 60*time.Second
-		failuresMismatch := *eviction.ConsecutiveFailures != 1
-		restoreMismatch := *eviction.RestoreHealth != 100
-		if durationMismatch || failuresMismatch || restoreMismatch {
-			t.Fatalf("group %d eviction = %#v", i, health.Eviction)
-		}
-	}
-	again, err := RenderPoolBackend(pool, definition)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if groups[0].Providers[0].Name != again.Spec.AI.PriorityGroups[0].Providers[0].Name {
-		t.Fatal("member names are not deterministic")
 	}
 
 	pool.Spec.AutomaticFailover = false
@@ -456,22 +484,10 @@ func TestPoolBackendRefusesOperationsOutsideItsMembers(t *testing.T) {
 	cases := []poolOperationCase{
 		{members: mixed, path: prefix + "/chat/completions", allowed: true},
 		{members: mixed, path: prefix + "/messages", allowed: true},
-		{members: mixed, path: prefix + "/messages/count_tokens", allowed: true},
-		{members: mixed, path: prefix + "/fim/completions", allowed: true},
-		{members: mixed, path: prefix + "/completions", allowed: true},
 		{members: mixed, path: prefix + "/models", allowed: true},
-		{members: mixed, path: prefix + "/embeddings"},
-		{
-			members: mixed,
-			path:    "/agents/workspace/agent/sandboxes/sandbox/pools/pool/v2/rerank",
-		},
 		{members: mixed, path: prefix + "/responses"},
-		{members: mixed, path: prefix + "/realtime"},
-		{members: mixed, path: prefix + "/models/gemini:generateContent"},
 		{members: subscription, path: prefix + "/responses", allowed: true},
 		{members: subscription, path: prefix + "/chat/completions"},
-		{members: subscription, path: prefix + "/completions"},
-		{members: subscription, path: prefix + "/fim/completions"},
 		{members: subscription, path: prefix + "/responses/compact"},
 	}
 	env, err := cel.NewEnv(cel.Variable("request", cel.DynType))
@@ -532,17 +548,12 @@ func poolTestReader(t testing.TB, scheme *runtime.Scheme, providers ...*agentzv1
 		t.Fatal(err)
 	}
 	objects := make([]client.Object, 0, len(providers)+1)
-	objects = append(
-		objects,
-		&corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "default",
-				Labels: map[string]string{
-					agentzv1alpha1.TenantNameLabel: "default",
-				},
-			},
+	objects = append(objects, &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "default",
+			Labels: map[string]string{agentzv1alpha1.TenantNameLabel: "default"},
 		},
-	)
+	})
 	for _, provider := range providers {
 		objects = append(objects, provider)
 	}

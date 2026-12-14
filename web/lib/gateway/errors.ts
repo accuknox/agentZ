@@ -1,11 +1,9 @@
 import type { Error as GatewayError } from "@/lib/gateway/client"
-import { zError } from "@/lib/gateway/client/zod.gen"
 
 /** gatewayErrorInterceptor keeps transport failures readable by API consumers. */
 export function gatewayErrorInterceptor(error: unknown, response?: Response): GatewayError {
   // A generated response type cannot guarantee that a proxy returns API JSON.
-  const parsed = zError.safeParse(error)
-  if (parsed.success && parsed.data.message.trim()) return parsed.data
+  if (isGatewayError(error)) return error
 
   if (!response) {
     return {
@@ -20,6 +18,14 @@ export function gatewayErrorInterceptor(error: unknown, response?: Response): Ga
   }
 }
 
+function isGatewayError(value: unknown): value is GatewayError {
+  if (typeof value !== "object" || value === null) return false
+  const { code, message } = value as Record<string, unknown>
+  return (
+    typeof code === "string" && code !== "" && typeof message === "string" && message.trim() !== ""
+  )
+}
+
 /**
  * GATEWAY_UNAUTHORIZED is the error message that survives the Server Action
  * boundary. instanceof is unreliable there (errors are reconstructed as plain
@@ -31,8 +37,8 @@ export const GATEWAY_UNAUTHORIZED = "GATEWAY_UNAUTHORIZED" as const
 /**
  * GatewayUnauthorizedError is thrown from currentGatewayAuthToken when
  * the session is missing or revoked, instead of calling redirect().
- * redirect() throws NEXT_REDIRECT which the hey-api SDK's request()
- * try/catch swallows; this error is converted back to a redirect() by
+ * redirect() throws NEXT_REDIRECT, which the hey-api SDK's request()
+ * try/catch swallows. This error is converted back to a redirect() by
  * the error interceptor (which runs inside the SDK's catch, so its
  * throw escapes cleanly).
  */

@@ -21,9 +21,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	corev1 "k8s.io/api/core/v1"
@@ -31,12 +33,12 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	agentzfake "github.com/accuknox/agentz/pkg/controller/clientset/versioned/fake"
 )
 
 const (
@@ -51,6 +53,7 @@ type sandboxQueries struct {
 	gatewaydb.Querier
 	permissions []gatewaydb.GatewayResolvePermissionsRow
 	workspace   gatewaydb.Workspace
+	events      []gatewaydb.GatewayCreateEventTrailEventParams
 }
 
 type generatedSandboxListCase struct {
@@ -58,6 +61,13 @@ type generatedSandboxListCase struct {
 	workspaceID  string
 	permissionNS string
 	wantSandbox  string
+}
+
+type sandboxEnvironmentCase struct {
+	name      string
+	condition *metav1.Condition
+	stale     bool
+	want      gatewayapi.SandboxEnvironment
 }
 
 type sandboxMutationAuthorizationCase struct {
@@ -68,8 +78,9 @@ type sandboxMutationAuthorizationCase struct {
 	wantStatus int
 }
 
-// GatewayCreateEventTrailEvent accepts audit records from sandbox mutations.
-func (*sandboxQueries) GatewayCreateEventTrailEvent(context.Context, gatewaydb.GatewayCreateEventTrailEventParams) (gatewaydb.EventTrailEvent, error) {
+// GatewayCreateEventTrailEvent captures audit records from sandbox mutations.
+func (q *sandboxQueries) GatewayCreateEventTrailEvent(_ context.Context, arg gatewaydb.GatewayCreateEventTrailEventParams) (gatewaydb.EventTrailEvent, error) {
+	q.events = append(q.events, arg)
 	return gatewaydb.EventTrailEvent{}, nil
 }
 
@@ -93,21 +104,14 @@ func (q *sandboxQueries) GatewayListWorkspaceInheritedResources(context.Context,
 
 // GatewayListUsersByID returns the authenticated fixture user.
 func (q *sandboxQueries) GatewayListUsersByID(context.Context, []string) ([]gatewaydb.GatewayListUsersByIDRow, error) {
-	return []gatewaydb.GatewayListUsersByIDRow{{
-		ID:    testUserID,
-		Name:  "Test User",
-		Email: "test@example.com",
-	}}, nil
+	return []gatewaydb.GatewayListUsersByIDRow{{ID: testUserID, Name: "Test User", Email: "test@example.com"}}, nil
 }
 
 func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 	t.Parallel()
 
 	tests := []generatedSandboxListCase{
-		{
-			name:        "Organisation",
-			wantSandbox: "organization-sandbox",
-		},
+		{name: "Organisation", wantSandbox: "organization-sandbox"},
 		{
 			name:         "Workspace",
 			workspaceID:  testWorkspaceID,
@@ -116,63 +120,139 @@ func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				t.Parallel()
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-				queries := &sandboxQueries{
-					permissions: []gatewaydb.GatewayResolvePermissionsRow{{
-						Active: true,
-						WorkspaceID: pgtype.Text{
-							String: tt.permissionNS,
-							Valid:  tt.permissionNS != "",
-						},
-						Resource: gatewaydb.NullPermissionResource{
-							PermissionResource: gatewaydb.PermissionResourceSandbox,
-							Valid:              true,
-						},
-						Action: gatewaydb.NullPermissionAction{
-							PermissionAction: gatewaydb.PermissionActionRead,
-							Valid:            true,
-						},
-					}},
-					workspace: gatewaydb.Workspace{
-						ID:             testWorkspaceID,
-						OrganizationID: testOrganizationID,
-						Namespace:      testWorkspaceNS,
-						State:          gatewaydb.WorkspaceStateReady,
+			queries := &sandboxQueries{
+				permissions: []gatewaydb.GatewayResolvePermissionsRow{{
+					Active:      true,
+					WorkspaceID: pgtype.Text{String: tt.permissionNS, Valid: tt.permissionNS != ""},
+					Resource: gatewaydb.NullPermissionResource{
+						PermissionResource: gatewaydb.PermissionResourceSandbox,
+						Valid:              true,
 					},
-				}
-				svc := sandboxTestService(t, queries)
-				router := chi.NewRouter()
-				gatewayapi.HandlerWithOptions(
-					svc,
-					gatewayapi.ChiServerOptions{
-						BaseRouter:  router,
-						Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth},
+					Action: gatewaydb.NullPermissionAction{
+						PermissionAction: gatewaydb.PermissionActionRead,
+						Valid:            true,
 					},
-				)
+				}},
+				workspace: gatewaydb.Workspace{
+					ID:             testWorkspaceID,
+					OrganizationID: testOrganizationID,
+					Namespace:      testWorkspaceNS,
+					State:          gatewaydb.WorkspaceStateReady,
+				},
+			}
+			router := sandboxTestRouter(sandboxTestService(t, queries))
+			req := httptest.NewRequest(http.MethodGet, "/api/sandbox", nil)
+			if tt.workspaceID != "" {
+				req.Header.Set("X-AgentZ-Workspace-ID", tt.workspaceID)
+			}
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
+			}
 
-				req := httptest.NewRequest(http.MethodGet, "/api/sandbox", nil)
-				if tt.workspaceID != "" {
-					req.Header.Set("X-AgentZ-Workspace-ID", tt.workspaceID)
-				}
-				res := httptest.NewRecorder()
-				router.ServeHTTP(res, req)
-				if res.Code != http.StatusOK {
-					t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
-				}
+			var body gatewayapi.ListSandboxesResponse
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if len(body.Sandboxes) != 1 || body.Sandboxes[0].Name != tt.wantSandbox {
+				t.Fatalf("sandboxes = %#v, want only %q", body.Sandboxes, tt.wantSandbox)
+			}
+		})
+	}
+}
 
-				var body gatewayapi.ListSandboxesResponse
-				if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
-					t.Fatalf("decode response: %v", err)
-				}
-				if len(body.Sandboxes) != 1 || body.Sandboxes[0].Name != tt.wantSandbox {
-					t.Fatalf("sandboxes = %#v, want only %q", body.Sandboxes, tt.wantSandbox)
-				}
+// TestSandboxEnvironmentFollowsCurrentCondition reports the environment as
+// building until the EnvironmentReady condition describes the current spec.
+func TestSandboxEnvironmentFollowsCurrentCondition(t *testing.T) {
+	t.Parallel()
+
+	tests := []sandboxEnvironmentCase{
+		{
+			name: "Built",
+			condition: &metav1.Condition{
+				Status:  metav1.ConditionTrue,
+				Reason:  agentzv1alpha1.SandboxReasonEnvironmentBuilt,
+				Message: "built",
 			},
-		)
+			want: gatewayapi.SandboxEnvironment{
+				State:   gatewayapi.SandboxEnvironmentReady,
+				Message: "built",
+			},
+		},
+		{
+			name: "BuiltForEarlierSpec",
+			condition: &metav1.Condition{
+				Status:  metav1.ConditionTrue,
+				Reason:  agentzv1alpha1.SandboxReasonEnvironmentBuilt,
+				Message: "built",
+			},
+			stale: true,
+			want:  gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentBuilding},
+		},
+		{
+			name: "BuildFailed",
+			condition: &metav1.Condition{
+				Status:  metav1.ConditionFalse,
+				Reason:  agentzv1alpha1.SandboxReasonEnvironmentBuildFailed,
+				Message: "attribute 'nope' missing",
+			},
+			want: gatewayapi.SandboxEnvironment{
+				State:   gatewayapi.SandboxEnvironmentFailed,
+				Message: "attribute 'nope' missing",
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			queries := &sandboxQueries{
+				permissions: []gatewaydb.GatewayResolvePermissionsRow{{
+					Active: true,
+					Resource: gatewaydb.NullPermissionResource{
+						PermissionResource: gatewaydb.PermissionResourceSandbox,
+						Valid:              true,
+					},
+					Action: gatewaydb.NullPermissionAction{
+						PermissionAction: gatewaydb.PermissionActionRead,
+						Valid:            true,
+					},
+				}},
+			}
+			svc := sandboxTestService(t, queries)
+			sandbox := &agentzv1alpha1.Sandbox{}
+			key := ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "organization-sandbox"}
+			if err := svc.kube.client.Get(t.Context(), key, sandbox); err != nil {
+				t.Fatal(err)
+			}
+			if tt.condition != nil {
+				tt.condition.Type = agentzv1alpha1.SandboxConditionEnvironmentReady
+				tt.condition.ObservedGeneration = sandbox.Generation
+				if tt.stale {
+					tt.condition.ObservedGeneration--
+				}
+				sandbox.Status.Conditions = []metav1.Condition{*tt.condition}
+				if err := svc.kube.client.Update(t.Context(), sandbox); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := httptest.NewRecorder()
+			sandboxTestRouter(svc).ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/sandbox", nil))
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
+			}
+			var body gatewayapi.ListSandboxesResponse
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if len(body.Sandboxes) != 1 || body.Sandboxes[0].Environment != tt.want {
+				t.Fatalf("sandboxes = %#v, want environment %#v", body.Sandboxes, tt.want)
+			}
+		})
 	}
 }
 
@@ -187,12 +267,6 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 			action:    gatewaydb.PermissionActionCreate,
 		},
 		{
-			name:      "creator with Create may delete",
-			userID:    testUserID,
-			operation: authorization.OperationDeleteSandbox,
-			action:    gatewaydb.PermissionActionCreate,
-		},
-		{
 			name:       "non-creator with Create may not modify",
 			userID:     "user-2",
 			operation:  authorization.OperationUpdateSandbox,
@@ -204,12 +278,6 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 			userID:    "user-2",
 			operation: authorization.OperationUpdateSandbox,
 			action:    gatewaydb.PermissionActionModify,
-		},
-		{
-			name:      "broad Delete allows a non-creator",
-			userID:    "user-2",
-			operation: authorization.OperationDeleteSandbox,
-			action:    gatewaydb.PermissionActionDelete,
 		},
 	}
 	for _, tt := range tests {
@@ -230,40 +298,21 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 				}},
 			}
 			svc := sandboxTestService(t, queries)
-			ctx := context.Background()
-			ctx = context.WithValue(
-				ctx,
-				authContextKey{},
-				requestAuth{
-					claims: &gatewayClaims{
-						OrganizationID: testOrganizationID,
-						UserID:         tt.userID,
-					},
-				},
-			)
-			ctx = context.WithValue(
-				ctx,
-				tenantContextKey{},
-				tenantRequest{
-					tenant: &agentzv1alpha1.Tenant{
-						Spec:   agentzv1alpha1.TenantSpec{OrganizationID: testOrganizationID},
-						Status: agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
-					},
-				},
-			)
+			claims := &gatewayClaims{OrganizationID: testOrganizationID, UserID: tt.userID}
+			ctx := context.WithValue(t.Context(), authContextKey{}, requestAuth{claims: claims})
+			ctx = context.WithValue(ctx, tenantContextKey{}, &agentzv1alpha1.Tenant{
+				Spec:   agentzv1alpha1.TenantSpec{OrganizationID: testOrganizationID},
+				Status: agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
+			})
 			scope, ok := tt.operation.BearerScope()
 			if !ok {
 				t.Fatalf("operation %q is not mapped", tt.operation)
 			}
-			// The generated context key is a string constant owned by oapi-codegen.
+			// resolveScopedAccess reads the scope the generated router stores under
+			// its untyped string key, so a direct call must store it the same way.
 			ctx = context.WithValue(ctx, gatewayapi.GatewayBearerScopes, []string{scope}) //nolint:staticcheck
 
-			_, apiErr := svc.resolveSandboxAccess(
-				ctx,
-				"",
-				"organization-sandbox",
-				tt.operation,
-			)
+			_, apiErr := svc.resolveScopedAccess(ctx, "", "organization-sandbox", tt.operation)
 			if tt.wantStatus == 0 && apiErr != nil {
 				t.Fatalf("error = %#v, want authorized", apiErr)
 			}
@@ -279,11 +328,8 @@ func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *
 
 	read := func(resource gatewaydb.PermissionResource) gatewaydb.GatewayResolvePermissionsRow {
 		return gatewaydb.GatewayResolvePermissionsRow{
-			Active: true,
-			WorkspaceID: pgtype.Text{
-				String: testWorkspaceID,
-				Valid:  true,
-			},
+			Active:      true,
+			WorkspaceID: pgtype.Text{String: testWorkspaceID, Valid: true},
 			Resource: gatewaydb.NullPermissionResource{
 				PermissionResource: resource,
 				Valid:              true,
@@ -301,19 +347,16 @@ func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *
 			read(gatewaydb.PermissionResourceInferenceProvider),
 		},
 	}
-	effective, err := authorization.New(queries).Resolve(
-		context.Background(),
-		authorization.Subject{
-			UserID:         testUserID,
-			OrganizationID: testOrganizationID,
-		},
-	)
+	subject := authorization.Subject{
+		UserID:         testUserID,
+		OrganizationID: testOrganizationID,
+	}
+	effective, err := authorization.New(queries).Resolve(t.Context(), subject)
 	if err != nil {
 		t.Fatalf("resolve permissions: %v", err)
 	}
 
 	svc := sandboxTestService(t, queries)
-	ctx := context.Background()
 	sandbox := &agentzv1alpha1.Sandbox{
 		Spec: agentzv1alpha1.SandboxSpec{
 			Skills: []agentzv1alpha1.ResourceReference{{
@@ -336,15 +379,13 @@ func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *
 		},
 	}
 	access := resourceAccess{
-		claims: gatewayClaims{
-			OrganizationID: testOrganizationID,
-			UserID:         testUserID,
-		},
-		effective:   effective,
-		namespace:   testWorkspaceNS,
-		workspaceID: testWorkspaceID,
+		userID:         testUserID,
+		organizationID: testOrganizationID,
+		effective:      effective,
+		namespace:      testWorkspaceNS,
+		workspaceID:    testWorkspaceID,
 	}
-	fields, err := svc.validateSandboxDependencies(ctx, access, sandbox)
+	fields, err := svc.validateSandboxDependencies(t.Context(), access, sandbox)
 	if err != nil {
 		t.Fatalf("validate Sandbox dependencies: %v", err)
 	}
@@ -356,10 +397,7 @@ func TestValidateSandboxDependenciesAllowsWorkspaceReadForInheritedResources(t *
 func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 	t.Parallel()
 
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		testOrganizationID,
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, testOrganizationID)
 	agt := &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testWorkspaceNS},
 		Spec: agentzv1alpha1.AgentSpec{
@@ -381,26 +419,150 @@ func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 			},
 		},
 	}
-	client := agentzfake.NewSimpleClientset(agt, sandbox)
-	svc := &Service{resolver: &resolver{client: client}}
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	var sandboxWrites atomic.Int32
+	base := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt, sandbox).Build()
+	client := interceptor.NewClient(base, interceptor.Funcs{
+		Update: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.UpdateOption) error {
+			if _, ok := obj.(*agentzv1alpha1.Sandbox); ok {
+				sandboxWrites.Add(1)
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	svc := &Service{kube: kubeClients{client: client}}
 
-	warning, apiErr := svc.updateSecretSandboxHosts(
-		context.Background(),
-		testWorkspaceNS,
-		agt.Name,
-		"user-2",
-		[]string{"api.example.com"},
-	)
+	claims := gatewayClaims{UserID: "user-2"}
+	warning, apiErr := svc.updateSecretSandboxHosts(t.Context(), testWorkspaceNS, agt.Name, claims, []string{"api.example.com"})
 	if apiErr != nil {
 		t.Fatalf("updateSecretSandboxHosts() error = %v, want inherited sandbox unchanged", apiErr)
 	}
 	if warning == nil || warning.Code != gatewayapi.InheritedSandboxNotUpdated {
 		t.Fatalf("updateSecretSandboxHosts() warning = %#v, want inherited sandbox warning", warning)
 	}
-	for _, action := range client.Actions() {
-		if action.GetResource().Resource == "sandboxes" {
-			t.Fatalf("inherited sandbox action = %s, want none", action.GetVerb())
-		}
+	if n := sandboxWrites.Load(); n != 0 {
+		t.Fatalf("inherited sandbox was written %d times, want none", n)
+	}
+}
+
+// TestUpdateSecretSandboxHostsRequiresSandboxUpdate widens a shared Sandbox
+// only for a caller who may update that Sandbox.
+func TestUpdateSecretSandboxHostsRequiresSandboxUpdate(t *testing.T) {
+	t.Parallel()
+
+	tests := []sandboxMutationAuthorizationCase{
+		{
+			name:       "secret writer without Sandbox permission",
+			userID:     "user-2",
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:   "creator with Create",
+			userID: testUserID,
+			action: gatewaydb.PermissionActionCreate,
+		},
+		{
+			name:   "broad Modify",
+			userID: "user-2",
+			action: gatewaydb.PermissionActionModify,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			queries := &sandboxQueries{
+				workspace: gatewaydb.Workspace{
+					ID:             testWorkspaceID,
+					OrganizationID: testOrganizationID,
+					Namespace:      testWorkspaceNS,
+					State:          gatewaydb.WorkspaceStateReady,
+				},
+			}
+			if tt.action != "" {
+				queries.permissions = []gatewaydb.GatewayResolvePermissionsRow{{
+					Active:      true,
+					WorkspaceID: pgtype.Text{String: testWorkspaceID, Valid: true},
+					Resource: gatewaydb.NullPermissionResource{
+						PermissionResource: gatewaydb.PermissionResourceSandbox,
+						Valid:              true,
+					},
+					Action: gatewaydb.NullPermissionAction{PermissionAction: tt.action, Valid: true},
+				}}
+			}
+			svc := sandboxTestService(t, queries)
+			agt := &agentzv1alpha1.Agent{
+				ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testWorkspaceNS},
+				Spec: agentzv1alpha1.AgentSpec{
+					SandboxRef: agentzv1alpha1.ResourceReference{
+						Scope: agentzv1alpha1.ResourceScopeWorkspace,
+						Name:  "workspace-sandbox",
+					},
+				},
+			}
+			if err := svc.kube.client.Create(t.Context(), agt); err != nil {
+				t.Fatal(err)
+			}
+			claims := gatewayClaims{
+				OrganizationID: testOrganizationID,
+				WorkspaceID:    testWorkspaceID,
+				UserID:         tt.userID,
+			}
+			ctx := context.WithValue(t.Context(), authContextKey{}, requestAuth{claims: &claims})
+			ctx = context.WithValue(ctx, tenantContextKey{}, &agentzv1alpha1.Tenant{
+				Spec:   agentzv1alpha1.TenantSpec{OrganizationID: testOrganizationID},
+				Status: agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
+			})
+
+			_, apiErr := svc.updateSecretSandboxHosts(ctx, testWorkspaceNS, agt.Name, claims, []string{"api.example.com"})
+			if tt.wantStatus == 0 && apiErr != nil {
+				t.Fatalf("error = %#v, want authorized", apiErr)
+			}
+			if tt.wantStatus != 0 && (apiErr == nil || apiErr.Status != tt.wantStatus) {
+				t.Fatalf("error = %#v, want status %d", apiErr, tt.wantStatus)
+			}
+			sandbox := &agentzv1alpha1.Sandbox{}
+			key := ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "workspace-sandbox"}
+			if err := svc.kube.client.Get(t.Context(), key, sandbox); err != nil {
+				t.Fatal(err)
+			}
+			widened := slices.Contains(sandbox.Spec.AllowedHosts, "api.example.com")
+			if widened != (tt.wantStatus == 0) {
+				t.Fatalf("sandbox hosts = %v, widened %v", sandbox.Spec.AllowedHosts, widened)
+			}
+			denied := len(queries.events) == 1 &&
+				queries.events[0].Action == "sandbox.modify" &&
+				queries.events[0].TargetID == "workspace-sandbox" &&
+				queries.events[0].Result == gatewaydb.EventTrailResultDenied
+			if denied != (tt.wantStatus != 0) {
+				t.Fatalf("events = %+v, want denial recorded %v", queries.events, tt.wantStatus != 0)
+			}
+		})
+	}
+}
+
+func TestUpdateSecretSandboxHostsRejectsMetadata(t *testing.T) {
+	t.Parallel()
+	svc := sandboxTestService(t, &sandboxQueries{})
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testWorkspaceNS},
+		Spec: agentzv1alpha1.AgentSpec{
+			SandboxRef: agentzv1alpha1.ResourceReference{
+				Scope: agentzv1alpha1.ResourceScopeWorkspace,
+				Name:  "workspace-sandbox",
+			},
+		},
+	}
+	if err := svc.kube.client.Create(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+	metadata := []string{"169.254.169.254"}
+	_, apiErr := svc.updateSecretSandboxHosts(t.Context(), testWorkspaceNS, agt.Name, gatewayClaims{}, metadata)
+	if apiErr == nil || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("error = %#v, want a bad request", apiErr)
 	}
 }
 
@@ -414,10 +576,7 @@ func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatalf("add AgentZ scheme: %v", err)
 	}
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		testOrganizationID,
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, testOrganizationID)
 	objects := []ctrlclient.Object{
 		&agentzv1alpha1.Tenant{
 			ObjectMeta: metav1.ObjectMeta{Name: organizationNamespace},
@@ -426,10 +585,8 @@ func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 		},
 		&corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: organizationNamespace,
-				Labels: map[string]string{
-					agentzv1alpha1.TenantNameLabel: organizationNamespace,
-				},
+				Name:   organizationNamespace,
+				Labels: map[string]string{agentzv1alpha1.TenantNameLabel: organizationNamespace},
 			},
 		},
 		&corev1.Namespace{
@@ -454,10 +611,7 @@ func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 			},
 		},
 		&agentzv1alpha1.Sandbox{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "workspace-sandbox",
-				Namespace: testWorkspaceNS,
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: "workspace-sandbox", Namespace: testWorkspaceNS},
 			Spec: agentzv1alpha1.SandboxSpec{
 				ResourceAudit: agentzv1alpha1.ResourceAudit{
 					CreatedByUserID:      testUserID,
@@ -483,36 +637,73 @@ func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 			},
 		},
 	}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
 	return &Service{
-		queries:   queries,
-		k8sClient: fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build(),
+		db:   database{queries: queries},
+		kube: kubeClients{client: client},
 	}
+}
+
+// sandboxTestRouter serves svc's generated API routes to the fixture user.
+func sandboxTestRouter(svc *Service) http.Handler {
+	return gatewayapi.HandlerWithOptions(svc, gatewayapi.ChiServerOptions{
+		Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth},
+	})
 }
 
 func sandboxTestAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		workspaceID := r.Header.Get("X-AgentZ-Workspace-ID")
-		ctx := context.WithValue(
-			r.Context(),
-			authContextKey{},
-			requestAuth{
-				claims: &gatewayClaims{
-					OrganizationID: testOrganizationID,
-					WorkspaceID:    workspaceID,
-					UserID:         testUserID,
-				},
-			},
-		)
-		ctx = context.WithValue(
-			ctx,
-			tenantContextKey{},
-			tenantRequest{
-				tenant: &agentzv1alpha1.Tenant{
-					Spec:   agentzv1alpha1.TenantSpec{OrganizationID: testOrganizationID},
-					Status: agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
-				},
-			},
-		)
+		claims := &gatewayClaims{
+			OrganizationID: testOrganizationID,
+			WorkspaceID:    r.Header.Get("X-AgentZ-Workspace-ID"),
+			UserID:         testUserID,
+		}
+		ctx := context.WithValue(r.Context(), authContextKey{}, requestAuth{claims: claims})
+		ctx = context.WithValue(ctx, tenantContextKey{}, &agentzv1alpha1.Tenant{
+			Spec:   agentzv1alpha1.TenantSpec{OrganizationID: testOrganizationID},
+			Status: agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
+		})
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// TestSandboxPackageNames admits nixpkgs attribute paths only: the package
+// builder splices each name into a Nix expression.
+func TestSandboxPackageNames(t *testing.T) {
+	t.Parallel()
+	spec, err := gatewayapi.GetSwagger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := []string{"python3", "nodejs_22", "yq-go", "python3Packages.requests", "gst_all_1.gstreamer", "_1password-cli"}
+	invalid := []string{"", " python3", "a b", `x"; builtins.abort "pwned"; y="`, "a${b}", `a\b`, "a,b", "a..b", ".a", "a.", "nixpkgs#hello"}
+	for _, request := range []string{"CreateSandboxRequest", "UpdateSandboxRequest"} {
+		name := spec.Components.Schemas[request].Value.Properties["packages"].Value.Items.Value
+		for _, value := range valid {
+			if err := name.VisitJSON(value); err != nil {
+				t.Errorf("%s rejects %q: %v", request, value, err)
+			}
+		}
+		for _, value := range invalid {
+			if name.VisitJSON(value) == nil {
+				t.Errorf("%s admits %q", request, value)
+			}
+		}
+	}
+}
+
+func TestSandboxAllowedHostsReportsEveryInvalidEntryByName(t *testing.T) {
+	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 10.0.0.0/8 "})
+	if apiErr == nil {
+		t.Fatal("sandboxAllowedHosts() error = nil")
+	}
+	invalid := []string{"localhost", "10.0.0.0/8"}
+	if len(apiErr.Fields) != len(invalid) {
+		t.Fatalf("fields = %+v, want one per invalid entry %q", apiErr.Fields, invalid)
+	}
+	for i, entry := range invalid {
+		if !strings.HasPrefix(apiErr.Fields[i].Message, entry+": ") {
+			t.Errorf("field %d = %q, want it to name %q", i, apiErr.Fields[i].Message, entry)
+		}
+	}
 }

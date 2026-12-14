@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -142,10 +141,18 @@ func (s *sink) run(ctx context.Context) {
 			// cost the operation its identity and usage. Retry it once without.
 			if len(bad.apps) == 1 {
 				app := &bad.apps[0]
-				payloads := []*[]byte{&app.InputMessages, &app.OutputMessages, &app.ToolArguments, &app.ToolResult, &app.ToolError}
+				payloads := []*[]byte{
+					&app.InputMessages,
+					&app.OutputMessages,
+					&app.ToolArguments,
+					&app.ToolResult,
+					&app.ToolError,
+				}
 				stripped := false
 				for _, payload := range payloads {
-					stripped = stripped || hasPayloadValue(*payload)
+					if hasPayloadValue(*payload) {
+						stripped = true
+					}
 					*payload = []byte(null)
 				}
 				if stripped {
@@ -169,14 +176,14 @@ func (s *sink) run(ctx context.Context) {
 				}
 				switch {
 				case len(bad.traces) > 0:
-					ev := bad.traces[0]
+					ev := bad.traces[0].span
 					attrs = append(
 						attrs,
 						"kind", "trace",
-						"namespace", ev.tenantNamespace,
-						"agent", ev.agentName,
-						"trace_id", fmt.Sprintf("%x", ev.traceID),
-						"span_id", fmt.Sprintf("%x", ev.spanID),
+						"namespace", ev.TenantNamespace,
+						"agent", ev.AgentName,
+						"trace_id", fmt.Sprintf("%x", ev.TraceID),
+						"span_id", fmt.Sprintf("%x", ev.SpanID),
 					)
 				case len(bad.apps) > 0:
 					ev := bad.apps[0]
@@ -194,27 +201,27 @@ func (s *sink) run(ctx context.Context) {
 					attrs = append(
 						attrs,
 						"kind", "process",
-						"namespace", ev.tenantNamespace,
-						"agent", ev.agentName,
-						"time", ev.eventTime,
+						"namespace", ev.TenantNamespace,
+						"agent", ev.AgentName,
+						"time", ev.EventTime,
 					)
 				case len(bad.files) > 0:
 					ev := bad.files[0]
 					attrs = append(
 						attrs,
 						"kind", "file",
-						"namespace", ev.tenantNamespace,
-						"agent", ev.agentName,
-						"time", ev.eventTime,
+						"namespace", ev.TenantNamespace,
+						"agent", ev.AgentName,
+						"time", ev.EventTime,
 					)
 				case len(bad.networks) > 0:
 					ev := bad.networks[0]
 					attrs = append(
 						attrs,
 						"kind", "network",
-						"namespace", ev.tenantNamespace,
-						"agent", ev.agentName,
-						"time", ev.eventTime,
+						"namespace", ev.TenantNamespace,
+						"agent", ev.AgentName,
+						"time", ev.EventTime,
 					)
 				case len(bad.guardrails) > 0:
 					ev := bad.guardrails[0]

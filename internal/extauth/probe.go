@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -21,6 +23,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	internalmcp "github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	mcpconnwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/mcpconn"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -84,7 +87,8 @@ func (s *Service) runProbeQueue(ctx context.Context) {
 			return
 		}
 
-		conn, err := s.mcpConnections.Get(name)
+		conn := &agentzv1alpha1.MCPConnection{}
+		err := s.kube.Get(ctx, ctrlclient.ObjectKey{Namespace: s.namespace, Name: name}, conn)
 		if err == nil && conn.DeletionTimestamp.IsZero() {
 			outcome := s.probeMCPConnection(ctx, conn)
 			s.probeTimesMu.Lock()
@@ -97,12 +101,7 @@ func (s *Service) runProbeQueue(ctx context.Context) {
 			continue
 		}
 
-		slog.ErrorContext(
-			ctx,
-			"mcp immediate probe failed",
-			slog.String("mcp_connection", name),
-			slog.Any("error", err),
-		)
+		slog.ErrorContext(ctx, "mcp immediate probe failed", slog.String("mcp_connection", name), slog.Any("error", err))
 	}
 }
 
@@ -134,12 +133,7 @@ func (s *Service) probeMCPConnections(ctx context.Context) error {
 		s.probeTimes[conn.Name] = outcome.lastProbeTime.Time
 		s.probeTimesMu.Unlock()
 		if err := s.writeMCPProbeStatus(ctx, &conn, outcome); err != nil {
-			slog.ErrorContext(
-				ctx,
-				"write mcp probe status failed",
-				slog.String("mcp_connection", conn.Name),
-				slog.Any("error", err),
-			)
+			slog.ErrorContext(ctx, "write mcp probe status failed", slog.String("mcp_connection", conn.Name), slog.Any("error", err))
 		}
 	}
 	return nil
@@ -157,22 +151,18 @@ func (s *Service) probeMCPConnection(ctx context.Context, conn *agentzv1alpha1.M
 		Steps:    mcpProbeAttempts,
 	}
 
-	// The outcome retains the last result; backoff errors only stop retries.
-	wait.ExponentialBackoffWithContext(
-		ctx,
-		backoff,
-		func(ctx context.Context) (bool, error) {
-			outcome = s.probeMCPConnectionOnce(ctx, conn)
-			outcome.lastProbeTime = metav1.NewTime(time.Now().UTC())
-			if outcome.healthy {
-				return true, nil
-			}
-			if outcome.reason == internalmcp.ReasonCredentialsInvalid {
-				return false, errors.New(outcome.message)
-			}
-			return false, nil
-		},
-	)
+	// The outcome retains the last result. Backoff errors only stop retries.
+	wait.ExponentialBackoffWithContext(ctx, backoff, func(ctx context.Context) (bool, error) {
+		outcome = s.probeMCPConnectionOnce(ctx, conn)
+		outcome.lastProbeTime = metav1.NewTime(time.Now().UTC())
+		if outcome.healthy {
+			return true, nil
+		}
+		if outcome.reason == internalmcp.ReasonCredentialsInvalid {
+			return false, errors.New(outcome.message)
+		}
+		return false, nil
+	})
 
 	return outcome
 }
@@ -202,13 +192,8 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 	}
 
 	client := mcpsdk.NewClient(
-		&mcpsdk.Implementation{
-			Name:    "agentz-extauth",
-			Version: "v0.0.1",
-		},
-		&mcpsdk.ClientOptions{
-			Capabilities: &mcpsdk.ClientCapabilities{},
-		},
+		&mcpsdk.Implementation{Name: "agentz-extauth", Version: "v0.0.1"},
+		&mcpsdk.ClientOptions{Capabilities: &mcpsdk.ClientCapabilities{}},
 	)
 	transport := &mcpsdk.StreamableClientTransport{
 		Endpoint:             conn.Spec.Endpoint.URL,
@@ -221,22 +206,12 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 	if err != nil {
 		outcome.reason = classifyProbeError(err, rt.lastStatus)
 		outcome.message = "MCP initialize request failed"
-		rt.logHTTPExchange(
-			ctx,
-			slog.LevelWarn,
-			"mcp initialize http exchange",
-			slog.String("probe_reason", outcome.reason),
-		)
+		rt.logHTTPExchange(ctx, slog.LevelWarn, "mcp initialize http exchange", slog.String("probe_reason", outcome.reason))
 		return outcome
 	}
 	defer func() {
 		if closeErr := session.Close(); closeErr != nil {
-			slog.DebugContext(
-				ctx,
-				"close mcp probe session failed",
-				slog.String("mcp_connection", conn.Name),
-				slog.Any("error", closeErr),
-			)
+			slog.DebugContext(ctx, "close mcp probe session failed", slog.String("mcp_connection", conn.Name), slog.Any("error", closeErr))
 		}
 	}()
 
@@ -327,11 +302,7 @@ func (s *Service) probeTransport(ctx context.Context, conn *agentzv1alpha1.MCPCo
 			if err != nil {
 				return nil, err
 			}
-			value := token
-			if prefix := strings.TrimSpace(authHeader.prefix); prefix != "" {
-				value = prefix + " " + token
-			}
-			header.Set(authHeader.name, value)
+			header.Set(authHeader.name, authHeader.value(token))
 		}
 		if location != nil && location.QueryParameter != nil {
 			query.Set(location.QueryParameter.Name, token)
@@ -346,9 +317,15 @@ func (s *Service) probeTransport(ctx context.Context, conn *agentzv1alpha1.MCPCo
 	}
 
 	base := http.DefaultTransport.(*http.Transport).Clone()
-	base.TLSClientConfig = &tls.Config{
-		InsecureSkipVerify: conn.Spec.Endpoint.InsecureSkipVerify,
+	base.TLSClientConfig = &tls.Config{InsecureSkipVerify: conn.Spec.Endpoint.InsecureSkipVerify}
+	// This pod may reach OpenBao, so a name that resolves inside the cluster
+	// must not turn the probe into a request to it.
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   dialPublicOnly,
 	}
+	base.DialContext = dialer.DialContext
 
 	return &probeRoundTripper{
 		base:     base,
@@ -363,10 +340,7 @@ func (s *Service) probeToken(ctx context.Context, conn *agentzv1alpha1.MCPConnec
 	if conn.Spec.Auth.Bearer != nil {
 		auth := conn.Spec.Auth.Bearer
 		if auth.SecretRef == nil {
-			return "", nil, fmt.Errorf(
-				"bearer secret ref is missing: %w",
-				errCredentialUnavailable,
-			)
+			return "", nil, fmt.Errorf("bearer secret ref is missing: %w", errCredentialUnavailable)
 		}
 		record, err := s.readBearerRecord(ctx, *auth.SecretRef)
 		if err != nil {
@@ -408,76 +382,53 @@ func isReachabilityError(err error) bool {
 }
 
 func (s *Service) writeMCPProbeStatus(ctx context.Context, probed *agentzv1alpha1.MCPConnection, outcome mcpProbeOutcome) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			conn := &agentzv1alpha1.MCPConnection{}
-			key := ctrlclient.ObjectKeyFromObject(probed)
-			if err := s.kube.Get(ctx, key, conn); err != nil {
-				return ctrlclient.IgnoreNotFound(err)
-			}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		conn := &agentzv1alpha1.MCPConnection{}
+		key := ctrlclient.ObjectKeyFromObject(probed)
+		if err := s.kube.Get(ctx, key, conn); err != nil {
+			return ctrlclient.IgnoreNotFound(err)
+		}
 
-			changed := conn.UID != probed.UID || conn.Generation != probed.Generation
-			if changed || !conn.DeletionTimestamp.IsZero() {
-				return nil
-			}
-			if conn.Status.LastProbeTime != nil && conn.Status.LastProbeTime.After(outcome.lastProbeTime.Time) {
-				return nil
-			}
-			conn.Status.LastProbeTime = &outcome.lastProbeTime
-			conn.Status.ToolCatalogReady = outcome.healthy
-			conn.Status.Tools = outcome.tools
-			conn.Status.Prompts = outcome.prompts
-			conn.Status.Resources = outcome.resources
-			status := metav1.ConditionFalse
-			if outcome.healthy {
-				status = metav1.ConditionTrue
-			}
-			if outcome.reason == internalmcp.ReasonProbePending {
-				status = metav1.ConditionUnknown
-			}
-			conn.Status.SetCondition(metav1.Condition{
-				Type:               internalmcp.ConditionProbeHealthy,
-				Status:             status,
-				Reason:             outcome.reason,
-				Message:            outcome.message,
-				ObservedGeneration: conn.Generation,
-			})
-			setProbeErrorCondition(
-				conn,
-				internalmcp.ConditionConnectionUnreachable,
-				outcome.reason == internalmcp.ReasonConnectionUnreachable,
-				outcome,
-			)
-			setProbeErrorCondition(
-				conn,
-				internalmcp.ConditionCredentialsInvalid,
-				outcome.reason == internalmcp.ReasonCredentialsInvalid,
-				outcome,
-			)
-			setProbeErrorCondition(
-				conn,
-				internalmcp.ConditionProtocolError,
-				outcome.reason == internalmcp.ReasonProtocolError,
-				outcome,
-			)
-			setProbeErrorCondition(
-				conn,
-				internalmcp.ConditionInternalError,
-				outcome.reason == internalmcp.ReasonInternalError,
-				outcome,
-			)
+		changed := conn.UID != probed.UID || conn.Generation != probed.Generation
+		if changed || !conn.DeletionTimestamp.IsZero() {
+			return nil
+		}
+		if conn.Status.LastProbeTime != nil && conn.Status.LastProbeTime.After(outcome.lastProbeTime.Time) {
+			return nil
+		}
+		conn.Status.LastProbeTime = &outcome.lastProbeTime
+		conn.Status.ToolCatalogReady = outcome.healthy
+		conn.Status.Tools = outcome.tools
+		conn.Status.Prompts = outcome.prompts
+		conn.Status.Resources = outcome.resources
+		status := metav1.ConditionFalse
+		if outcome.healthy {
+			status = metav1.ConditionTrue
+		}
+		if outcome.reason == internalmcp.ReasonProbePending {
+			status = metav1.ConditionUnknown
+		}
+		conn.Status.SetCondition(metav1.Condition{
+			Type:               internalmcp.ConditionProbeHealthy,
+			Status:             status,
+			Reason:             outcome.reason,
+			Message:            outcome.message,
+			ObservedGeneration: conn.Generation,
+		})
+		setProbeErrorCondition(conn, internalmcp.ConditionConnectionUnreachable, internalmcp.ReasonConnectionUnreachable, outcome)
+		setProbeErrorCondition(conn, internalmcp.ConditionCredentialsInvalid, internalmcp.ReasonCredentialsInvalid, outcome)
+		setProbeErrorCondition(conn, internalmcp.ConditionProtocolError, internalmcp.ReasonProtocolError, outcome)
+		setProbeErrorCondition(conn, internalmcp.ConditionInternalError, internalmcp.ReasonInternalError, outcome)
 
-			return s.kube.Status().Update(ctx, conn)
-		},
-	)
+		return s.kube.Status().Update(ctx, conn)
+	})
 }
 
-func setProbeErrorCondition(conn *agentzv1alpha1.MCPConnection, typ string, active bool, outcome mcpProbeOutcome) {
+func setProbeErrorCondition(conn *agentzv1alpha1.MCPConnection, typ, errorReason string, outcome mcpProbeOutcome) {
 	status := metav1.ConditionFalse
 	reason := internalmcp.ReasonReady
 	message := "probe did not report this error"
-	if active {
+	if outcome.reason == errorReason {
 		status = metav1.ConditionTrue
 		reason = outcome.reason
 		message = outcome.message
@@ -489,6 +440,17 @@ func setProbeErrorCondition(conn *agentzv1alpha1.MCPConnection, typ string, acti
 		Message:            message,
 		ObservedGeneration: conn.Generation,
 	})
+}
+
+func dialPublicOnly(_, address string, _ syscall.RawConn) error {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return err
+	}
+	if !networkpolicy.IsPublicAddr(target.Addr()) {
+		return fmt.Errorf("mcp endpoint resolves to non-public address %s", target.Addr())
+	}
+	return nil
 }
 
 // RoundTrip adds connection credentials and records the probe response.

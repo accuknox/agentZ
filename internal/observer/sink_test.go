@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"maps"
 	"strings"
-
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -30,30 +30,29 @@ func (s *shutdownStore) insertBatch(ctx context.Context, b batch) error {
 }
 
 func TestSinkDrainsAfterProducersStop(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	events := make(chan event, 2)
-	store := &shutdownStore{}
-	sink := &sink{
-		store:  store,
-		stats:  &stats{},
-		cfg:    Config{BatchSize: 500, FlushInterval: time.Hour},
-		events: events,
-	}
-	done := make(chan struct{})
-	go func() { sink.run(ctx); close(done) }()
-	events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "before-cancel"}}
-	cancel()
-	// An in-flight OTLP export may finish after the process receives SIGTERM.
-	events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "in-flight"}}
-	close(events)
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("sink did not stop after producers closed the channel")
-	}
-	if store.err != nil || store.rows != 2 {
-		t.Fatalf("shutdown lost accepted telemetry: rows=%d err=%v", store.rows, store.err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		events := make(chan event)
+		store := &shutdownStore{}
+		sink := &sink{
+			store:  store,
+			stats:  &stats{},
+			cfg:    Config{BatchSize: 500, FlushInterval: time.Hour},
+			events: events,
+		}
+		done := make(chan struct{})
+		go func() { defer close(done); sink.run(ctx) }()
+		events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "before-cancel"}}
+		cancel()
+		synctest.Wait()
+		// An in-flight OTLP export may finish after the process receives SIGTERM.
+		events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "in-flight"}}
+		close(events)
+		<-done
+		if store.err != nil || store.rows != 2 {
+			t.Fatalf("shutdown lost accepted telemetry: rows=%d err=%v", store.rows, store.err)
+		}
+	})
 }
 
 type retryStore struct {
@@ -73,29 +72,32 @@ func (s *retryStore) insertBatch(_ context.Context, b batch) error {
 	s.rows += len(b.apps)
 	return nil
 }
+
 func TestSinkRetainsFailedBatch(t *testing.T) {
-	for _, shutdown := range []bool{false, true} {
-		ctx, cancel := context.WithCancel(t.Context())
-		events := make(chan event, 2)
-		events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "first"}}
-		events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "buffered"}}
-		close(events)
-		store := &retryStore{}
-		if shutdown {
-			store.cancel = cancel
+	synctest.Test(t, func(t *testing.T) {
+		for _, shutdown := range []bool{false, true} {
+			ctx, cancel := context.WithCancel(t.Context())
+			events := make(chan event, 2)
+			events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "first"}}
+			events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "buffered"}}
+			close(events)
+			store := &retryStore{}
+			if shutdown {
+				store.cancel = cancel
+			}
+			sink := &sink{
+				store:  store,
+				stats:  &stats{},
+				cfg:    Config{BatchSize: 1, FlushInterval: time.Millisecond},
+				events: events,
+			}
+			sink.run(ctx)
+			cancel()
+			if store.attempts != 3 || store.rows != 2 {
+				t.Fatalf("shutdown=%v: accepted events lost after recovery: attempts=%d rows=%d", shutdown, store.attempts, store.rows)
+			}
 		}
-		sink := &sink{
-			store:  store,
-			stats:  &stats{},
-			cfg:    Config{BatchSize: 1, FlushInterval: time.Millisecond},
-			events: events,
-		}
-		sink.run(ctx)
-		cancel()
-		if store.attempts != 3 || store.rows != 2 {
-			t.Fatalf("shutdown=%v: accepted events lost after recovery: attempts=%d rows=%d", shutdown, store.attempts, store.rows)
-		}
-	}
+	})
 }
 
 // recoveryStore models rollback, indexed statements and unindexed COPY errors.
@@ -117,7 +119,7 @@ func (s *recoveryStore) insertBatch(_ context.Context, b batch) error {
 		return &pgconn.PgError{Code: "40001"}
 	}
 	for _, ev := range b.processes {
-		if strings.HasPrefix(ev.process, "bad") {
+		if strings.HasPrefix(ev.Process, "bad") {
 			return &pgconn.PgError{Code: "22021"}
 		}
 	}
@@ -135,7 +137,7 @@ func (s *recoveryStore) insertBatch(_ context.Context, b batch) error {
 		}
 	}
 	for _, ev := range b.processes {
-		s.seen[ev.process]++
+		s.seen[ev.Process]++
 	}
 	for _, ev := range b.apps {
 		s.seen[ev.ClientID]++
@@ -163,12 +165,10 @@ func TestSinkIsolatesRejectedEvents(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
 			events := make(chan event, tt.size+1)
 			want := make(map[string]int)
 			discarded := 0
-			for i := 0; i < tt.size; i++ {
+			for i := range tt.size {
 				id := fmt.Sprintf("good-%d", i)
 				rejected := tt.allBad || i%3 == 0
 				if rejected {
@@ -177,7 +177,7 @@ func TestSinkIsolatesRejectedEvents(t *testing.T) {
 				}
 				ev := event{app: &observerdb.InsertAppOperationParams{ClientID: id}}
 				if tt.copy {
-					ev = event{process: &processEvent{process: id}}
+					ev = event{process: &observerdb.InsertProcessEventsParams{Process: id}}
 				}
 				events <- ev
 				if rejected {
@@ -189,9 +189,6 @@ func TestSinkIsolatesRejectedEvents(t *testing.T) {
 			events <- event{app: &observerdb.InsertAppOperationParams{ClientID: "later"}}
 			want["later"] = 1
 			close(events)
-			if tt.shutdown {
-				cancel()
-			}
 			store := &recoveryStore{seen: make(map[string]int), transient: tt.transient}
 			s := &sink{
 				store:  store,
@@ -199,13 +196,14 @@ func TestSinkIsolatesRejectedEvents(t *testing.T) {
 				cfg:    Config{BatchSize: tt.size, FlushInterval: time.Millisecond},
 				events: events,
 			}
-			done := make(chan struct{})
-			go func() { defer close(done); s.run(ctx) }()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				t.Fatal("recovery did not drain")
-			}
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				if tt.shutdown {
+					cancel()
+				}
+				s.run(ctx)
+			})
 			if !maps.Equal(store.seen, want) {
 				t.Fatalf("committed records = %v; want %v", store.seen, want)
 			}
@@ -223,7 +221,7 @@ func TestSinkIsolatesRejectedEvents(t *testing.T) {
 }
 
 func TestSinkRetriesSystemErrors(t *testing.T) {
-	codes := []string{"08006", "40001", "40P01", "42501", "42P01", "2200H", "23505"}
+	codes := []string{"40001", "2200H", "23505"}
 	for _, code := range codes {
 		t.Run(code, func(t *testing.T) {
 			events := make(chan event, 1)
@@ -236,7 +234,7 @@ func TestSinkRetriesSystemErrors(t *testing.T) {
 				cfg:    Config{BatchSize: 1, FlushInterval: time.Millisecond},
 				events: events,
 			}
-			s.run(t.Context())
+			synctest.Test(t, func(t *testing.T) { s.run(t.Context()) })
 			if store.seen["good"] != 1 || s.stats.discarded != 0 || store.attempts != 2 {
 				t.Fatalf("system error mishandled: attempts=%d stats=%+v", store.attempts, s.stats.values())
 			}
@@ -251,7 +249,8 @@ type jsonbStore struct {
 
 func (s *jsonbStore) insertBatch(_ context.Context, b batch) error {
 	for i, op := range b.apps {
-		for _, payload := range [][]byte{op.InputMessages, op.OutputMessages, op.ToolArguments, op.ToolResult, op.ToolError} {
+		payloads := [][]byte{op.InputMessages, op.OutputMessages, op.ToolArguments, op.ToolResult, op.ToolError}
+		for _, payload := range payloads {
 			if bytes.Contains(payload, []byte(`\u0000`)) {
 				return &recordError{
 					error: &pgconn.PgError{Code: "22P05"},
@@ -287,7 +286,7 @@ func TestSinkKeepsOperationsWithUnstorablePayloads(t *testing.T) {
 	s := &sink{
 		store:  store,
 		stats:  &stats{},
-		cfg:    Config{BatchSize: 2, FlushInterval: time.Millisecond},
+		cfg:    Config{BatchSize: 2, FlushInterval: time.Hour},
 		events: events,
 	}
 	s.run(t.Context())

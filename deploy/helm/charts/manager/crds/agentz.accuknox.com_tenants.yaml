@@ -1,4 +1,3 @@
----
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -77,8 +76,7 @@ spec:
                   limits for Agents in this Tenant.
                 properties:
                   dashboardsPerAgent:
-                    description: DashboardsPerAgent is the maximum number of dashboards
-                      owned by one Agent.
+                    description: DashboardsPerAgent is the maximum number of dashboards owned by one Agent.
                     format: int32
                     maximum: 25
                     minimum: 1
@@ -90,21 +88,18 @@ spec:
                         anyOf:
                         - type: integer
                         - type: string
-                        description: AcceptedBytesPerDay limits JSON bytes accepted
-                          from one Agent per day.
+                        description: AcceptedBytesPerDay limits JSON bytes accepted from one Agent per day.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       latestBytesPerAgent:
                         anyOf:
                         - type: integer
                         - type: string
-                        description: LatestBytesPerAgent limits current latest-widget
-                          data owned by one Agent.
+                        description: LatestBytesPerAgent limits current latest-widget data owned by one Agent.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       recordsPerRequest:
-                        description: RecordsPerRequest is the maximum number of records
-                          in one publish.
+                        description: RecordsPerRequest is the maximum number of records in one publish.
                         format: int32
                         minimum: 1
                         type: integer
@@ -116,20 +111,17 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       requestsPerMinutePerAgent:
-                        description: RequestsPerMinutePerAgent limits publish attempts
-                          by one Agent.
+                        description: RequestsPerMinutePerAgent limits publish attempts by one Agent.
                         format: int32
                         minimum: 1
                         type: integer
                       retainedTemporalRecords:
-                        description: RetainedTemporalRecords limits temporal records
-                          retained in this Tenant.
+                        description: RetainedTemporalRecords limits temporal records retained in this Tenant.
                         format: int64
                         minimum: 1
                         type: integer
                       temporalRecordsPerDay:
-                        description: TemporalRecordsPerDay limits temporal records
-                          accepted from one Agent per day.
+                        description: TemporalRecordsPerDay limits temporal records accepted from one Agent per day.
                         format: int64
                         minimum: 1
                         type: integer
@@ -146,26 +138,22 @@ spec:
                     description: Query limits dashboard reads.
                     properties:
                       cellsPerRequest:
-                        description: CellsPerRequest limits cells returned by one
-                          query.
+                        description: CellsPerRequest limits cells returned by one query.
                         format: int32
                         minimum: 1
                         type: integer
                       concurrentRequests:
-                        description: ConcurrentRequests limits active dashboard queries
-                          in this Tenant.
+                        description: ConcurrentRequests limits active dashboard queries in this Tenant.
                         format: int32
                         minimum: 1
                         type: integer
                       pointsPerSeries:
-                        description: PointsPerSeries limits returned points for one
-                          chart series.
+                        description: PointsPerSeries limits returned points for one chart series.
                         format: int32
                         minimum: 1
                         type: integer
                       requestsPerMinutePerUser:
-                        description: RequestsPerMinutePerUser limits query attempts
-                          by one user.
+                        description: RequestsPerMinutePerUser limits query attempts by one user.
                         format: int32
                         minimum: 1
                         type: integer
@@ -177,14 +165,12 @@ spec:
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       returnedCellsPerHour:
-                        description: ReturnedCellsPerHour limits cells returned in
-                          this Tenant per hour.
+                        description: ReturnedCellsPerHour limits cells returned in this Tenant per hour.
                         format: int64
                         minimum: 1
                         type: integer
                       timeout:
-                        description: Timeout limits PostgreSQL execution time for
-                          one query.
+                        description: Timeout limits PostgreSQL execution time for one query.
                         type: string
                     required:
                     - cellsPerRequest
@@ -196,8 +182,7 @@ spec:
                     - timeout
                     type: object
                   widgetsPerDashboard:
-                    description: WidgetsPerDashboard is the maximum number of widgets
-                      in one dashboard.
+                    description: WidgetsPerDashboard is the maximum number of widgets in one dashboard.
                     format: int32
                     minimum: 1
                     type: integer
@@ -208,12 +193,10 @@ spec:
                 - widgetsPerDashboard
                 type: object
               guardrails:
-                description: Guardrails configures the mandatory organization baseline
-                  and audit controls.
+                description: Guardrails configures the mandatory organization baseline and audit controls.
                 properties:
                   mandatoryPolicies:
-                    description: MandatoryPolicies is the ordered organization policy
-                      baseline.
+                    description: MandatoryPolicies is the ordered organization policy baseline.
                     items:
                       type: string
                     type: array
@@ -248,8 +231,7 @@ spec:
                     description: AgentTier counts and sizes a Tenant's Agents.
                     properties:
                       count:
-                        description: Count is the maximum number of Agents across
-                          the Organisation.
+                        description: Count is the maximum number of Agents across the Organisation.
                         format: int32
                         minimum: 1
                         type: integer
@@ -259,8 +241,7 @@ spec:
                           means always on.
                         type: string
                       limit:
-                        description: Limit is each Agent pod's memory limit. Agents
-                          get no CPU limit.
+                        description: Limit is each Agent pod's memory limit. Agents get no CPU limit.
                         properties:
                           memory:
                             anyOf:
@@ -272,8 +253,7 @@ spec:
                         - memory
                         type: object
                       priorityClassName:
-                        description: PriorityClassName is set on Agent pods. Empty
-                          leaves it unset.
+                        description: PriorityClassName is set on Agent pods. Empty leaves it unset.
                         type: string
                       request:
                         description: Request is each Agent pod's CPU and memory request.
@@ -289,8 +269,7 @@ spec:
                             anyOf:
                             - type: integer
                             - type: string
-                            description: Memory is measured in bytes using Kubernetes
-                              quantity syntax.
+                            description: Memory is measured in bytes using Kubernetes quantity syntax.
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
                         required:
@@ -351,8 +330,94 @@ spec:
                           type: object
                         type: array
                     type: object
+                  steps:
+                    description: StepTier pools and sizes a Tenant's workflow step pods.
+                    properties:
+                      limit:
+                        description: Limit is each step pod's memory limit. Steps get no CPU limit.
+                        properties:
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        required:
+                        - memory
+                        type: object
+                      priorityClassName:
+                        description: PriorityClassName is set on step pods. Empty leaves it unset.
+                        type: string
+                      quota:
+                        description: |-
+                          StepQuota is the pool Kueue admits workflow step pods against. Steps queue
+                          when the pool is exhausted and are never preempted.
+                        properties:
+                          resources:
+                            description: Resources is the aggregate CPU and memory requested by running steps.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is measured in Kubernetes CPU units.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is measured in bytes using Kubernetes quantity syntax.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            required:
+                            - cpu
+                            - memory
+                            type: object
+                          scriptPods:
+                            description: ScriptPods is the maximum number of running script steps.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          subAgentSessions:
+                            description: SubAgentSessions is the maximum number of running sub-agent steps.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                        required:
+                        - resources
+                        - scriptPods
+                        - subAgentSessions
+                        type: object
+                      request:
+                        description: Request is each step pod's CPU and memory request.
+                        properties:
+                          cpu:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: CPU is measured in Kubernetes CPU units.
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: Memory is measured in bytes using Kubernetes quantity syntax.
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        required:
+                        - cpu
+                        - memory
+                        type: object
+                    required:
+                    - limit
+                    - quota
+                    - request
+                    type: object
                 required:
                 - agents
+                - steps
                 type: object
             required:
             - organizationID
@@ -384,11 +449,9 @@ spec:
                 - count
                 type: object
               conditions:
-                description: Conditions represent the current state of the Tenant
-                  resource.
+                description: Conditions represent the current state of the Tenant resource.
                 items:
-                  description: Condition contains details for one aspect of the current
-                    state of this API Resource.
+                  description: Condition contains details for one aspect of the current state of this API Resource.
                   properties:
                     lastTransitionTime:
                       description: |-
@@ -448,12 +511,10 @@ spec:
                 description: DashboardQuota reports the effective dashboard limits.
                 properties:
                   limits:
-                    description: DashboardQuota limits dashboard definitions, ingestion,
-                      and queries.
+                    description: DashboardQuota limits dashboard definitions, ingestion, and queries.
                     properties:
                       dashboardsPerAgent:
-                        description: DashboardsPerAgent is the maximum number of dashboards
-                          owned by one Agent.
+                        description: DashboardsPerAgent is the maximum number of dashboards owned by one Agent.
                         format: int32
                         maximum: 25
                         minimum: 1
@@ -465,21 +526,18 @@ spec:
                             anyOf:
                             - type: integer
                             - type: string
-                            description: AcceptedBytesPerDay limits JSON bytes accepted
-                              from one Agent per day.
+                            description: AcceptedBytesPerDay limits JSON bytes accepted from one Agent per day.
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
                           latestBytesPerAgent:
                             anyOf:
                             - type: integer
                             - type: string
-                            description: LatestBytesPerAgent limits current latest-widget
-                              data owned by one Agent.
+                            description: LatestBytesPerAgent limits current latest-widget data owned by one Agent.
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
                           recordsPerRequest:
-                            description: RecordsPerRequest is the maximum number of
-                              records in one publish.
+                            description: RecordsPerRequest is the maximum number of records in one publish.
                             format: int32
                             minimum: 1
                             type: integer
@@ -487,25 +545,21 @@ spec:
                             anyOf:
                             - type: integer
                             - type: string
-                            description: RequestBytes is the maximum JSON request
-                              size.
+                            description: RequestBytes is the maximum JSON request size.
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
                           requestsPerMinutePerAgent:
-                            description: RequestsPerMinutePerAgent limits publish
-                              attempts by one Agent.
+                            description: RequestsPerMinutePerAgent limits publish attempts by one Agent.
                             format: int32
                             minimum: 1
                             type: integer
                           retainedTemporalRecords:
-                            description: RetainedTemporalRecords limits temporal records
-                              retained in this Tenant.
+                            description: RetainedTemporalRecords limits temporal records retained in this Tenant.
                             format: int64
                             minimum: 1
                             type: integer
                           temporalRecordsPerDay:
-                            description: TemporalRecordsPerDay limits temporal records
-                              accepted from one Agent per day.
+                            description: TemporalRecordsPerDay limits temporal records accepted from one Agent per day.
                             format: int64
                             minimum: 1
                             type: integer
@@ -522,26 +576,22 @@ spec:
                         description: Query limits dashboard reads.
                         properties:
                           cellsPerRequest:
-                            description: CellsPerRequest limits cells returned by
-                              one query.
+                            description: CellsPerRequest limits cells returned by one query.
                             format: int32
                             minimum: 1
                             type: integer
                           concurrentRequests:
-                            description: ConcurrentRequests limits active dashboard
-                              queries in this Tenant.
+                            description: ConcurrentRequests limits active dashboard queries in this Tenant.
                             format: int32
                             minimum: 1
                             type: integer
                           pointsPerSeries:
-                            description: PointsPerSeries limits returned points for
-                              one chart series.
+                            description: PointsPerSeries limits returned points for one chart series.
                             format: int32
                             minimum: 1
                             type: integer
                           requestsPerMinutePerUser:
-                            description: RequestsPerMinutePerUser limits query attempts
-                              by one user.
+                            description: RequestsPerMinutePerUser limits query attempts by one user.
                             format: int32
                             minimum: 1
                             type: integer
@@ -553,14 +603,12 @@ spec:
                             pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                             x-kubernetes-int-or-string: true
                           returnedCellsPerHour:
-                            description: ReturnedCellsPerHour limits cells returned
-                              in this Tenant per hour.
+                            description: ReturnedCellsPerHour limits cells returned in this Tenant per hour.
                             format: int64
                             minimum: 1
                             type: integer
                           timeout:
-                            description: Timeout limits PostgreSQL execution time
-                              for one query.
+                            description: Timeout limits PostgreSQL execution time for one query.
                             type: string
                         required:
                         - cellsPerRequest
@@ -572,8 +620,7 @@ spec:
                         - timeout
                         type: object
                       widgetsPerDashboard:
-                        description: WidgetsPerDashboard is the maximum number of
-                          widgets in one dashboard.
+                        description: WidgetsPerDashboard is the maximum number of widgets in one dashboard.
                         format: int32
                         minimum: 1
                         type: integer
@@ -587,8 +634,7 @@ spec:
                 - limits
                 type: object
               namespace:
-                description: Namespace is the isolated Kubernetes namespace for this
-                  tenant.
+                description: Namespace is the isolated Kubernetes namespace for this tenant.
                 type: string
               observedGeneration:
                 description: ObservedGeneration is the latest reconciled generation.

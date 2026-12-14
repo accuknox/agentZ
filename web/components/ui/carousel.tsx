@@ -12,16 +12,10 @@ type CarouselPlugin = UseCarouselParameters[1]
 type CarouselProps = {
   opts?: CarouselOptions
   plugins?: CarouselPlugin
-  orientation?: "horizontal" | "vertical"
   setApi?: (api: CarouselApi) => void
 }
 
-type CarouselContextProps = {
-  carouselRef: UseEmblaCarouselType[0]
-  orientation: NonNullable<CarouselProps["orientation"]>
-}
-
-const CarouselContext = React.createContext<CarouselContextProps | null>(null)
+const CarouselContext = React.createContext<UseEmblaCarouselType[0] | null>(null)
 
 function useCarousel() {
   const context = React.useContext(CarouselContext)
@@ -34,7 +28,6 @@ function useCarousel() {
 }
 
 function Carousel({
-  orientation = "horizontal",
   opts,
   setApi,
   plugins,
@@ -42,13 +35,7 @@ function Carousel({
   children,
   ...props
 }: React.ComponentProps<"div"> & CarouselProps) {
-  const [carouselRef, api] = useEmblaCarousel(
-    {
-      ...opts,
-      axis: orientation === "horizontal" ? "x" : "y",
-    },
-    plugins
-  )
+  const [carouselRef, api] = useEmblaCarousel({ ...opts, axis: "x" }, plugins)
   const handleKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLDivElement>) => {
       if (event.key === "ArrowLeft") {
@@ -68,7 +55,7 @@ function Carousel({
   }, [api, setApi])
 
   return (
-    <CarouselContext.Provider value={{ carouselRef, orientation }}>
+    <CarouselContext.Provider value={carouselRef}>
       <div
         onKeyDownCapture={handleKeyDown}
         className={cn("relative", className)}
@@ -84,31 +71,22 @@ function Carousel({
 }
 
 function CarouselContent({ className, ...props }: React.ComponentProps<"div">) {
-  const { carouselRef, orientation } = useCarousel()
+  const carouselRef = useCarousel()
 
   return (
     <div ref={carouselRef} className="overflow-hidden" data-slot="carousel-content">
-      <div
-        className={cn("flex", orientation === "horizontal" ? "-ml-4" : "-mt-4 flex-col", className)}
-        {...props}
-      />
+      <div className={cn("-ml-4 flex", className)} {...props} />
     </div>
   )
 }
 
 function CarouselItem({ className, ...props }: React.ComponentProps<"div">) {
-  const { orientation } = useCarousel()
-
   return (
     <div
       role="group"
       aria-roledescription="slide"
       data-slot="carousel-item"
-      className={cn(
-        "min-w-0 shrink-0 grow-0 basis-full",
-        orientation === "horizontal" ? "pl-4" : "pt-4",
-        className
-      )}
+      className={cn("min-w-0 shrink-0 grow-0 basis-full pl-4", className)}
       {...props}
     />
   )

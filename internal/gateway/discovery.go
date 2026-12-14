@@ -25,6 +25,7 @@ import (
 	"google.golang.org/api/option"
 	locationpb "google.golang.org/genproto/googleapis/cloud/location"
 	"google.golang.org/protobuf/encoding/protojson"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -75,32 +76,16 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 		return
 	}
 	var input gatewayapi.GuardrailResourceDiscoveryInput
-	if !decodeJSONBody(w, r, &input, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if input.Scope != gatewayapi.ResourceScopeOrganisation && input.Scope != gatewayapi.ResourceScopeWorkspace {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Select the provider scope.",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("Select the provider scope.", errBadRequest))
 		return
 	}
-	pageSize := 50
-	if input.PageSize != nil {
-		pageSize = *input.PageSize
-	}
-	if pageSize < 1 || pageSize > 100 || (input.PageToken != nil && len(*input.PageToken) > 8192) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Invalid resource page size or continuation token.",
-			errBadRequest,
-		))
-		return
-	}
-	namespace, err := scope.SelectedNamespace(ctx, s.k8sClient, access.namespace, scope.Selection{
+	pageSize := ptr.Deref(input.PageSize, 50)
+	namespace, err := scope.SelectedNamespace(ctx, s.kube.client, access.namespace, scope.Selection{
 		Scope: api.ResourceScope(input.Scope),
 		Kind:  api.OrganizationResourceKindGuardrailConnection,
 		Name:  name,
@@ -110,18 +95,14 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 		return
 	}
 	connection := &api.GuardrailConnection{}
-	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, connection)
+	err = s.kube.client.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, connection)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get guardrail provider", err))
 		return
 	}
 	if !connection.DeletionTimestamp.IsZero() {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusServiceUnavailable,
-			"connection_unavailable",
-			"The provider is being deleted.",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "connection_unavailable",
+			"The provider is being deleted.", nil))
 		return
 	}
 	parent := ""
@@ -131,48 +112,33 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 	valid := false
 	switch connection.Spec.Provider {
 	case "Bedrock":
-		valid = guardrailAWSRegion.MatchString(connection.Spec.Region) &&
-			((input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindGuardrails && parent == "") ||
-				(input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindVersions && guardrailAWSIdentifier.MatchString(parent)))
+		guardrails := input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindGuardrails && parent == ""
+		versions := input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindVersions && guardrailAWSIdentifier.MatchString(parent)
+		valid = guardrailAWSRegion.MatchString(connection.Spec.Region) && (guardrails || versions)
 	case "ModelArmor":
-		valid = (input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindProjects && parent == "") ||
-			(input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindLocations && guardrailGoogleProject.MatchString(parent)) ||
-			(input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindTemplates && guardrailGoogleLocation.MatchString(parent))
+		projects := input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindProjects && parent == ""
+		locations := input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindLocations && guardrailGoogleProject.MatchString(parent)
+		templates := input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindTemplates && guardrailGoogleLocation.MatchString(parent)
+		valid = projects || locations || templates
 	default:
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"discovery_not_supported",
-			"This service has no selectable cloud guardrail resources.",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "discovery_not_supported",
+			"This service has no selectable cloud guardrail resources.", nil))
 		return
 	}
 	if !valid || len(parent) > 2048 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Select a supported resource kind and canonical parent for this provider.",
-			errBadRequest,
-		))
+		message := "Select a supported resource kind and canonical parent for this provider."
+		apiutil.WriteError(w, r, apiutil.BadRequest(message, errBadRequest))
 		return
 	}
-	if s.baoKV == nil || connection.Spec.SecretName == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusServiceUnavailable,
-			"credentials_unavailable",
-			"Save provider credentials before browsing resources.",
-			nil,
-		))
+	if s.baoKV == nil || connection.Spec.SecretName == "" || connection.Spec.CredentialRevision == "" {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "credentials_unavailable",
+			"Save provider credentials before browsing resources.", nil))
 		return
 	}
 	secret, err := s.baoKV.Get(ctx, connection.CredentialPath())
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusServiceUnavailable,
-			"credentials_unavailable",
-			"Saved provider credentials could not be read.",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "credentials_unavailable",
+			"Saved provider credentials could not be read.", nil))
 		return
 	}
 	client := *s.outboundHTTP
@@ -188,12 +154,8 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 		secretKey, _ := secret.Data["secretKey"].(string)
 		sessionToken, _ := secret.Data["sessionToken"].(string)
 		if accessKey == "" || secretKey == "" {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusServiceUnavailable,
-				"credentials_unavailable",
-				"Browsing AWS resources requires a saved access key ID and secret access key.",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "credentials_unavailable",
+				"Browsing AWS resources requires a saved access key ID and secret access key.", nil))
 			return
 		}
 		bedrockClient := bedrock.NewFromConfig(aws.Config{
@@ -209,12 +171,7 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 		tokenClient := client
 		credentials, err := guardrailGoogleCredentials(ctx, payload, &tokenClient)
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusServiceUnavailable,
-				"unsupported_credentials",
-				err.Error(),
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "unsupported_credentials", err.Error(), nil))
 			return
 		}
 		client.Transport = &oauth2.Transport{Source: credentials.TokenSource, Base: client.Transport}
@@ -252,10 +209,8 @@ func discoverBedrockGuardrailResources(ctx context.Context, client *bedrock.Clie
 			}
 		}
 		if id == "" || label == "" {
-			return apiutil.NewError(
-				http.StatusBadGateway, "provider_response_invalid",
-				"The provider returned incomplete resource information.", nil,
-			)
+			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
+				"The provider returned incomplete resource information.", nil)
 		}
 		result.Items = append(result.Items, gatewayapi.GuardrailDiscoveredResource{
 			Id:          id,
@@ -288,13 +243,13 @@ func guardrailGoogleCredentials(ctx context.Context, payload string, client *htt
 	if config.Type == google.ServiceAccount && (config.ClientEmail == "" || config.PrivateKey == "") {
 		return nil, errors.New("saved Google service account credentials are incomplete")
 	}
-	if config.Type == google.AuthorizedUser && (config.ClientID == "" || config.ClientSecret == "" || config.RefreshToken == "") {
+	incomplete := config.ClientID == "" || config.ClientSecret == "" || config.RefreshToken == ""
+	if config.Type == google.AuthorizedUser && incomplete {
 		return nil, errors.New("saved Google authorized user credentials are incomplete")
 	}
 	ctx = context.WithValue(ctx, oauth2.HTTPClient, client)
-	credentials, err := google.CredentialsFromJSONWithType(
-		ctx, []byte(payload), config.Type, "https://www.googleapis.com/auth/cloud-platform",
-	)
+	const cloudPlatform = "https://www.googleapis.com/auth/cloud-platform"
+	credentials, err := google.CredentialsFromJSONWithType(ctx, []byte(payload), config.Type, cloudPlatform)
 	if err != nil {
 		return nil, errors.New("saved Google credentials could not be loaded")
 	}
@@ -316,12 +271,14 @@ func discoverGoogleProjects(ctx context.Context, client *http.Client, input gate
 	if err != nil {
 		return guardrailDiscoveryError(err)
 	}
+	invalidProject := apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
+		"The provider returned invalid project information.", nil)
 	if response == nil {
-		return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid", "The provider returned invalid project information.", nil)
+		return invalidProject
 	}
 	for _, project := range response.Projects {
 		if project == nil {
-			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid", "The provider returned invalid project information.", nil)
+			return invalidProject
 		}
 		if project.State != "ACTIVE" {
 			continue
@@ -332,7 +289,8 @@ func discoverGoogleProjects(ctx context.Context, client *http.Client, input gate
 			label = project.ProjectId
 		}
 		if !guardrailGoogleProject.MatchString(id) {
-			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid", "The provider returned an invalid project identifier.", nil)
+			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
+				"The provider returned an invalid project identifier.", nil)
 		}
 		result.Items = append(result.Items, gatewayapi.GuardrailDiscoveredResource{Id: id, Label: label})
 	}
@@ -347,24 +305,20 @@ func guardrailDiscoveryError(err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusGatewayTimeout, "provider_timeout", "The provider did not respond in time. Try again.", nil)
 	}
 	code := 0
-	var awsHTTP *smithyhttp.ResponseError
-	var googleHTTP *googleapi.Error
-	var oauthHTTP *oauth2.RetrieveError
-	if errors.As(err, &awsHTTP) {
+	if awsHTTP, ok := errors.AsType[*smithyhttp.ResponseError](err); ok {
 		code = awsHTTP.HTTPStatusCode()
 	}
-	if errors.As(err, &googleHTTP) {
+	if googleHTTP, ok := errors.AsType[*googleapi.Error](err); ok {
 		code = googleHTTP.Code
 	}
-	if errors.As(err, &oauthHTTP) && oauthHTTP.Response != nil {
+	if oauthHTTP, ok := errors.AsType[*oauth2.RetrieveError](err); ok && oauthHTTP.Response != nil {
 		code = oauthHTTP.Response.StatusCode
 		switch oauthHTTP.ErrorCode {
 		case "invalid_grant", "invalid_client", "unauthorized_client":
 			code = http.StatusUnauthorized
 		}
 	}
-	var providerAPI smithy.APIError
-	if errors.As(err, &providerAPI) {
+	if providerAPI, ok := errors.AsType[smithy.APIError](err); ok {
 		switch providerAPI.ErrorCode() {
 		case "ExpiredTokenException", "UnrecognizedClientException", "InvalidSignatureException":
 			code = http.StatusUnauthorized
@@ -403,7 +357,7 @@ func discoverGoogleGuardrailResources(ctx context.Context, client *http.Client, 
 		endpoint.Host = "modelarmor." + parts[3] + ".rep.googleapis.com"
 		endpoint.Path = "/v1/" + parent + "/templates"
 	}
-	query := url.Values{"pageSize": []string{strconv.Itoa(pageSize)}}
+	query := url.Values{"pageSize": {strconv.Itoa(pageSize)}}
 	if input.PageToken != nil {
 		query.Set("pageToken", *input.PageToken)
 	}
@@ -426,29 +380,31 @@ func discoverGoogleGuardrailResources(ctx context.Context, client *http.Client, 
 		return guardrailDiscoveryError(err)
 	}
 	if len(body) > maxBytes {
-		return apiutil.NewError(
-			http.StatusBadGateway, "provider_response_invalid",
-			"The provider resource response exceeded the size limit.", nil,
-		)
+		return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
+			"The provider resource response exceeded the size limit.", nil)
 	}
 	decoder := protojson.UnmarshalOptions{DiscardUnknown: true}
 	if input.Kind == gatewayapi.GuardrailResourceDiscoveryInputKindLocations {
 		var page locationpb.ListLocationsResponse
 		if err := decoder.Unmarshal(body, &page); err != nil {
-			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid", "The provider returned invalid location information.", nil)
+			return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
+				"The provider returned invalid location information.", nil)
 		}
 		for _, location := range page.Locations {
-			if location == nil || !guardrailGoogleLocation.MatchString(location.Name) || !strings.HasPrefix(location.Name, parent+"/locations/") {
-				return apiutil.NewError(
-					http.StatusBadGateway, "provider_response_invalid",
-					"The provider returned an invalid location identifier.", nil,
-				)
+			valid := location != nil && guardrailGoogleLocation.MatchString(location.Name) &&
+				strings.HasPrefix(location.Name, parent+"/locations/")
+			if !valid {
+				return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
+					"The provider returned an invalid location identifier.", nil)
 			}
 			label := location.DisplayName
 			if label == "" {
 				label = location.LocationId
 			}
-			result.Items = append(result.Items, gatewayapi.GuardrailDiscoveredResource{Id: location.Name, Label: label})
+			result.Items = append(result.Items, gatewayapi.GuardrailDiscoveredResource{
+				Id:    location.Name,
+				Label: label,
+			})
 		}
 		if page.NextPageToken != "" {
 			result.NextPageToken = &page.NextPageToken
@@ -457,21 +413,18 @@ func discoverGoogleGuardrailResources(ctx context.Context, client *http.Client, 
 	}
 	var page modelarmorpb.ListTemplatesResponse
 	if err := decoder.Unmarshal(body, &page); err != nil {
-		return apiutil.NewError(
-			http.StatusBadGateway, "provider_response_invalid", "The provider returned invalid template information.", nil,
-		)
+		return apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
+			"The provider returned invalid template information.", nil)
 	}
+	invalidTemplate := apiutil.NewError(http.StatusBadGateway, "provider_response_invalid",
+		"The provider returned an invalid template identifier.", nil)
 	for _, template := range page.Templates {
 		if template == nil || !strings.HasPrefix(template.Name, parent+"/templates/") {
-			return apiutil.NewError(
-				http.StatusBadGateway, "provider_response_invalid", "The provider returned an invalid template identifier.", nil,
-			)
+			return invalidTemplate
 		}
 		id := strings.TrimPrefix(template.Name, parent+"/templates/")
 		if id == "" || len(id) > 63 || strings.ContainsAny(id, "/?# ") {
-			return apiutil.NewError(
-				http.StatusBadGateway, "provider_response_invalid", "The provider returned an invalid template identifier.", nil,
-			)
+			return invalidTemplate
 		}
 		result.Items = append(result.Items, gatewayapi.GuardrailDiscoveredResource{Id: template.Name, Label: id})
 	}

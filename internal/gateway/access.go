@@ -17,10 +17,12 @@ limitations under the License.
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -28,6 +30,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -40,21 +43,26 @@ import (
 type resourceAccess struct {
 	userID         string
 	organizationID string
-	claims         gatewayClaims
 	effective      authorization.Effective
 	namespace      string
 	workspaceID    string
 	owner          metav1.OwnerReference
 	operation      authorization.Operation
+	eventTarget    gatewaydb.EventTrailTarget
+	eventAction    string
 	authorized     bool
 }
 
 type resourceAccessRequest struct {
 	resource        string
+	eventTarget     gatewaydb.EventTrailTarget
 	workspaceID     string
 	operation       authorization.Operation
 	creatorFallback authorization.Operation
 	isCreator       func(context.Context, string, string) (bool, error)
+	// nested authorizes an operation a handler performs besides the one its
+	// route declares, so the route's bearer scope names another operation.
+	nested bool
 }
 
 func (s *Service) resourceActors(ctx context.Context, userIDs ...string) (map[string]gatewayapi.ResourceActor, error) {
@@ -70,7 +78,7 @@ func (s *Service) resourceActors(ctx context.Context, userIDs ...string) (map[st
 	for userID := range actors {
 		ids = append(ids, userID)
 	}
-	rows, err := s.queries.GatewayListUsersByID(ctx, ids)
+	rows, err := s.db.queries.GatewayListUsersByID(ctx, ids)
 	if err != nil {
 		return nil, fmt.Errorf("list resource actors: %w", err)
 	}
@@ -94,42 +102,34 @@ func (a resourceAccess) failureResult() gatewaydb.EventTrailResult {
 }
 
 func (s *Service) resolveResourceAccess(ctx context.Context, req resourceAccessRequest) (resourceAccess, *apiutil.APIError) {
-	access := resourceAccess{workspaceID: req.workspaceID, operation: req.operation}
+	access := resourceAccess{operation: req.operation, eventTarget: req.eventTarget}
 	claims, apiErr := externalWorkspaceClaims(ctx)
 	if apiErr != nil {
 		return access, apiErr
 	}
-	access.claims = claims
+	access.userID = claims.UserID
+	access.organizationID = claims.OrganizationID
 	if claims.WorkspaceID != req.workspaceID {
 		return access, resourceForbidden(errors.New("selected Workspace does not match bearer claims"))
 	}
+	access.workspaceID = req.workspaceID
 
 	expectedScope, mapped := req.operation.BearerScope()
 	if !mapped {
 		return access, resourceForbidden(fmt.Errorf("%s operation %q is unknown", req.resource, req.operation))
 	}
 	scopes, ok := ctx.Value(gatewayapi.GatewayBearerScopes).([]string)
-	if !ok || len(scopes) != 1 || scopes[0] != expectedScope {
-		return access, resourceForbidden(fmt.Errorf(
-			"%s operation mapping is missing, ambiguous, or unknown",
-			req.resource,
-		))
+	if !req.nested && (!ok || len(scopes) != 1 || scopes[0] != expectedScope) {
+		return access, resourceForbidden(fmt.Errorf("%s operation mapping is missing, ambiguous, or unknown", req.resource))
 	}
 
-	effective, err := authorization.New(s.queries).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	subject := authorization.Subject{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	}
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, subject)
 	if err != nil {
-		return access, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"unexpected server error",
-			fmt.Errorf("resolve %s permissions: %w", req.resource, err),
-		)
+		return access, apiutil.Internal("unexpected server error", fmt.Errorf("resolve %s permissions: %w", req.resource, err))
 	}
 	access.effective = effective
 	scope := authorization.Scope{
@@ -143,7 +143,7 @@ func (s *Service) resolveResourceAccess(ctx context.Context, req resourceAccessR
 		return access, resourceForbidden(fmt.Errorf("effective %s permission is missing", req.resource))
 	}
 
-	namespace, owner, apiErr := s.resolveResourceScope(ctx, claims, req.workspaceID, req.resource)
+	namespace, owner, apiErr := s.resolveResourceScope(ctx, claims.OrganizationID, req.workspaceID, req.resource)
 	if apiErr != nil {
 		return access, apiErr
 	}
@@ -164,78 +164,51 @@ func (s *Service) resolveResourceAccess(ctx context.Context, req resourceAccessR
 	return access, nil
 }
 
-func (s *Service) resolveResourceScope(ctx context.Context, claims gatewayClaims, workspaceID string, resource string) (string, metav1.OwnerReference, *apiutil.APIError) {
+func (s *Service) resolveResourceScope(ctx context.Context, organizationID, workspaceID, resource string) (string, metav1.OwnerReference, *apiutil.APIError) {
 	if workspaceID == "" {
 		tenant, err := tenantObject(ctx)
 		if err != nil {
-			return "", metav1.OwnerReference{}, apiutil.NewError(
-				http.StatusInternalServerError,
-				"internal_error",
+			return "", metav1.OwnerReference{}, apiutil.Internal(
 				"unexpected server error",
 				fmt.Errorf("resolve Organisation %s scope: %w", resource, err),
 			)
 		}
-		if tenant.Spec.OrganizationID != claims.OrganizationID {
+		if tenant.Spec.OrganizationID != organizationID {
 			err := errors.New("organisation identity does not match bearer claims")
 			return "", metav1.OwnerReference{}, resourceForbidden(err)
 		}
-		return tenant.Status.Namespace, *metav1.NewControllerRef(
-			tenant,
-			agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant"),
-		), nil
+		return tenant.Status.Namespace, *metav1.NewControllerRef(tenant, agentzv1alpha1.SchemeGroupVersion.WithKind("Tenant")), nil
 	}
 
-	row, err := s.queries.GatewayGetWorkspace(
-		ctx,
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             workspaceID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	row, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+		ID:             workspaceID,
+		OrganizationID: organizationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", metav1.OwnerReference{}, workspaceNotFound(workspaceID)
 	}
 	if err != nil {
-		return "", metav1.OwnerReference{}, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"unexpected server error",
-			fmt.Errorf("resolve Workspace %s scope: %w", resource, err),
-		)
+		err = fmt.Errorf("resolve Workspace %s scope: %w", resource, err)
+		return "", metav1.OwnerReference{}, apiutil.Internal("unexpected server error", err)
+	}
+	notReady := func(cause error) (string, metav1.OwnerReference, *apiutil.APIError) {
+		return "", metav1.OwnerReference{}, apiutil.NewError(http.StatusConflict, "workspace_not_ready", "Workspace is not ready", cause)
 	}
 	if row.DeletedAt.Valid || row.State != gatewaydb.WorkspaceStateReady {
-		return "", metav1.OwnerReference{}, apiutil.NewError(
-			http.StatusConflict,
-			"workspace_not_ready",
-			"Workspace is not ready",
-			fmt.Errorf("workspace %q state is %q", row.ID, row.State),
-		)
+		return notReady(fmt.Errorf("workspace %q state is %q", row.ID, row.State))
 	}
 	workspace := &agentzv1alpha1.Workspace{}
-	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: row.Namespace}, workspace)
+	err = s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: row.Namespace}, workspace)
 	if err != nil {
-		return "", metav1.OwnerReference{}, apiutil.NewError(
-			http.StatusConflict,
-			"workspace_not_ready",
-			"Workspace is not ready",
-			fmt.Errorf("get Workspace %s scope: %w", resource, err),
-		)
+		return notReady(fmt.Errorf("get Workspace %s scope: %w", resource, err))
 	}
 	valid := workspace.Spec.WorkspaceID == row.ID &&
 		workspace.Spec.OrganizationID == row.OrganizationID &&
 		workspace.Status.Namespace == row.Namespace
 	if !valid {
-		return "", metav1.OwnerReference{}, apiutil.NewError(
-			http.StatusConflict,
-			"workspace_not_ready",
-			"Workspace is not ready",
-			fmt.Errorf("workspace %s scope identity is inconsistent", resource),
-		)
+		return notReady(fmt.Errorf("workspace %s scope identity is inconsistent", resource))
 	}
-	return row.Namespace, *metav1.NewControllerRef(
-		workspace,
-		agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"),
-	), nil
+	return row.Namespace, *metav1.NewControllerRef(workspace, agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace")), nil
 }
 
 type resourceCapabilitySet struct {
@@ -261,13 +234,11 @@ func resourceScope(workspaceID string) gatewayapi.ResourceScope {
 }
 
 func (s *Service) resolveResourceCapabilities(ctx context.Context, claims gatewayClaims, workspaceID string) (resourceCapabilitySet, error) {
-	effective, err := authorization.New(s.queries).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	subject := authorization.Subject{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	}
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, subject)
 	if err != nil {
 		return resourceCapabilitySet{}, fmt.Errorf("resolve resource capabilities: %w", err)
 	}
@@ -325,10 +296,7 @@ func resourceCapabilities(effective authorization.Effective, organizationID, wor
 			Modify: delegate,
 			Delete: delegate,
 		}
-		capabilities.canAuthorAgents = effective.Allows(
-			scope,
-			authorization.OperationCreateAgent,
-		)
+		capabilities.canAuthorAgents = effective.Allows(scope, authorization.OperationCreateAgent)
 		capabilities.inferencePool = gatewayapi.ResourceCapabilities{
 			Read:   effective.Allows(scope, authorization.OperationListInferencePools),
 			Create: effective.Allows(scope, authorization.OperationCreateInferencePool),
@@ -348,32 +316,214 @@ func resourceCapabilities(effective authorization.Effective, organizationID, wor
 }
 
 func resourceForbidden(cause error) *apiutil.APIError {
-	return apiutil.NewError(
-		http.StatusForbidden,
-		"forbidden",
-		"request is not authorized for the selected scope",
-		cause,
-	)
+	return apiutil.Forbidden("request is not authorized for the selected scope", cause)
 }
 
-func (s *Service) createResourceEventTrail(ctx context.Context, access resourceAccess, target gatewaydb.EventTrailTarget, id, category, action string, result gatewaydb.EventTrailResult) error {
-	fields, err := json.Marshal([]gatewayapi.EventTrailField{{
-		Field: gatewayapi.EventTrailFieldName,
-		Value: id,
-	}})
+type scopedResource struct {
+	name    string
+	target  gatewaydb.EventTrailTarget
+	create  authorization.Operation
+	creator func(context.Context, ctrlclient.Reader, ctrlclient.ObjectKey) (string, error)
+}
+
+func creatorOf[T any, P interface {
+	*T
+	ctrlclient.Object
+}](creator func(P) string) func(context.Context, ctrlclient.Reader, ctrlclient.ObjectKey) (string, error) {
+	return func(ctx context.Context, reader ctrlclient.Reader, key ctrlclient.ObjectKey) (string, error) {
+		obj := P(new(T))
+		err := reader.Get(ctx, key, obj)
+		return creator(obj), err
+	}
+}
+
+var scopedResources = map[gatewaydb.PermissionResource]scopedResource{
+	gatewaydb.PermissionResourceSandbox: {
+		name:    "Sandbox",
+		target:  gatewaydb.EventTrailTargetSandbox,
+		create:  authorization.OperationCreateSandbox,
+		creator: creatorOf(func(o *agentzv1alpha1.Sandbox) string { return o.Spec.CreatedByUserID }),
+	},
+	gatewaydb.PermissionResourceSkill: {
+		name:    "Skill",
+		target:  gatewaydb.EventTrailTargetSkill,
+		create:  authorization.OperationCreateSkill,
+		creator: creatorOf(func(o *agentzv1alpha1.Skill) string { return o.Spec.CreatedByUserID }),
+	},
+	gatewaydb.PermissionResourceInferenceProvider: {
+		name:    "Inference Provider",
+		target:  gatewaydb.EventTrailTargetInferenceProvider,
+		create:  authorization.OperationCreateInferenceProvider,
+		creator: creatorOf(func(o *agentzv1alpha1.InferenceProvider) string { return o.Spec.CreatedByUserID }),
+	},
+	gatewaydb.PermissionResourceInferencePool: {
+		name:    "Inference Pool",
+		target:  gatewaydb.EventTrailTargetInferencePool,
+		create:  authorization.OperationCreateInferencePool,
+		creator: creatorOf(func(o *agentzv1alpha1.InferencePool) string { return o.Spec.CreatorUserID }),
+	},
+	gatewaydb.PermissionResourceMcpConnection: {
+		name:    "MCP Connection",
+		target:  gatewaydb.EventTrailTargetMcpConnection,
+		create:  authorization.OperationCreateMCPConnection,
+		creator: creatorOf(func(o *agentzv1alpha1.MCPConnection) string { return o.Spec.CreatedByUserID }),
+	},
+}
+
+func (s *Service) resolveScopedAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
+	req, apiErr := s.scopedAccessRequest(workspaceID, name, operation)
+	if apiErr != nil {
+		return resourceAccess{operation: operation}, apiErr
+	}
+	return s.resolveResourceAccess(ctx, req)
+}
+
+func (s *Service) scopedAccessRequest(workspaceID, name string, operation authorization.Operation) (resourceAccessRequest, *apiutil.APIError) {
+	resource, action, _ := operation.Permission()
+	spec, ok := scopedResources[resource]
+	organisationPool := resource == gatewaydb.PermissionResourceInferencePool && workspaceID == ""
+	if !ok || organisationPool {
+		return resourceAccessRequest{}, resourceForbidden(fmt.Errorf("invalid scope for %q", operation))
+	}
+	req := resourceAccessRequest{
+		resource:    spec.name,
+		eventTarget: spec.target,
+		workspaceID: workspaceID,
+		operation:   operation,
+	}
+	mutation := action == gatewaydb.PermissionActionModify || action == gatewaydb.PermissionActionDelete
+	if name != "" && mutation {
+		req.creatorFallback = spec.create
+		req.isCreator = func(ctx context.Context, namespace, user string) (bool, error) {
+			creator, err := spec.creator(ctx, s.kube.client, ctrlclient.ObjectKey{Namespace: namespace, Name: name})
+			return creator == user, err
+		}
+	}
+	return req, nil
+}
+
+func (s *Service) recordResourceEvent(ctx context.Context, access resourceAccess, id string, result gatewaydb.EventTrailResult) error {
+	_, action, _ := access.operation.Permission()
+	switch access.operation {
+	case authorization.OperationCreateInferenceProviderOAuthTicket, authorization.OperationReauthenticateInferenceProviderOAuthTicket:
+		action = "create_oauth_ticket"
+	case authorization.OperationReauthenticateMCPConnection:
+		action = "reauthenticate"
+	case authorization.OperationUpdateAgent:
+		action = gatewaydb.PermissionActionModify
+	case authorization.OperationDeleteAgent:
+		action = gatewaydb.PermissionActionDelete
+	}
+	return s.createResourceEventTrail(ctx, access, access.eventTarget, id, cmp.Or(access.eventAction, string(action), "unmapped"), result)
+}
+
+func listScopedWithInherited[T any](ctx context.Context, s *Service, access resourceAccess, kind agentzv1alpha1.OrganizationResourceKind, list func(resourceAccess, map[string]struct{}) ([]T, error), readOnly func(*T)) ([]T, error) {
+	local, err := list(access, nil)
+	if err != nil || access.workspaceID == "" {
+		return local, err
+	}
+	selected, err := s.selectedOrganizationResourceNames(ctx, access.workspaceID, access.organizationID, kind)
+	if err != nil || len(selected) == 0 {
+		return local, err
+	}
+	org := access
+	org.workspaceID = ""
+	org.namespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.organizationID)
+	inherited, err := list(org, selected)
+	if err != nil {
+		return nil, err
+	}
+	for i := range inherited {
+		readOnly(&inherited[i])
+	}
+	return append(local, inherited...), nil
+}
+
+func (s *Service) deleteScopedResource(w http.ResponseWriter, r *http.Request, access resourceAccess, name string, obj ctrlclient.Object) {
+	obj.SetName(name)
+	obj.SetNamespace(access.namespace)
+	if err := s.kube.client.Delete(r.Context(), obj); err != nil {
+		s.rejectResource(w, r, access, name, mapKubeHTTPError("delete "+string(access.eventTarget), err))
+		return
+	}
+	if apiErr := s.recordResourceSuccess(r.Context(), access, name); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func patchScopedResource[T any, P interface {
+	*T
+	ctrlclient.Object
+}](ctx context.Context, kube *kubeClients, access resourceAccess, name string, edit func(P)) (P, error) {
+	key := ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}
+	var updated P
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		updated = P(new(T))
+		if err := kube.authorityReader().Get(ctx, key, updated); err != nil {
+			return err
+		}
+		edit(updated)
+		return kube.client.Update(ctx, updated)
+	})
+	return updated, err
+}
+
+func (s *Service) rejectResource(w http.ResponseWriter, r *http.Request, access resourceAccess, id string, apiErr *apiutil.APIError) {
+	apiutil.WriteError(w, r, s.recordRejection(r.Context(), access, id, apiErr))
+}
+
+// recordRejection records a refused resource mutation and returns the error to
+// write. A refusal the event trail cannot record becomes an internal error, and
+// a request without bearer claims has no organisation to record it under.
+func (s *Service) recordRejection(ctx context.Context, access resourceAccess, id string, apiErr *apiutil.APIError) *apiutil.APIError {
+	if access.organizationID == "" {
+		return apiErr
+	}
+	if err := s.recordResourceEvent(ctx, access, id, access.failureResult()); err != nil {
+		return apiutil.RequestFailed(errors.Join(apiErr.Cause, err))
+	}
+	return apiErr
+}
+
+func (s *Service) recordUnfinishedMutation(ctx context.Context, access *resourceAccess, name string, eventRecorded *bool) {
+	if *eventRecorded {
+		return
+	}
+	err := s.recordResourceEvent(context.WithoutCancel(ctx), *access, name, gatewaydb.EventTrailResultFailed)
+	if err != nil {
+		slog.ErrorContext(ctx, "record failed resource operation", "operation", access.operation, "error", err)
+	}
+}
+
+func (s *Service) recordResourceFailure(ctx context.Context, access resourceAccess, id string, cause error) error {
+	if err := s.recordResourceEvent(ctx, access, id, gatewaydb.EventTrailResultFailed); err != nil {
+		return errors.Join(cause, err)
+	}
+	return cause
+}
+
+func (s *Service) recordResourceSuccess(ctx context.Context, access resourceAccess, id string) *apiutil.APIError {
+	err := s.recordResourceEvent(ctx, access, id, gatewaydb.EventTrailResultSucceeded)
+	if err != nil {
+		return apiutil.RequestFailed(err)
+	}
+	return nil
+}
+
+func (s *Service) createResourceEventTrail(ctx context.Context, access resourceAccess, target gatewaydb.EventTrailTarget, id, action string, result gatewaydb.EventTrailResult) error {
+	category := string(target)
+	fields, err := json.Marshal([]gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: id}})
 	if err != nil {
 		return fmt.Errorf("encode %s event trail summary: %w", category, err)
 	}
-	workspaceID := pgtype.Text{}
-	if access.workspaceID != "" {
-		workspaceID = pgtype.Text{String: access.workspaceID, Valid: true}
-	}
 	params := gatewaydb.GatewayCreateEventTrailEventParams{
 		ID:             "event-trail-" + uuid.NewString(),
-		OrganizationID: access.claims.OrganizationID,
-		WorkspaceID:    workspaceID,
+		OrganizationID: access.organizationID,
+		WorkspaceID:    pgtype.Text{String: access.workspaceID, Valid: access.workspaceID != ""},
 		ActorType:      gatewaydb.EventTrailActorUser,
-		ActorID:        pgtype.Text{String: access.claims.UserID, Valid: true},
+		ActorID:        pgtype.Text{String: access.userID, Valid: true},
 		TargetType:     target,
 		TargetID:       id,
 		Category:       category,
@@ -381,7 +531,7 @@ func (s *Service) createResourceEventTrail(ctx context.Context, access resourceA
 		Result:         result,
 		After:          fields,
 	}
-	_, err = s.queries.GatewayCreateEventTrailEvent(ctx, params)
+	_, err = s.db.queries.GatewayCreateEventTrailEvent(ctx, params)
 	if err != nil {
 		return fmt.Errorf("create %s event trail event: %w", category, err)
 	}

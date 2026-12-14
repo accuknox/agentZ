@@ -34,16 +34,9 @@ import (
 // Defaulter sets default values for Agent resources.
 //
 // +kubebuilder:object:generate=false
-type Defaulter struct {
-	agentDefaultImage string
-}
+type Defaulter struct{}
 
 var _ admission.Defaulter[*agentzv1alpha1.Agent] = &Defaulter{}
-
-// NewDefaulter builds an Agent defaulter.
-func NewDefaulter(agentDefaultImage string) *Defaulter {
-	return &Defaulter{agentDefaultImage: agentDefaultImage}
-}
 
 // Default applies defaults to an Agent resource.
 func (d *Defaulter) Default(ctx context.Context, agt *agentzv1alpha1.Agent) error {
@@ -60,9 +53,6 @@ func (d *Defaulter) Default(ctx context.Context, agt *agentzv1alpha1.Agent) erro
 		if apiequality.Semantic.DeepEqual(old.Spec, agt.Spec) {
 			return nil
 		}
-	}
-	if agt.Spec.Image == "" {
-		agt.Spec.Image = d.agentDefaultImage
 	}
 	if agt.Spec.ImagePullPolicy == "" {
 		agt.Spec.ImagePullPolicy = corev1.PullIfNotPresent

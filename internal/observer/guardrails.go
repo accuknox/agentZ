@@ -127,11 +127,7 @@ func guardrailEventsFromSpan(sp *tracepb.Span) ([]guardrailEvent, error) {
 			Action:         string(evaluation.Action),
 			Evaluation:     encoded,
 		}
-		events = append(events, guardrailEvent{
-			row:       row,
-			namespace: namespace,
-			request:   request,
-		})
+		events = append(events, guardrailEvent{row: row, namespace: namespace, request: request})
 	}
 	return events, nil
 }

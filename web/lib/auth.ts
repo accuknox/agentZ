@@ -22,7 +22,8 @@ import { defaultStatements } from "better-auth/plugins/organization/access"
 import { twoFactor } from "better-auth/plugins/two-factor"
 import { headers } from "next/headers"
 import { z } from "zod"
-import { authErrorMessages, authSearchParamsSchema } from "@/app/(auth)/shared"
+import { authErrorMessages } from "./auth-messages"
+import { authSearchParamsSchema } from "./auth-params"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
 import { getEnv } from "@/lib/env"
@@ -62,6 +63,21 @@ const memberRole = organizationAccessControl.newRole({
   team: [],
   ac: [],
 })
+
+const apiKeyConfig = {
+  startingCharactersConfig: {
+    charactersLength: 10,
+    shouldStore: true,
+  },
+  keyExpiration: {
+    defaultExpiresIn: null,
+  },
+  rateLimit: {
+    enabled: false,
+  },
+  references: "organization",
+  requireName: true,
+} as const
 
 const disabledAuthPaths = [
   // AgentZ owns client registration and connected-application revocation.
@@ -276,7 +292,7 @@ function buildAuthOptions() {
           after: async (user) => {
             const organization = await getAuth().api.createOrganization({
               body: {
-                name: `${user.name}'s Organisation`,
+                name: `${user.name}'s Organization`,
                 slug: `org-${randomUUID()}`,
                 userId: user.id,
               },
@@ -311,9 +327,12 @@ function buildAuthOptions() {
       window: 60,
       max: 100,
       customRules: {
+        // Every open tab polls its own session, and offices share one IP. A
+        // session read guesses nothing, so it needs no per-IP limit.
+        "/get-session": false,
         "/device/code": { window: 60, max: 30 },
         "/sign-in/social": { window: 60, max: 5 },
-        "/callback/:id": { window: 60, max: 10 },
+        "/callback/*": { window: 60, max: 10 },
       },
     },
     hooks: {
@@ -497,8 +516,8 @@ function buildAuthOptions() {
       minPasswordLength,
     },
     socialProviders: {
-      // Each provider is enabled only when its env pair is configured; the env
-      // schema enforces "both or neither" so an unconfigured provider spreads
+      // Each provider is enabled only when its env pair is configured. The env
+      // schema enforces "both or neither", so an unconfigured provider spreads
       // nothing here and better-auth returns 404 on its callback route.
       ...(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
         ? {
@@ -563,7 +582,7 @@ function buildAuthOptions() {
             if (organization.slug !== undefined || organization.metadata !== undefined) {
               throw APIError.from("FORBIDDEN", {
                 code: "GOVERNED_ORGANIZATION_MUTATION_REQUIRED",
-                message: "Only governed Organisation profile fields can be updated.",
+                message: "Only governed Organization profile fields can be updated.",
               })
             }
           },
@@ -691,38 +710,12 @@ function buildAuthOptions() {
       }),
       organizationInvitation(),
       apiKey([
+        { ...apiKeyConfig, configId: agentAPIKeyConfigID, defaultPrefix: "opk_" },
         {
-          configId: agentAPIKeyConfigID,
-          defaultPrefix: "opk_",
-          startingCharactersConfig: {
-            charactersLength: 10,
-            shouldStore: true,
-          },
-          keyExpiration: {
-            defaultExpiresIn: null,
-          },
-          rateLimit: {
-            enabled: false,
-          },
-          references: "organization",
-          requireName: true,
-        },
-        {
+          ...apiKeyConfig,
           configId: webhookAPIKeyConfigID,
           apiKeyHeaders: "x-api-key",
           defaultPrefix: "whk_",
-          startingCharactersConfig: {
-            charactersLength: 10,
-            shouldStore: true,
-          },
-          keyExpiration: {
-            defaultExpiresIn: null,
-          },
-          rateLimit: {
-            enabled: false,
-          },
-          references: "organization",
-          requireName: true,
         },
       ]),
       jwt({
@@ -871,7 +864,7 @@ async function createSocialAdmissionMembership(
       return { kind: "limit" as const, slug: organization.slug }
     }
 
-    await createOrganizationMembership({
+    const { memberId } = await createOrganizationMembership({
       db: tx,
       organizationId: organization.id,
       userId: user.id,
@@ -888,7 +881,7 @@ async function createSocialAdmissionMembership(
       id: `event-trail-${randomUUID()}`,
       organizationId: organization.id,
       result: "succeeded",
-      targetId: user.id,
+      targetId: memberId,
       targetType: "organization_membership",
     })
     return { kind: "accepted" as const, slug: organization.slug }
@@ -913,7 +906,7 @@ export async function authPageParameters(search: Awaited<PageProps<"/signin">["s
   }
 }
 
-export type Auth = BetterAuthInstance<ReturnType<typeof buildAuthOptions>>
+type Auth = BetterAuthInstance<ReturnType<typeof buildAuthOptions>>
 let authInstance: Auth | undefined
 
 const authConfig = {

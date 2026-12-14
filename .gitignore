@@ -27,3 +27,5 @@ go.work
 .ref/
 node_modules/
 dist/
+
+hack/migrations/

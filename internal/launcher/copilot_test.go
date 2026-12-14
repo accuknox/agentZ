@@ -88,7 +88,11 @@ func TestCopilotStream(t *testing.T) {
 				if !slices.Equal(output, test.output) {
 					t.Fatalf("output = %v, want %v", output, test.output)
 				}
-				fields := []string{`"id":"real-id"`, `"usage":{"output_tokens":7}`, `"sequence_number":3`}
+				fields := []string{
+					`"id":"real-id"`,
+					`"usage":{"output_tokens":7}`,
+					`"sequence_number":3`,
+				}
 				for _, field := range fields {
 					if !strings.Contains(frame.Data, field) {
 						t.Fatalf("completion lost %s: %s", field, frame.Data)

@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { motion, useReducedMotion } from "motion/react"
 import { Command as CommandPrimitive } from "cmdk"
 
 import { cn } from "@/lib/utils"
@@ -44,10 +43,12 @@ function CommandInput({
   )
 }
 
-function CommandList({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
-  const { children, onTouchMoveCapture, onWheelCapture, ...rest } = props
-  const reduced = useReducedMotion()
-
+function CommandList({
+  className,
+  onTouchMoveCapture,
+  onWheelCapture,
+  ...props
+}: React.ComponentProps<typeof CommandPrimitive.List>) {
   return (
     <CommandPrimitive.List
       data-slot="command-list"
@@ -63,18 +64,8 @@ function CommandList({ className, ...props }: React.ComponentProps<typeof Comman
         event.stopPropagation()
         onWheelCapture?.(event)
       }}
-      {...rest}
-    >
-      <motion.div
-        layout={reduced ? false : "position"}
-        initial={false}
-        transition={
-          reduced ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 34, mass: 0.45 }
-        }
-      >
-        {children}
-      </motion.div>
-    </CommandPrimitive.List>
+      {...props}
+    />
   )
 }
 
@@ -116,7 +107,7 @@ function CommandItem({
     <CommandPrimitive.Item
       data-slot="command-item"
       className={cn(
-        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none in-data-[slot=dialog-content]:rounded-lg! data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-muted data-selected:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-foreground",
+        "group/command-item relative flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-hidden select-none in-data-[slot=dialog-content]:rounded-lg! data-[disabled=true]:pointer-events-none data-[disabled=true]:opacity-50 data-selected:bg-accent data-selected:text-accent-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 data-selected:*:[svg]:text-accent-foreground",
         className
       )}
       {...props}

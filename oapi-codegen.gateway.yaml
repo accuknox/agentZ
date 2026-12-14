@@ -3,11 +3,32 @@ package: gatewayapi
 output: internal/gateway/openapi/gateway.gen.go
 generate:
   models: true
-  chi-server: true
-  client: true
-  embedded-spec: true
-compatibility:
-  apply-chi-middleware-first-to-last: true
 output-options:
+  # Pruning would rename enum constants and drop schemas that Go uses outside
+  # any operation, such as guardrail rejections and OpenCode events.
   skip-prune: true
-  response-type-suffix: Resp
+  include-tags:
+  - guardrails
+  - coding
+  - agents
+  - tenants
+  - workspaces
+  - event-trail
+  - lens
+  - secrets
+  - sandboxes
+  - inference
+  - skills
+  - mcp-connections
+  - workflows
+  - workflow-schedules
+  - workflow-runs
+  - workflow-webhooks
+  - chat-sessions
+  - dashboards
+  - session
+  - server
+  - model
+  - permission
+  - form
+  - pty

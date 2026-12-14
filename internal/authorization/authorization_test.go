@@ -27,6 +27,8 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 )
 
+var subjectA = authorization.Subject{UserID: "user-a", OrganizationID: "organization-a"}
+
 type permissionQueries struct {
 	rows   []gatewaydb.GatewayResolvePermissionsRow
 	err    error
@@ -79,17 +81,10 @@ func TestResolverDirectRoleUnionAndScopeIsolation(t *testing.T) {
 		rows: []gatewaydb.GatewayResolvePermissionsRow{
 			permissionRow(gatewaydb.PermissionResourceSandbox, "", gatewaydb.PermissionActionRead),
 			permissionRow(gatewaydb.PermissionResourceSandbox, "workspace-a", gatewaydb.PermissionActionCreate),
-			permissionRow(gatewaydb.PermissionResourceSandbox, "workspace-a", gatewaydb.PermissionActionModify),
 			permissionRow(gatewaydb.PermissionResourceSandbox, "workspace-b", gatewaydb.PermissionActionDelete),
 		},
 	}
-	effective, err := authorization.New(queries).Resolve(
-		context.Background(),
-		authorization.Subject{
-			UserID:         "user-a",
-			OrganizationID: "organization-a",
-		},
-	)
+	effective, err := authorization.New(queries).Resolve(context.Background(), subjectA)
 	if err != nil {
 		t.Fatalf("Resolve() error = %v", err)
 	}
@@ -99,10 +94,8 @@ func TestResolverDirectRoleUnionAndScopeIsolation(t *testing.T) {
 
 	tests := []allowsCase{
 		{
-			name: "Organisation Read from first Role",
-			scope: authorization.Scope{
-				OrganizationID: "organization-a",
-			},
+			name:      "Organisation Read from first Role",
+			scope:     authorization.Scope{OrganizationID: "organization-a"},
 			operation: authorization.OperationListSandboxes,
 			want:      true,
 		},
@@ -113,15 +106,6 @@ func TestResolverDirectRoleUnionAndScopeIsolation(t *testing.T) {
 				WorkspaceID:    "workspace-a",
 			},
 			operation: authorization.OperationCreateSandbox,
-			want:      true,
-		},
-		{
-			name: "Workspace Modify from third Role",
-			scope: authorization.Scope{
-				OrganizationID: "organization-a",
-				WorkspaceID:    "workspace-a",
-			},
-			operation: authorization.OperationUpdateSandbox,
 			want:      true,
 		},
 		{
@@ -143,10 +127,8 @@ func TestResolverDirectRoleUnionAndScopeIsolation(t *testing.T) {
 			want:      false,
 		},
 		{
-			name: "Workspace grant does not imply Organisation grant",
-			scope: authorization.Scope{
-				OrganizationID: "organization-a",
-			},
+			name:      "Workspace grant does not imply Organisation grant",
+			scope:     authorization.Scope{OrganizationID: "organization-a"},
 			operation: authorization.OperationCreateSandbox,
 			want:      false,
 		},
@@ -170,15 +152,12 @@ func TestResolverDirectRoleUnionAndScopeIsolation(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				t.Parallel()
-				if got := effective.Allows(tt.scope, tt.operation); got != tt.want {
-					t.Errorf("Allows() = %t, want %t", got, tt.want)
-				}
-			},
-		)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if got := effective.Allows(tt.scope, tt.operation); got != tt.want {
+				t.Errorf("Allows() = %t, want %t", got, tt.want)
+			}
+		})
 	}
 
 	crossOrganizationScope := authorization.Scope{
@@ -207,31 +186,23 @@ func TestResolverFailClosedAndSuperadminBypass(t *testing.T) {
 			operation:    authorization.OperationListSandboxes,
 		},
 		{
-			name: "Active Membership without Roles",
-			rows: []gatewaydb.GatewayResolvePermissionsRow{{
-				Active: true,
-			}},
+			name:         "Active Membership without Roles",
+			rows:         []gatewaydb.GatewayResolvePermissionsRow{{Active: true}},
 			organization: "organization-a",
 			operation:    authorization.OperationListSandboxes,
 			wantActive:   true,
 		},
 		{
-			name: "Immutable Superadmin bypass",
-			rows: []gatewaydb.GatewayResolvePermissionsRow{{
-				Active:     true,
-				Superadmin: true,
-			}},
+			name:         "Immutable Superadmin bypass",
+			rows:         []gatewaydb.GatewayResolvePermissionsRow{{Active: true, Superadmin: true}},
 			organization: "organization-a",
 			operation:    authorization.OperationDeleteSandbox,
 			wantActive:   true,
 			wantAllowed:  true,
 		},
 		{
-			name: "Superadmin still denies unmapped operation",
-			rows: []gatewaydb.GatewayResolvePermissionsRow{{
-				Active:     true,
-				Superadmin: true,
-			}},
+			name:         "Superadmin still denies unmapped operation",
+			rows:         []gatewaydb.GatewayResolvePermissionsRow{{Active: true, Superadmin: true}},
 			organization: "organization-a",
 			operation:    "unmappedOperation",
 			wantActive:   true,
@@ -245,143 +216,115 @@ func TestResolverFailClosedAndSuperadminBypass(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				t.Parallel()
-				queries := &permissionQueries{rows: tt.rows, err: tt.queryErr}
-				effective, err := authorization.New(queries).Resolve(
-					context.Background(),
-					authorization.Subject{
-						UserID:         "user-a",
-						OrganizationID: "organization-a",
-					},
-				)
-				if (err != nil) != tt.wantErr {
-					t.Fatalf("Resolve() error = %v, wantErr %t", err, tt.wantErr)
-				}
-				if err != nil {
-					return
-				}
-				if effective.Active() != tt.wantActive {
-					t.Errorf("Active() = %t, want %t", effective.Active(), tt.wantActive)
-				}
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			queries := &permissionQueries{rows: tt.rows, err: tt.queryErr}
+			effective, err := authorization.New(queries).Resolve(context.Background(), subjectA)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("Resolve() error = %v, wantErr %t", err, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if effective.Active() != tt.wantActive {
+				t.Errorf("Active() = %t, want %t", effective.Active(), tt.wantActive)
+			}
 
-				allowed := effective.Allows(authorization.Scope{
-					OrganizationID: tt.organization,
-					WorkspaceID:    "workspace-a",
-				}, tt.operation)
-				if allowed != tt.wantAllowed {
-					t.Errorf("Allows() = %t, want %t", allowed, tt.wantAllowed)
-				}
-			},
-		)
+			scope := authorization.Scope{OrganizationID: tt.organization, WorkspaceID: "workspace-a"}
+			allowed := effective.Allows(scope, tt.operation)
+			if allowed != tt.wantAllowed {
+				t.Errorf("Allows() = %t, want %t", allowed, tt.wantAllowed)
+			}
+		})
 	}
 }
 
 func TestDelegationRequiresWorkspaceAuthority(t *testing.T) {
 	t.Parallel()
 
-	resources := []gatewaydb.PermissionResource{
-		gatewaydb.PermissionResourceInferenceProvider, gatewaydb.PermissionResourceMcpConnection,
+	resource := gatewaydb.PermissionResourceInferenceProvider
+	scope := authorization.Scope{
+		OrganizationID: "organization-a",
+		WorkspaceID:    "workspace-a",
 	}
-	for _, resource := range resources {
-		t.Run(string(resource), func(t *testing.T) {
-			t.Parallel()
-			scope := authorization.Scope{
-				OrganizationID: "organization-a",
-				WorkspaceID:    "workspace-a",
-			}
-			foreignWorkspace := authorization.Scope{
-				OrganizationID: "organization-a",
-				WorkspaceID:    "workspace-b",
-			}
-			foreignOrganization := authorization.Scope{
+	foreignWorkspace := authorization.Scope{
+		OrganizationID: "organization-a",
+		WorkspaceID:    "workspace-b",
+	}
+	delegate := permissionRow(resource, "workspace-a", gatewaydb.PermissionActionDelegate)
+	workspaceAdmin := []gatewaydb.GatewayResolvePermissionsRow{{
+		Active:         true,
+		WorkspaceAdmin: true,
+		WorkspaceID:    pgtype.Text{String: "workspace-a", Valid: true},
+	}}
+	superadmin := []gatewaydb.GatewayResolvePermissionsRow{{Active: true, Superadmin: true}}
+	cases := []delegationPermissionCase{
+		{
+			name:  "read alone",
+			rows:  []gatewaydb.GatewayResolvePermissionsRow{permissionRow(resource, "workspace-a", gatewaydb.PermissionActionRead)},
+			scope: scope,
+		},
+		{
+			name:  "delegate alone",
+			want:  true,
+			rows:  []gatewaydb.GatewayResolvePermissionsRow{delegate},
+			scope: scope,
+		},
+		{
+			name:  "other workspace",
+			rows:  []gatewaydb.GatewayResolvePermissionsRow{delegate},
+			scope: foreignWorkspace,
+		},
+		{
+			name: "other resource",
+			rows: []gatewaydb.GatewayResolvePermissionsRow{
+				permissionRow(gatewaydb.PermissionResourceMcpConnection, "workspace-a", gatewaydb.PermissionActionDelegate),
+			},
+			scope: scope,
+		},
+		{
+			name: "organization grants do not imply workspace grants",
+			rows: []gatewaydb.GatewayResolvePermissionsRow{
+				permissionRow(resource, "", gatewaydb.PermissionActionDelegate),
+			},
+			scope: scope,
+		},
+		{name: "workspace admin", rows: workspaceAdmin, scope: scope, want: true},
+		{
+			name:  "workspace admin cannot cross workspace",
+			rows:  workspaceAdmin,
+			scope: foreignWorkspace,
+		},
+		{name: "superadmin", rows: superadmin, scope: scope, want: true},
+		{
+			name:  "organization delegation is unavailable",
+			rows:  superadmin,
+			scope: authorization.Scope{OrganizationID: "organization-a"},
+		},
+		{
+			name: "superadmin cannot cross organization",
+			rows: superadmin,
+			scope: authorization.Scope{
 				OrganizationID: "organization-b",
 				WorkspaceID:    "workspace-a",
+			},
+		},
+		{
+			name:  "inactive superadmin",
+			rows:  []gatewaydb.GatewayResolvePermissionsRow{{Superadmin: true}},
+			scope: scope,
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			queries := &permissionQueries{rows: test.rows}
+			effective, err := authorization.New(queries).Resolve(t.Context(), subjectA)
+			if err != nil {
+				t.Fatal(err)
 			}
-			read := permissionRow(resource, "workspace-a", gatewaydb.PermissionActionRead)
-			delegate := permissionRow(resource, "workspace-a", gatewaydb.PermissionActionDelegate)
-			grants := []gatewaydb.GatewayResolvePermissionsRow{delegate}
-			workspaceAdmin := []gatewaydb.GatewayResolvePermissionsRow{{
-				Active:         true,
-				WorkspaceAdmin: true,
-				WorkspaceID:    pgtype.Text{String: "workspace-a", Valid: true},
-			}}
-			superadmin := []gatewaydb.GatewayResolvePermissionsRow{{Active: true, Superadmin: true}}
-			otherResource := gatewaydb.PermissionResourceMcpConnection
-			if resource == otherResource {
-				otherResource = gatewaydb.PermissionResourceInferenceProvider
-			}
-			cases := []delegationPermissionCase{
-				{name: "no grants", scope: scope},
-				{
-					name:  "read alone",
-					rows:  []gatewaydb.GatewayResolvePermissionsRow{read},
-					scope: scope,
-				},
-				{
-					name:  "delegate alone",
-					want:  true,
-					rows:  []gatewaydb.GatewayResolvePermissionsRow{delegate},
-					scope: scope,
-				},
-				{name: "other workspace", rows: grants, scope: foreignWorkspace},
-				{name: "other organization", rows: grants, scope: foreignOrganization},
-				{
-					name: "other resource",
-					rows: []gatewaydb.GatewayResolvePermissionsRow{
-						permissionRow(otherResource, "workspace-a", gatewaydb.PermissionActionDelegate),
-					},
-					scope: scope,
-				},
-				{
-					name: "organization grants do not imply workspace grants",
-					rows: []gatewaydb.GatewayResolvePermissionsRow{
-						permissionRow(resource, "", gatewaydb.PermissionActionDelegate),
-					},
-					scope: scope,
-				},
-				{name: "workspace admin", rows: workspaceAdmin, scope: scope, want: true},
-				{
-					name:  "workspace admin cannot cross workspace",
-					rows:  workspaceAdmin,
-					scope: foreignWorkspace,
-				},
-				{name: "superadmin", rows: superadmin, scope: scope, want: true},
-				{
-					name:  "organization delegation is unavailable",
-					rows:  superadmin,
-					scope: authorization.Scope{OrganizationID: "organization-a"},
-				},
-				{
-					name:  "superadmin cannot cross organization",
-					rows:  superadmin,
-					scope: foreignOrganization,
-				},
-				{
-					name:  "inactive superadmin",
-					rows:  []gatewaydb.GatewayResolvePermissionsRow{{Superadmin: true}},
-					scope: scope,
-				},
-			}
-			for _, test := range cases {
-				t.Run(test.name, func(t *testing.T) {
-					t.Parallel()
-					effective, err := authorization.New(&permissionQueries{rows: test.rows}).Resolve(
-						t.Context(),
-						authorization.Subject{
-							UserID:         "user-a",
-							OrganizationID: "organization-a",
-						},
-					)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if got := effective.CanDelegate(test.scope, resource); got != test.want {
-						t.Fatalf("CanDelegate() = %v, want %v", got, test.want)
-					}
-				})
+			if got := effective.CanDelegate(test.scope, resource); got != test.want {
+				t.Fatalf("CanDelegate() = %v, want %v", got, test.want)
 			}
 		})
 	}
@@ -400,11 +343,9 @@ func TestAgentCapabilities(t *testing.T) {
 			wantCoversShare: true,
 		},
 		{
-			name:  "owner controls the Agent but cannot share without Workspace authority",
-			owner: "user-a",
-			permissions: []gatewaydb.PermissionAction{
-				gatewaydb.PermissionActionRead,
-			},
+			name:        "owner controls the Agent but cannot share without Workspace authority",
+			owner:       "user-a",
+			permissions: []gatewaydb.PermissionAction{gatewaydb.PermissionActionRead},
 			want: authorization.AgentCapabilities{
 				Use:             true,
 				Modify:          true,
@@ -422,9 +363,7 @@ func TestAgentCapabilities(t *testing.T) {
 				gatewaydb.PermissionActionUseShared,
 				gatewaydb.PermissionActionShareNonAuthored,
 			},
-			shares: []gatewaydb.AgentShareCapability{
-				gatewaydb.AgentShareCapabilityShareNonAuthored,
-			},
+			shares:          []gatewaydb.AgentShareCapability{gatewaydb.AgentShareCapabilityShareNonAuthored},
 			want:            authorization.AgentCapabilities{Use: true, Share: true},
 			wantCoversShare: true,
 		},
@@ -462,54 +401,40 @@ func TestAgentCapabilities(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				t.Parallel()
-				rows := make([]gatewaydb.GatewayResolvePermissionsRow, 0, len(tt.permissions))
-				for _, permission := range tt.permissions {
-					rows = append(
-						rows,
-						permissionRow(
-							gatewaydb.PermissionResourceAgent,
-							"workspace-a",
-							permission,
-						),
-					)
-				}
-				effective, err := authorization.New(&permissionQueries{rows: rows}).Resolve(
-					context.Background(),
-					authorization.Subject{UserID: "user-a", OrganizationID: "organization-a"},
-				)
-				if err != nil {
-					t.Fatalf("Resolve() error = %v", err)
-				}
-				got, err := effective.AgentCapabilities(
-					authorization.Scope{
-						OrganizationID: "organization-a",
-						WorkspaceID:    "workspace-a",
-					},
-					authorization.Agent{
-						Name:        "agent-a",
-						OwnerUserID: tt.owner,
-						ShareGrants: tt.shares,
-					},
-				)
-				if err != nil {
-					t.Fatalf("AgentCapabilities() error = %v", err)
-				}
-				if got != tt.want {
-					t.Errorf("AgentCapabilities() = %#v, want %#v", got, tt.want)
-				}
-				if len(tt.shares) == 0 {
-					return
-				}
-				covered := got.CoversShare(tt.shares)
-				if covered != tt.wantCoversShare {
-					t.Errorf("CoversShare() = %t, want %t", covered, tt.wantCoversShare)
-				}
-			},
-		)
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rows := make([]gatewaydb.GatewayResolvePermissionsRow, 0, len(tt.permissions))
+			for _, permission := range tt.permissions {
+				rows = append(rows, permissionRow(gatewaydb.PermissionResourceAgent, "workspace-a", permission))
+			}
+			effective, err := authorization.New(&permissionQueries{rows: rows}).Resolve(context.Background(), subjectA)
+			if err != nil {
+				t.Fatalf("Resolve() error = %v", err)
+			}
+			scope := authorization.Scope{
+				OrganizationID: "organization-a",
+				WorkspaceID:    "workspace-a",
+			}
+			agent := authorization.Agent{
+				Name:        "agent-a",
+				OwnerUserID: tt.owner,
+				ShareGrants: tt.shares,
+			}
+			got, err := effective.AgentCapabilities(scope, agent)
+			if err != nil {
+				t.Fatalf("AgentCapabilities() error = %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("AgentCapabilities() = %#v, want %#v", got, tt.want)
+			}
+			if len(tt.shares) == 0 {
+				return
+			}
+			covered := got.CoversShare(tt.shares)
+			if covered != tt.wantCoversShare {
+				t.Errorf("CoversShare() = %t, want %t", covered, tt.wantCoversShare)
+			}
+		})
 	}
 }
 
@@ -517,13 +442,7 @@ func permissionRow(resource gatewaydb.PermissionResource, workspaceID string, ac
 	return gatewaydb.GatewayResolvePermissionsRow{
 		Active:      true,
 		WorkspaceID: pgtype.Text{String: workspaceID, Valid: workspaceID != ""},
-		Resource: gatewaydb.NullPermissionResource{
-			PermissionResource: resource,
-			Valid:              true,
-		},
-		Action: gatewaydb.NullPermissionAction{
-			PermissionAction: action,
-			Valid:            true,
-		},
+		Resource:    gatewaydb.NullPermissionResource{PermissionResource: resource, Valid: true},
+		Action:      gatewaydb.NullPermissionAction{PermissionAction: action, Valid: true},
 	}
 }

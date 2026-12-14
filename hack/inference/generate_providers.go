@@ -54,6 +54,17 @@ type providerFormat struct {
 	Path string
 }
 
+const entryFormat = `	{
+		ProviderID: %q,
+		Name: %q,
+		Kind: agentzv1alpha1.InferenceProviderKind%s,
+		BaseURL: %q,
+		BaseURLTemplate: %q,
+		AuthHeader: %q,
+		AuthPrefix: %q,
+		Doc: %q,
+`
+
 // presetFormats mirrors the custom provider presets of agentgateway v1.8.1
 // (crates/llm/src/custom.rs, ProviderPreset::provider) for the catalog
 // providers they describe.
@@ -148,7 +159,7 @@ var baseURLs = map[string]string{
 func main() {
 	resp, err := http.Get(catalogURL)
 	if err != nil {
-		log.Fatal(fmt.Errorf("fetch catalog: %w", err))
+		log.Fatalf("fetch catalog: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -156,11 +167,11 @@ func main() {
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		log.Fatal(fmt.Errorf("read catalog: %w", err))
+		log.Fatalf("read catalog: %v", err)
 	}
 	providers := map[string]provider{}
 	if err := json.Unmarshal(body, &providers); err != nil {
-		log.Fatal(fmt.Errorf("decode catalog: %w", err))
+		log.Fatalf("decode catalog: %v", err)
 	}
 	if len(providers) != 159 {
 		log.Fatalf("catalog has %d providers, want 159", len(providers))
@@ -169,28 +180,11 @@ func main() {
 	entries := make([]entry, 0, len(providers))
 	supported := 0
 	for id, provider := range providers {
-		if reason := excluded[id]; reason != "" {
+		if _, skip := excluded[id]; skip {
 			continue
 		}
 		supported++
-		kinds := map[string]struct{}{}
-		forced := providerKinds[id]
-		if forced != "" {
-			kinds[forced] = struct{}{}
-		}
-		if forced == "" {
-			for _, model := range provider.Models {
-				npm := provider.NPM
-				if model.Provider != nil && model.Provider.NPM != "" {
-					npm = model.Provider.NPM
-				}
-				providerKind, ok := npmKinds[npm]
-				if !ok {
-					log.Fatalf("provider %q uses unsupported npm package %q", id, npm)
-				}
-				kinds[providerKind] = struct{}{}
-			}
-		}
+		kinds := runtimeKinds(id, provider)
 		if len(kinds) == 0 {
 			log.Fatalf("provider %q has no runtime kind", id)
 		}
@@ -266,17 +260,7 @@ func main() {
 	output.WriteString(strconv.Quote(opencodeCommit))
 	output.WriteString("\n\nvar catalogEntries = []CatalogEntry{\n")
 	for _, entry := range entries {
-		fmt.Fprintf(
-			&output,
-			"\t{\n"+
-				"\t\tProviderID: %q,\n"+
-				"\t\tName: %q,\n"+
-				"\t\tKind: agentzv1alpha1.InferenceProviderKind%s,\n"+
-				"\t\tBaseURL: %q,\n"+
-				"\t\tBaseURLTemplate: %q,\n"+
-				"\t\tAuthHeader: %q,\n"+
-				"\t\tAuthPrefix: %q,\n"+
-				"\t\tDoc: %q,\n",
+		fmt.Fprintf(&output, entryFormat,
 			entry.ProviderID,
 			entry.Name,
 			entry.Kind,
@@ -311,12 +295,32 @@ func main() {
 	}
 	output.WriteString("}\n")
 
-	raw := output.String()
-	formatted, err := format.Source([]byte(raw))
+	formatted, err := format.Source([]byte(output.String()))
 	if err != nil {
-		log.Fatal(fmt.Errorf("format catalog: %w", err))
+		log.Fatalf("format catalog: %v", err)
 	}
 	if err := os.WriteFile(catalogOutput, formatted, 0o644); err != nil {
-		log.Fatal(fmt.Errorf("write catalog: %w", err))
+		log.Fatalf("write catalog: %v", err)
 	}
+}
+
+// runtimeKinds returns the provider's pinned kind, or the kinds of the npm
+// packages its models use.
+func runtimeKinds(id string, provider provider) map[string]struct{} {
+	if forced := providerKinds[id]; forced != "" {
+		return map[string]struct{}{forced: {}}
+	}
+	kinds := map[string]struct{}{}
+	for _, model := range provider.Models {
+		npm := provider.NPM
+		if model.Provider != nil && model.Provider.NPM != "" {
+			npm = model.Provider.NPM
+		}
+		kind, ok := npmKinds[npm]
+		if !ok {
+			log.Fatalf("provider %q uses unsupported npm package %q", id, npm)
+		}
+		kinds[kind] = struct{}{}
+	}
+	return kinds
 }

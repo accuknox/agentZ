@@ -1,123 +1,54 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Plugin } from "@opencode/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
-import { deleteWorkflowSchedule, zError } from "../lib/gateway"
-import { workflowAgentName, workflowErrorOutput } from "../lib/workflow"
-import { listWorkflowSchedulesOnce } from "../lib/workflow_schedule"
+import {
+  agentName,
+  deleteWorkflowSchedule,
+  gatewayError,
+  zWorkflowScheduleName,
+} from "../lib/gateway"
+import { ask } from "../lib/permission"
+import { listSchedules } from "../lib/workflow"
 
-const args = {
-  name: tool.schema
-    .string()
-    .min(1)
-    .max(32)
-    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-    .describe("Exact workflow schedule name to delete."),
-  confirmed: tool.schema
+const input = z.object({
+  name: zWorkflowScheduleName.describe("Exact name of the schedule to delete."),
+  confirmed: z
     .boolean()
     .default(false)
     .describe(
-      "Set to true only when the user explicitly asked to delete this workflow schedule in the current conversation. " +
-        "Leave false to surface a confirmation prompt first."
+      "true only when the user asked in this conversation to delete this schedule. false asks the user to confirm first."
     ),
-}
-
-const description = `
-Delete a workflow schedule.
-
-Call the workflow-scheduler skill before deleting a schedule.
-Deletion stops future runs and their conversation notifications.
-`.trim()
-
-type DeleteWorkflowScheduleToolInput = {
-  name: string
-  confirmed: boolean
-}
-
-export default tool({
-  description,
-  args,
-  async execute(args: DeleteWorkflowScheduleToolInput, context) {
-    const agentName = workflowAgentName()
-    if (!agentName) {
-      context.metadata({
-        title: "Workflow schedule deletion unavailable",
-        metadata: { reason: "missing_agent_name" },
-      })
-      return "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using delete_workflow_schedule."
-    }
-
-    context.metadata({
-      title: `Delete workflow schedule ${args.name}`,
-      metadata: {
-        agent_name: agentName,
-        name: args.name,
-      },
-    })
-
-    if (!args.confirmed) {
-      await context.ask({
-        permission: "delete_workflow_schedule",
-        patterns: [args.name],
-        always: [],
-        metadata: {
-          agent_name: agentName,
-          name: args.name,
-        },
-      })
-    }
-
-    const schedule = await listWorkflowSchedulesOnce(agentName, args.name)
-    if (!schedule.ok) {
-      context.metadata({
-        title: "Workflow schedule deletion failed",
-        metadata: {
-          agent_name: agentName,
-          name: args.name,
-          ...(schedule.metadata ?? {}),
-        },
-      })
-      return schedule.message
-    }
-
-    const result = await deleteWorkflowSchedule({
-      path: {
-        agentName,
-        workflowName: schedule.value.workflow_name,
-        scheduleName: args.name,
-      },
-      throwOnError: false,
-    })
-    if (!result.error) {
-      context.metadata({
-        title: "Workflow schedule deleted",
-        metadata: {
-          agent_name: agentName,
-          name: args.name,
-        },
-      })
-      return `Deleted workflow schedule ${args.name} for agent ${agentName}.`
-    }
-
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      context.metadata({
-        title: "Workflow schedule deletion failed",
-        metadata: { agent_name: agentName, reason: "unexpected_error" },
-      })
-      return (
-        `Workflow schedule deletion failed for agent ${agentName}, and the ` +
-        "service returned an unexpected error shape."
-      )
-    }
-
-    context.metadata({
-      title: "Workflow schedule deletion failed",
-      metadata: {
-        agent_name: agentName,
-        name: args.name,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      },
-    })
-    return workflowErrorOutput(error.data)
-  },
 })
+
+export default (ctx: Plugin.Context) =>
+  ({
+    name: "delete_workflow_schedule",
+    description:
+      "Delete a workflow schedule. It stops future runs and their conversation notifications. Load the workflow-scheduler skill first.",
+    input,
+    options: { codemode: false },
+    async execute({ name, confirmed }, context) {
+      await context.progress({ title: `Delete workflow schedule ${name}` })
+      if (!confirmed) {
+        await ask(ctx, context, {
+          action: "delete_workflow_schedule",
+          resources: [name],
+          save: [],
+          metadata: { name },
+        })
+      }
+      const schedule = (await listSchedules(context.signal)).find((item) => item.name === name)
+      if (!schedule) {
+        throw new Error(`Workflow schedule ${name} does not exist.`)
+      }
+      const result = await deleteWorkflowSchedule({
+        path: { agentName: agentName(), workflowName: schedule.workflow_name, scheduleName: name },
+        signal: context.signal,
+      })
+      if (result.error) {
+        throw gatewayError(`Deleting workflow schedule ${name}`, result.error)
+      }
+      return { content: `Deleted workflow schedule ${name}.` }
+    },
+  }) satisfies Info<typeof input>

@@ -40,24 +40,28 @@ const edgeTypes = { static: GraphEdge } satisfies EdgeTypes
 const nodeWidth = 220
 const nodeHeight = 94
 
-export function EffectiveAccessNode({ data }: NodeProps<Node<EffectiveAccessNodeData>>) {
-  const icon =
-    data.kind === "user" || data.kind === "member" ? (
-      <Avatar size="sm">
-        <AvatarImage alt="" src={data.image ?? undefined} />
-        <AvatarFallback>{data.label.slice(0, 1).toUpperCase()}</AvatarFallback>
-      </Avatar>
-    ) : data.kind === "team" ? (
-      <UsersIcon aria-hidden="true" className="size-4" />
-    ) : data.kind === "agent" ? (
-      data.workspaceId ? (
+export function EffectiveAccessNode({ data }: NodeProps<AccessNode>) {
+  let icon = <KeyRoundIcon aria-hidden="true" className="size-4" />
+  switch (data.kind) {
+    case "user":
+    case "member":
+      icon = (
+        <Avatar size="sm">
+          <AvatarImage alt="" src={data.image ?? undefined} />
+          <AvatarFallback>{data.label.slice(0, 1).toUpperCase()}</AvatarFallback>
+        </Avatar>
+      )
+      break
+    case "team":
+      icon = <UsersIcon aria-hidden="true" className="size-4" />
+      break
+    case "agent":
+      icon = data.workspaceId ? (
         <AgentIcon name={data.label} workspaceId={data.workspaceId} />
       ) : (
         <BotIcon aria-hidden="true" className="size-4" />
       )
-    ) : (
-      <KeyRoundIcon aria-hidden="true" className="size-4" />
-    )
+  }
 
   return (
     <div
@@ -162,7 +166,7 @@ export function EffectiveAccessGraph<
     ...node,
     data: {
       ...node.data,
-      muted: Boolean(highlighted && !highlighted.has(node.id)),
+      muted: highlighted !== undefined && !highlighted.has(node.id),
       selected: node.id === selected,
     },
   }))
@@ -215,7 +219,7 @@ export function EffectiveAccessGraph<
               className="bg-transparent"
               edges={edges}
               edgeTypes={edgeTypes}
-              fitViewOptions={{ padding: 0.16 }}
+              fitViewOptions={{ padding: "6.9%" }}
               maxZoom={1.35}
               minZoom={0.25}
               nodes={nodes}

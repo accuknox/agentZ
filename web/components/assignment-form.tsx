@@ -4,11 +4,8 @@ import { LoadingButton } from "@/components/interior/loading-button"
 import { useActionState, useState } from "react"
 import { CircleAlert, PanelsTopLeft, Save, Shield, UsersRound } from "lucide-react"
 import { toast } from "sonner"
-import {
-  saveMemberAssignmentsAction,
-  saveTeamRolesAction,
-  type AssignmentFormState,
-} from "@/app/(scoped)/orgs/actions"
+import { saveMemberAssignmentsAction, type AssignmentFormState } from "@/features/members/actions"
+import { saveTeamRolesAction } from "@/features/teams/actions"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Field, FieldError, FieldGroup, FieldLabel, RequiredIndicator } from "@/components/ui/field"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
@@ -33,11 +30,12 @@ type AssignmentFormProps = {
     }
 )
 
+function assignmentKey(roleIds: string[], teamIds: string[]) {
+  return [roleIds.toSorted().join("\0"), teamIds.toSorted().join("\0")].join("\u0001")
+}
+
 export function AssignmentForm(props: AssignmentFormProps) {
-  const baseline = [
-    props.roleIds.toSorted().join("\0"),
-    props.kind === "member" ? props.teamIds.toSorted().join("\0") : "",
-  ].join("\u0001")
+  const baseline = assignmentKey(props.roleIds, props.kind === "member" ? props.teamIds : [])
   const [roleIds, setRoleIds] = useState(props.roleIds)
   const [teamIds, setTeamIds] = useState(props.kind === "member" ? props.teamIds : [])
   const [renderedBaseline, setRenderedBaseline] = useState(baseline)
@@ -57,10 +55,7 @@ export function AssignmentForm(props: AssignmentFormProps) {
     },
     {}
   )
-  const changed =
-    roleIds.toSorted().join("\0") !== props.roleIds.toSorted().join("\0") ||
-    (props.kind === "member" &&
-      teamIds.toSorted().join("\0") !== props.teamIds.toSorted().join("\0"))
+  const changed = assignmentKey(roleIds, teamIds) !== baseline
   const assignmentRequired = props.kind === "member" && roleIds.length + teamIds.length === 0
 
   return (
@@ -162,12 +157,12 @@ export function AssignmentForm(props: AssignmentFormProps) {
       <div className="flex justify-end">
         <LoadingButton
           pending={pending}
-          pendingLabel={"Saving..."}
+          pendingLabel="Saving..."
           disabled={pending || !changed || assignmentRequired}
           type="submit"
         >
           <Save data-icon="inline-start" />
-          {"Save assignments"}
+          Save assignments
         </LoadingButton>
       </div>
     </form>

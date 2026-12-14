@@ -16,7 +16,7 @@ type Querier interface {
 	DashboardAggregateCategories(ctx context.Context, arg DashboardAggregateCategoriesParams) ([]DashboardAggregateCategoriesRow, error)
 	DashboardBucketTimeSeries(ctx context.Context, arg DashboardBucketTimeSeriesParams) ([]DashboardBucketTimeSeriesRow, error)
 	DashboardCountForAgent(ctx context.Context, arg DashboardCountForAgentParams) (int64, error)
-	DashboardCountInvalidRecords(ctx context.Context, arg DashboardCountInvalidRecordsParams) (int64, error)
+	DashboardCountInvalidRecords(ctx context.Context, arg DashboardCountInvalidRecordsParams) ([]DashboardCountInvalidRecordsRow, error)
 	DashboardCreate(ctx context.Context, arg DashboardCreateParams) (Dashboard, error)
 	DashboardCreateWidgets(ctx context.Context, arg DashboardCreateWidgetsParams) error
 	DashboardDelete(ctx context.Context, arg DashboardDeleteParams) (uuid.UUID, error)
@@ -39,7 +39,7 @@ type Querier interface {
 	DashboardReservePublishWindow(ctx context.Context, arg DashboardReservePublishWindowParams) (DashboardReservePublishWindowRow, error)
 	DashboardReserveQueryWindow(ctx context.Context, arg DashboardReserveQueryWindowParams) (DashboardReserveQueryWindowRow, error)
 	DashboardReserveTemporalUsage(ctx context.Context, arg DashboardReserveTemporalUsageParams) (DashboardReserveTemporalUsageRow, error)
-	DashboardSampleScatter(ctx context.Context, arg DashboardSampleScatterParams) ([][]byte, error)
+	DashboardSampleScatter(ctx context.Context, arg DashboardSampleScatterParams) ([]DashboardSampleScatterRow, error)
 	DashboardSavePublishReplay(ctx context.Context, arg DashboardSavePublishReplayParams) error
 	DashboardSetStatementTimeout(ctx context.Context, timeout string) (string, error)
 	DashboardTableRows(ctx context.Context, arg DashboardTableRowsParams) ([]DashboardTableRowsRow, error)

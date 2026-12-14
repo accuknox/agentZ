@@ -1,44 +1,50 @@
 import { Suspense } from "react"
-import type { Route } from "next"
-import {
-  AdministrationLoadingState,
-  AdministrationPageHeader,
-  AdministrationState,
-} from "@/components/administration"
-import { RouteTabs, type RouteTab } from "@/components/route-tabs"
+import { AdministrationPageHeader } from "@/components/administration"
+import { RouteTabs } from "@/components/route-tabs"
+import { Skeleton } from "@/components/ui/skeleton"
 import { getMemberInvitationOptions } from "@/data/members"
-import { CreateInvitationDialog } from "../member-actions"
+import { CreateInvitationDialog } from "@/features/members/member-actions"
 
-export default function UserStatesLayout(props: LayoutProps<"/orgs/[orgSlug]/users/status">) {
-  return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <UserStates {...props} />
-    </Suspense>
-  )
-}
+type Props = LayoutProps<"/orgs/[orgSlug]/users/status">
 
-async function UserStates({ children, params }: LayoutProps<"/orgs/[orgSlug]/users/status">) {
-  const { orgSlug } = await params
-  const options = await getMemberInvitationOptions(orgSlug)
-  if (!options) return <AdministrationState kind="forbidden" />
-  const root = `/orgs/${orgSlug}/users/status`
-  const tabs = [
-    { href: `${root}/active` as Route, label: "Active" },
-    { href: `${root}/invited` as Route, label: "Invited" },
-    { href: `${root}/disabled` as Route, label: "Disabled" },
-  ] satisfies RouteTab[]
+export default function UserStatesLayout(props: Props) {
   return (
-    <div className="flex min-w-0 flex-col gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
         title="Users"
         actions={
-          <CreateInvitationDialog orgSlug={orgSlug} roles={options.roles} teams={options.teams} />
+          <Suspense fallback={<Skeleton className="h-8 w-38 rounded-lg" />}>
+            <Invite params={props.params} />
+          </Suspense>
+        }
+        tabs={
+          <Suspense fallback={<Skeleton className="h-8 w-56 rounded-lg" />}>
+            <UserTabs params={props.params} />
+          </Suspense>
         }
       />
-      <div className="px-4 md:px-6">
-        <RouteTabs label="User states" tabs={tabs} />
-      </div>
-      <Suspense fallback={<AdministrationLoadingState />}>{children}</Suspense>
+      {props.children}
     </div>
+  )
+}
+
+async function Invite({ params }: Pick<Props, "params">) {
+  const { orgSlug } = await params
+  const options = await getMemberInvitationOptions(orgSlug)
+  if (!options) return null
+  return <CreateInvitationDialog orgSlug={orgSlug} roles={options.roles} teams={options.teams} />
+}
+
+async function UserTabs({ params }: Pick<Props, "params">) {
+  const { orgSlug } = await params
+  return (
+    <RouteTabs
+      label="User states"
+      tabs={[
+        { href: `/orgs/${orgSlug}/users/status/active`, label: "Active" },
+        { href: `/orgs/${orgSlug}/users/status/invited`, label: "Invited" },
+        { href: `/orgs/${orgSlug}/users/status/disabled`, label: "Disabled" },
+      ]}
+    />
   )
 }

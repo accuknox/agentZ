@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
-import { useIsMobile } from "@/hooks/use-mobile"
+import { useIsMobile } from "@/hooks/use-media-query"
 import { nanoid } from "nanoid"
 import { v4 as uuidv4 } from "uuid"
 import type { ChatInputRequest } from "@/lib/gateway/client"
@@ -26,6 +26,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -142,10 +143,6 @@ export const PromptInput = ({
   )
   const [isDraggingFiles, setIsDraggingFiles] = useState(false)
   const filesRef = useRef(items)
-  const messageChange = useRef(onMessageChange)
-  useEffect(() => {
-    messageChange.current = onMessageChange
-  }, [onMessageChange])
 
   const replaceItems = useCallback((next: PromptInputItem[]) => {
     filesRef.current = next
@@ -230,10 +227,13 @@ export const PromptInput = ({
     [replaceItems]
   )
 
-  useEffect(() => {
+  const reportItems = useEffectEvent((files: PromptInputItem[]) => {
     if (!formRef.current) return
     const text = formRef.current.querySelector("textarea")?.value ?? ""
-    messageChange.current?.({ requestID: requestID.current, text, files: items })
+    onMessageChange?.({ requestID: requestID.current, text, files })
+  })
+  useEffect(() => {
+    reportItems(items)
   }, [items])
 
   useLayoutEffect(() => {
@@ -350,13 +350,10 @@ export const PromptInput = ({
         files: submitted.map(({ id: _id, ...file }) => file),
       }
       if (clearOnSubmit) {
-        if (textarea) {
-          textarea.value = ""
-          textarea.style.removeProperty("height")
-        }
+        if (textarea) textarea.value = ""
         setHasText(false)
         replaceItems([])
-        messageChange.current?.({ requestID: requestID.current, text: "", files: [] })
+        onMessageChange?.({ requestID: requestID.current, text: "", files: [] })
       }
       try {
         await onSubmit(message, event, nextDelivery)
@@ -370,7 +367,16 @@ export const PromptInput = ({
         }
       }
     },
-    [disabled, submitDisabled, clearOnSubmit, delivery, onSubmit, onSubmitError, replaceItems]
+    [
+      disabled,
+      submitDisabled,
+      clearOnSubmit,
+      delivery,
+      onMessageChange,
+      onSubmit,
+      onSubmitError,
+      replaceItems,
+    ]
   )
 
   return (
@@ -402,7 +408,7 @@ export const PromptInput = ({
               onInput?.(event)
               const text = event.currentTarget.querySelector("textarea")?.value ?? ""
               setHasText(Boolean(text.trim()))
-              messageChange.current?.({
+              onMessageChange?.({
                 requestID: requestID.current,
                 text,
                 files: filesRef.current,
@@ -458,7 +464,6 @@ export const PromptInputTextarea = ({
   ref,
   onChange,
   onBlur,
-  onInput,
   onKeyDown,
   className,
   disabled,
@@ -487,15 +492,6 @@ export const PromptInputTextarea = ({
       element.focus()
     })
   }, [isMobile])
-
-  const resizeTextarea = useCallback((element?: HTMLTextAreaElement | null) => {
-    const node = element ?? textareaRef.current
-    if (!node || CSS.supports("field-sizing", "content")) return
-    // Older browsers need an imperative fallback; sizing never changes React
-    // layout state or the control row's geometry.
-    node.style.setProperty("height", "auto")
-    node.style.setProperty("height", `${node.scrollHeight}px`)
-  }, [])
 
   const setTextareaRef = useCallback(
     (node: HTMLTextAreaElement | null) => {
@@ -574,18 +570,6 @@ export const PromptInputTextarea = ({
     [attachments]
   )
 
-  const handleInput = useCallback<NonNullable<PromptInputTextareaProps["onInput"]>>(
-    (event) => {
-      resizeTextarea(event.currentTarget)
-      onInput?.(event)
-    },
-    [onInput, resizeTextarea]
-  )
-
-  useEffect(() => {
-    resizeTextarea()
-  }, [resizeTextarea])
-
   useEffect(() => {
     focusTextarea()
   }, [focusTextarea])
@@ -611,7 +595,7 @@ export const PromptInputTextarea = ({
       aria-label="Message"
       autoComplete="off"
       className={cn(
-        "[field-sizing:content] max-h-48 min-h-7 px-1 py-0.5 text-base leading-6 whitespace-pre-wrap placeholder:font-normal lg:text-[15px]",
+        "[field-sizing:content] max-h-48 min-h-7 px-1 py-0.5 text-base leading-6 whitespace-pre-wrap lg:text-[15px]",
         className
       )}
       name="message"
@@ -619,7 +603,6 @@ export const PromptInputTextarea = ({
       onChange={onChange}
       onCompositionEnd={() => setIsComposing(false)}
       onCompositionStart={() => setIsComposing(true)}
-      onInput={handleInput}
       onKeyDown={handleKeyDown}
       onPaste={handlePaste}
       placeholder={placeholder}
@@ -636,7 +619,6 @@ type PromptInputButtonTooltip =
   | {
       content: ReactNode
       shortcut?: string
-      side?: ComponentProps<typeof TooltipContent>["side"]
     }
 
 type PromptInputButtonProps = ComponentProps<typeof InputGroupButton> & {
@@ -671,12 +653,11 @@ export const PromptInputButton = ({
 
   const tooltipContent = typeof tooltip === "string" ? tooltip : tooltip.content
   const shortcut = typeof tooltip === "string" ? undefined : tooltip.shortcut
-  const side = typeof tooltip === "string" ? "top" : (tooltip.side ?? "top")
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>{button}</TooltipTrigger>
-      <TooltipContent side={side}>
+      <TooltipContent>
         {tooltipContent}
         {shortcut && <span className="ml-2 text-muted-foreground">{shortcut}</span>}
       </TooltipContent>
@@ -754,7 +735,9 @@ export function PromptInputAction({
           }}
           onClick={(event) => {
             if (stop) {
-              onStop()
+              // Send becomes Stop in place, so the second click of the
+              // double click that sent must not stop the new message.
+              if (event.detail < 2) onStop()
               return
             }
             dispatch.submit(

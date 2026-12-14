@@ -1,12 +1,10 @@
 "use client"
 
-import {
-  ClaudeAI,
-  CodexLight,
-  GitHubCopilotLight,
-  MicrosoftCopilot,
-  OpenAILight,
-} from "@ridemountainpig/svgl-react"
+import { ClaudeAI } from "@/components/brand-logos/claude-ai"
+import { Codex } from "@/components/brand-logos/codex"
+import { GitHubCopilot } from "@/components/brand-logos/github-copilot"
+import { MicrosoftCopilot } from "@/components/brand-logos/microsoft-copilot"
+import { OpenAI } from "@/components/brand-logos/openai"
 import { AppWindowIcon, BotIcon } from "lucide-react"
 import { UserAvatar } from "@/components/ui/avatar"
 import { SelectGroup, SelectItem, SelectLabel } from "@/components/ui/select"
@@ -30,12 +28,12 @@ export function LensSourceIcon({
     case "claude-desktop":
       return <ClaudeAI aria-hidden="true" className={className} />
     case "chatgpt-desktop":
-      return <OpenAILight aria-hidden="true" fill="currentColor" className={className} />
+      return <OpenAI aria-hidden="true" className={className} />
     case "codex":
-      return <CodexLight aria-hidden="true" fill="currentColor" className={className} />
+      return <Codex aria-hidden="true" className={className} />
     case "github-copilot-cli":
     case "github-copilot-desktop":
-      return <GitHubCopilotLight aria-hidden="true" fill="currentColor" className={className} />
+      return <GitHubCopilot aria-hidden="true" className={className} />
     case "app":
       return <AppWindowIcon aria-hidden="true" className={className} />
   }

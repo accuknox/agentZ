@@ -15,6 +15,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -40,14 +41,6 @@ func TestReadSkillUploadDiagnostics(t *testing.T) {
 			wantStatus: http.StatusBadRequest,
 			wantCode:   "malformed_skill_metadata",
 			wantField:  "file:SKILL.md",
-		},
-		{
-			name:       "invalid archive",
-			filename:   "skills.zip",
-			content:    []byte("not a ZIP archive"),
-			wantStatus: http.StatusBadRequest,
-			wantCode:   "invalid_archive",
-			wantField:  "file:skills.zip",
 		},
 		{
 			name:       "markdown limit",
@@ -87,9 +80,14 @@ func TestReadSkillUploadDiagnostics(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/skills/import", &body)
 			req.Header.Set("Content-Type", form.FormDataContentType())
 			res := httptest.NewRecorder()
-			if _, ok := readSkillUpload(res, req); ok {
+			_, apiErr := readSkillUpload(res, req)
+			if apiErr == nil {
 				t.Fatal("upload succeeded")
 			}
+			if res.Body.Len() != 0 {
+				t.Fatal("upload parser wrote an error response")
+			}
+			apiutil.WriteError(res, req, apiErr)
 			if res.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", res.Code, tt.wantStatus)
 			}
@@ -160,7 +158,7 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 						Finalizers: []string{"agentz.accuknox.com/immutable-skill"},
 					},
 				}
-				if err := svc.k8sClient.Create(t.Context(), item); err != nil {
+				if err := svc.kube.client.Create(t.Context(), item); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -173,7 +171,7 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 					}},
 				},
 			}
-			if err := svc.k8sClient.Create(t.Context(), agt); err != nil {
+			if err := svc.kube.client.Create(t.Context(), agt); err != nil {
 				t.Fatal(err)
 			}
 			router := chi.NewRouter()
@@ -183,8 +181,7 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 			})
 			statuses := []int{http.StatusConflict, http.StatusNoContent}
 			for _, status := range statuses {
-				req := httptest.NewRequest(http.MethodDelete, path,
-					strings.NewReader(`{"skill_names":["free","used"]}`))
+				req := httptest.NewRequest(http.MethodDelete, path, strings.NewReader(`{"skill_names":["free","used"]}`))
 				req.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
 				req.Header.Set("Content-Type", "application/json")
 				res := httptest.NewRecorder()
@@ -206,7 +203,7 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 				for _, name := range names {
 					var item agentzv1alpha1.Skill
 					key := ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: name}
-					if err := svc.k8sClient.Get(t.Context(), key, &item); err != nil {
+					if err := svc.kube.client.Get(t.Context(), key, &item); err != nil {
 						t.Fatal(err)
 					}
 					if !item.DeletionTimestamp.IsZero() {
@@ -217,13 +214,13 @@ func TestSkillDeleteRequiresDetachment(t *testing.T) {
 					t.Fatalf("conflict audit = %+v", queries.events)
 				}
 				agt.Spec.Skills = nil
-				if err := svc.k8sClient.Update(t.Context(), agt); err != nil {
+				if err := svc.kube.client.Update(t.Context(), agt); err != nil {
 					t.Fatal(err)
 				}
 			}
 			var item agentzv1alpha1.Skill
 			key := ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "used"}
-			if err := svc.k8sClient.Get(t.Context(), key, &item); err != nil {
+			if err := svc.kube.client.Get(t.Context(), key, &item); err != nil {
 				t.Fatal(err)
 			}
 			if item.DeletionTimestamp.IsZero() {

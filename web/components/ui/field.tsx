@@ -1,6 +1,5 @@
 "use client"
 
-import { motion, useReducedMotion } from "motion/react"
 import { cva, type VariantProps } from "class-variance-authority"
 import type { FieldError as FormFieldError } from "react-hook-form"
 import { CircleAlert } from "lucide-react"
@@ -72,8 +71,6 @@ const fieldVariants = cva("group/field flex w-full gap-2 data-[invalid=true]:tex
       vertical: "flex-col *:w-full [&>.sr-only]:w-auto",
       horizontal:
         "flex-row items-center has-[>[data-slot=field-content]]:items-start *:data-[slot=field-label]:flex-auto has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px",
-      responsive:
-        "flex-col *:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:*:w-auto @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto @md/field-group:has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px",
     },
   },
   defaultVariants: {
@@ -182,7 +179,6 @@ function FieldError({
 }: React.ComponentProps<"div"> & {
   errors?: Array<Pick<FormFieldError, "message" | "types" | "root"> | undefined>
 }) {
-  const reduced = useReducedMotion()
   let content = children
   if (!content) {
     // React Hook Form stores collection rules under root.
@@ -213,22 +209,15 @@ function FieldError({
       role="alert"
       data-slot="field-error"
       className={cn(
-        "flex min-w-0 items-start gap-2 text-sm leading-5 font-normal wrap-anywhere text-destructive",
+        "flex min-w-0 items-start gap-2 text-sm leading-5 wrap-anywhere text-destructive",
         className
       )}
       {...props}
     >
       <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-      <motion.div
-        className="min-w-0"
-        initial={{ opacity: 0, y: reduced ? 0 : 2 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={
-          reduced ? { duration: 0 } : { type: "spring", stiffness: 260, damping: 34, mass: 0.8 }
-        }
-      >
+      <div className="min-w-0 animate-in duration-200 fade-in-0 slide-in-from-top-[2px]">
         {content}
-      </motion.div>
+      </div>
     </div>
   )
 }

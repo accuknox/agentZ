@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,14 +27,15 @@ import (
 )
 
 // ingestCopilot accepts the documented OTLP protocol. Caller-controlled resource
-// labels never establish authority; the live registration and grant own scope.
+// labels never establish authority. The live registration and grant own scope.
 func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant gatewaydb.DelegationGrant, catalog gatewayapi.DelegationCatalog) {
 	if r.Header.Get("Origin") != "" {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "Native telemetry requires a local client.")
 		return
 	}
-	agent, err := s.queries.GatewayGetExternalAgent(r.Context(), grant.ClientID)
-	copilot := agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotCli || agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
+	agent, err := s.db.queries.GatewayGetExternalAgent(r.Context(), grant.ClientID)
+	copilot := agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotCli ||
+		agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
 	if err != nil || !copilot || agent.UserID != grant.UserID {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "A registered Copilot client is required.")
 		return
@@ -48,12 +50,12 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		s.delegationError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "The telemetry batch exceeds the gateway limit.")
 		return
 	}
-	if !s.delegationBodies.TryAcquire(limit) {
+	if !s.delegation.bodies.TryAcquire(limit) {
 		w.Header().Set("Retry-After", "1")
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
-	defer s.delegationBodies.Release(limit)
+	defer s.delegation.bodies.Release(limit)
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -68,11 +70,12 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	// Model and orchestration exports do not need another resource's grants.
 	// Resolve MCP authority once, only if this batch actually executes MCP.
 	mcpTools := sync.OnceValues(func() (map[string]gatewayapi.DelegationMCP, error) {
-		selections, err := s.queries.GatewayListExternalAgentMCP(r.Context(), gatewaydb.GatewayListExternalAgentMCPParams{
+		params := gatewaydb.GatewayListExternalAgentMCPParams{
 			ClientID:       agent.ClientID,
 			UserID:         agent.UserID,
 			OrganizationID: pgtype.Text{String: agent.OrganizationID, Valid: true},
-		})
+		}
+		selections, err := s.db.queries.GatewayListExternalAgentMCP(r.Context(), params)
 		if err != nil {
 			return nil, err
 		}
@@ -103,7 +106,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 			for _, span := range scope.GetSpans() {
 				row, err := copilotOperation(span, agent, grant.ID, catalog.Models, mcpTools)
 				if err != nil {
-					apiutil.WriteInternalError(w, r, err)
+					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 					return
 				}
 				if row == nil {
@@ -117,9 +120,9 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		}
 	}
 	if len(rows) > 0 {
-		tx, err := s.db.Begin(r.Context())
+		tx, err := s.db.pool.Begin(r.Context())
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		defer tx.Rollback(r.Context())
@@ -127,14 +130,14 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		// Serialize exports of the same trace so a late root repairs children
 		// even when the native exporter sends them in concurrent batches.
 		if err := queries.LockAppInvocationKeys(r.Context(), keys); err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		queries.InsertNativeAppOperation(r.Context(), rows).QueryRow(func(_ int, _ int64, next error) {
 			err = errors.Join(err, next)
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		err = queries.AssignNativeRuns(r.Context(), observerdb.AssignNativeRunsParams{
@@ -144,11 +147,11 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 			TraceIds:       traces,
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if err := tx.Commit(r.Context()); err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
@@ -161,7 +164,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	}
 	data, err := proto.Marshal(response)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-protobuf")
@@ -181,7 +184,7 @@ func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID
 	call := attrs["gen_ai.tool.call.id"].GetStringValue()
 	parent := len(span.GetParentSpanId())
 	validIDs := len(span.GetTraceId()) == 16 && len(span.GetSpanId()) == 8 && (parent == 0 || parent == 8)
-	// OTLP IDs must contain a nonzero byte; length alone also
+	// OTLP IDs must contain a nonzero byte. Length alone also
 	// admits invalid roots and parent links that Lens cannot join.
 	validIDs = validIDs && !bytes.Equal(span.GetTraceId(), zeroTrace[:])
 	validIDs = validIDs && !bytes.Equal(span.GetSpanId(), zeroSpan[:])
@@ -234,19 +237,16 @@ func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID
 		row.ResourceKind, row.SpanClass = "agent", "session"
 	case "chat":
 		row.ResourceKind, row.SpanClass = "inference", "llm"
-		selected := false
-		for _, model := range models {
-			if model.Id != row.Model {
-				continue
-			}
-			row.ResourceNamespace, row.ResourceName = model.Namespace, model.Provider
-			row.ResourceUid, row.TargetID = model.Uid, model.Id
-			row.Model, selected = model.Model, true
-			break
-		}
-		if !selected {
+		index := slices.IndexFunc(models, func(model gatewayapi.DelegationModel) bool {
+			return model.Id == row.Model
+		})
+		if index < 0 {
 			return nil, nil
 		}
+		model := models[index]
+		row.ResourceNamespace, row.ResourceName = model.Namespace, model.Provider
+		row.ResourceUid, row.TargetID = model.Uid, model.Id
+		row.Model = model.Model
 		usage := map[string]*pgtype.Int8{
 			"gen_ai.usage.input_tokens":             &row.InputTokens,
 			"gen_ai.usage.output_tokens":            &row.OutputTokens,

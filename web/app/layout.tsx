@@ -1,19 +1,33 @@
 import type { Metadata } from "next"
 import { Archivo } from "next/font/google"
-import { cookies } from "next/headers"
+import localFont from "next/font/local"
 import { connection } from "next/server"
 import { Suspense } from "react"
-import { AgentZTransition } from "@/components/scope-transition"
 import { getEnv } from "@/lib/env"
 import "./globals.css"
-import Providers from "./providers"
+import Providers, { RequestStateHydrator } from "@/components/providers"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
+import { getAuthSession } from "@/lib/auth"
 
 const archivo = Archivo({
   axes: ["wdth"],
   subsets: ["latin"],
   style: ["normal", "italic"],
   variable: "--font-archivo",
+})
+const iosevka = localFont({
+  src: [
+    { path: "./fonts/iosevka-latin-400-normal.woff2", weight: "400", style: "normal" },
+    { path: "./fonts/iosevka-latin-500-normal.woff2", weight: "500", style: "normal" },
+    { path: "./fonts/iosevka-latin-600-normal.woff2", weight: "600", style: "normal" },
+    { path: "./fonts/iosevka-latin-700-normal.woff2", weight: "700", style: "normal" },
+  ],
+  display: "swap",
+  // Root-layout preloads apply to every route; most first paints have no monospace text.
+  preload: false,
+  // The default Arial-metric fallback is proportional; let the CSS monospace stack cover loading.
+  adjustFontFallback: false,
+  variable: "--font-iosevka",
 })
 const socialTitle = "AgentZ | By Team AccuKnox"
 const description =
@@ -53,40 +67,52 @@ export async function generateMetadata(): Promise<Metadata> {
   }
 }
 
+const sidebarPrePaintScript =
+  'if(/(?:^|; )sidebar_state=false(?:;|$)/.test(document.cookie))document.documentElement.dataset.sidebar="collapsed"'
+
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html
       lang="en"
-      className={`h-full font-sans font-medium antialiased ${archivo.variable}`}
+      className={`h-full font-sans antialiased ${archivo.variable} ${iosevka.variable}`}
       suppressHydrationWarning
     >
       <body className="min-h-svh bg-background text-foreground">
+        <script dangerouslySetInnerHTML={{ __html: sidebarPrePaintScript }} />
         <a
-          className="fixed top-2 left-2 z-50 -translate-y-16 rounded-md bg-background px-3 py-2 text-sm font-medium text-foreground shadow-sm transition-transform focus-visible:translate-y-0 focus-visible:ring-2 focus-visible:ring-ring"
+          className="fixed top-2 left-2 z-50 -translate-y-16 rounded-md bg-background px-3 py-2 text-sm font-medium text-foreground shadow-sm transition-transform focus-visible:translate-y-0 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background focus-visible:outline-none"
           href="#main-content"
         >
           Skip to content
         </a>
-        <Suspense fallback={<AgentZTransition />}>
-          <RequestProviders>{children}</RequestProviders>
-        </Suspense>
+        <Providers
+          requestStateSync={
+            <Suspense fallback={null}>
+              <RequestStateSync />
+            </Suspense>
+          }
+        >
+          {children}
+        </Providers>
       </body>
     </html>
   )
 }
 
-async function RequestProviders({ children }: { children: React.ReactNode }) {
-  const [store, preferences] = await Promise.all([
-    cookies(),
+async function RequestStateSync() {
+  const [preferences, authSession] = await Promise.all([
     getCurrentUserPreferences({ required: false }),
+    getAuthSession(),
   ])
+  const session = authSession && {
+    user: authSession.session.user,
+    session: { ...authSession.session.session, token: "" },
+  }
 
   return (
-    <Providers
+    <RequestStateHydrator
+      session={session ?? null}
       hideSidebarScrollbar={preferences.hideLeftNavScrollbar}
-      sidebarDefaultOpen={store.get("sidebar_state")?.value !== "false"}
-    >
-      <Suspense fallback={<AgentZTransition />}>{children}</Suspense>
-    </Providers>
+    />
   )
 }

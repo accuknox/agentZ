@@ -2,21 +2,26 @@
 
 import { createContext, useContext, useLayoutEffect, useRef } from "react"
 import type { AgentAppearance } from "@/lib/gateway/client"
-import { defaultAgentAppearance, mascotNames, mascots, mascotColors } from "@/data/mascots"
+import {
+  defaultAgentAppearance,
+  mascotNames,
+  mascots,
+  mascotColors,
+} from "@/features/agents/mascots"
 import { Skeleton } from "@/components/ui/skeleton"
 import styles from "./agent-presence.module.css"
 
 export const AgentAppearanceContext = createContext<AgentAppearance | null>(defaultAgentAppearance)
 
 type PresenceProps = {
-  state?: "idle" | "thinking" | "working" | "waiting" | "asleep" | "waking" | "starting" | "unwell"
+  state?: "idle" | "thinking" | "working" | "waiting" | "waking" | "starting" | "unwell"
   size: number
   mascot?: AgentAppearance["breed"]
   color?: AgentAppearance["color"]
 }
 
 // Resting states hold CSS poses, so a static frame and reduced motion read alike.
-const resting = new Set<PresenceProps["state"]>(["asleep", "waking", "starting", "unwell"])
+const resting = new Set<PresenceProps["state"]>(["waking", "starting", "unwell"])
 
 const targets = new Map<Element, boolean>()
 let observer: IntersectionObserver | undefined
@@ -75,16 +80,14 @@ export function AgentPresence({
 export function AgentAvatar({
   appearance,
   size = 16,
-  asleep = false,
 }: {
   appearance: AgentAppearance | undefined
   size?: number
-  asleep?: boolean
 }) {
   const identity = appearance ?? defaultAgentAppearance
   return (
     <Mascot
-      state={asleep ? "asleep" : "idle"}
+      state="idle"
       size={size}
       mascot={identity.breed}
       color={identity.color}
@@ -134,7 +137,7 @@ function greet(target: HTMLElement) {
   }
 }
 
-// Mascot uses native animation; one observer pauses hidden instances.
+// Mascot uses native animation. One observer pauses hidden instances.
 function Mascot({
   state,
   size,

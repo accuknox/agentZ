@@ -42,7 +42,7 @@ skill before reviewing a completed run.
 Examples:
 
 - "Give me a daily news digest." → `subscribe=true`.
-- "Check hourly and tell me when the build passes." → `subscribe=true`; return exactly `NO_UPDATE`
+- "Check hourly and tell me when the build passes." → `subscribe=true`. Return exactly `NO_UPDATE`
   when there is nothing to report.
 - "Refresh the dashboard hourly." → `subscribe=false`.
 - "Email the weekly report to finance." → `subscribe=false`.
@@ -51,12 +51,12 @@ Examples:
 
 - Use stable DNS labels up to 32 characters for schedule and workflow names. If the schedule name
   exists, report the conflict and ask for a new name.
-- For typed workflows, use `inputs`; for arbitrary JSON workflows, use one JSON-encoded value in
+- For typed workflows, use `inputs`. For arbitrary JSON workflows, use one JSON-encoded value in
   `arbitrary_json`. Pass only the matching argument. For workflows without inputs, omit `inputs` or
   pass `{}`.
 - Before an update, read the existing schedule. `workflow_name`, `schedule`, and `timeout_seconds`
   are full replacements and must be supplied together. The update tool preserves existing
   conversation delivery.
 - Deleting a schedule stops future runs and their notifications. Deletion does not merely mute
-  messages. Set `confirmed=true` only when the user explicitly requested deletion; otherwise leave
+  messages. Set `confirmed=true` only when the user explicitly requested deletion. Otherwise, leave
   it false so the tool asks for confirmation. Deleting an absent schedule fails.

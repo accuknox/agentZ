@@ -78,6 +78,13 @@
       "when": 1796903214337,
       "tag": "0010_delegation-api-keys",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797078752113,
+      "tag": "0011_drop-workspace-slug-history",
+      "breakpoints": true
     }
   ]
 }

@@ -1,72 +1,87 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import { searchParamStringSchema } from "@/lib/search-params"
-import { Suspense } from "react"
+import { cache, Suspense } from "react"
 import type { Route } from "next"
 import Link from "next/link"
 import { Plus } from "lucide-react"
-import {
-  AdministrationLoadingState,
-  AdministrationPageHeader,
-  AdministrationState,
-} from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspacePage } from "@/data/workspaces"
-import { WorkspaceTable } from "./workspace-table"
+import { WorkspaceTable } from "@/features/workspaces/workspace-table"
 
 export const metadata = { title: "Workspaces" }
 
-export default function WorkspacesPage(props: PageProps<"/orgs/[orgSlug]/workspaces">) {
+type Props = PageProps<"/orgs/[orgSlug]/workspaces">
+
+export default function WorkspacesPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <WorkspacesContent {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <AdministrationPageHeader
+        title="Workspaces"
+        actions={
+          <Suspense fallback={<Skeleton className="h-8 w-42" />}>
+            <CreateAction {...props} />
+          </Suspense>
+        }
+      />
+      <Suspense fallback={<WorkspaceTable />}>
+        <Workspaces {...props} />
+      </Suspense>
+    </div>
   )
 }
 
-async function WorkspacesContent({
-  params,
-  searchParams,
-}: PageProps<"/orgs/[orgSlug]/workspaces">) {
+const loadPage = cache(async (params: Props["params"], searchParams: Props["searchParams"]) => {
   const [{ orgSlug }, { page_token }] = await Promise.all([params, searchParams])
-  const result = await getWorkspacePage(orgSlug, searchParamStringSchema.parse(page_token))
-  if (result.error) return <RequestError title="Could not load workspaces" error={result.error} />
-  if (result.scope.kind !== "ready" || !result.directory) {
+  return getWorkspacePage(orgSlug, searchParamStringSchema.parse(page_token))
+})
+
+async function CreateAction({ params, searchParams }: Props) {
+  const page = await loadPage(params, searchParams)
+  if (
+    page.error ||
+    page.scope.kind !== "ready" ||
+    !page.directory?.can_enter_organization ||
+    !page.directory.can_create
+  )
     return null
+  const slug = page.scope.organization.slug
+  return (
+    <Button asChild>
+      <Link href={`/orgs/${slug}/workspaces/new` as Route}>
+        <Plus data-icon="inline-start" />
+        Create workspace
+      </Link>
+    </Button>
+  )
+}
+
+async function Workspaces({ params, searchParams }: Props) {
+  const result = await loadPage(params, searchParams)
+  if (result.error) {
+    return <RequestError title="Could not load workspaces" error={result.error} />
+  }
+  if (result.scope.kind !== "ready" || !result.directory) return null
+  if (!result.directory.can_enter_organization) {
+    return <AdministrationState kind="forbidden" />
   }
 
-  const root = `/orgs/${result.scope.organization.slug}`
-  if (!result.directory.can_enter_organization) {
-    return (
-      <div className="flex min-w-0 flex-col gap-6">
-        <AdministrationPageHeader title="Workspaces" />
-        <AdministrationState kind="forbidden" />
-      </div>
-    )
-  }
+  const { directory } = result
+  const slug = result.scope.organization.slug
+
   return (
-    <div className="flex flex-col gap-6">
+    <>
       <RememberRoute />
-      <AdministrationPageHeader
-        actions={
-          result.directory.can_create ? (
-            <Button asChild>
-              <Link href={`${root}/workspaces/new` as Route}>
-                <Plus data-icon="inline-start" />
-                Create workspace
-              </Link>
-            </Button>
-          ) : undefined
-        }
-        title="Workspaces"
-      />
       <WorkspaceTable
-        canCreate={result.directory.can_create}
-        hasNextPage={Boolean(result.directory.next_page_token)}
-        nextPageToken={result.directory.next_page_token}
-        orgSlug={result.scope.organization.slug}
-        workspaces={result.directory.workspaces}
+        page={{
+          canCreate: directory.can_create,
+          nextPageToken: directory.next_page_token,
+          orgSlug: slug,
+          workspaces: directory.workspaces,
+        }}
       />
-    </div>
+    </>
   )
 }

@@ -1,16 +1,27 @@
+import type { Route } from "next"
 import Link from "next/link"
-import type { ComponentProps, ReactNode } from "react"
+import { Fragment, type ComponentProps, type ReactNode } from "react"
 import {
   FileQuestionMark,
   FolderSearch,
+  Inbox,
   LoaderCircle,
   Trash2,
   Info,
   ShieldQuestion,
+  type LucideIcon,
 } from "lucide-react"
 import { StateIllustration } from "@/components/state-illustration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb"
 import {
   Empty,
   EmptyContent,
@@ -22,11 +33,11 @@ import {
 import { Skeleton } from "@/components/ui/skeleton"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { RequestError } from "@/components/request-error"
+import { cn } from "@/lib/utils"
+
 export type AdministrationPageScope =
   | { kind: "organization"; organizationName: string }
   | { kind: "workspace"; organizationName: string; workspaceName: string }
-
-type AdministrationStatus = "ready" | "provisioning" | "deleting" | "failed"
 
 export function AdministrationLayout({ children }: { children: ReactNode }) {
   return (
@@ -36,28 +47,108 @@ export function AdministrationLayout({ children }: { children: ReactNode }) {
   )
 }
 
-export function AdministrationPageHeader({
+/** The sidebar trigger's glyph sits on the body gutter, so every header shares the body's edge. */
+function PageHeaderFrame({
   actions,
+  breadcrumb,
+  heading,
+  tabs,
+}: {
+  actions?: ReactNode
+  breadcrumb?: ReactNode
+  heading: ReactNode
+  tabs?: ReactNode
+}) {
+  return (
+    <header className="flex min-w-0 flex-col gap-3 px-4 pt-4 md:px-6 md:pt-6">
+      {breadcrumb ? (
+        <div className="flex min-w-0 items-center gap-2">
+          <SidebarTrigger className="-ml-1.5 shrink-0" />
+          {breadcrumb}
+        </div>
+      ) : null}
+      <div className="flex min-w-0 gap-1">
+        {breadcrumb ? null : <SidebarTrigger className="mt-0.5 -ml-1.5 shrink-0" />}
+        <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+          <div className="min-w-0">{heading}</div>
+          {actions ? (
+            <div className="flex shrink-0 flex-wrap items-center gap-2 empty:hidden">{actions}</div>
+          ) : null}
+        </div>
+      </div>
+      {tabs}
+    </header>
+  )
+}
+
+export function AdministrationPageHeader<T extends string>({
+  actions,
+  crumb,
   description,
+  meta,
+  parents,
   scope,
+  tabs,
   title,
 }: {
   actions?: ReactNode
+  /** Replaces the breadcrumb's last item, which names the page by its title. */
+  crumb?: ReactNode
   description?: ReactNode
+  /** A line of small facts under the description, such as when something last ran. */
+  meta?: ReactNode
+  /** Pages above this one, broadest first. Phones drop the broadest when there are several. */
+  parents?: { href: Route<T>; label: string }[]
   scope?: AdministrationPageScope
+  tabs?: ReactNode
   title: string
 }) {
   return (
-    <div className="flex gap-1 px-1.5 pt-4 md:px-2.5 md:pt-6">
-      <SidebarTrigger className="mt-0.5 shrink-0" />
-      <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="min-w-0">
-          <h1 className="truncate text-2xl font-semibold tracking-normal" title={title}>
+    <PageHeaderFrame
+      actions={actions}
+      breadcrumb={
+        parents ? (
+          <Breadcrumb className="min-w-0">
+            <BreadcrumbList className="flex-nowrap">
+              {parents.map(({ href, label }, index) => {
+                const phoneHidden = index === 0 && parents.length > 1
+                const last = index === parents.length - 1
+                return (
+                  <Fragment key={href}>
+                    <BreadcrumbItem
+                      className={cn(phoneHidden && "hidden sm:inline-flex", last && "min-w-0")}
+                    >
+                      <BreadcrumbLink asChild className={cn(last && "truncate")}>
+                        <Link href={href}>{label}</Link>
+                      </BreadcrumbLink>
+                    </BreadcrumbItem>
+                    <BreadcrumbSeparator className={cn(phoneHidden && "hidden sm:block")} />
+                  </Fragment>
+                )
+              })}
+              {crumb ?? (
+                <BreadcrumbItem className="min-w-0">
+                  <BreadcrumbPage className="truncate">{title}</BreadcrumbPage>
+                </BreadcrumbItem>
+              )}
+            </BreadcrumbList>
+          </Breadcrumb>
+        ) : undefined
+      }
+      heading={
+        <>
+          <h1
+            className="line-clamp-2 text-2xl font-semibold tracking-normal wrap-break-word"
+            title={title}
+          >
             {title}
           </h1>
           {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
+          {meta ? (
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">{meta}</div>
+          ) : null}
           {scope ? (
-            <Badge className="mt-1.5 max-w-full font-normal" variant="secondary">
+            <Badge className="mt-1.5 flex max-w-full font-normal" variant="secondary">
               <span className="shrink-0">
                 {scope.kind === "organization" ? "Organization" : "Workspace"}
               </span>
@@ -67,45 +158,62 @@ export function AdministrationPageHeader({
               </span>
             </Badge>
           ) : null}
-        </div>
-        {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
-      </div>
-    </div>
+        </>
+      }
+      tabs={tabs}
+    />
   )
 }
 
-export function ScopeBadge({ scope }: { scope: "Organisation" | "Workspace" }) {
+/** Holds AdministrationPageHeader's geometry while its title, description or scope is unknown. */
+export function AdministrationPageHeaderSkeleton({
+  actions,
+  breadcrumb = false,
+  description = false,
+  meta = false,
+  scope = false,
+  tabs,
+  title,
+}: {
+  actions?: ReactNode
+  breadcrumb?: boolean
+  description?: boolean
+  meta?: boolean
+  scope?: boolean
+  tabs?: ReactNode
+  title?: string
+}) {
   return (
-    <span className="text-muted-foreground">
-      {scope === "Organisation" ? "Organization" : scope}
-    </span>
+    <PageHeaderFrame
+      actions={actions}
+      breadcrumb={breadcrumb ? <Skeleton className="h-4 w-48 max-w-full" /> : undefined}
+      heading={
+        <>
+          {title ? (
+            <h1 className="line-clamp-2 text-2xl font-semibold tracking-normal wrap-break-word">
+              {title}
+            </h1>
+          ) : (
+            <div className="flex h-8 items-center">
+              <Skeleton className="h-6 w-48 max-w-full" />
+            </div>
+          )}
+          {description ? (
+            <div className="mt-1 flex h-5 items-center">
+              <Skeleton className="h-3.5 w-72 max-w-full" />
+            </div>
+          ) : null}
+          {meta ? (
+            <div className="mt-2 flex h-4 items-center">
+              <Skeleton className="h-3 w-40 max-w-full" />
+            </div>
+          ) : null}
+          {scope ? <Skeleton className="mt-1.5 h-5 w-40 max-w-full rounded-4xl" /> : null}
+        </>
+      }
+      tabs={tabs}
+    />
   )
-}
-
-export function StatusBadge({ status }: { status: AdministrationStatus }) {
-  if (status === "ready") {
-    return <Badge variant="success">Ready</Badge>
-  }
-
-  if (status === "provisioning") {
-    return (
-      <Badge variant="pending">
-        <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" />
-        Provisioning
-      </Badge>
-    )
-  }
-
-  if (status === "deleting") {
-    return (
-      <Badge variant="warning">
-        <Trash2 aria-hidden="true" />
-        Deleting
-      </Badge>
-    )
-  }
-
-  return <Badge variant="destructive">Failed</Badge>
 }
 
 type AccessSource = "Direct Role" | "Team Role" | "Ownership" | "Direct Share" | "Team Share"
@@ -117,24 +225,39 @@ export function AccessSourceChip({ source }: { source: AccessSource }) {
 type AdministrationStateKind =
   "empty" | "welcome" | "provisioning" | "deleting" | "failed" | "forbidden" | "not-found"
 
+function WelcomeEmblem({ icon: Icon }: { icon: LucideIcon }) {
+  return (
+    <div aria-hidden="true" className="relative grid h-16 w-28 place-items-center">
+      <div className="absolute size-12 -translate-x-4.5 translate-y-0.5 -rotate-12 rounded-xl bg-muted/70 ring-1 ring-border/70" />
+      <div className="absolute size-12 translate-x-4.5 translate-y-0.5 rotate-12 rounded-xl bg-muted/70 ring-1 ring-border/70" />
+      <div className="relative grid size-14 place-items-center rounded-xl bg-background shadow-xs ring-1 ring-border dark:bg-card">
+        <Icon className="size-6 stroke-[1.5] text-foreground/80" />
+      </div>
+    </div>
+  )
+}
+
 export function AdministrationState({
   actions,
   description,
+  icon = Inbox,
   kind,
   title,
 }: {
   actions?: ReactNode
   description?: string
+  /** The resource's own glyph, shown by the welcome state. */
+  icon?: LucideIcon
   kind: AdministrationStateKind
   title?: string
 }) {
-  let content: { icon: ReactNode; title: string }
   if (kind === "failed") {
     return (
       <RequestError title={title ?? "This section needs a little help"} description={description} />
     )
   }
 
+  let content: { icon: ReactNode; title: string }
   switch (kind) {
     case "provisioning":
       content = {
@@ -162,7 +285,8 @@ export function AdministrationState({
       break
     default:
       content = {
-        icon: <FolderSearch aria-hidden="true" />,
+        icon:
+          kind === "welcome" ? <WelcomeEmblem icon={icon} /> : <FolderSearch aria-hidden="true" />,
         title: "No results",
       }
   }
@@ -185,64 +309,49 @@ export function AdministrationState({
       }
       role={pending ? "status" : urgent ? "alert" : undefined}
     >
-      <EmptyHeader className={illustrated || welcoming ? "max-w-md gap-3" : undefined}>
-        <EmptyMedia className={illustrated ? "mb-1" : welcoming ? "mb-0" : undefined}>
-          {welcoming ? (
-            <span aria-hidden="true" className="text-4xl leading-none">
-              👋
-            </span>
-          ) : (
-            content.icon
-          )}
+      <EmptyHeader className={illustrated ? "max-w-md gap-3" : undefined}>
+        <EmptyMedia className={illustrated ? "mb-1" : welcoming ? "mb-3" : undefined}>
+          {content.icon}
         </EmptyMedia>
         {stateTitle ? (
-          <EmptyTitle
-            className={illustrated ? "text-base font-semibold" : welcoming ? "text-xl" : undefined}
-          >
+          <EmptyTitle className="text-base font-semibold">
             <h2>{stateTitle}</h2>
           </EmptyTitle>
         ) : null}
         {description ? <EmptyDescription>{description}</EmptyDescription> : null}
       </EmptyHeader>
-      {actions ? <EmptyContent>{actions}</EmptyContent> : null}
+      {actions ? (
+        <EmptyContent className={welcoming ? "mt-1" : undefined}>{actions}</EmptyContent>
+      ) : null}
     </Empty>
   )
 }
 
-export function AdministrationLoadingState() {
+/** Holds a page while its scope resolves. Pass the header facts already known to the route. */
+export function AdministrationLoadingState({ scope, title }: { scope?: boolean; title?: string }) {
   return (
-    <div
-      aria-label="Loading administration page"
-      className="flex min-w-0 flex-1 flex-col"
-      role="status"
-    >
-      <span className="sr-only">Loading...</span>
-      <div className="flex flex-col gap-3 px-4 py-6 md:px-6">
-        <Skeleton className="mb-3 h-7 w-48 max-w-full" />
-        <Skeleton className="h-10 w-full" />
-        <Skeleton className="h-14 w-full" />
-        <Skeleton className="h-14 w-full" />
-        <Skeleton className="h-14 w-full" />
+    <div aria-label="Loading page" className="flex min-w-0 flex-1 flex-col gap-6" role="status">
+      <AdministrationPageHeaderSkeleton scope={scope} title={title} />
+      <div aria-hidden="true" className="divide-y border-b">
+        <div className="flex h-8 items-center px-4">
+          <Skeleton className="h-3 w-24" />
+        </div>
+        {Array.from({ length: 6 }, (_, index) => (
+          <div className="flex h-12 items-center px-4" key={index}>
+            <Skeleton className="h-4 w-1/3 max-w-64" />
+          </div>
+        ))}
       </div>
     </div>
   )
 }
 
-export function EffectiveAccessFrame({
-  canvas,
-  summary,
-  table,
-}: {
-  canvas: ReactNode
-  summary?: string
-  table: ReactNode
-}) {
+export function EffectiveAccessFrame({ canvas, table }: { canvas: ReactNode; table: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-6">
       <section className="min-w-0 space-y-3">
         <div className="px-4 md:px-6">
           <h2 className="text-lg font-medium">Effective access</h2>
-          {summary ? <p className="text-sm text-muted-foreground">{summary}</p> : null}
         </div>
         <div className="grid min-h-96 min-w-0">
           <div className="min-h-80 min-w-0 overflow-hidden bg-muted/20">{canvas}</div>
@@ -262,22 +371,22 @@ type ImpactReviewItem = {
   severity?: "critical" | "warning" | "info"
 }
 
+const severityClasses = {
+  critical: "text-destructive",
+  warning: "text-warning-foreground",
+  info: "text-muted-foreground",
+} as const
+
 export function ImpactReviewFrame({
-  actions,
   description,
   items,
   title,
 }: {
-  actions?: ReactNode
   description: string
   items: readonly ImpactReviewItem[]
   title: string
 }) {
-  const groups = new Map<string, readonly ImpactReviewItem[]>()
-  for (const item of items) {
-    const group = item.group ?? "Impact"
-    groups.set(group, [...(groups.get(group) ?? []), item])
-  }
+  const groups = Map.groupBy(items, (item) => item.group ?? "Impact")
 
   return (
     <section className="space-y-4">
@@ -320,15 +429,7 @@ export function ImpactReviewFrame({
                           ) : null}
                         </div>
                         {item.severity ? (
-                          <span
-                            className={
-                              item.severity === "critical"
-                                ? "text-sm text-destructive"
-                                : item.severity === "warning"
-                                  ? "text-sm text-warning"
-                                  : "text-sm text-muted-foreground"
-                            }
-                          >
+                          <span className={cn("text-sm", severityClasses[item.severity])}>
                             {item.severity}
                           </span>
                         ) : null}
@@ -349,7 +450,6 @@ export function ImpactReviewFrame({
           </Alert>
         )}
       </div>
-      {actions ? <div className="flex justify-end gap-2 px-4 md:px-6">{actions}</div> : null}
     </section>
   )
 }

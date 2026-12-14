@@ -38,12 +38,7 @@ type Defaulter struct{}
 
 var _ admission.Defaulter[*agentzv1alpha1.Sandbox] = &Defaulter{}
 
-// NewDefaulter builds an Sandbox defaulter.
-func NewDefaulter() *Defaulter {
-	return &Defaulter{}
-}
-
-// Default applies defaults to an Sandbox resource.
+// Default applies defaults to a Sandbox resource.
 func (d *Defaulter) Default(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
 	request, err := admission.RequestFromContext(ctx)
 	if err != nil {

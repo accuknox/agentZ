@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -23,9 +24,7 @@ import (
 
 const (
 	// ProviderLabel identifies resources owned by an InferenceProvider.
-	ProviderLabel = "agentz.accuknox.com/inference-provider"
-	// ProviderKindLabel identifies the provider implementation of a resource.
-	ProviderKindLabel = "agentz.accuknox.com/inference-provider-kind"
+	ProviderLabel     = "agentz.accuknox.com/inference-provider"
 	credentialPathDir = "inference-providers"
 	// SubscriptionCredentialPathDir isolates subscription tokens from API-key
 	// credentials so extAuth can receive the narrowest possible OpenBao policy.
@@ -45,6 +44,12 @@ var chatTextContent agentgatewayv1alpha1.CELExpression
 //go:embed codex_input.cel
 var codexInput agentgatewayv1alpha1.CELExpression
 
+// upstreamAuthError replaces an upstream 401 body, which can echo part of the
+// credential, with one both OpenAI and Anthropic clients parse.
+//
+//go:embed upstream_auth_error.cel
+var upstreamAuthError agentgatewayv1alpha1.CELExpression
+
 // retryableResponse excludes content denials from retries and Pool eviction.
 //
 //go:embed retryable_response.cel
@@ -53,8 +58,8 @@ var retryableResponse agentgatewayv1alpha1.CELExpression
 // SupersededCredentialsAnnotation retains old paths until runtime synchronization.
 const SupersededCredentialsAnnotation = "agentz.accuknox.com/superseded-credentials"
 
-// CredentialPath resolves a credential revision. An empty revision preserves
-// the legacy path until the provider is reauthenticated.
+// CredentialPath resolves a credential revision. Providers start without one
+// and gain one on their first credential rotation.
 func CredentialPath(namespace, name string, kind agentzv1alpha1.InferenceProviderKind, revision string) string {
 	dir := credentialPathDir
 	if kind.IsSubscription() {
@@ -95,10 +100,7 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 	if err != nil {
 		return Runtime{}, err
 	}
-	labels := map[string]string{
-		ProviderLabel:     provider.Name,
-		ProviderKindLabel: string(provider.Spec.Kind),
-	}
+	labels := map[string]string{ProviderLabel: provider.Name}
 	backend := &agentgatewayv1alpha1.AgentgatewayBackend{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: agentgatewayv1alpha1.GroupVersion.String(),
@@ -110,9 +112,7 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 			Labels:    labels,
 		},
 		Spec: agentgatewayv1alpha1.AgentgatewayBackendSpec{
-			AI: &agentgatewayv1alpha1.AIBackend{
-				LLM: &target.LLM,
-			},
+			AI: &agentgatewayv1alpha1.AIBackend{LLM: &target.LLM},
 			Policies: &agentgatewayv1alpha1.BackendFull{
 				BackendSimple:  target.Policies.BackendSimple,
 				AI:             target.Policies.AI,
@@ -120,21 +120,10 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 			},
 		},
 	}
-	hasTransportPolicy := target.Policies.TLS != nil || target.Policies.Auth != nil
-	hasTransportPolicy = hasTransportPolicy || target.Policies.Transformation != nil
-	if !hasTransportPolicy {
-		backend.Spec.Policies = &agentgatewayv1alpha1.BackendFull{AI: target.Policies.AI}
-	}
 	if len(target.secretKeys) == 0 {
 		runtime := Runtime{Backend: backend, SecretKeys: []string{}}
 		if provider.Spec.Kind.IsSubscription() {
-			runtime.AuthPolicy = RenderInferenceAuthPolicy(
-				provider.Namespace,
-				provider.Name,
-				nil,
-				provider.Name,
-				"",
-			)
+			runtime.AuthPolicy = RenderInferenceAuthPolicy(provider.Namespace, provider.Name, nil, provider.Name, "")
 		}
 		return runtime, nil
 	}
@@ -143,24 +132,15 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 	path := CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, provider.Spec.CredentialRevision)
 	if !target.extractCredentials {
 		for secretKey, property := range target.secretKeys {
-			data = append(
-				data,
-				externalsecretsv1.ExternalSecretData{
-					SecretKey: secretKey,
-					RemoteRef: externalsecretsv1.ExternalSecretDataRemoteRef{
-						Key:      path,
-						Property: property,
-					},
-				},
-			)
+			data = append(data, externalsecretsv1.ExternalSecretData{
+				SecretKey: secretKey,
+				RemoteRef: externalsecretsv1.ExternalSecretDataRemoteRef{Key: path, Property: property},
+			})
 		}
 	}
-	slices.SortFunc(
-		data,
-		func(a, b externalsecretsv1.ExternalSecretData) int {
-			return strings.Compare(a.SecretKey, b.SecretKey)
-		},
-	)
+	slices.SortFunc(data, func(a, b externalsecretsv1.ExternalSecretData) int {
+		return strings.Compare(a.SecretKey, b.SecretKey)
+	})
 	expected := make([]string, 0, len(target.secretKeys))
 	for key := range target.secretKeys {
 		expected = append(expected, key)
@@ -187,9 +167,7 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 				DeletionPolicy: externalsecretsv1.DeletionPolicyDelete,
 				Template: &externalsecretsv1.ExternalSecretTemplate{
 					EngineVersion: externalsecretsv1.TemplateEngineV2,
-					Metadata: externalsecretsv1.ExternalSecretTemplateMetadata{
-						Labels: labels,
-					},
+					Metadata:      externalsecretsv1.ExternalSecretTemplateMetadata{Labels: labels},
 				},
 			},
 			RefreshPolicy:   externalsecretsv1.RefreshPolicyPeriodic,
@@ -198,9 +176,9 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 		},
 	}
 	if target.extractCredentials {
-		externalSecret.Spec.DataFrom = []externalsecretsv1.ExternalSecretDataFromRemoteRef{{
-			Extract: &externalsecretsv1.ExternalSecretDataRemoteRef{Key: path},
-		}}
+		externalSecret.Spec.DataFrom = []externalsecretsv1.ExternalSecretDataFromRemoteRef{
+			{Extract: &externalsecretsv1.ExternalSecretDataRemoteRef{Key: path}},
+		}
 	}
 	return Runtime{ExternalSecret: externalSecret, Backend: backend, SecretKeys: expected}, nil
 }
@@ -214,7 +192,6 @@ func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionN
 	}
 	sum := sha256.Sum256([]byte(identity))
 	name := fmt.Sprintf("inference-auth-%x", sum[:8])
-	extAuthPort := mcp.ExtAuthPort
 	contextExtensions := map[string]string{
 		"agentz.namespace":          namespace,
 		"agentz.inference_provider": provider,
@@ -238,11 +215,9 @@ func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionN
 				ExtAuth: &agentgatewayv1alpha1.ExtAuth{
 					BackendRef: &gwv1.BackendObjectReference{
 						Name: gwv1.ObjectName(mcp.ExtAuthServiceName),
-						Port: &extAuthPort,
+						Port: new(mcp.ExtAuthPort),
 					},
-					GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{
-						ContextExtensions: contextExtensions,
-					},
+					GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{ContextExtensions: contextExtensions},
 				},
 			},
 		},
@@ -252,14 +227,33 @@ func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionN
 // RenderProviderTarget converts an admitted provider into one reusable target.
 // The optional model override binds a Pool member to its real upstream model.
 func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model string) (ProviderTarget, error) {
+	target, err := providerTarget(provider, model)
+	if err != nil {
+		return ProviderTarget{}, err
+	}
+	target.Policies.AI.Routes = BackendRoutes(ProviderOperations(provider.Spec))
+	return target, nil
+}
+
+// ValidateDelegatedTarget checks the upstream without building proxy routing tables.
+func ValidateDelegatedTarget(provider *agentzv1alpha1.InferenceProvider, model string) error {
+	target, err := providerTarget(provider, model)
+	if err != nil {
+		return err
+	}
+	if target.Policies.TLS == nil || target.Policies.TLS.InsecureSkipVerify != nil {
+		return errors.New("delegated inference requires verified upstream TLS")
+	}
+	return nil
+}
+
+func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (ProviderTarget, error) {
 	target := ProviderTarget{
 		Policies:   &agentgatewayv1alpha1.BackendWithAI{},
 		secretKeys: map[string]string{},
 	}
 	auth := &agentgatewayv1alpha1.BackendAuth{}
-	secretRef := &agentgatewayv1alpha1.LocalSecretKeyRef{
-		Name: gwv1.ObjectName(provider.Name),
-	}
+	secretRef := &agentgatewayv1alpha1.LocalSecretKeyRef{Name: gwv1.ObjectName(provider.Name)}
 	var modelRef *agentgatewayv1alpha1.ShortString
 	if model != "" {
 		modelRef = &model
@@ -295,14 +289,7 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 			},
 			Model: modelRef,
 		}
-		err := applyEndpoint(
-			&target.LLM,
-			target.Policies,
-			"https://chatgpt.com",
-			"",
-			"",
-			false,
-		)
+		err := applyEndpoint(&target.LLM, target.Policies, "https://chatgpt.com", "", "", false)
 		if err != nil {
 			return ProviderTarget{}, err
 		}
@@ -358,8 +345,7 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 		}
 	case agentzv1alpha1.InferenceProviderKindVertexAI:
 		if modelRef != nil {
-			value := vertexModelName(provider, *modelRef)
-			modelRef = &value
+			modelRef = new(vertexModelName(provider, *modelRef))
 		}
 		target.LLM.VertexAI = &agentgatewayv1alpha1.VertexAIConfig{
 			VertexAISettings: agentgatewayv1alpha1.VertexAISettings{
@@ -373,11 +359,9 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 		case "", "global":
 			target.LLM.Host = "aiplatform.googleapis.com"
 		case "us", "eu":
-			target.LLM.Host = "aiplatform." + provider.Spec.VertexAI.Region +
-				".rep.googleapis.com"
+			target.LLM.Host = "aiplatform." + provider.Spec.VertexAI.Region + ".rep.googleapis.com"
 		default:
-			target.LLM.Host = provider.Spec.VertexAI.Region +
-				"-aiplatform.googleapis.com"
+			target.LLM.Host = provider.Spec.VertexAI.Region + "-aiplatform.googleapis.com"
 		}
 		target.LLM.Port = 443
 		target.Policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
@@ -390,28 +374,24 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 			}
 		}
 		if len(aliases) > 0 {
-			target.Policies.AI = &agentgatewayv1alpha1.BackendAI{
-				ModelAliases: aliases,
-			}
+			target.Policies.AI = &agentgatewayv1alpha1.BackendAI{ModelAliases: aliases}
 		}
 		target.secretKeys[secretCredentials] = credentialServiceAccountJSON
-		kind := agentgatewayv1alpha1.GcpAuthTypeAccessToken
-		auth.GCP = &agentgatewayv1alpha1.GcpAuth{Type: &kind, SecretRef: secretRef}
+		auth.GCP = &agentgatewayv1alpha1.GcpAuth{
+			Type:      new(agentgatewayv1alpha1.GcpAuthTypeAccessToken),
+			SecretRef: secretRef,
+		}
 	case agentzv1alpha1.InferenceProviderKindBedrock:
 		target.LLM.Bedrock = &agentgatewayv1alpha1.BedrockConfig{
-			BedrockSettings: agentgatewayv1alpha1.BedrockSettings{
-				Region: provider.Spec.Bedrock.Region,
-			},
-			Model: modelRef,
+			BedrockSettings: agentgatewayv1alpha1.BedrockSettings{Region: provider.Spec.Bedrock.Region},
+			Model:           modelRef,
 		}
 		target.LLM.PathPrefix = "/"
-		target.LLM.Host = "bedrock-runtime." + provider.Spec.Bedrock.Region +
-			".amazonaws.com"
+		target.LLM.Host = "bedrock-runtime." + provider.Spec.Bedrock.Region + ".amazonaws.com"
 		target.LLM.Port = 443
 		target.Policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
 		target.AdditionalHosts = []string{
-			"bedrock-agent-runtime." + provider.Spec.Bedrock.Region +
-				".amazonaws.com",
+			"bedrock-agent-runtime." + provider.Spec.Bedrock.Region + ".amazonaws.com",
 		}
 		if provider.Spec.Bedrock.AuthMode == agentzv1alpha1.BedrockAuthModeBearerToken {
 			target.secretKeys[secretAuthorization] = credentialBearerToken
@@ -440,12 +420,10 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 		target.LLM.Port = 443
 		target.Policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
 		if azure.Project != "" {
-			value := azure.Project
-			target.LLM.Azure.ProjectName = &value
+			target.LLM.Azure.ProjectName = new(azure.Project)
 		}
 		if azure.APIVersion != "" {
-			value := azure.APIVersion
-			target.LLM.Azure.ApiVersion = &value
+			target.LLM.Azure.ApiVersion = new(azure.APIVersion)
 		}
 		switch azure.AuthMode {
 		case agentzv1alpha1.AzureAuthModeAPIKey:
@@ -470,14 +448,7 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 			Formats: Formats(provider.Spec),
 			Model:   modelRef,
 		}
-		err := applyEndpoint(
-			&target.LLM,
-			target.Policies,
-			custom.BaseURL,
-			custom.Path,
-			custom.PathPrefix,
-			custom.SkipTLSVerify,
-		)
+		err := applyEndpoint(&target.LLM, target.Policies, custom.BaseURL, custom.Path, custom.PathPrefix, custom.SkipTLSVerify)
 		if err != nil {
 			return ProviderTarget{}, err
 		}
@@ -489,13 +460,10 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 		if len(custom.Headers) > 0 {
 			set := make([]agentgatewayv1alpha1.HeaderTransformation, 0, len(custom.Headers))
 			for _, header := range custom.Headers {
-				set = append(
-					set,
-					agentgatewayv1alpha1.HeaderTransformation{
-						Name:  agentgatewayv1alpha1.HeaderName(header.Name),
-						Value: agentgatewayv1alpha1.CELExpression(strconv.Quote(header.Value)),
-					},
-				)
+				set = append(set, agentgatewayv1alpha1.HeaderTransformation{
+					Name:  agentgatewayv1alpha1.HeaderName(header.Name),
+					Value: agentgatewayv1alpha1.CELExpression(strconv.Quote(header.Value)),
+				})
 			}
 			target.Policies.Transformation = &agentgatewayv1alpha1.Transformation{
 				Request: &agentgatewayv1alpha1.Transform{Set: set},
@@ -517,7 +485,6 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 	if target.Policies.AI == nil {
 		target.Policies.AI = &agentgatewayv1alpha1.BackendAI{}
 	}
-	target.Policies.AI.Routes = BackendRoutes(ProviderOperations(provider.Spec))
 	if modelRef != nil {
 		// Detect ignores the provider model and applies only body mutations.
 		pinned, _ := json.Marshal(*modelRef)
@@ -529,6 +496,10 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 	if auth.SecretRef != nil || auth.AWS != nil || auth.Azure != nil || auth.GCP != nil {
 		target.Policies.Auth = auth
 	}
+	if target.Policies.Transformation == nil {
+		target.Policies.Transformation = &agentgatewayv1alpha1.Transformation{}
+	}
+	target.Policies.Transformation.Response = &agentgatewayv1alpha1.Transform{Body: &upstreamAuthError}
 	return target, nil
 }
 
@@ -570,8 +541,7 @@ func applyEndpoint(llm *agentgatewayv1alpha1.LLMProvider, policies *agentgateway
 	}
 	policies.TLS = &agentgatewayv1alpha1.BackendTLS{}
 	if skipTLSVerify {
-		mode := agentgatewayv1alpha1.InsecureTLSModeAll
-		policies.TLS.InsecureSkipVerify = &mode
+		policies.TLS.InsecureSkipVerify = new(agentgatewayv1alpha1.InsecureTLSModeAll)
 	}
 	return nil
 }

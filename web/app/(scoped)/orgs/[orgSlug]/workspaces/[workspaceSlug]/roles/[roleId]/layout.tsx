@@ -1,18 +1,21 @@
 import { missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import type { Route } from "next"
 import type { Metadata } from "next"
-import { RoleDelete } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/roles/role-delete"
-import { AdministrationLoadingState } from "@/components/administration"
-import { RouteTabs, type RouteTab } from "@/components/route-tabs"
-import { SidebarTrigger } from "@/components/ui/sidebar"
-import { getWorkspaceRoleEditorData } from "@/data/roles"
+import { RoleDelete } from "@/features/roles/role-delete"
+import {
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
+} from "@/components/administration"
+import { RouteTabs } from "@/components/route-tabs"
+import { Skeleton } from "@/components/ui/skeleton"
+import { getWorkspaceRoleIdentity } from "@/data/roles"
+import { formatTimestamp } from "@/lib/format"
 
-export async function generateMetadata({
-  params,
-}: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/[roleId]">): Promise<Metadata> {
+type Props = LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/[roleId]">
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { orgSlug, roleId, workspaceSlug } = await params
-  const data = await getWorkspaceRoleEditorData(orgSlug, workspaceSlug, decodeURIComponent(roleId))
+  const data = await getWorkspaceRoleIdentity(orgSlug, workspaceSlug, decodeURIComponent(roleId))
   if (!data?.role) return { title: "Role" }
   return {
     title: {
@@ -22,56 +25,67 @@ export async function generateMetadata({
   }
 }
 
-export default function WorkspaceRoleLayout(
-  props: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/[roleId]">
-) {
+export default function WorkspaceRoleLayout({ children, params }: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <WorkspaceRoleContent {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <Suspense
+        fallback={
+          <AdministrationPageHeaderSkeleton
+            actions={<Skeleton className="h-8 w-22 rounded-lg" />}
+            breadcrumb
+            description
+            tabs={<Skeleton className="h-8 w-52 max-w-full rounded-lg" />}
+          />
+        }
+      >
+        <RoleHeader params={params} />
+      </Suspense>
+      {children}
+    </div>
   )
 }
 
-async function WorkspaceRoleContent({
-  children,
-  params,
-}: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/[roleId]">) {
+async function RoleHeader({ params }: Pick<Props, "params">) {
   const { orgSlug, roleId: encodedRoleId, workspaceSlug } = await params
   const roleId = decodeURIComponent(encodedRoleId)
-  const data = await getWorkspaceRoleEditorData(orgSlug, workspaceSlug, roleId)
-  if (!data?.role) {
-    return missingRoute()
-  }
-
-  const root = `/orgs/${orgSlug}/workspaces/${workspaceSlug}/roles/${roleId}`
-  const tabs = [
-    { href: `${root}/permissions` as Route, label: "Permissions" },
-    { href: `${root}/assignments` as Route, label: "Assignments" },
-  ] as const satisfies readonly RouteTab[]
+  const data = await getWorkspaceRoleIdentity(orgSlug, workspaceSlug, roleId)
+  if (!data) return <AdministrationPageHeader title="Role" />
+  if (!data.role) return missingRoute()
+  const roles = `/orgs/${orgSlug}/workspaces/${workspaceSlug}/roles` as const
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <header className="flex min-w-0 flex-col gap-4 px-4 pt-4 md:px-6 md:pt-6">
-        <div className="flex min-w-0 flex-wrap items-start gap-2">
-          <SidebarTrigger className="mt-0.5 shrink-0" />
-          <div className="min-w-0">
-            <h1 className="truncate text-2xl font-semibold tracking-normal" title={data.role.name}>
-              {data.role.name}
-            </h1>
-          </div>
-        </div>
-        {!data.role.immutable ? (
+    <AdministrationPageHeader
+      actions={
+        data.role.immutable ? undefined : (
           <RoleDelete
             name={data.role.name}
             orgSlug={orgSlug}
             roleId={roleId}
-            updatedAt={data.role.updatedAt}
             workspaceSlug={workspaceSlug}
           />
-        ) : null}
-        <RouteTabs label="Workspace Role details" tabs={tabs} />
-      </header>
-      <Suspense fallback={<AdministrationLoadingState />}>{children}</Suspense>
-    </div>
+        )
+      }
+      parents={[{ href: roles, label: "Roles" }]}
+      description={
+        data.role.immutable ? (
+          "System · Read-only"
+        ) : (
+          <>
+            Custom · Updated{" "}
+            <time dateTime={data.role.updatedAt}>{formatTimestamp(data.role.updatedAt)}</time>
+          </>
+        )
+      }
+      tabs={
+        <RouteTabs
+          label="Workspace role details"
+          tabs={[
+            { href: `${roles}/${roleId}/permissions`, label: "Permissions" },
+            { href: `${roles}/${roleId}/assignments`, label: "Assignments" },
+          ]}
+        />
+      }
+      title={data.role.name}
+    />
   )
 }

@@ -3,6 +3,7 @@
 import {
   Fragment,
   useId,
+  useLayoutEffect,
   useState,
   type ComponentType,
   type ComponentProps,
@@ -59,7 +60,6 @@ export type MultiSelectDropdownOption = MultiSelectDropdownOptionIdentity & {
 function MultiSelectDropdown({
   allowCustomValues = false,
   className,
-  closeOnSelect = false,
   contentClassName,
   disabled,
   emptyMessage = "No options found.",
@@ -76,8 +76,6 @@ function MultiSelectDropdown({
 }: {
   allowCustomValues?: boolean
   className?: string
-  /** Closes after a choice. Event trail filters use this compact interaction. */
-  closeOnSelect?: boolean
   contentClassName?: string
   disabled?: boolean
   emptyMessage?: string
@@ -94,6 +92,13 @@ function MultiSelectDropdown({
   const listId = useId()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
+  useLayoutEffect(
+    () => () => {
+      setOpen(false)
+      setSearch("")
+    },
+    []
+  )
   const selectedValues = new Set(value)
   const customValue = search.trim()
   const groups = new Map<string | undefined, MultiSelectDropdownOption[]>()
@@ -166,7 +171,7 @@ function MultiSelectDropdown({
       <PopoverContent
         align="start"
         className={cn(
-          "w-[max(var(--radix-popover-trigger-width),24rem)] max-w-[calc(100vw-2rem)] bg-popover p-0 shadow-sm ring-border",
+          "w-[max(var(--radix-popover-trigger-width),24rem)] max-w-[calc(100vw-2rem)] p-0",
           contentClassName
         )}
         onCloseAutoFocus={(event) => {
@@ -186,9 +191,6 @@ function MultiSelectDropdown({
                   onSelect={() => {
                     onValueChangeAction([...value, customValue].toSorted())
                     setSearch("")
-                    if (closeOnSelect) {
-                      setOpen(false)
-                    }
                   }}
                 >
                   <PlusIcon />
@@ -216,7 +218,6 @@ function MultiSelectDropdown({
                       onSelect={() => {
                         if (option.disabled) return
                         onValueChangeAction(nextValue)
-                        if (closeOnSelect) setOpen(false)
                       }}
                     >
                       <Checkbox
@@ -230,11 +231,9 @@ function MultiSelectDropdown({
                           <AvatarImage alt="" src={option.image ?? undefined} />
                           <AvatarFallback>{option.initials}</AvatarFallback>
                         </Avatar>
-                      ) : iconElement ? (
-                        iconElement
-                      ) : Icon ? (
-                        <Icon aria-hidden="true" />
-                      ) : null}
+                      ) : (
+                        (iconElement ?? (Icon ? <Icon aria-hidden="true" /> : null))
+                      )}
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <TruncatedText value={option.label} />
                         {option.description ? (

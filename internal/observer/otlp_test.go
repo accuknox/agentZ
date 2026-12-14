@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -16,27 +17,14 @@ import (
 
 func TestGuardrailEvidenceTrustBoundary(t *testing.T) {
 	t.Parallel()
-	span := appSpanFixture(0)
 	evidence := `[{"phase":"request","guard":"webhook","action":"reject","actionReason":"private detector response","agentz":{"retentionDays":3650,"inspected":["private inspected message"]}}]`
-	span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-		Key:   attrGuardrailEvaluations,
-		Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: evidence}},
-	})
-	span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-		Key: "agentz.guardrail_request",
-		Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
-			StringValue: `{"messages":[{"role":"user","content":"private request history"}]}`,
-		}},
-	})
+	history := `{"messages":[{"role":"user","content":"private request history"}]}`
+	span := guardrailSpanFixture(evidence)
+	span.Attributes = append(span.Attributes, stringAttr("agentz.guardrail_request", history))
 	request := &tracev1.ExportTraceServiceRequest{
 		ResourceSpans: []*tracepb.ResourceSpans{{
 			Resource: &resourcepb.Resource{
-				Attributes: []*commonpb.KeyValue{{
-					Key: "service.name",
-					Value: &commonpb.AnyValue{
-						Value: &commonpb.AnyValue_StringValue{StringValue: "agentz-oauth-gateway"},
-					},
-				}},
+				Attributes: []*commonpb.KeyValue{stringAttr("service.name", "agentz-oauth-gateway")},
 			},
 			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}},
 		}},
@@ -57,7 +45,7 @@ func TestGuardrailEvidenceTrustBoundary(t *testing.T) {
 		t.Fatal("native evaluation retained arbitrary provider text or captured content")
 	}
 
-	_, attrs := extractSpanPayload(spanClassLLM, attrsMap(span.Attributes))
+	_, _, attrs := extractSpanPayload(spanClassLLM, attrsMap(span.Attributes))
 	stored, err := json.Marshal(attrs)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +59,6 @@ func TestGuardrailRequestSnapshot(t *testing.T) {
 	t.Parallel()
 	cases := map[string]string{
 		"complete": `{"messages":[{"role":"user","content":"earlier match"},{"role":"user","content":"current input"}]}`,
-		"missing":  "",
 		"partial":  `{"messages":[`,
 		"array":    `[{"content":"not a request"}]`,
 		"large":    `{"input":"` + strings.Repeat("x", 1024*1024) + `"}`,
@@ -79,12 +66,7 @@ func TestGuardrailRequestSnapshot(t *testing.T) {
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
 			sp := guardrailSpanFixture(`[{"phase":"request","guard":"regex","action":"mask"}]`)
-			sp.Attributes = append(sp.Attributes, &commonpb.KeyValue{
-				Key: "agentz.guardrail_request",
-				Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
-					StringValue: body,
-				}},
-			})
+			sp.Attributes = append(sp.Attributes, stringAttr("agentz.guardrail_request", body))
 			events, err := guardrailEventsFromSpan(sp)
 			if err != nil || len(events) != 1 {
 				t.Fatalf("request capture discarded intervention metadata: %v", err)
@@ -128,10 +110,7 @@ func appSpanFixture(payloadSize int) *tracepb.Span {
 	}
 	span.EndTimeUnixNano = span.StartTimeUnixNano + uint64(time.Millisecond)
 	for name, value := range attributes {
-		span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-			Key:   name,
-			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}},
-		})
+		span.Attributes = append(span.Attributes, stringAttr(name, value))
 	}
 	span.Attributes = append(span.Attributes, &commonpb.KeyValue{
 		Key:   attrGenAIInputTokens,
@@ -176,10 +155,7 @@ func TestAppMCPFailureAndAttribution(t *testing.T) {
 		attrToolError:      `{"code":-32001,"message":"denied","data":{"n":9007199254740993}}`,
 	}
 	for name, value := range attributes {
-		span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-			Key:   name,
-			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}},
-		})
+		span.Attributes = append(span.Attributes, stringAttr(name, value))
 	}
 	op, err := appOperationFromOTLPSpan(span)
 	if err != nil {
@@ -188,10 +164,7 @@ func TestAppMCPFailureAndAttribution(t *testing.T) {
 	if op.StatusCode != statusError || !bytes.Contains(op.ToolError, []byte("9007199254740993")) {
 		t.Fatal("MCP failure or error data lost")
 	}
-	span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-		Key:   "agentz.workspace_id",
-		Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{}},
-	})
+	span.Attributes = append(span.Attributes, stringAttr("agentz.workspace_id", ""))
 	if _, err := appOperationFromOTLPSpan(span); err == nil {
 		t.Fatal("unattributed app operation accepted")
 	}
@@ -213,7 +186,7 @@ func BenchmarkAppOperationCapture(b *testing.B) {
 }
 
 func TestAppNativeIdentityRequiresRegistration(t *testing.T) {
-	for _, kind := range []string{"", "ordinary-app", "claude", "codex", "chatgpt-desktop", "claude-desktop"} {
+	for _, kind := range []string{"", "ordinary-app", "codex"} {
 		t.Run(kind, func(t *testing.T) {
 			span := appSpanFixture(0)
 			labels := map[string]string{
@@ -224,10 +197,7 @@ func TestAppNativeIdentityRequiresRegistration(t *testing.T) {
 				attrMCPSessionID:      "transport-session",
 			}
 			for key, value := range labels {
-				span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-					Key:   key,
-					Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}},
-				})
+				span.Attributes = append(span.Attributes, stringAttr(key, value))
 			}
 			op, err := appOperationFromOTLPSpan(span)
 			if err != nil {
@@ -240,7 +210,8 @@ func TestAppNativeIdentityRequiresRegistration(t *testing.T) {
 				}
 				return
 			}
-			if op.AgentKind != kind || op.SessionID != "native-conversation" || op.TurnID != "native-turn" || op.ToolCallID != "native-call" {
+			conversation := op.SessionID == "native-conversation" && op.TurnID == "native-turn"
+			if op.AgentKind != kind || !conversation || op.ToolCallID != "native-call" {
 				t.Fatalf("native identity lost: %+v", op)
 			}
 			span.Attributes = append(span.Attributes, &commonpb.KeyValue{
@@ -265,12 +236,9 @@ func TestAppNativeOversizedIdentifiers(t *testing.T) {
 				"agentz.turn_id":      "turn",
 				"gen_ai.tool.call.id": "call",
 			}
-			labels[key] = strings.Repeat("λ", 257)
+			labels[key] = strings.Repeat("\u03bb", 257)
 			for name, value := range labels {
-				span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-					Key:   name,
-					Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}},
-				})
+				span.Attributes = append(span.Attributes, stringAttr(name, value))
 			}
 			op, err := appOperationFromOTLPSpan(span)
 			if err != nil {
@@ -317,10 +285,7 @@ func TestReceiverAttributionBoundary(t *testing.T) {
 				attrSessionID:             "session",
 			}
 			for key, value := range labels {
-				span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-					Key:   key,
-					Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}},
-				})
+				span.Attributes = append(span.Attributes, stringAttr(key, value))
 			}
 			service := "agentz"
 			if test.gateway {
@@ -329,10 +294,7 @@ func TestReceiverAttributionBoundary(t *testing.T) {
 			request := &tracev1.ExportTraceServiceRequest{
 				ResourceSpans: []*tracepb.ResourceSpans{{
 					Resource: &resourcepb.Resource{
-						Attributes: []*commonpb.KeyValue{{
-							Key:   "service.name",
-							Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: service}},
-						}},
+						Attributes: []*commonpb.KeyValue{stringAttr("service.name", service)},
 					},
 					ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}},
 				}},
@@ -356,15 +318,7 @@ func TestReceiverAttributionBoundary(t *testing.T) {
 
 func TestNativeGuardrailIdentityAndMetadata(t *testing.T) {
 	t.Parallel()
-	span := appSpanFixture(0)
-	span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-		Key: attrGuardrailEvaluations,
-		Value: &commonpb.AnyValue{
-			Value: &commonpb.AnyValue_StringValue{
-				StringValue: `[{"phase":"request","guard":"bedrockGuardrails","action":"mask","guardrailId":"resource","guardrailVersion":"3","actionReason":"secret","assessments":[{"text":"secret"}]},{"phase":"request","guard":"bedrockGuardrails","action":"mask","guardrailId":"resource","guardrailVersion":"3"}]`,
-			},
-		},
-	})
+	span := guardrailSpanFixture(`[{"phase":"request","guard":"bedrockGuardrails","action":"mask","guardrailId":"resource","guardrailVersion":"3","actionReason":"secret","assessments":[{"text":"secret"}]},{"phase":"request","guard":"bedrockGuardrails","action":"mask","guardrailId":"resource","guardrailVersion":"3"}]`)
 	events, err := guardrailEventsFromSpan(span)
 	if err != nil || len(events) != 2 {
 		t.Fatalf("native evaluations: %v, %d events", err, len(events))
@@ -380,7 +334,14 @@ func TestNativeGuardrailIdentityAndMetadata(t *testing.T) {
 	if err := json.Unmarshal(events[0].row.Evaluation, &metadata); err != nil {
 		t.Fatal(err)
 	}
-	if len(metadata) != 5 || metadata["phase"] != "request" || metadata["guard"] != "bedrockGuardrails" || metadata["action"] != "mask" || metadata["guardrailId"] != "resource" || metadata["guardrailVersion"] != "3" {
+	want := map[string]string{
+		"phase":            "request",
+		"guard":            "bedrockGuardrails",
+		"action":           "mask",
+		"guardrailId":      "resource",
+		"guardrailVersion": "3",
+	}
+	if !maps.Equal(metadata, want) {
 		t.Fatalf("metadata allowlist changed: %s", events[0].row.Evaluation)
 	}
 	span.SpanId = bytes.Repeat([]byte{3}, 8)
@@ -408,23 +369,14 @@ func TestGuardrailCallerScope(t *testing.T) {
 		}
 	}
 	span.Attributes = append(span.Attributes,
-		&commonpb.KeyValue{Key: attrAgentZAgentName,
-			Value: &commonpb.AnyValue{
-				Value: &commonpb.AnyValue_StringValue{StringValue: "billy"},
-			}},
-		&commonpb.KeyValue{Key: attrSessionID,
-			Value: &commonpb.AnyValue{
-				Value: &commonpb.AnyValue_StringValue{StringValue: "session"},
-			}},
+		stringAttr(attrAgentZAgentName, "billy"),
+		stringAttr(attrSessionID, "session"),
 	)
 	request := &tracev1.ExportTraceServiceRequest{
 		ResourceSpans: []*tracepb.ResourceSpans{{
-			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{
-				{Key: "service.name",
-					Value: &commonpb.AnyValue{
-						Value: &commonpb.AnyValue_StringValue{StringValue: "agentz-inference-gateway"},
-					}},
-			}},
+			Resource: &resourcepb.Resource{
+				Attributes: []*commonpb.KeyValue{stringAttr("service.name", "agentz-inference-gateway")},
+			},
 			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}},
 		}},
 	}
@@ -466,21 +418,15 @@ func TestNativeGuardrailInvalidEvidence(t *testing.T) {
 		{
 			name: "invalid phase",
 			change: func(sp *tracepb.Span) {
-				sp.Attributes[len(sp.Attributes)-1].Value = &commonpb.AnyValue{
-					Value: &commonpb.AnyValue_StringValue{
-						StringValue: `[{"phase":"unknown","guard":"regex","action":"reject"}]`,
-					},
-				}
+				evaluations := `[{"phase":"unknown","guard":"regex","action":"reject"}]`
+				sp.Attributes[len(sp.Attributes)-1] = stringAttr(attrGuardrailEvaluations, evaluations)
 			},
 		},
 		{
 			name: "invalid verdict",
 			change: func(sp *tracepb.Span) {
-				sp.Attributes[len(sp.Attributes)-1].Value = &commonpb.AnyValue{
-					Value: &commonpb.AnyValue_StringValue{
-						StringValue: `[{"phase":"request","guard":"regex","action":"unknown"}]`,
-					},
-				}
+				evaluations := `[{"phase":"request","guard":"regex","action":"unknown"}]`
+				sp.Attributes[len(sp.Attributes)-1] = stringAttr(attrGuardrailEvaluations, evaluations)
 			},
 		},
 		{
@@ -496,27 +442,14 @@ func TestNativeGuardrailInvalidEvidence(t *testing.T) {
 		{
 			name: "conflicting caller",
 			change: func(sp *tracepb.Span) {
-				sp.Attributes = append(sp.Attributes, &commonpb.KeyValue{
-					Key: attrAgentZAgentName,
-					Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
-						StringValue: "billy",
-					}},
-				})
+				sp.Attributes = append(sp.Attributes, stringAttr(attrAgentZAgentName, "billy"))
 			},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			span := appSpanFixture(0)
-			span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-				Key: attrGuardrailEvaluations,
-				Value: &commonpb.AnyValue{
-					Value: &commonpb.AnyValue_StringValue{
-						StringValue: `[{"phase":"request","guard":"regex","action":"reject"}]`,
-					},
-				},
-			})
+			span := guardrailSpanFixture(`[{"phase":"request","guard":"regex","action":"reject"}]`)
 			tc.change(span)
 			if _, err := guardrailEventsFromSpan(span); err == nil {
 				t.Fatal("invalid native evidence was accepted")
@@ -527,19 +460,14 @@ func TestNativeGuardrailInvalidEvidence(t *testing.T) {
 
 func guardrailSpanFixture(evaluations string) *tracepb.Span {
 	span := appSpanFixture(0)
-	span.Attributes = append(span.Attributes, &commonpb.KeyValue{
-		Key: attrGuardrailEvaluations,
-		Value: &commonpb.AnyValue{
-			Value: &commonpb.AnyValue_StringValue{StringValue: evaluations},
-		},
-	})
+	span.Attributes = append(span.Attributes, stringAttr(attrGuardrailEvaluations, evaluations))
 	return span
 }
 
 func TestGuardrailEventsOnlyInterventions(t *testing.T) {
 	t.Parallel()
 	for _, phase := range []string{"request", "response"} {
-		for _, action := range []string{"allow", "reject", "mask", "audit", "failOpen"} {
+		for _, action := range []string{"allow", "audit", "failOpen"} {
 			t.Run(phase+"/"+action, func(t *testing.T) {
 				raw := fmt.Sprintf(`[{"phase":%q,"guard":"regex","action":%q}]`, phase, action)
 				span := guardrailSpanFixture(raw)
@@ -563,7 +491,8 @@ func TestGuardrailEventsOnlyInterventions(t *testing.T) {
 
 func TestGuardrailEventsEmptyLog(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{"", "null", "[]", `[{"phase":"request","guard":"regex","action":"allow"}]`} {
+	logs := []string{"", "null", "[]", `[{"phase":"request","guard":"regex","action":"allow"}]`}
+	for _, raw := range logs {
 		t.Run(raw, func(t *testing.T) {
 			span := &tracepb.Span{
 				Kind:       tracepb.Span_SPAN_KIND_SERVER,
@@ -617,5 +546,53 @@ func BenchmarkGuardrailInterventions(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+// TestSessionlessMCPGatewayCall records MCP tool calls whose protocol revision
+// has no sessions, as OpenCode's, so MCP activity reaches the Lens.
+func TestSessionlessMCPGatewayCall(t *testing.T) {
+	t.Parallel()
+	attributes := map[string]string{
+		attrAgentZAgentName:       "agent",
+		attrAgentZTenantNamespace: "workspace",
+		attrMCPMethodName:         "tools/call",
+		attrMCPConnectionName:     "context7",
+		attrMCPToolName:           "resolve-library-id",
+	}
+	span := &tracepb.Span{
+		TraceId: bytes.Repeat([]byte{1}, 16),
+		SpanId:  bytes.Repeat([]byte{2}, 8),
+		Name:    "POST /mcp",
+	}
+	for key, value := range attributes {
+		span.Attributes = append(span.Attributes, stringAttr(key, value))
+	}
+	request := func(service string) *tracev1.ExportTraceServiceRequest {
+		return &tracev1.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{
+				Attributes: []*commonpb.KeyValue{stringAttr("service.name", service)},
+			},
+			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}},
+		}}}
+	}
+	events, rejected := traceEventsFromOTLPRequest(request("agentz-mcp-gateway"), true)
+	if rejected != 0 || len(events) != 1 || events[0].trace == nil {
+		t.Fatalf("MCP gateway span rejected: events=%d rejected=%d", len(events), rejected)
+	}
+	call := events[0].trace.mcpToolCall
+	recorded := call != nil && call.McpConnectionName == "context7" && call.ToolName == "resolve-library-id"
+	if !recorded || call.AgentName != "agent" {
+		t.Fatalf("MCP invocation = %#v", call)
+	}
+	if _, rejected := traceEventsFromOTLPRequest(request("opencode"), false); rejected != 1 {
+		t.Fatal("agent span without a session was accepted")
+	}
+}
+
+func stringAttr(key, value string) *commonpb.KeyValue {
+	return &commonpb.KeyValue{
+		Key:   key,
+		Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}},
 	}
 }

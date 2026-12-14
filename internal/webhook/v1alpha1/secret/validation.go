@@ -43,11 +43,6 @@ type Validator struct{}
 
 var _ admission.Validator[*agentzv1alpha1.Secret] = &Validator{}
 
-// NewValidator builds a Secret validator.
-func NewValidator() *Validator {
-	return &Validator{}
-}
-
 // Validate checks one Secret resource against the admission rules.
 func Validate(secret *agentzv1alpha1.Secret) error {
 	fields := validateSpec(secret.Spec, field.NewPath("spec"))
@@ -64,6 +59,10 @@ func (v *Validator) ValidateCreate(_ context.Context, secret *agentzv1alpha1.Sec
 
 // ValidateUpdate validates Secret updates.
 func (v *Validator) ValidateUpdate(_ context.Context, oldSecret, newSecret *agentzv1alpha1.Secret) (admission.Warnings, error) {
+	// Finalizer cleanup must remain possible after validation rules change.
+	if apiequality.Semantic.DeepEqual(oldSecret.Spec, newSecret.Spec) {
+		return nil, nil
+	}
 	if err := Validate(newSecret); err != nil {
 		return nil, err
 	}
@@ -79,11 +78,7 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldSecret, newSecret *agen
 	if oldSecret.Spec.Type != newSecret.Spec.Type {
 		fields = append(fields, field.Forbidden(specPath.Child("type"), "type is immutable"))
 	}
-	var oauthChanged bool
 	if oldSecret.Spec.Type == agentzv1alpha1.SecretTypeOAuth {
-		oauthChanged = !apiequality.Semantic.DeepEqual(oldSecret.Spec, newSecret.Spec)
-	}
-	if oauthChanged {
 		fields = append(fields, field.Forbidden(specPath, "oauth secret spec is immutable after creation"))
 	}
 	if len(fields) == 0 {
@@ -114,58 +109,40 @@ func validateSpec(spec agentzv1alpha1.SecretSpec, path *field.Path) field.ErrorL
 	if key != "" && !secretKeyPattern.MatchString(key) {
 		fields = append(fields, field.Invalid(path.Child("key"), spec.Key, "must be a valid environment variable name"))
 	}
+	if agentzv1alpha1.IsPlatformEnvName(key) {
+		fields = append(fields, field.Invalid(path.Child("key"), spec.Key, "is reserved by the platform"))
+	}
 
 	hosts, err := sinjector.ParseSecretHosts(spec.Hosts)
-	if err != nil {
+	switch {
+	case err != nil:
 		fields = append(fields, field.Invalid(path.Child("hosts"), spec.Hosts, err.Error()))
-	}
-	var noncanonicalHosts bool
-	if err == nil {
-		noncanonicalHosts = !apiequality.Semantic.DeepEqual(hosts, spec.Hosts)
-	}
-	if noncanonicalHosts {
+	case !apiequality.Semantic.DeepEqual(hosts, spec.Hosts):
 		fields = append(fields, field.Invalid(path.Child("hosts"), spec.Hosts, "hosts must be canonical"))
 	}
 
 	switch spec.Type {
 	case agentzv1alpha1.SecretTypeStatic:
 		if spec.OAuth != nil {
-			fields = append(fields, field.Forbidden(
-				path.Child("oauth"),
-				"oauth config is only valid for oauth secrets",
-			))
+			fields = append(fields, field.Forbidden(path.Child("oauth"), "oauth config is only valid for oauth secrets"))
 		}
 	case agentzv1alpha1.SecretTypeOAuth:
 		fields = append(fields, validateOAuthSpec(spec.OAuth, path.Child("oauth"))...)
 	default:
-		fields = append(
-			fields,
-			field.NotSupported(
-				path.Child("type"),
-				spec.Type,
-				[]string{
-					string(agentzv1alpha1.SecretTypeStatic),
-					string(agentzv1alpha1.SecretTypeOAuth),
-				},
-			),
-		)
+		supported := []string{string(agentzv1alpha1.SecretTypeStatic), string(agentzv1alpha1.SecretTypeOAuth)}
+		fields = append(fields, field.NotSupported(path.Child("type"), spec.Type, supported))
 	}
 
 	return fields
 }
 
 func validateOAuthSpec(spec *agentzv1alpha1.SecretOAuthSpec, path *field.Path) field.ErrorList {
-	fields := field.ErrorList{}
 	if spec == nil {
-		fields = append(fields, field.Required(path, "field is required"))
-		return fields
+		return field.ErrorList{field.Required(path, "field is required")}
 	}
 
-	fields = append(fields, validateOptionalHTTPSURL(spec.Issuer, path.Child("issuer"))...)
-	fields = append(fields, validateOptionalHTTPSURL(
-		spec.AuthorizationEndpoint,
-		path.Child("authorizationEndpoint"),
-	)...)
+	fields := validateOptionalHTTPSURL(spec.Issuer, path.Child("issuer"))
+	fields = append(fields, validateOptionalHTTPSURL(spec.AuthorizationEndpoint, path.Child("authorizationEndpoint"))...)
 	fields = append(fields, validateOptionalHTTPSURL(spec.TokenEndpoint, path.Child("tokenEndpoint"))...)
 	fields = append(fields, validateOptionalHTTPSURL(spec.RegistrationEndpoint, path.Child("registrationEndpoint"))...)
 	fields = append(fields, validateOptionalHTTPSURL(spec.Resource, path.Child("resource"))...)

@@ -9,27 +9,22 @@ import {
   useState,
   type ComponentProps,
 } from "react"
-import { animate, motion, useMotionValue, useReducedMotion, useTransform } from "motion/react"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { cn } from "@/lib/utils"
 
 type HoldPhase = "idle" | "holding" | "releasing" | "committed"
 
+const duration = 1800
+const releaseRate = 2.5
+const moveTolerance = 10
+
 type UseHoldToConfirmOptions = {
   onConfirm: () => void
-  duration?: number
-  releaseRate?: number
-  moveTolerance?: number
+  onProgress: (fraction: number) => void
   disabled?: boolean
 }
 
-function useHoldToConfirm({
-  onConfirm,
-  duration = 1800,
-  releaseRate = 2.5,
-  moveTolerance = 10,
-  disabled = false,
-}: UseHoldToConfirmOptions) {
+function useHoldToConfirm({ onConfirm, onProgress, disabled = false }: UseHoldToConfirmOptions) {
   const [phase, setPhase] = useState<HoldPhase>("idle")
 
   const phaseRef = useRef<HoldPhase>("idle")
@@ -41,10 +36,12 @@ function useHoldToConfirm({
 
   const blocked = useRef(disabled)
   const confirm = useRef(onConfirm)
+  const progress = useRef(onProgress)
   useLayoutEffect(() => {
     blocked.current = disabled
     confirm.current = onConfirm
-  }, [disabled, onConfirm])
+    progress.current = onProgress
+  }, [disabled, onConfirm, onProgress])
 
   const move = useCallback((next: HoldPhase) => {
     phaseRef.current = next
@@ -57,6 +54,7 @@ function useHoldToConfirm({
     down.current = false
     elapsed.current = 0
     origin.current = null
+    progress.current(0)
     move("idle")
   }, [move])
 
@@ -82,6 +80,7 @@ function useHoldToConfirm({
         const dt = now - last.current
         last.current = now
         elapsed.current += down.current ? dt : -dt * releaseRate
+        progress.current(Math.min(1, Math.max(0, elapsed.current / duration)))
 
         if (elapsed.current >= duration) {
           raf.current = 0
@@ -107,7 +106,7 @@ function useHoldToConfirm({
 
       raf.current = requestAnimationFrame(loop)
     },
-    [disabled, duration, releaseRate, move, reset]
+    [disabled, move, reset]
   )
 
   const release = useCallback(() => {
@@ -182,7 +181,6 @@ function useHoldToConfirm({
 
 export function HoldToConfirm({
   onConfirm,
-  duration = 1800,
   pending,
   pendingLabel = "Deleting...",
   disabled,
@@ -192,12 +190,14 @@ export function HoldToConfirm({
   type = "button",
   "aria-describedby": describedBy,
   ...props
-}: Omit<ComponentProps<typeof LoadingButton>, "onClick" | "ref" | "type"> & {
-  duration?: number
-} & ({ type: "submit"; onConfirm?: never } | { type?: "button"; onConfirm: () => void })) {
+}: Omit<ComponentProps<typeof LoadingButton>, "onClick" | "ref" | "type"> &
+  ({ type: "submit"; onConfirm?: never } | { type?: "button"; onConfirm: () => void })) {
   const button = useRef<HTMLButtonElement>(null)
+  const fill = useRef<HTMLSpanElement>(null)
   const { bind, phase, reset } = useHoldToConfirm({
-    duration,
+    onProgress: (fraction) => {
+      fill.current?.style.setProperty("clip-path", `inset(0 ${(1 - fraction) * 100}% 0 0)`)
+    },
     disabled: disabled || pending,
     onConfirm: () => {
       if (onConfirm) onConfirm()
@@ -206,31 +206,12 @@ export function HoldToConfirm({
     },
   })
   const hintId = useId()
-  const reduced = useReducedMotion()
-  const swept = useMotionValue(0)
-  const clipPath = useTransform(swept, (value) => `inset(0 ${(1 - value) * 100}% 0 0)`)
 
   useEffect(() => {
     if (phase !== "committed") return
     const timer = setTimeout(reset, 1600)
     return () => clearTimeout(timer)
   }, [phase, reset])
-
-  useEffect(() => {
-    const filled = phase === "holding" || phase === "committed"
-    if (reduced) {
-      swept.set(filled ? 1 : 0)
-      return
-    }
-    const from = swept.get()
-    const seconds = duration / 1000
-    const controls = animate(swept, filled ? 1 : 0, {
-      duration:
-        phase === "committed" ? 0.12 : filled ? seconds * (1 - from) : (seconds * from) / 2.5,
-      ease: "linear",
-    })
-    return () => controls.stop()
-  }, [phase, duration, reduced, swept])
 
   return (
     <>
@@ -247,10 +228,11 @@ export function HoldToConfirm({
         className={cn("relative isolate overflow-hidden", className)}
         style={{ touchAction: "manipulation", WebkitTouchCallout: "none", ...style }}
       >
-        <motion.span
+        <span
+          ref={fill}
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 -z-1 bg-destructive/20"
-          style={{ clipPath }}
+          style={{ clipPath: "inset(0 100% 0 0)" }}
         />
         {children}
       </LoadingButton>

@@ -1,11 +1,6 @@
 "use client"
 
 import * as React from "react"
-import {
-  Tooltip as InteriorTooltip,
-  TooltipPresence,
-  TooltipPanel,
-} from "@/components/interior/tooltip-group"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
 
 import { cn } from "@/lib/utils"
@@ -23,7 +18,11 @@ function TooltipProvider({
   )
 }
 
-function TooltipTrigger({ ...props }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
+function Tooltip(props: React.ComponentProps<typeof TooltipPrimitive.Root>) {
+  return <TooltipPrimitive.Root data-slot="tooltip" {...props} />
+}
+
+function TooltipTrigger(props: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
   return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
 }
 
@@ -34,26 +33,20 @@ function TooltipContent({
   ...props
 }: React.ComponentProps<typeof TooltipPrimitive.Content>) {
   return (
-    <TooltipPresence>
-      <TooltipPrimitive.Portal forceMount>
-        <TooltipPrimitive.Content
-          asChild
-          forceMount
-          data-slot="tooltip-content"
-          sideOffset={sideOffset}
-          className={cn(
-            "z-50 inline-flex w-fit max-w-xs origin-(--radix-tooltip-content-transform-origin) items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-xs text-background has-data-[slot=kbd]:pr-1.5 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm",
-            className
-          )}
-          {...props}
-        >
-          <TooltipPanel>
-            {children}
-            <TooltipPrimitive.Arrow className="z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-xs bg-foreground fill-foreground" />
-          </TooltipPanel>
-        </TooltipPrimitive.Content>
-      </TooltipPrimitive.Portal>
-    </TooltipPresence>
+    <TooltipPrimitive.Portal>
+      <TooltipPrimitive.Content
+        data-slot="tooltip-content"
+        sideOffset={sideOffset}
+        className={cn(
+          "z-50 inline-flex w-fit max-w-xs origin-(--radix-tooltip-content-transform-origin) animate-in items-center gap-1.5 rounded-md bg-foreground px-3 py-1.5 text-xs text-background duration-150 fade-in-0 zoom-in-95 has-data-[slot=kbd]:pr-1.5 **:data-[slot=kbd]:relative **:data-[slot=kbd]:isolate **:data-[slot=kbd]:z-50 **:data-[slot=kbd]:rounded-sm data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95",
+          className
+        )}
+        {...props}
+      >
+        {children}
+        <TooltipPrimitive.Arrow className="z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-xs bg-foreground fill-foreground" />
+      </TooltipPrimitive.Content>
+    </TooltipPrimitive.Portal>
   )
 }
 
@@ -67,11 +60,11 @@ function DisabledReason({ reason, children }: DisabledReasonProps) {
   if (!reason) return children
 
   return (
-    <InteriorTooltip>
+    <Tooltip>
       <TooltipTrigger asChild>
         <span
           aria-describedby={descriptionId}
-          className="inline-flex cursor-not-allowed rounded-md *:pointer-events-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="inline-flex cursor-not-allowed rounded-md outline-none *:pointer-events-none *:grow focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
           tabIndex={0}
         >
           {children}
@@ -81,41 +74,44 @@ function DisabledReason({ reason, children }: DisabledReasonProps) {
       <span className="sr-only" id={descriptionId}>
         {reason}
       </span>
-    </InteriorTooltip>
+    </Tooltip>
   )
+}
+
+// One observer serves every TruncatedText; tables can render hundreds.
+const truncationListeners = new Map<Element, (truncated: boolean) => void>()
+let truncationObserver: ResizeObserver | undefined
+
+function observeTruncation(element: HTMLElement, onChange: (truncated: boolean) => void) {
+  truncationObserver ??= new ResizeObserver((entries) => {
+    for (const { target } of entries)
+      truncationListeners.get(target)?.(target.scrollWidth > target.clientWidth + 1)
+  })
+  truncationListeners.set(element, onChange)
+  truncationObserver.observe(element)
+  return () => {
+    truncationObserver?.unobserve(element)
+    truncationListeners.delete(element)
+  }
 }
 
 function TruncatedText({ className, value }: { className?: string; value: string }) {
   const ref = React.useRef<HTMLSpanElement>(null)
   const [truncated, setTruncated] = React.useState(false)
 
-  React.useLayoutEffect(() => {
-    const element = ref.current
-    if (!element) return
-    const measure = () => setTruncated(element.scrollWidth > element.clientWidth + 1)
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    measure()
-    return () => observer.disconnect()
-  }, [value])
+  // Re-observing on a new value delivers a fresh measurement before paint.
+  React.useLayoutEffect(() => observeTruncation(ref.current!, setTruncated), [value])
 
   return (
-    <InteriorTooltip>
+    <Tooltip>
       <TooltipTrigger asChild>
         <span className={cn("truncate", className)} ref={ref} tabIndex={truncated ? 0 : undefined}>
           {value}
         </span>
       </TooltipTrigger>
       {truncated ? <TooltipContent>{value}</TooltipContent> : null}
-    </InteriorTooltip>
+    </Tooltip>
   )
 }
 
-export {
-  DisabledReason,
-  InteriorTooltip as Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-  TruncatedText,
-}
+export { DisabledReason, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, TruncatedText }

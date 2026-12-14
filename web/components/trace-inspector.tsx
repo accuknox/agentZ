@@ -5,7 +5,6 @@ import { Calendar, CircleAlert, Clock, ServerCrash } from "lucide-react"
 import { SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet"
 import dynamic from "next/dynamic"
 import { Skeleton } from "@/components/ui/skeleton"
-
 import { formatCompactNumber } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
@@ -26,8 +25,9 @@ const CodeBlock = dynamic(
   }
 )
 
-const CodeEditor = dynamic(() =>
-  import("@/components/code-editor").then((module) => module.CodeEditor)
+const CodeEditor = dynamic(
+  () => import("@/components/code-editor").then((module) => module.CodeEditor),
+  { loading: () => null }
 )
 
 export function TraceInspectorSheet({
@@ -49,7 +49,7 @@ export function TraceInspectorSheet({
       className="gap-0 overflow-hidden border-l bg-background p-0 text-sm shadow-2xl md:w-[89vw] lg:w-[84vw] [&_svg]:size-4 [&_svg]:shrink-0"
     >
       <SheetHeader>
-        <SheetTitle className="text-md truncate">{title}</SheetTitle>
+        <SheetTitle className="truncate text-base">{title}</SheetTitle>
         {description ? <SheetDescription id={descriptionId}>{description}</SheetDescription> : null}
       </SheetHeader>
       <div className="grid min-h-0 flex-1 grid-rows-[auto_1fr] bg-background">
@@ -89,7 +89,7 @@ export function TraceInspectorLayout({
   )
 }
 
-export function TraceInspectorSkeleton() {
+export function TraceInspectorSkeleton({ conversation = false }: { conversation?: boolean }) {
   return (
     <div
       role="status"
@@ -98,20 +98,29 @@ export function TraceInspectorSkeleton() {
     >
       <span className="sr-only">Loading trace</span>
       <TraceInspectorLayout
-        title={<Skeleton className="h-4 w-20" />}
-        pagination={<Skeleton className="h-4 w-28" />}
+        title={conversation ? "Conversation" : <Skeleton className="h-4 w-20" />}
+        pagination={
+          <div className="flex items-center justify-end gap-2 px-2">
+            <Skeleton className="h-7 w-20" />
+            <Skeleton className="h-7 w-16" />
+          </div>
+        }
         navigation={Array.from({ length: 6 }, (_, index) => (
-          <div key={index} aria-hidden className="flex flex-col gap-2 px-7 py-3">
-            <div className="flex items-center gap-2">
+          <div
+            key={index}
+            aria-hidden
+            className="flex flex-col border-l-4 border-transparent py-2 pr-4 pl-7 lg:pr-5"
+          >
+            <div className="flex h-5 items-center gap-2">
               <Skeleton className="size-4" />
               <Skeleton className={index % 2 === 0 ? "h-4 w-24" : "h-4 w-32"} />
             </div>
-            <div className="ml-6 flex gap-3">
+            <div className="mt-0.5 ml-6 flex h-4 items-center gap-2 lg:gap-3">
               <Skeleton className="h-3 w-12" />
               <Skeleton className="h-3 w-16" />
               <Skeleton className="h-3 w-12" />
             </div>
-            <Skeleton className="ml-6 h-0.5" />
+            <Skeleton className="mt-1.5 ml-6 h-0.5" />
           </div>
         ))}
       >
@@ -120,22 +129,48 @@ export function TraceInspectorSkeleton() {
             <Skeleton className="h-4 w-12" />
             <Skeleton className="h-4 w-28" />
           </div>
-          <div className="overflow-hidden px-4 py-4 lg:px-6">
-            <div className="mb-5 flex gap-4">
+          <div className="overflow-hidden px-4 py-4 lg:min-h-0 lg:flex-1 lg:px-6">
+            <div className="mb-5 flex h-5 items-center gap-3 lg:gap-4">
               <Skeleton className="h-4 w-24" />
               <Skeleton className="h-4 w-16" />
               <Skeleton className="h-4 w-20" />
             </div>
-            <div className="mb-5 flex flex-col gap-3 rounded-md bg-muted/10 p-4">
-              <Skeleton className="h-3 w-20" />
-              <Skeleton className="h-1.5 w-full" />
-              <div className="flex flex-wrap gap-6">
-                {Array.from({ length: 4 }, (_, index) => (
-                  <Skeleton key={index} className="h-3 w-20" />
+            {conversation ? (
+              <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col">
+                {[0, 1].map((turn) => (
+                  <div key={turn}>
+                    <div className="flex flex-col items-end gap-1 pb-4">
+                      <div className="w-64 max-w-[80%] rounded-2xl bg-message p-3">
+                        <Skeleton className="my-1 h-3 w-full" />
+                      </div>
+                      <div className="h-6" />
+                    </div>
+                    <div className="pb-4">
+                      <div className="flex flex-col gap-2 px-1 py-1.5">
+                        <Skeleton className="h-3 w-full" />
+                        <Skeleton className="h-3 w-2/3" />
+                      </div>
+                      <div className="mt-1.5 h-6" />
+                    </div>
+                  </div>
                 ))}
               </div>
-            </div>
-            <TraceContentSkeleton />
+            ) : (
+              <>
+                <div className="mb-5 rounded-md bg-muted/10 p-4">
+                  <div className="mb-3 flex h-4 items-center">
+                    <Skeleton className="h-3 w-20" />
+                  </div>
+                  <Skeleton className="h-1.5 w-full rounded-full" />
+                  <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2">
+                    {Array.from({ length: 4 }, (_, index) => (
+                      <Skeleton key={index} className="h-4 w-20" />
+                    ))}
+                  </div>
+                </div>
+                <TraceContentSkeleton />
+              </>
+            )}
           </div>
         </div>
       </TraceInspectorLayout>
@@ -150,8 +185,10 @@ export function TraceContentSkeleton() {
       className="flex flex-col gap-5 motion-reduce:**:data-[slot=skeleton]:animate-none"
     >
       {[4, 3].map((lines) => (
-        <div key={lines} className="flex flex-col gap-3">
-          <Skeleton className="my-2 h-4 w-20" />
+        <div key={lines}>
+          <div className="my-2 flex h-5 items-center">
+            <Skeleton className="h-4 w-20" />
+          </div>
           <div className="flex flex-col gap-3 rounded-md bg-muted/20 p-4">
             {Array.from({ length: lines }, (_, index) => (
               <Skeleton key={index} className={index === lines - 1 ? "h-3 w-2/3" : "h-3 w-full"} />
@@ -329,7 +366,7 @@ export function TraceContentPanel({
         )}
       </div>
       <div className="max-h-100 overflow-auto rounded-md">
-        {/* Large JSON needs a virtual viewport; highlighting or laying out the entire text blocks interaction. */}
+        {/* Large JSON needs a virtual viewport. Highlighting or laying out the entire text blocks interaction. */}
         {value.length > 16_384 ? (
           <div className="h-100">
             <CodeEditor filename={`${title}.txt`} readOnly lineWrapping={false} value={value} />

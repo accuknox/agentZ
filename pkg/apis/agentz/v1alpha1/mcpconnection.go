@@ -134,7 +134,7 @@ type MCPConnectionOAuthAuth struct {
 // one MCP connection credential payload.
 type MCPConnectionSecretRef struct {
 	// Path is the OpenBao secret data path. MCP connections use
-	// <tenant>/mcp-connections/<connection-name>[/<revision>].
+	// <tenant>/mcp-connections/<connection-name>/<revision>.
 	Path string `json:"path"`
 
 	// Key is the field within the OpenBao record. MCP connections use
@@ -221,11 +221,6 @@ type MCPConnectionStatus struct {
 	// +optional
 	State MCPConnectionState `json:"state,omitempty"`
 
-	// ServiceRef identifies the managed Service that fronts the upstream
-	// connection runtime.
-	// +optional
-	ServiceRef *MCPConnectionManagedResourceRef `json:"serviceRef,omitempty"`
-
 	// AuthPolicyRef identifies the managed auth policy for the connection.
 	// +optional
 	AuthPolicyRef *MCPConnectionManagedResourceRef `json:"authPolicyRef,omitempty"`
@@ -261,7 +256,6 @@ func (s *MCPConnectionStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
 }
 
-// +genclient
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Auth Mode",type=string,JSONPath=`.status.authMode`,description="Authentication mode"

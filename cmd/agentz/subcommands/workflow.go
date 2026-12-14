@@ -2,6 +2,7 @@ package subcommands
 
 import (
 	"context"
+	"errors"
 
 	"github.com/urfave/cli/v3"
 
@@ -28,60 +29,51 @@ var workflowRunScheduleCmd = &cli.Command{
 			Name:     "namespace",
 			Usage:    "Namespace for the WorkflowSchedule and WorkflowRun",
 			Required: true,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:     "schedule-name",
 			Usage:    "Owning WorkflowSchedule name",
 			Required: true,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:     "agent-name",
 			Usage:    "Target agent name",
 			Required: true,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:     "workflow-name",
 			Usage:    "Target workflow name",
 			Required: true,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
-			Name:  "inputs-json",
-			Usage: "JSON value copied into the WorkflowRun spec",
-			Value: "null",
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "inputs-json",
+			Usage:  "JSON value copied into the WorkflowRun spec",
+			Value:  "null",
+			Config: cli.StringConfig{TrimSpace: true},
 		},
-		&cli.IntFlag{
+		&cli.Int32Flag{
 			Name:     "timeout-seconds",
 			Usage:    "WorkflowRun execution timeout in seconds",
 			Required: true,
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
-		return workflow.RunSchedule(
-			ctx,
-			workflow.Config{
-				Namespace:      c.String("namespace"),
-				JobName:        c.String("job-name"),
-				ScheduleName:   c.String("schedule-name"),
-				AgentName:      c.String("agent-name"),
-				WorkflowName:   c.String("workflow-name"),
-				InputsJSON:     c.String("inputs-json"),
-				TimeoutSeconds: int32(c.Int("timeout-seconds")),
-			},
-		)
+		err := workflow.RunSchedule(ctx, workflow.Config{
+			Namespace:      c.String("namespace"),
+			JobName:        c.String("job-name"),
+			ScheduleName:   c.String("schedule-name"),
+			AgentName:      c.String("agent-name"),
+			WorkflowName:   c.String("workflow-name"),
+			InputsJSON:     c.String("inputs-json"),
+			TimeoutSeconds: c.Int32("timeout-seconds"),
+		})
+		if errors.Is(err, workflow.ErrRunUnsuccessful) {
+			return cli.Exit(err, workflow.RunUnsuccessfulExitCode)
+		}
+		return err
 	},
 }

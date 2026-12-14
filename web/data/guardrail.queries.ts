@@ -6,32 +6,20 @@ import {
   getGuardrailSettings,
   listGuardrailEventSources,
 } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "./gateway"
 
 export function listGuardrailEventSourcesQuery(workspaceId?: string) {
-  return listGuardrailEventSources({
-    client: getGatewayServerClient(workspaceId),
-    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-  })
+  return listGuardrailEventSources(serverCall(workspaceId))
 }
 
 export function listGuardrailConnectionsQuery(workspaceId?: string) {
-  return listGuardrailConnections({
-    client: getGatewayServerClient(workspaceId),
-    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-  })
+  return listGuardrailConnections(serverCall(workspaceId))
 }
 
 export function listGuardrailPoliciesQuery(workspaceId?: string) {
-  return listGuardrailPolicies({
-    client: getGatewayServerClient(workspaceId),
-    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-  })
+  return listGuardrailPolicies(serverCall(workspaceId))
 }
 
 export function getGuardrailSettingsQuery(workspaceId?: string) {
-  return getGuardrailSettings({
-    client: getGatewayServerClient(workspaceId),
-    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-  })
+  return getGuardrailSettings(serverCall(workspaceId))
 }

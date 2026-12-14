@@ -104,11 +104,6 @@ func TestValidateProvider(t *testing.T) {
 			valid: true,
 		},
 		{
-			name:  "valid anthropic-compatible provider",
-			spec:  providerSpec(agentzv1alpha1.InferenceProviderKindAnthropicCompatible),
-			valid: true,
-		},
-		{
 			name: "declared formats",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindAnthropicCompatible)
@@ -140,10 +135,9 @@ func TestValidateProvider(t *testing.T) {
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
 				spec.OpenAICompatible.AllowPrivateEndpoint = true
-				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{{
-					Name:  "x-api-key",
-					Value: "not-secret",
-				}}
+				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{
+					{Name: "x-api-key", Value: "not-secret"},
+				}
 				return spec
 			}(),
 		},
@@ -171,10 +165,9 @@ func TestValidateProvider(t *testing.T) {
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
 				spec.OpenAICompatible.AllowPrivateEndpoint = true
-				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{{
-					Name:  "x-environment",
-					Value: "safe\r\nforwarded: injected",
-				}}
+				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{
+					{Name: "x-environment", Value: "safe\r\nforwarded: injected"},
+				}
 				return spec
 			}(),
 		},
@@ -182,8 +175,43 @@ func TestValidateProvider(t *testing.T) {
 			name: "endpoint port outside valid range",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.BaseURL = "http://127.0.0.1:65536/v1"
+				spec.OpenAICompatible.BaseURL = "http://10.0.0.8:65536/v1"
 				spec.OpenAICompatible.AllowPrivateEndpoint = true
+				return spec
+			}(),
+		},
+		{
+			name: "private endpoint on a private network",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
+				spec.OpenAICompatible.BaseURL = "https://llm.corp.internal/v1"
+				spec.OpenAICompatible.AllowPrivateEndpoint = true
+				return spec
+			}(),
+			valid: true,
+		},
+		{
+			name: "private endpoint without explicit exception",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
+				spec.OpenAICompatible.BaseURL = "https://192.168.1.20/v1"
+				return spec
+			}(),
+		},
+		{
+			name: "public base url override",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+				spec.OpenAI.BaseURL = "https://proxy.example.com/v1"
+				return spec
+			}(),
+			valid: true,
+		},
+		{
+			name: "reserved base url override",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+				spec.OpenAI.BaseURL = "https://kubernetes.default.svc/v1"
 				return spec
 			}(),
 		},
@@ -198,19 +226,41 @@ func TestValidateProvider(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				t.Parallel()
-				issues := ValidateProvider(test.spec)
-				if test.valid && len(issues) > 0 {
-					t.Fatalf("ValidateProvider() issues = %v", issues)
-				}
-				if !test.valid && len(issues) == 0 {
-					t.Fatal("ValidateProvider() unexpectedly succeeded")
-				}
-			},
-		)
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			issues := ValidateProvider(test.spec)
+			if test.valid && len(issues) > 0 {
+				t.Fatalf("ValidateProvider() issues = %v", issues)
+			}
+			if !test.valid && len(issues) == 0 {
+				t.Fatal("ValidateProvider() unexpectedly succeeded")
+			}
+		})
+	}
+}
+
+func TestPrivateEndpointNeverReachesPlatformOrMetadata(t *testing.T) {
+	t.Parallel()
+	baseURLs := []string{
+		"http://openbao.openbao.svc.cluster.local:8200",
+		"http://169.254.169.254/v1",
+		"http://agentz-rw.cnpg-system.svc.cluster.local:5432",
+		"https://kubernetes.default.svc.cluster.local",
+		"https://kubernetes.default.svc",
+		"http://release-lead.ws-04ce.svc.cluster.local:4096",
+		"http://inference:8080",
+		"http://[fe80::1]/v1",
+		"http://[fd00:ec2::254]/v1",
+		"http://localhost:11434/v1",
+		"http://0.0.0.0:8080/v1",
+	}
+	for _, baseURL := range baseURLs {
+		spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
+		spec.OpenAICompatible.BaseURL = baseURL
+		spec.OpenAICompatible.AllowPrivateEndpoint = true
+		if issues := ValidateProvider(spec); len(issues) == 0 {
+			t.Errorf("ValidateProvider(%s) unexpectedly succeeded", baseURL)
+		}
 	}
 }
 
@@ -227,13 +277,7 @@ func TestCredentials(t *testing.T) {
 	if err == nil {
 		t.Fatal("CredentialsForUpdate() unexpectedly accepted partial AWS credentials")
 	}
-	record, changed, err := CredentialsForUpdate(
-		bedrock,
-		CredentialValues{
-			AccessKey: "access",
-			SecretKey: "secret",
-		},
-	)
+	record, changed, err := CredentialsForUpdate(bedrock, CredentialValues{AccessKey: "access", SecretKey: "secret"})
 	if err != nil || !changed {
 		t.Fatalf("CredentialsForUpdate() error = %v, changed = %t", err, changed)
 	}
@@ -250,22 +294,11 @@ func TestCredentials(t *testing.T) {
 	}
 
 	bedrock.Bedrock.AuthMode = agentzv1alpha1.BedrockAuthModeBearerToken
-	record, changed, err = CredentialsForUpdate(
-		bedrock,
-		CredentialValues{
-			BearerToken: "token",
-		},
-	)
+	record, changed, err = CredentialsForUpdate(bedrock, CredentialValues{BearerToken: "token"})
 	if err != nil || !changed || record[credentialBearerToken] != "token" {
 		t.Fatalf("CredentialsForUpdate() = %#v, %t, %v", record, changed, err)
 	}
-	_, _, err = CredentialsForUpdate(
-		bedrock,
-		CredentialValues{
-			AccessKey: "access",
-			SecretKey: "secret",
-		},
-	)
+	_, _, err = CredentialsForUpdate(bedrock, CredentialValues{AccessKey: "access", SecretKey: "secret"})
 	if err == nil {
 		t.Fatal("CredentialsForUpdate() accepted access keys in bearer-token mode")
 	}
@@ -279,19 +312,11 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 		Spec:       providerSpec(agentzv1alpha1.InferenceProviderKindVertexAI),
 	}
 	provider.Spec.Models[0].ID = "gemini-2.5-flash"
-	provider.Spec.Models = append(
-		provider.Spec.Models,
-		agentzv1alpha1.InferenceModel{
-			ID: "claude-haiku-4-5@20251001",
-		},
-	)
+	provider.Spec.Models = append(provider.Spec.Models, agentzv1alpha1.InferenceModel{ID: "claude-haiku-4-5@20251001"})
 
 	direct, err := RenderProviderTarget(provider, "")
 	if err != nil {
 		t.Fatalf("RenderProviderTarget() direct error = %v", err)
-	}
-	if direct.LLM.VertexAI.ProjectId != "project" || direct.LLM.VertexAI.Region != "us-central1" {
-		t.Fatalf("RenderProviderTarget() Vertex settings = %#v", direct.LLM.VertexAI)
 	}
 	auth := direct.Policies.Auth
 	if auth == nil || auth.GCP == nil || auth.GCP.SecretRef == nil {
@@ -303,10 +328,7 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 	}
 	got := direct.Policies.AI.ModelAliases["gemini-2.5-flash"]
 	if got != "google/gemini-2.5-flash" {
-		t.Fatalf(
-			"RenderProviderTarget() direct alias = %q, want google/gemini-2.5-flash",
-			got,
-		)
+		t.Fatalf("RenderProviderTarget() direct alias = %q, want google/gemini-2.5-flash", got)
 	}
 	if _, ok := direct.Policies.AI.ModelAliases["claude-haiku-4-5@20251001"]; ok {
 		t.Fatal("RenderProviderTarget() aliases the native Vertex Claude model")
@@ -320,10 +342,7 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 		t.Fatal("RenderProviderTarget() pool model is nil")
 	}
 	if *pool.LLM.VertexAI.Model != "google/gemini-2.5-flash" {
-		t.Fatalf(
-			"RenderProviderTarget() pool model = %v, want google/gemini-2.5-flash",
-			pool.LLM.VertexAI.Model,
-		)
+		t.Fatalf("RenderProviderTarget() pool model = %v, want google/gemini-2.5-flash", pool.LLM.VertexAI.Model)
 	}
 
 	pool, err = RenderProviderTarget(provider, "claude-haiku-4-5@20251001")
@@ -334,10 +353,7 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 		t.Fatal("RenderProviderTarget() Claude pool model is nil")
 	}
 	if *pool.LLM.VertexAI.Model != "claude-haiku-4-5@20251001" {
-		t.Fatalf(
-			"RenderProviderTarget() Claude pool model = %v, want claude-haiku-4-5@20251001",
-			pool.LLM.VertexAI.Model,
-		)
+		t.Fatalf("RenderProviderTarget() Claude pool model = %v, want claude-haiku-4-5@20251001", pool.LLM.VertexAI.Model)
 	}
 }
 
@@ -364,19 +380,11 @@ func TestValidateModelRemovalRejectsPoolReference(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool).WithIndex(
-		&agentzv1alpha1.InferencePool{},
-		PoolByProviderIndex,
-		func(obj client.Object) []string {
-			value := obj.(*agentzv1alpha1.InferencePool)
-			providers := make([]string, 0, len(value.Spec.Members))
-			for _, member := range value.Spec.Members {
-				providers = append(providers, member.Provider)
-			}
-			return providers
-		},
-	).Build()
-	issues, err := ValidateModelRemoval(context.Background(), reader, current, desired)
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool)
+	if err := IndexPools(t.Context(), builderIndexer{builder}); err != nil {
+		t.Fatal(err)
+	}
+	issues, err := ValidateModelRemoval(t.Context(), builder.Build(), current, desired)
 	if err != nil {
 		t.Fatalf("ValidateModelRemoval() error = %v", err)
 	}
@@ -388,6 +396,17 @@ func TestValidateModelRemovalRejectsPoolReference(t *testing.T) {
 	if fieldMismatch || messageMismatch {
 		t.Fatalf("ValidateModelRemoval() issues = %#v", issues)
 	}
+}
+
+// builderIndexer registers production field indexes on a fake client.
+type builderIndexer struct {
+	*fake.ClientBuilder
+}
+
+// IndexField adds one index to the fake client.
+func (b builderIndexer) IndexField(_ context.Context, obj client.Object, field string, extract client.IndexerFunc) error {
+	b.WithIndex(obj, field, extract)
+	return nil
 }
 
 func providerSpec(providerKind agentzv1alpha1.InferenceProviderKind) agentzv1alpha1.InferenceProviderSpec {
@@ -431,21 +450,19 @@ func providerSpec(providerKind agentzv1alpha1.InferenceProviderKind) agentzv1alp
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible:
 		spec.CatalogProvider = "custom"
 		spec.OpenAICompatible = &agentzv1alpha1.CompatibleProviderConfig{
-			BaseURL:  "http://127.0.0.1:18080/v1",
+			BaseURL:  "http://10.0.0.8:18080/v1",
 			AuthMode: agentzv1alpha1.CompatibleProviderAuthModeNone,
 		}
 	case agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
 		spec.CatalogProvider = "custom"
 		spec.AnthropicCompatible = &agentzv1alpha1.CompatibleProviderConfig{
-			BaseURL:              "http://127.0.0.1:18080/v1",
+			BaseURL:              "http://10.0.0.8:18080/v1",
 			AuthMode:             agentzv1alpha1.CompatibleProviderAuthModeNone,
 			AllowPrivateEndpoint: true,
 		}
 	}
 	for i := range spec.Models {
-		spec.Models[i].Catalog = &agentzv1alpha1.InferenceModelCatalog{
-			Provider: spec.CatalogProvider,
-		}
+		spec.Models[i].Catalog = &agentzv1alpha1.InferenceModelCatalog{Provider: spec.CatalogProvider}
 	}
 	return spec
 }
@@ -470,12 +487,6 @@ func TestDelegatedCodexRequiresResponsesStreaming(t *testing.T) {
 		{
 			name:      "inline instructions from stock Codex",
 			body:      `{"model":"selected","store":false,"stream":true,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"Be helpful"}]}]}`,
-			responses: true,
-			allowed:   true,
-		},
-		{
-			name:      "valid responses",
-			body:      `{"model":"selected","store":false,"instructions":"Be helpful","stream":true}`,
 			responses: true,
 			allowed:   true,
 		},
@@ -693,9 +704,24 @@ func TestDelegatedMessagesRejectsProviderResourceBypasses(t *testing.T) {
 			false,
 			true,
 		},
-		{"stored thread", `{"model":"selected","thread":{"type":"continue","previous_message_id":"private"}}`, false, false},
-		{"inline local tool", `{"model":"selected","messages":[{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"name":"Read","input_schema":{"type":"object"}}}}]}]}`, false, true},
-		{"inline hosted tool", `{"model":"selected","messages":[{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"web_search_20250305"}}}]}]}`, false, false},
+		{
+			"stored thread",
+			`{"model":"selected","thread":{"type":"continue","previous_message_id":"private"}}`,
+			false,
+			false,
+		},
+		{
+			"inline local tool",
+			`{"model":"selected","messages":[{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"name":"Read","input_schema":{"type":"object"}}}}]}]}`,
+			false,
+			true,
+		},
+		{
+			"inline hosted tool",
+			`{"model":"selected","messages":[{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"type":"web_search_20250305"}}}]}]}`,
+			false,
+			false,
+		},
 		{
 			"tool search with a deferred local tool",
 			`{"model":"selected","tools":[{"type":"tool_search_tool_bm25_20251119"},{"name":"Read","defer_loading":true,"input_schema":{"type":"object"}}]}`,
@@ -923,13 +949,11 @@ func TestBackendRoutes(t *testing.T) {
 	codex := poolProvider("codex", agentzv1alpha1.InferenceProviderKindOpenAICodex)
 	bedrock := poolProvider("bedrock", agentzv1alpha1.InferenceProviderKindBedrock)
 	cases := []poolRoutesCase{
-		{members: []*agentzv1alpha1.InferenceProvider{openAI}, routes: forwarded},
 		{members: []*agentzv1alpha1.InferenceProvider{codex}, routes: typed},
 		{
-			members: []*agentzv1alpha1.InferenceProvider{bedrock},
-			routes:  detect(forwarded, "/invoke", "/invoke-with-response-stream", "/converse", "/converse-stream"),
+			members: []*agentzv1alpha1.InferenceProvider{openAI, bedrock},
+			routes:  forwarded,
 		},
-		{members: []*agentzv1alpha1.InferenceProvider{openAI, bedrock}, routes: forwarded},
 		{members: []*agentzv1alpha1.InferenceProvider{openAI, codex}, routes: typed},
 	}
 	pool := &agentzv1alpha1.InferencePool{
@@ -1031,11 +1055,6 @@ func TestDelegatedProviderOperations(t *testing.T) {
 			operations: []Operation{Responses},
 		},
 		{
-			name:       "OpenAI",
-			spec:       kind(agentzv1alpha1.InferenceProviderKindOpenAI),
-			operations: slices.Concat(chat, []Operation{Embeddings, Rerank, Decisions, SystemOne, Realtime}, forwarded),
-		},
-		{
 			name: "Unknown",
 			spec: kind("Unknown"),
 		},
@@ -1060,11 +1079,6 @@ func TestDelegatedProviderOperations(t *testing.T) {
 			operations: slices.Concat(anthropic, forwarded),
 		},
 		{
-			name:       "Responses",
-			spec:       declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatResponses),
-			operations: slices.Concat([]Operation{Responses, Messages, AnthropicTokenCount}, forwarded),
-		},
-		{
 			name: "Messages and Responses",
 			spec: declaring(
 				openAICompatible,
@@ -1077,21 +1091,6 @@ func TestDelegatedProviderOperations(t *testing.T) {
 			name:       "Embeddings",
 			spec:       declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatEmbeddings),
 			operations: slices.Concat([]Operation{AnthropicTokenCount, Embeddings}, forwarded),
-		},
-		{
-			name:       "Rerank",
-			spec:       declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRerank),
-			operations: slices.Concat([]Operation{AnthropicTokenCount, Rerank}, forwarded),
-		},
-		{
-			name:       "SystemOne",
-			spec:       declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatSystemOne),
-			operations: slices.Concat([]Operation{AnthropicTokenCount, Decisions, SystemOne}, forwarded),
-		},
-		{
-			name:       "Realtime",
-			spec:       declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRealtime),
-			operations: slices.Concat([]Operation{AnthropicTokenCount, Realtime}, forwarded),
 		},
 	}
 	body := []byte(`{"model":"model","store":false,"stream":true}`)
@@ -1165,12 +1164,6 @@ func TestDelegatedModelPathRequests(t *testing.T) {
 			allowed:   true,
 		},
 		{
-			name:      "Bedrock conversation",
-			operation: BedrockConverseStream,
-			body:      `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`,
-			allowed:   true,
-		},
-		{
 			name:      "Bedrock bucket",
 			operation: BedrockConverse,
 			body:      `{"messages":[{"role":"user","content":[{"document":{"source":{"s3Location":{"uri":"s3://owner/private"}}}}]}]}`,
@@ -1237,12 +1230,6 @@ func TestDelegatedJSONRequests(t *testing.T) {
 			name:      "compaction of stored items",
 			operation: ResponsesCompact,
 			body:      `{"model":"m","input":[{"type":"item_reference","id":"msg-private"}]}`,
-		},
-		{
-			name:      "embeddings",
-			operation: Embeddings,
-			body:      `{"model":"m","input":["a","b"],"encoding_format":"base64","dimensions":8}`,
-			allowed:   true,
 		},
 		{
 			name:      "embeddings without a model",

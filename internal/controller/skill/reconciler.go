@@ -23,8 +23,9 @@ import (
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	skillpkg "github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -52,7 +53,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if !skill.DeletionTimestamp.IsZero() {
-		if !ctrlutil.ContainsFinalizer(skill, skillFinalizer) {
+		if !controllerutil.ContainsFinalizer(skill, skillFinalizer) {
 			return ctrl.Result{}, nil
 		}
 		consumers, err := skillpkg.ReferencingConsumers(ctx, r.Reader, client.ObjectKeyFromObject(skill))
@@ -70,23 +71,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, fmt.Errorf("delete immutable skill objects: %w", err)
 		}
 
-		patch := client.MergeFrom(skill.DeepCopy())
-		ctrlutil.RemoveFinalizer(skill, skillFinalizer)
-		if err := r.Patch(ctx, skill, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("remove skill finalizer: %w", err)
-		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, skill, skillFinalizer)
 	}
-
-	if ctrlutil.ContainsFinalizer(skill, skillFinalizer) {
-		return ctrl.Result{}, nil
-	}
-	patch := client.MergeFrom(skill.DeepCopy())
-	ctrlutil.AddFinalizer(skill, skillFinalizer)
-	if err := r.Patch(ctx, skill, patch); err != nil {
-		return ctrl.Result{}, fmt.Errorf("add skill finalizer: %w", err)
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, ctrlutil.AddFinalizer(ctx, r.Client, skill, skillFinalizer)
 }
 
 // SetupWithManager sets up the controller with the Manager.

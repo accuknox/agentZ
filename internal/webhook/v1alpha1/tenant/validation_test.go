@@ -81,20 +81,40 @@ func TestValidatorRejectsNonPositiveDashboardQuota(t *testing.T) {
 
 func TestValidatorTier(t *testing.T) {
 	t.Parallel()
-	valid := &agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
-		Count: 50,
-		Request: agentzv1alpha1.ComputeResources{
-			CPU:    resource.MustParse("100m"),
-			Memory: resource.MustParse("1Gi"),
+	valid := &agentzv1alpha1.TierSpec{
+		Agents: agentzv1alpha1.AgentTier{
+			Count: 50,
+			Request: agentzv1alpha1.ComputeResources{
+				CPU:    resource.MustParse("100m"),
+				Memory: resource.MustParse("1Gi"),
+			},
+			Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
 		},
-		Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
-	}}
+		Steps: agentzv1alpha1.StepTier{
+			Quota: agentzv1alpha1.StepQuota{
+				Resources: agentzv1alpha1.ComputeResources{
+					CPU:    resource.MustParse("2"),
+					Memory: resource.MustParse("4Gi"),
+				},
+				SubAgentSessions: 2,
+				ScriptPods:       4,
+			},
+			Request: agentzv1alpha1.ComputeResources{
+				CPU:    resource.MustParse("250m"),
+				Memory: resource.MustParse("256Mi"),
+			},
+			Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("1Gi")},
+		},
+	}
 	noBrowser := valid.DeepCopy()
 	noBrowser.Agents.Request.Memory = resource.MustParse("64Mi")
+	request := func(memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}
+	}
 	pods := resources.TenantPods{
-		Filesystem: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")}},
-		Browser:    corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}},
-		Init:       corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")}},
+		Filesystem: corev1.ResourceRequirements{Requests: request("16Mi")},
+		Browser:    corev1.ResourceRequirements{Requests: request("128Mi")},
+		Init:       corev1.ResourceRequirements{Requests: request("16Mi")},
 	}
 	cases := map[string]tierCase{
 		"catalog tier":            {tier: agentzv1alpha1.TierPro},

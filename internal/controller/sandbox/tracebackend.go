@@ -2,11 +2,14 @@ package sandbox
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
-	"github.com/accuknox/agentz/internal/networkpolicy"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/accuknox/agentz/internal/networkpolicy"
 )
 
 const (
@@ -64,7 +67,7 @@ func (c TraceBackend) Validate() error {
 }
 
 // ParseTraceBackend builds trace backend config from explicit manager flags.
-func ParseTraceBackend(mode string, svcName string, svcNS string, svcPort int, host string, port int) (TraceBackend, error) {
+func ParseTraceBackend(mode, svcName, svcNS string, svcPort int, host string, port int) (TraceBackend, error) {
 	cfg := TraceBackend{
 		Mode:             TraceBackendMode(strings.TrimSpace(mode)),
 		ServiceName:      strings.TrimSpace(svcName),
@@ -92,6 +95,14 @@ func (c TraceBackend) BackendRef(name string) *gwv1.BackendObjectReference {
 		Kind:  new(gwv1.Kind("AgentgatewayBackend")),
 		Name:  gwv1.ObjectName(name),
 	}
+}
+
+// Endpoint is the collector's OTLP/gRPC address in host:port form.
+func (c TraceBackend) Endpoint() string {
+	if c.Mode == TraceBackendModeService {
+		return net.JoinHostPort(c.ServiceName+"."+c.ServiceNamespace+".svc.cluster.local", strconv.Itoa(int(c.ServicePort)))
+	}
+	return net.JoinHostPort(c.Host, strconv.Itoa(int(c.Port)))
 }
 
 // Egress permits only the configured collector's destination and port.

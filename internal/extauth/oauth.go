@@ -16,14 +16,10 @@ import (
 
 func (s *Service) resolveOAuthRequest(ctx context.Context, conn *agentzv1alpha1.MCPConnection, attrs *requestAttrs) (injectedRequest, error) {
 	token, location, refreshAttempted, err := s.resolveOAuthAccessToken(ctx, conn)
-	if refreshAttempted {
-		attrs.refreshAttempted = true
-	}
+	attrs.refreshAttempted = refreshAttempted
+	attrs.refreshSucceeded = refreshAttempted && err == nil
 	if err != nil {
 		return injectedRequest{}, err
-	}
-	if refreshAttempted {
-		attrs.refreshSucceeded = true
 	}
 	return injectionForLocation(location, token)
 }
@@ -47,13 +43,19 @@ func (s *Service) resolveOAuthAccessToken(ctx context.Context, conn *agentzv1alp
 	// Coordinate rotation of the persisted credential, not a connection name
 	// whose secret reference may have changed. Callers read their own record.
 	refresh := s.oauthRefresh.DoChan(auth.SecretRef.Path, func() (any, error) {
-		return nil, s.refreshOAuthToken(ctx, conn)
+		// Waiters share this exchange, and a rotated refresh token must be saved
+		// even after the caller that started it has gone away.
+		return nil, s.refreshOAuthToken(context.WithoutCancel(ctx), conn)
 	})
 	select {
 	case <-ctx.Done():
 		return "", nil, true, ctx.Err()
 	case result := <-refresh:
 		if result.Err != nil {
+			latest, err := s.readOAuthRecord(ctx, *auth.SecretRef)
+			if err == nil && oauth.TokenUsable(latest.Token, time.Now().UTC()) {
+				return latest.Token.AccessToken, auth.Location, true, nil
+			}
 			return "", nil, true, result.Err
 		}
 	}
@@ -116,16 +118,10 @@ func (s *Service) refreshOAuthToken(ctx context.Context, conn *agentzv1alpha1.MC
 }
 
 func (s *Service) readBearerRecord(ctx context.Context, ref agentzv1alpha1.MCPConnectionSecretRef) (mcp.BearerSecretRecord, error) {
-	var record mcp.BearerSecretRecord
 	secretCtx, cancel := context.WithTimeout(ctx, kubeRequestTimeout)
 	defer cancel()
 
-	record, err := secretstore.ReadField[mcp.BearerSecretRecord](
-		secretCtx,
-		s.kv,
-		ref.Path,
-		ref.Key,
-	)
+	record, err := secretstore.ReadField[mcp.BearerSecretRecord](secretCtx, s.kv, ref.Path, ref.Key)
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
 		return record, fmt.Errorf("%v: %w", err, errCredentialPending)
 	}
@@ -139,12 +135,7 @@ func (s *Service) readOAuthRecord(ctx context.Context, ref agentzv1alpha1.MCPCon
 	secretCtx, cancel := context.WithTimeout(ctx, kubeRequestTimeout)
 	defer cancel()
 
-	record, err := secretstore.ReadField[mcp.OAuthSecretRecord](
-		secretCtx,
-		s.kv,
-		ref.Path,
-		ref.Key,
-	)
+	record, err := secretstore.ReadField[mcp.OAuthSecretRecord](secretCtx, s.kv, ref.Path, ref.Key)
 	if err != nil {
 		var empty mcp.OAuthSecretRecord
 		if errors.Is(err, baoapi.ErrSecretNotFound) {

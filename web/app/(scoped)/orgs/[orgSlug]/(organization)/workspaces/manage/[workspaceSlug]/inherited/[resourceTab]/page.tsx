@@ -1,13 +1,13 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
-import { Suspense, type ReactNode } from "react"
-import { InheritedResourceForm } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/settings/inherited/inherited-resource-form"
-import { ProviderIcon } from "@/app/(app)/inference/providers/provider-shared"
-import { renderMcpServerIcon } from "@/app/(app)/mcps/catalog"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { Suspense, type ComponentProps, type ReactNode } from "react"
+import { InheritedResourceForm } from "@/features/workspaces/inherited-resource-form"
+import { ProviderIcon } from "@/features/inference/providers/provider-shared"
+import { renderMcpServerIcon } from "@/features/mcps/catalog"
+import { AdministrationState } from "@/components/administration"
 import { listGuardrailConnectionsQuery, listGuardrailPoliciesQuery } from "@/data/guardrail.queries"
 import { listInferenceProvidersCachedQuery } from "@/data/inference-provider.queries"
 import { listMcpConnectionsCachedQuery } from "@/data/mcp.queries"
-import { getWorkspaceInheritedResources } from "@/data/workspaces"
+import { resolveWorkspace, getWorkspaceInheritedResources } from "@/data/workspaces"
 import type { InheritedResourceType } from "@/lib/gateway/client"
 import * as z from "zod"
 import { searchParamStringSchema } from "@/lib/search-params"
@@ -20,21 +20,31 @@ const searchSchema = z.object({
   sort_order: searchParamStringSchema.pipe(z.enum(["asc", "desc"]).default("asc")),
 })
 
-export default function InheritedResourcePage(
-  props: PageProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]/inherited/[resourceTab]">
-) {
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]/inherited/[resourceTab]">
+
+export default function InheritedResourcePage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense
+      fallback={
+        <div inert>
+          <InheritedResourceForm
+            icons={{}}
+            label="resources"
+            orgSlug=""
+            workspaceSlug=""
+            resourceType="skill"
+            sortBy="name"
+            sortOrder="asc"
+          />
+        </div>
+      }
+    >
       <InheritedResourceContent {...props} />
     </Suspense>
   )
 }
 
-async function InheritedResourceContent(
-  props: PageProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]/inherited/[resourceTab]">
-) {
-  const { params, searchParams } = props
-
+async function InheritedResourceContent({ params, searchParams }: Props) {
   const [{ orgSlug, resourceTab, workspaceSlug }, search] = await Promise.all([
     params,
     searchParams,
@@ -59,41 +69,79 @@ async function InheritedResourceContent(
   }
   const resource = resources[resourceTab]
   if (!resource) return missingRoute()
-  const result = await getWorkspaceInheritedResources(
+  const form = {
+    label: resource.label,
     orgSlug,
+    resourceType: resource.type,
+    sortBy: sorting.sort_by,
+    sortOrder: sorting.sort_order,
     workspaceSlug,
-    resource.type,
-    sorting.sort_by,
-    sorting.sort_order
+  }
+
+  return (
+    <Suspense fallback={<InheritedResourceForm {...form} icons={{}} />}>
+      <InheritedResources {...form} />
+    </Suspense>
   )
+}
+
+async function InheritedResources(
+  form: Omit<ComponentProps<typeof InheritedResourceForm>, "displayNames" | "icons" | "resources">
+) {
+  const { label, orgSlug, resourceType, sortBy, sortOrder, workspaceSlug } = form
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
+  if (scope.kind === "error")
+    return <RequestError title="Could not load this workspace" error={scope.error} />
+  if (scope.scope.kind !== "ready" || !scope.scope.organization.superadmin)
+    return <AdministrationState kind="forbidden" />
+  if (scope.kind !== "ready") return missingRoute()
+  const [result, enrichment] = await Promise.all([
+    getWorkspaceInheritedResources(orgSlug, workspaceSlug, resourceType, sortBy, sortOrder),
+    resourceDetails(resourceType, label),
+  ])
   if (!result) return <AdministrationState kind="forbidden" />
   if (result.error)
-    return (
-      <RequestError title={`Could not load ${resource.label.toLowerCase()}`} error={result.error} />
-    )
+    return <RequestError title={`Could not load ${label.toLowerCase()}`} error={result.error} />
 
+  if ("error" in enrichment) return enrichment.error
+  const { icons, displayNames } = enrichment
+  return (
+    <>
+      <RememberRoute />
+      <InheritedResourceForm
+        {...form}
+        displayNames={displayNames}
+        icons={icons}
+        resources={result.resources}
+      />
+    </>
+  )
+}
+
+async function resourceDetails(resourceType: InheritedResourceType, label: string) {
   let displayNames: Record<string, string> | undefined
   const icons: Record<string, ReactNode> = {}
-  if (resource.type === "guardrail_policy" || resource.type === "guardrail_connection") {
+  if (resourceType === "guardrail_policy" || resourceType === "guardrail_connection") {
     const result =
-      resource.type === "guardrail_policy"
+      resourceType === "guardrail_policy"
         ? await listGuardrailPoliciesQuery()
         : await listGuardrailConnectionsQuery()
     if (result.error)
-      return (
-        <RequestError
-          title={`Could not load ${resource.label.toLowerCase()}`}
-          error={result.error}
-        />
-      )
+      return {
+        error: (
+          <RequestError title={`Could not load ${label.toLowerCase()}`} error={result.error} />
+        ),
+      }
     displayNames = Object.fromEntries(
       result.data.items.map((item) => [item.name, item.displayName])
     )
   }
-  if (resource.type === "inference_provider") {
+  if (resourceType === "inference_provider") {
     const providers = await listInferenceProvidersCachedQuery()
     if (providers.error)
-      return <RequestError title="Could not load model providers" error={providers.error} />
+      return {
+        error: <RequestError title="Could not load model providers" error={providers.error} />,
+      }
     displayNames = {}
     for (const provider of providers.providers) {
       displayNames[provider.id] = provider.display_name
@@ -106,12 +154,12 @@ async function InheritedResourceContent(
       )
     }
   }
-  if (resource.type === "mcp_connection") {
+  if (resourceType === "mcp_connection") {
     let pageToken: string | undefined
     do {
       const page = await listMcpConnectionsCachedQuery({ limit: 200, page_token: pageToken })
       if (page.error)
-        return <RequestError title="Could not load MCP connections" error={page.error} />
+        return { error: <RequestError title="Could not load MCP connections" error={page.error} /> }
       for (const connection of page.mcpConnections) {
         if (connection.endpoint_url) {
           icons[connection.name] = renderMcpServerIcon(connection.endpoint_url, {
@@ -124,20 +172,5 @@ async function InheritedResourceContent(
     } while (pageToken)
   }
 
-  return (
-    <>
-      <RememberRoute />
-      <InheritedResourceForm
-        displayNames={displayNames}
-        icons={icons}
-        label={resource.label}
-        orgSlug={orgSlug}
-        resources={result.resources}
-        resourceType={resource.type}
-        sortBy={sorting.sort_by}
-        sortOrder={sorting.sort_order}
-        workspaceSlug={workspaceSlug}
-      />
-    </>
-  )
+  return { icons, displayNames }
 }

@@ -1,46 +1,25 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
-import { gatewayErrorOutput, getDashboard, zDashboardName, zError } from "../lib/gateway"
+import { agentName, gatewayError, getDashboard, zDashboardName } from "../lib/gateway"
 
-export default tool({
+const input = z.object({ dashboard_name: zDashboardName })
+
+export default {
+  name: "get_dashboard",
   description:
-    "Get a dashboard definition and each widget data_revision. Always call this before publishing data.",
-  args: {
-    dashboard_name: zDashboardName,
-  },
-  async execute(args, context) {
-    const agentName = process.env.AGENTZ_AGENT_NAME?.trim() ?? ""
-    if (!agentName) {
-      throw new Error(
-        "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before getting a dashboard."
-      )
-    }
-    context.metadata({
-      title: `Get dashboard ${args.dashboard_name}`,
-      metadata: { agent_name: agentName, dashboard_name: args.dashboard_name },
-    })
+    "Read a dashboard definition and each widget's data_revision. Call it before publishing data.",
+  input,
+  options: { codemode: false },
+  async execute({ dashboard_name }, context) {
+    await context.progress({ title: `Get dashboard ${dashboard_name}` })
     const result = await getDashboard({
-      path: { agentName, dashboardName: args.dashboard_name },
-      throwOnError: false,
+      path: { agentName: agentName(), dashboardName: dashboard_name },
+      signal: context.signal,
     })
-    if (result.data) return JSON.stringify(result.data, null, 2)
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      throw new Error(
-        `Getting dashboard ${args.dashboard_name} for agent ${agentName} failed because the gateway returned an invalid error response.`
-      )
+    if (!result.data) {
+      throw gatewayError(`Reading dashboard ${dashboard_name}`, result.error)
     }
-    context.metadata({
-      title: `Get dashboard ${args.dashboard_name} failed`,
-      metadata: {
-        agent_name: agentName,
-        dashboard_name: args.dashboard_name,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      },
-    })
-    throw new Error(
-      `Getting dashboard ${args.dashboard_name} for agent ${agentName} failed.\n${gatewayErrorOutput(error.data)}`
-    )
+    return { content: JSON.stringify(result.data, null, 2) }
   },
-})
+} satisfies Info<typeof input>

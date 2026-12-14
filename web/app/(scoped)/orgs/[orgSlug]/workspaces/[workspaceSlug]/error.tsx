@@ -1,3 +1,3 @@
 "use client"
 
-export { NestedPageError as default } from "@/components/error-state"
+export { NestedPageError as default } from "@/components/route-error"

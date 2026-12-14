@@ -1,3 +1,5 @@
+import "server-only"
+
 import type {
   LensApp,
   Agent,
@@ -6,8 +8,6 @@ import type {
   McpGraphResponse,
   AppMcpGraphResponse,
   SecretWarning,
-  WorkflowArbitraryJson,
-  WorkflowInputs,
   ProcessObservabilityEvent,
   FileObservabilityEvent,
   NetworkObservabilityEvent,
@@ -15,19 +15,12 @@ import type {
 
 export type WorkspacePath = `/orgs/${string}/workspaces/${string}`
 
-export type ListAgentActionResponse<TAgent = Agent> =
-  | {
-      agents: TAgent[]
-      nextPageToken: string
-      hasNextPage: boolean
-      error: undefined
-    }
-  | {
-      agents: undefined
-      nextPageToken?: undefined
-      hasNextPage?: undefined
-      error: Error
-    }
+/** Page is one mapped list page. An empty nextPageToken marks the last page. */
+export type Page<Key extends string, Item> =
+  | ({ [key in Key]: Item[] } & { nextPageToken: string; error: undefined })
+  | ({ [key in Key]?: undefined } & { nextPageToken?: undefined; error: Error })
+
+export type ListAgentActionResponse<TAgent = Agent> = Page<"agents", TAgent>
 
 export type LensSubject =
   | { kind: "agent"; name: string; sessionId?: string }
@@ -67,10 +60,18 @@ export type TraceListItem = {
   tokenRatio: number
 }
 
-export type ListTracesActionData = {
+/** GatewayResult mirrors the generated SDK result for mapped reads. */
+export type GatewayResult<T> = { data: T; error: undefined } | { data: undefined; error: Error }
+
+/** FormState is what every mutation Server Action reports back to its form. */
+export type FormState = {
+  error?: Error
+  success?: boolean
+}
+
+export type TracePage = {
   traces: TraceListItem[]
   nextPageToken: string
-  hasNextPage: boolean
   limit: number
 }
 
@@ -79,36 +80,13 @@ export type TraceSessionFilterItem = {
   title: string
 }
 
-export type TraceSessionFilterActionResponse =
-  | {
-      data: TraceSessionFilterItem[]
-      error: undefined
-    }
-  | {
-      data: undefined
-      error: Error
-    }
-
 export type RuntimeTelemetryTab = "process" | "file" | "network"
 
-export type RuntimeTelemetryTabActionData = {
-  nextPageToken: string
-  hasNextPage: boolean
-} & (
+export type RuntimeTelemetryPage = { nextPageToken: string } & (
   | { tab: "process"; events: ProcessObservabilityEvent[] }
   | { tab: "file"; events: FileObservabilityEvent[] }
   | { tab: "network"; events: NetworkObservabilityEvent[] }
 )
-
-export type RuntimeTelemetryTabActionResponse =
-  | {
-      data: RuntimeTelemetryTabActionData
-      error: undefined
-    }
-  | {
-      data: undefined
-      error: Error
-    }
 
 export type ProcessTelemetryRow = {
   process: string
@@ -136,35 +114,11 @@ export type NetworkTelemetryRow = {
   lastSeen: string
 }
 
-export type ProcessTelemetryActionData = {
-  rows: ProcessTelemetryRow[]
-  chart: EventsChartData
-  nextPageToken: string
-  hasNextPage: boolean
-}
-
-export type FileTelemetryActionData = {
-  rows: FileTelemetryRow[]
-  chart: EventsChartData
-  nextPageToken: string
-  hasNextPage: boolean
-}
-
-export type NetworkTelemetryActionData = {
-  rows: NetworkTelemetryRow[]
-  chart: EventsChartData
-  nextPageToken: string
-  hasNextPage: boolean
-}
-
-export type ProcessTelemetryActionResponse =
-  { data: ProcessTelemetryActionData; error: undefined } | { data: undefined; error: Error }
-
-export type FileTelemetryActionResponse =
-  { data: FileTelemetryActionData; error: undefined } | { data: undefined; error: Error }
-
-export type NetworkTelemetryActionResponse =
-  { data: NetworkTelemetryActionData; error: undefined } | { data: undefined; error: Error }
+export type TelemetrySummary = { chart: EventsChartData; nextPageToken: string } & (
+  | { tab: "process"; rows: ProcessTelemetryRow[] }
+  | { tab: "file"; rows: FileTelemetryRow[] }
+  | { tab: "network"; rows: NetworkTelemetryRow[] }
+)
 
 export type EventsChartPoint = {
   label: string
@@ -176,35 +130,7 @@ export type EventsChartData = {
   total: number
 }
 
-export type ListTracesActionResponse =
-  | {
-      data: ListTracesActionData
-      error: undefined
-    }
-  | {
-      data: undefined
-      error: Error
-    }
-
-export type EventsChartActionResponse =
-  | {
-      data: EventsChartData
-      error: undefined
-    }
-  | {
-      data: undefined
-      error: Error
-    }
-
-export type McpGraphActionResponse =
-  | {
-      data: McpGraphResponse | AppMcpGraphResponse
-      error: undefined
-    }
-  | {
-      data: undefined
-      error: Error
-    }
+export type McpGraphData = McpGraphResponse | AppMcpGraphResponse
 
 export type SpanListItem = {
   id: number
@@ -235,21 +161,10 @@ export type SpanListItem = {
   durationPercent: number
 }
 
-export type ListSpansActionData = {
+export type SpanPage = {
   spans: SpanListItem[]
   nextPageToken: string
-  hasNextPage: boolean
 }
-
-export type ListSpansActionResponse =
-  | {
-      data: ListSpansActionData
-      error: undefined
-    }
-  | {
-      data: undefined
-      error: Error
-    }
 
 export type SpanDetailPayloadSection = {
   key: string
@@ -258,69 +173,20 @@ export type SpanDetailPayloadSection = {
   empty: boolean
 }
 
-export type SpanDetailActionData = {
+export type SpanDetailData = {
   span: SpanListItem
   payload: SpanDetailPayloadSection[]
 }
 
-export type SpanDetailActionResponse =
-  | {
-      data: SpanDetailActionData
-      error: undefined
-    }
-  | {
-      data: undefined
-      error: Error
-    }
+export type ListSandboxActionResponse = Page<"sandboxes", Sandbox>
 
-export type CreateAgentFormState = {
-  error?: Error
-  success?: boolean
-}
-
-export type DeleteAgentFormState = {
-  error?: Error
-  success?: boolean
-}
-
-export type ListSandboxActionResponse =
-  | {
-      sandboxes: Sandbox[]
-      nextPageToken: string
-      hasNextPage: boolean
-      error: undefined
-    }
-  | {
-      sandboxes: undefined
-      nextPageToken?: undefined
-      hasNextPage?: undefined
-      error: Error
-    }
-
-export type DeleteSandboxFormState = {
-  error?: Error
-  success?: boolean
-}
-
-export type CreateSandboxFormState = {
-  error?: Error
-  success?: boolean
-}
-
-export type PutSecretFormState = {
-  error?: Error
-  success?: boolean
+export type PutSecretFormState = FormState & {
   warning?: SecretWarning
   status?: "oauth_pending"
   oauth?: {
     flowId: string
     url: string
   }
-}
-
-export type DeleteSecretFormState = {
-  error?: Error
-  success?: boolean
 }
 
 export type PutSecretFormAction = (
@@ -331,14 +197,9 @@ export type PutSecretFormAction = (
 
 export type DeleteSecretFormAction = (
   agentName: string,
-  state: DeleteSecretFormState,
+  state: FormState,
   formData: FormData
-) => Promise<DeleteSecretFormState>
-
-export type DeleteSessionFormState = {
-  error?: Error
-  success?: boolean
-}
+) => Promise<FormState>
 
 export type CreateAPIKeyFormState = {
   error?: Error
@@ -348,37 +209,6 @@ export type CreateAPIKeyFormState = {
     secret: string
   }
 }
-
-export type DeleteAPIKeyFormState = {
-  error?: Error
-  success?: boolean
-}
-
-export type CreateWorkflowScheduleFormState = {
-  error?: Error
-  success?: boolean
-}
-
-export type UpdateWorkflowScheduleFormState = {
-  error?: Error
-  success?: boolean
-}
-
-export type DeleteWorkflowScheduleFormState = {
-  error?: Error
-  success?: boolean
-}
-
-export type WorkflowInputContractResult =
-  | {
-      ok: true
-      inputs: WorkflowInputs
-      arbitrary_json?: WorkflowArbitraryJson
-    }
-  | {
-      ok: false
-      error: Error
-    }
 
 export type ProviderModelItem = {
   chef: string

@@ -125,9 +125,9 @@ SELECT * FROM workflows
 WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND workflow_name = @workflow_name;
 
 -- name: WorkflowListSummaries :many
-SELECT workflow_name, title, summary, lock_state, updated_at FROM workflows
-WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
-ORDER BY updated_at DESC, workflow_name ASC;
+SELECT agent_name, workflow_name, title, summary, lock_state, updated_at FROM workflows
+WHERE tenant_namespace = @tenant_namespace AND agent_name = ANY(@agent_names::text[])
+ORDER BY updated_at DESC, agent_name ASC, workflow_name ASC;
 
 -- name: WorkflowLockAgent :one
 SELECT agent_name FROM agents
@@ -225,9 +225,7 @@ SELECT * FROM workflow_run_evaluations WHERE id=$1 AND tenant_namespace=$2 AND a
 SELECT state, cancel_requested,
   jsonb_set(result, '{executions}',
     (SELECT jsonb_agg(CASE WHEN e->>'run_name' = sqlc.arg(transcript_run)::text
-      THEN e ELSE e - ARRAY['transcript', 'run'] END
-      || jsonb_strip_nulls(jsonb_build_object('run_reason',
-        COALESCE(e->>'run_reason', e->'run'->>'reason'))))
+      THEN e ELSE e - ARRAY['transcript', 'run'] END)
      FROM jsonb_array_elements(result->'executions') AS e))::jsonb AS result
 FROM workflow_run_evaluations
 WHERE id=sqlc.arg(id) AND tenant_namespace=sqlc.arg(tenant_namespace)
@@ -236,9 +234,7 @@ WHERE id=sqlc.arg(id) AND tenant_namespace=sqlc.arg(tenant_namespace)
 
 -- name: RunEvaluationList :many
 SELECT (result - ARRAY['workflow', 'request', 'executions'] || jsonb_build_object('judge', result->'request'->'judge', 'state', CASE WHEN cancel_requested AND state <> 'cancelled' THEN 'cancelling' ELSE state END, 'executions',
-  (SELECT jsonb_agg(e - ARRAY['transcript', 'run']
-    || jsonb_strip_nulls(jsonb_build_object('run_reason',
-      COALESCE(e->>'run_reason', e->'run'->>'reason')))) FROM jsonb_array_elements(result->'executions') AS e)))::jsonb AS summary
+  (SELECT jsonb_agg(e - ARRAY['transcript', 'run']) FROM jsonb_array_elements(result->'executions') AS e)))::jsonb AS summary
 FROM workflow_run_evaluations WHERE tenant_namespace=$1 AND agent_name=$2 AND workflow_name=$3 AND NOT delete_requested
 ORDER BY created_at DESC LIMIT 50;
 

@@ -1,3 +1,5 @@
-"use client"
+import { MissingPage } from "@/components/missing-page"
 
-export { MissingPage as default } from "@/components/error-state"
+export default function NotFound() {
+  return <MissingPage standalone />
+}

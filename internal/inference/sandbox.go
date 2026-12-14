@@ -114,11 +114,7 @@ func AgentRoutePath(namespace, name, path string) string {
 func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, agents []api.Agent, admission agentgatewayv1alpha1.ExtAuth) SandboxTargetRuntime {
 	name := SandboxProviderRuntimeName(sandboxName, target.Name)
 	pathType := gwv1.PathMatchPathPrefix
-	group := gwv1.Group("agentgateway.dev")
-	kind := gwv1.Kind("AgentgatewayBackend")
-	labels := map[string]string{
-		SandboxLabel: sandboxName,
-	}
+	labels := map[string]string{SandboxLabel: sandboxName}
 	maps.Copy(labels, target.Labels)
 	route := &gwv1.HTTPRoute{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
@@ -133,8 +129,8 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 				BackendRefs: []gwv1.HTTPBackendRef{{
 					BackendRef: gwv1.BackendRef{
 						BackendObjectReference: gwv1.BackendObjectReference{
-							Group: &group,
-							Kind:  &kind,
+							Group: new(gwv1.Group("agentgateway.dev")),
+							Kind:  new(gwv1.Kind("AgentgatewayBackend")),
 							Name:  gwv1.ObjectName(target.Backend),
 						},
 					},
@@ -143,28 +139,19 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 		},
 	}
 	if target.BackendNamespace != "" && target.BackendNamespace != namespace {
-		backendNamespace := gwv1.Namespace(target.BackendNamespace)
-		route.Spec.Rules[0].BackendRefs[0].Namespace = &backendNamespace
+		route.Spec.Rules[0].BackendRefs[0].Namespace = new(gwv1.Namespace(target.BackendNamespace))
 	}
 	if target.ExtAuth {
-		route.Spec.Rules[0].Filters = append(
-			[]gwv1.HTTPRouteFilter{{
-				Type: gwv1.HTTPRouteFilterRequestHeaderModifier,
-				RequestHeaderModifier: &gwv1.HTTPHeaderFilter{
-					Set: []gwv1.HTTPHeader{
-						{
-							Name:  gwv1.HTTPHeaderName(SandboxHeader),
-							Value: sandboxName,
-						},
-						{
-							Name:  gwv1.HTTPHeaderName(SandboxNamespaceHeader),
-							Value: namespace,
-						},
-					},
+		identity := gwv1.HTTPRouteFilter{
+			Type: gwv1.HTTPRouteFilterRequestHeaderModifier,
+			RequestHeaderModifier: &gwv1.HTTPHeaderFilter{
+				Set: []gwv1.HTTPHeader{
+					{Name: gwv1.HTTPHeaderName(SandboxHeader), Value: sandboxName},
+					{Name: gwv1.HTTPHeaderName(SandboxNamespaceHeader), Value: namespace},
 				},
-			}},
-			route.Spec.Rules[0].Filters...,
-		)
+			},
+		}
+		route.Spec.Rules[0].Filters = append([]gwv1.HTTPRouteFilter{identity}, route.Spec.Rules[0].Filters...)
 	}
 	// All callers share the target's policy and backend. Split matches at the
 	// Gateway API's per-rule limit rather than duplicating runtime resources.
@@ -172,9 +159,8 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	route.Spec.Rules = nil
 	for _, agent := range agents {
 		path := AgentRoutePath(agent.Namespace, agent.Name, target.Path)
-		rule.Matches = append(rule.Matches, gwv1.HTTPRouteMatch{
-			Path: &gwv1.HTTPPathMatch{Type: &pathType, Value: &path},
-		})
+		match := gwv1.HTTPRouteMatch{Path: &gwv1.HTTPPathMatch{Type: &pathType, Value: &path}}
+		rule.Matches = append(rule.Matches, match)
 		if len(rule.Matches) == 64 {
 			route.Spec.Rules = append(route.Spec.Rules, rule)
 			rule.Matches = nil
@@ -258,9 +244,11 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 		{prefix + `(/model/[^/]+(?:` + forwarded(ModelPathOperations, '/') + `))$`, "$1"},
 	}
 	if config := target.VertexAI; config != nil {
+		model := `(/publishers/[^/%]+/models/[^/%]+(?:` + forwarded(ModelPathOperations, ':') + `))$`
+		location := "/v1/projects/" + config.Project + "/locations/" + config.Region
 		rewrites = append(rewrites, [2]string{
-			prefix + `/projects/[^/]+/locations/[^/]+(/publishers/[^/%]+/models/[^/%]+(?:` + forwarded(ModelPathOperations, ':') + `))$`,
-			strings.ReplaceAll("/v1/projects/"+config.Project+"/locations/"+config.Region, "$", "$$") + "$1",
+			prefix + `/projects/[^/]+/locations/[^/]+` + model,
+			strings.ReplaceAll(location, "$", "$$") + "$1",
 		})
 	}
 	path := "request.pathAndQuery"
@@ -306,18 +294,19 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 							Name:  ":path",
 							Value: agentgatewayv1alpha1.CELExpression(path),
 						}},
-						Metadata: map[string]agentgatewayv1alpha1.CELExpression{RequestPathMetadata: "request.path"},
+						Metadata: map[string]agentgatewayv1alpha1.CELExpression{
+							RequestPathMetadata: "request.path",
+						},
 					},
 				},
 			},
 		},
 	}
 	if target.Retries > 0 {
-		backoff := gwv1.Duration("50ms")
 		policy.Spec.Traffic.Retry = &agentgatewayv1alpha1.Retry{
 			HTTPRouteRetry: &gwv1.HTTPRouteRetry{
 				Attempts: &target.Retries,
-				Backoff:  &backoff,
+				Backoff:  new(gwv1.Duration("50ms")),
 			},
 			Condition: new(retryableResponse),
 		}

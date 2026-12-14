@@ -15,7 +15,11 @@ const eslintConfig = defineConfig([
           paths: [
             {
               name: "@tanstack/react-table",
-              importNames: ["getFilteredRowModel", "getPaginationRowModel", "getSortedRowModel"],
+              importNames: [
+                "createFilteredRowModel",
+                "createPaginatedRowModel",
+                "createSortedRowModel",
+              ],
               message: "Table filtering, pagination, and sorting must run at the data source.",
             },
           ],

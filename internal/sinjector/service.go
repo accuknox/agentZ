@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
+	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 
@@ -27,9 +29,6 @@ import (
 	baoclient "github.com/accuknox/agentz/internal/openbao"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	agentzclientset "github.com/accuknox/agentz/pkg/controller/clientset/versioned"
-	agentzinformers "github.com/accuknox/agentz/pkg/controller/informers/externalversions"
-	agentzlisters "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
 
 const (
@@ -56,8 +55,7 @@ type Config struct {
 	AgentName               string
 	CACertPath              string
 	CAKeyPath               string
-	SecretProbeInterval     time.Duration
-	Verbose                 bool
+	AllowedHosts            []string
 }
 
 type resolver struct {
@@ -66,7 +64,7 @@ type resolver struct {
 	agentName     string
 	http          *http.Client
 	k8sClient     ctrlclient.Client
-	secrets       agentzlisters.SecretNamespaceLister
+	secrets       ctrlclient.Reader
 	probeQueue    workqueue.TypedInterface[string]
 	probeInterval time.Duration
 	probeTimes    map[string]time.Time
@@ -84,8 +82,9 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err := validate(cfg); err != nil {
 		return err
 	}
-	if cfg.SecretProbeInterval <= 0 {
-		cfg.SecretProbeInterval = DefaultSecretProbeInterval
+	allowed, err := parseDestinations(cfg.AllowedHosts)
+	if err != nil {
+		return err
 	}
 
 	baoClient, err := baoclient.NewClient(
@@ -111,20 +110,21 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("create kubernetes client: %w", err)
 	}
-	agentzClient, err := agentzclientset.NewForConfig(kubeCfg)
-	if err != nil {
-		return fmt.Errorf("create agentz clientset: %w", err)
-	}
 	namespace, err := podNamespace()
 	if err != nil {
 		return err
 	}
-	informerFactory := agentzinformers.NewSharedInformerFactoryWithOptions(
-		agentzClient,
-		cfg.SecretProbeInterval,
-		agentzinformers.WithNamespace(namespace),
-	)
-	secretInformer := informerFactory.Agentz().V1alpha1().Secrets()
+	secrets, err := ctrlcache.New(kubeCfg, ctrlcache.Options{
+		Scheme:            scheme,
+		DefaultNamespaces: map[string]ctrlcache.Config{namespace: {}},
+	})
+	if err != nil {
+		return fmt.Errorf("create secret cache: %w", err)
+	}
+	secretInformer, err := secrets.GetInformer(ctx, &agentzv1alpha1.Secret{})
+	if err != nil {
+		return fmt.Errorf("watch secrets: %w", err)
+	}
 
 	ca, err := tls.LoadX509KeyPair(cfg.CACertPath, cfg.CAKeyPath)
 	if err != nil {
@@ -137,12 +137,12 @@ func Serve(ctx context.Context, cfg Config) error {
 		agentName:     cfg.AgentName,
 		http:          http.DefaultClient,
 		k8sClient:     k8sClient,
-		secrets:       secretInformer.Lister().Secrets(namespace),
+		secrets:       secrets,
 		probeQueue:    workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{Name: probeQueueName}),
-		probeInterval: cfg.SecretProbeInterval,
+		probeInterval: DefaultSecretProbeInterval,
 		probeTimes:    map[string]time.Time{},
 	}
-	_, err = secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	_, err = secretInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			secret, ok := obj.(*agentzv1alpha1.Secret)
 			if ok && secret.Spec.AgentRef.Name == cfg.AgentName {
@@ -182,16 +182,24 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("register secret informer handler: %w", err)
 	}
-	informerFactory.Start(ctx.Done())
-	if !cache.WaitForCacheSync(ctx.Done(), secretInformer.Informer().HasSynced) {
-		return fmt.Errorf("sync secret informer cache")
+	go func() {
+		if err := secrets.Start(ctx); err != nil {
+			slog.ErrorContext(ctx, "run secret cache", slog.Any("err", err))
+			cancel()
+		}
+	}()
+	if !secrets.WaitForCacheSync(ctx) {
+		return fmt.Errorf("sync secret cache")
 	}
 
+	dialer := allowed.dialer()
 	p := &proxy{
 		ca:        &ca,
 		certCache: newCertStore(1024),
 		resolver:  res,
-		transport: newProxyTransport(),
+		transport: newProxyTransport(dialer),
+		allowed:   allowed,
+		dialer:    dialer,
 	}
 
 	srv := &http.Server{
@@ -204,12 +212,7 @@ func Serve(ctx context.Context, cfg Config) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.InfoContext(
-			ctx,
-			"starting secret injection proxy",
-			slog.String("addr", cfg.Addr),
-			slog.String("agent_name", cfg.AgentName),
-		)
+		slog.InfoContext(ctx, "starting secret injection proxy", slog.String("addr", cfg.Addr), slog.String("agent_name", cfg.AgentName))
 		errCh <- srv.ListenAndServe()
 	}()
 
@@ -243,30 +246,31 @@ func Serve(ctx context.Context, cfg Config) error {
 }
 
 func validate(cfg Config) error {
-	if strings.TrimSpace(cfg.OpenBaoAddr) == "" {
-		return fmt.Errorf("openbao addr is required")
+	if cfg.OpenBaoAddr == "" {
+		return errors.New("openbao addr is required")
 	}
-	if strings.TrimSpace(cfg.OpenBaoSecretMountPath) == "" {
-		return fmt.Errorf("openbao secret mount path is required")
+	if cfg.OpenBaoSecretMountPath == "" {
+		return errors.New("openbao secret mount path is required")
 	}
-	if strings.TrimSpace(cfg.OpenBaoK8sAuthRole) == "" {
-		return fmt.Errorf("openbao k8s auth role is required")
+	if cfg.OpenBaoK8sAuthRole == "" {
+		return errors.New("openbao k8s auth role is required")
 	}
-	if strings.TrimSpace(cfg.AgentName) == "" {
-		return fmt.Errorf("agent name is required")
+	if cfg.AgentName == "" {
+		return errors.New("agent name is required")
 	}
-	if strings.TrimSpace(cfg.CACertPath) == "" {
-		return fmt.Errorf("ca cert path is required")
+	if cfg.CACertPath == "" {
+		return errors.New("ca cert path is required")
 	}
-	if strings.TrimSpace(cfg.CAKeyPath) == "" {
-		return fmt.Errorf("ca key path is required")
+	if cfg.CAKeyPath == "" {
+		return errors.New("ca key path is required")
 	}
 	return nil
 }
 
 // newProxyTransport builds the upstream transport used after request rewriting.
-func newProxyTransport() http.RoundTripper {
+func newProxyTransport(dialer *net.Dialer) http.RoundTripper {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = dialer.DialContext
 	tr.Proxy = nil
 	tr.DisableCompression = true
 	tr.ForceAttemptHTTP2 = true
@@ -292,52 +296,32 @@ func (r *resolver) resolve(ctx context.Context, name string) (resolvedSecret, er
 		r.writeStatusForKey(ctx, name, acceptedSecretStatus())
 		return resolvedSecret{}, fmt.Errorf("openbao secret %q not found", name)
 	}
-	typ, err := secretstore.RecordType(rawSecret.Data)
-	if err != nil {
+	invalid := func(err error) (resolvedSecret, error) {
 		r.writeStatusForKey(ctx, name, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
 		return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+	}
+	typ, err := secretstore.RecordType(rawSecret.Data)
+	if err != nil {
+		return invalid(err)
 	}
 	switch typ {
 	case agentzv1alpha1.SecretTypeStatic:
 		record, err := secretstore.DecodeRecord[secretstore.StaticRecord](rawSecret.Data)
 		if err != nil {
-			r.writeStatusForKey(
-				ctx,
-				name,
-				degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()),
-			)
-			return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+			return invalid(err)
 		}
 		hosts, err := ParseSecretHosts(record.Hosts)
 		if err != nil {
-			r.writeStatusForKey(
-				ctx,
-				name,
-				degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()),
-			)
-			return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+			return invalid(err)
 		}
 		if err := validateSecretValue(record.Value); err != nil {
-			r.writeStatusForKey(
-				ctx,
-				name,
-				degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()),
-			)
-			return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+			return invalid(err)
 		}
 		return resolvedSecret{value: record.Value, hosts: hosts}, nil
 	case agentzv1alpha1.SecretTypeOAuth:
 		return r.resolveOAuth(ctx, name, rawSecret.Data)
 	default:
-		r.writeStatusForKey(
-			ctx,
-			name,
-			degradedSecretStatus(
-				agentzv1alpha1.SecretReasonReconcileFailed,
-				fmt.Sprintf("unsupported secret type %q", typ),
-			),
-		)
-		return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+		return invalid(fmt.Errorf("unsupported secret type %q", typ))
 	}
 }
 
@@ -353,8 +337,7 @@ func (r *resolver) resolveOAuth(ctx context.Context, key string, raw map[string]
 		r.writeStatusForKey(ctx, key, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
 		return resolvedSecret{}, err
 	}
-	now := time.Now().UTC()
-	if oauth.TokenUsable(record.Token, now) {
+	if oauth.TokenUsable(record.Token, time.Now().UTC()) {
 		return resolvedSecret{value: record.Token.AccessToken, hosts: hosts}, nil
 	}
 
@@ -370,28 +353,16 @@ func (r *resolver) resolveOAuth(ctx context.Context, key string, raw map[string]
 	expiry := refreshed.Token.Expiry.UTC()
 	refreshTime := time.Now().UTC()
 	r.writeStatusForKey(ctx, key, readySecretStatus(&expiry, &refreshTime))
-	return resolvedSecret{
-		value: refreshed.Token.AccessToken,
-		hosts: hosts,
-	}, nil
+	return resolvedSecret{value: refreshed.Token.AccessToken, hosts: hosts}, nil
 }
 
 func (r *resolver) refreshOAuth(ctx context.Context, key string, record secretstore.OAuthRecord) (secretstore.OAuthRecord, error) {
-	now := time.Now().UTC()
-	if oauth.TokenUsable(record.Token, now) {
-		return record, nil
+	auth := oauth.AuthConfig{
+		TokenEndpoint: record.Config.TokenEndpoint,
+		Resource:      record.Config.Resource,
+		Scopes:        record.Config.Scopes,
 	}
-
-	token, scopes, err := oauth.Refresh(
-		ctx,
-		r.http,
-		oauth.AuthConfig{
-			TokenEndpoint: record.Config.TokenEndpoint,
-			Resource:      record.Config.Resource,
-			Scopes:        record.Config.Scopes,
-		},
-		record.Record,
-	)
+	token, scopes, err := oauth.Refresh(ctx, r.http, auth, record.Record)
 	if err != nil {
 		return secretstore.OAuthRecord{}, err
 	}
@@ -400,7 +371,7 @@ func (r *resolver) refreshOAuth(ctx context.Context, key string, record secretst
 	if len(scopes) > 0 {
 		record.Scopes = scopes
 	}
-	record.UpdatedAt = now
+	record.UpdatedAt = time.Now().UTC()
 
 	data, err := secretstore.RecordData(record)
 	if err != nil {
@@ -429,28 +400,27 @@ func podNamespace() (string, error) {
 
 func rewriteRequest(req *http.Request, res secretResolver, target string) *http.Request {
 	ctx := req.Context()
+	res = &requestSecrets{secretResolver: res}
 
-	if req.URL != nil {
-		path, changed := replacePath(ctx, req.URL.Path, res, target)
-		if changed {
-			req.URL.Path = path
-			req.URL.RawPath = ""
-		}
+	path, changed := replaceSecretRefs(ctx, req.URL.Path, res, target, true)
+	if changed {
+		req.URL.Path = path
+		req.URL.RawPath = ""
+	}
 
-		values := req.URL.Query()
-		changed = false
-		for key, items := range values {
-			for i, item := range items {
-				next, ok := replacePlaceholders(ctx, item, res, target)
-				if ok {
-					values[key][i] = next
-					changed = true
-				}
+	values := req.URL.Query()
+	changed = false
+	for key, items := range values {
+		for i, item := range items {
+			next, ok := replaceSecretRefs(ctx, item, res, target, false)
+			if ok {
+				values[key][i] = next
+				changed = true
 			}
 		}
-		if changed {
-			req.URL.RawQuery = values.Encode()
-		}
+	}
+	if changed {
+		req.URL.RawQuery = values.Encode()
 	}
 
 	for key, items := range req.Header {
@@ -467,12 +437,12 @@ func rewriteRequest(req *http.Request, res secretResolver, target string) *http.
 
 func replaceHeaderValue(ctx context.Context, key, value string, res secretResolver, target string) (string, bool) {
 	if !strings.EqualFold(key, "Authorization") {
-		return replacePlaceholders(ctx, value, res, target)
+		return replaceSecretRefs(ctx, value, res, target, false)
 	}
 
 	scheme, raw, ok := strings.Cut(value, " ")
 	if !ok || !strings.EqualFold(scheme, "Basic") {
-		return replacePlaceholders(ctx, value, res, target)
+		return replaceSecretRefs(ctx, value, res, target, false)
 	}
 	raw = strings.TrimSpace(raw)
 	decoded, err := base64.StdEncoding.DecodeString(raw)
@@ -480,7 +450,7 @@ func replaceHeaderValue(ctx context.Context, key, value string, res secretResolv
 		slog.WarnContext(ctx, "failed to decode basic auth header", slog.Any("err", err))
 		return value, false
 	}
-	next, changed := replacePlaceholders(ctx, string(decoded), res, target)
+	next, changed := replaceSecretRefs(ctx, string(decoded), res, target, false)
 	if !changed {
 		return value, false
 	}

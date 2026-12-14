@@ -11,29 +11,13 @@ export function useObjectURL(blob: Blob | null | undefined) {
   const [url, setURL] = useState<ObjectURL>()
 
   useEffect(() => {
-    if (!blob) {
-      let active = true
-      // Deferral lets Strict Mode invalidate a discarded effect before its URL
-      // state becomes visible to an image or iframe.
-      queueMicrotask(() => {
-        if (active) setURL(undefined)
-      })
-      return () => {
-        active = false
-      }
-    }
-
-    let active = true
-    const nextURL = URL.createObjectURL(blob)
-    // The active guard prevents Strict Mode's discarded effect from exposing
-    // an object URL that its cleanup has already revoked.
-    queueMicrotask(() => {
-      if (active) setURL({ blob, value: nextURL })
-    })
-
+    if (!blob) return
+    const value = URL.createObjectURL(blob)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- This effect owns the URL's lifetime: it creates it and its cleanup revokes it.
+    setURL({ blob, value })
     return () => {
-      active = false
-      URL.revokeObjectURL(nextURL)
+      URL.revokeObjectURL(value)
+      setURL(undefined)
     }
   }, [blob])
 

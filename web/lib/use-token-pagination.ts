@@ -61,7 +61,7 @@ export function useTokenPagination(config: TokenPaginationConfig) {
   const pathname = usePathname()
   const searchParams = useSearchParams()
   const [pending, startTransition] = React.useTransition()
-  const stack = parseTokenStack(searchParams.get(config.tokenStackKey))
+  const stack = searchParams.get(config.tokenStackKey)?.split(",").filter(Boolean) ?? []
   const currentPageToken = searchParams.get(config.pageTokenKey)
   const canGoPrevious = stack.length > 0 || currentPageToken !== null
 
@@ -106,12 +106,4 @@ export function useTokenPagination(config: TokenPaginationConfig) {
       })
     },
   }
-}
-
-function parseTokenStack(value: string | null) {
-  if (!value) {
-    return []
-  }
-
-  return value.split(",").filter(Boolean)
 }

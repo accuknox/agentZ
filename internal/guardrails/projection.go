@@ -50,7 +50,8 @@ func (b *Bundle) ProjectConnections(ctx context.Context, c client.Client, namesp
 			return nil, fmt.Errorf("resolve detector provider before projection: %w", err)
 		}
 		finalized := slices.Contains(live.Finalizers, api.GuardrailConnectionFinalizer)
-		if connection.UID == "" || live.UID != connection.UID || !live.DeletionTimestamp.IsZero() || !finalized {
+		available := connection.UID != "" && live.UID == connection.UID && live.DeletionTimestamp.IsZero() && finalized
+		if !available {
 			return nil, fmt.Errorf("guardrail provider %s/%s is not available for projection", connection.Namespace, connection.Name)
 		}
 		labels := map[string]string{ConnectionUIDLabel: string(connection.UID)}
@@ -63,7 +64,6 @@ func (b *Bundle) ProjectConnections(ctx context.Context, c client.Client, namesp
 				if desired.ResourceVersion != "" && desired.Labels[ConnectionUIDLabel] != string(connection.UID) {
 					return fmt.Errorf("credential projection %s/%s belongs to another resource", namespace, name)
 				}
-				desired.Labels = maps.Clone(desired.Labels)
 				if desired.Labels == nil {
 					desired.Labels = map[string]string{}
 				}
@@ -83,11 +83,7 @@ func (b *Bundle) ProjectConnections(ctx context.Context, c client.Client, namesp
 					RefreshPolicy:   eso.RefreshPolicyPeriodic,
 					RefreshInterval: &metav1.Duration{Duration: time.Minute},
 					DataFrom: []eso.ExternalSecretDataFromRemoteRef{
-						{
-							Extract: &eso.ExternalSecretDataRemoteRef{
-								Key: connection.CredentialPath(),
-							},
-						},
+						{Extract: &eso.ExternalSecretDataRemoteRef{Key: connection.CredentialPath()}},
 					},
 				}
 				return nil
@@ -106,7 +102,10 @@ func (b *Bundle) ProjectConnections(ctx context.Context, c client.Client, namesp
 			})
 		case "ModelArmor":
 			for _, check := range b.Checks {
-				if check.Connection == nil || check.Connection.Name != connection.Name || check.Connection.Namespace != connection.Namespace {
+				if check.Connection == nil {
+					continue
+				}
+				if check.Connection.Name != connection.Name || check.Connection.Namespace != connection.Namespace {
 					continue
 				}
 				parts := strings.Split(check.Check.Template, "/")
@@ -142,7 +141,6 @@ func (b *Bundle) ProjectConnections(ctx context.Context, c client.Client, namesp
 				if backend.ResourceVersion != "" && backend.Labels[ConnectionUIDLabel] != string(connection.UID) {
 					return fmt.Errorf("detector backend %s/%s belongs to another resource", namespace, name)
 				}
-				backend.Labels = maps.Clone(backend.Labels)
 				if backend.Labels == nil {
 					backend.Labels = map[string]string{}
 				}

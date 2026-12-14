@@ -25,7 +25,7 @@ import (
 	"unicode"
 
 	"github.com/blang/semver/v4"
-	"github.com/cenkalti/backoff/v5"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/gofrs/flock"
 	"github.com/shirou/gopsutil/v4/process"
 	"github.com/urfave/cli/v3"
@@ -133,7 +133,7 @@ func Run(ctx context.Context, command *cli.Command) error {
 	if directoryFlag != "" {
 		for _, arg := range args {
 			if arg == directoryFlag || strings.HasPrefix(arg, directoryFlag+"=") {
-				return errors.New("AgentZ manages the desktop data directory; use --profile to select an agent")
+				return errors.New("AgentZ manages the desktop data directory. Use --profile to select an agent")
 			}
 		}
 	}
@@ -147,10 +147,10 @@ func Run(ctx context.Context, command *cli.Command) error {
 	}
 	if launch && installed.Provider != "claude-desktop" && installed.Provider != "github-copilot-desktop" {
 		provider = installed.Provider
-		if provider == "chatgpt-desktop" {
+		switch provider {
+		case "chatgpt-desktop":
 			provider = "codex"
-		}
-		if provider == "github-copilot-cli" {
+		case "github-copilot-cli":
 			provider = "copilot"
 		}
 		if _, err := exec.LookPath(provider); err != nil {
@@ -172,10 +172,10 @@ func Run(ctx context.Context, command *cli.Command) error {
 			return fmt.Errorf("read %s version: %w", provider, err)
 		}
 		minimum := semver.Version{Major: 2, Minor: 1, Patch: 299}
-		if provider == "codex" {
+		switch provider {
+		case "codex":
 			minimum = semver.Version{Minor: 162, Patch: 1}
-		}
-		if provider == "copilot" {
+		case "copilot":
 			minimum = semver.Version{Major: 1, Patch: 106}
 		}
 		if current.LT(minimum) {
@@ -272,10 +272,13 @@ func (installed *installation) claude(ctx context.Context, command *cli.Command,
 		if runtime.GOOS == "windows" {
 			name = strings.ToUpper(name)
 		}
-		return name == "CLAUDE_CONFIG_DIR" || name == "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY" || name == "CLAUDE_CODE_GATEWAY_HINT_HEADERS" ||
-			strings.HasPrefix(name, "ANTHROPIC_") || name == "CLAUDE_CODE_OAUTH_TOKEN" ||
-			name == "CLAUDE_CODE_USE_BEDROCK" || name == "CLAUDE_CODE_USE_VERTEX" ||
-			name == "CLAUDE_CODE_USE_FOUNDRY" || name == "CLAUDE_CODE_USE_MANTLE"
+		switch name {
+		case "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY", "CLAUDE_CODE_GATEWAY_HINT_HEADERS",
+			"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+			"CLAUDE_CODE_USE_MANTLE":
+			return true
+		}
+		return strings.HasPrefix(name, "ANTHROPIC_")
 	})
 	child.Env = append(child.Env,
 		"CLAUDE_CONFIG_DIR="+profile,
@@ -318,10 +321,7 @@ func loadInstallation(ctx context.Context, configPath, profileName, provider str
 	}
 	file, err := os.Open(configPath)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"read %s: %w\nAdd serverURL and externalAgents from your agent setup instructions",
-			configPath, err,
-		)
+		return nil, fmt.Errorf("read %s: %w\nAdd serverURL and externalAgents from your agent setup instructions", configPath, err)
 	}
 	defer file.Close()
 	var config configuration
@@ -330,7 +330,7 @@ func loadInstallation(ctx context.Context, configPath, profileName, provider str
 	if err := decoder.Decode(&config); err != nil {
 		return nil, fmt.Errorf("read AgentZ configuration: %w", err)
 	}
-	if err := decoder.Decode(new(configuration)); err != io.EOF {
+	if err := decoder.Decode(new(configuration)); !errors.Is(err, io.EOF) {
 		return nil, errors.New("AgentZ configuration must contain one YAML document")
 	}
 	if len(config.ExternalAgents) == 0 {
@@ -388,9 +388,9 @@ func loadInstallation(ctx context.Context, configPath, profileName, provider str
 	}
 	loopback := upstream.Hostname() == "localhost" || upstream.Hostname() == "127.0.0.1" || upstream.Hostname() == "::1"
 	secure := upstream.Scheme == "https" || upstream.Scheme == "http" && loopback
-	invalidOrigin := upstream.Host == "" || upstream.User != nil || upstream.RawQuery != "" || upstream.Fragment != "" ||
-		(upstream.Path != "" && upstream.Path != "/") || !secure
-	if invalidOrigin {
+	bareOrigin := upstream.User == nil && upstream.RawQuery == "" && upstream.Fragment == ""
+	rootPath := upstream.Path == "" || upstream.Path == "/"
+	if upstream.Host == "" || !bareOrigin || !rootPath || !secure {
 		return nil, errors.New("serverURL must be an HTTPS origin. HTTP is allowed on loopback addresses for local development")
 	}
 	if selected.ClientID == "" || strings.ContainsAny(selected.ClientID, "\r\n\t ") {
@@ -435,7 +435,6 @@ func loadInstallation(ctx context.Context, configPath, profileName, provider str
 		return nil, err
 	}
 	port := 20000 + (int(digest[0])<<8|int(digest[1]))%30000
-	capability := sha256.Sum256(append([]byte("agentz-local-client\x00"), ownerKey...))
 	return &installation{
 		externalAgent: selected,
 		name:          selectedName,
@@ -443,9 +442,16 @@ func loadInstallation(ctx context.Context, configPath, profileName, provider str
 		profile:       profile,
 		address:       "http://127.0.0.1:" + strconv.Itoa(port),
 		ownerKey:      string(ownerKey),
-		clientKey:     hex.EncodeToString(capability[:]),
+		clientKey:     clientKey(ownerKey),
 		upstream:      upstream,
 	}, nil
+}
+
+// clientKey derives the local credential native clients present to the relay
+// from the relay's owner key, so it never reveals the owner key itself.
+func clientKey(ownerKey []byte) string {
+	capability := sha256.Sum256(append([]byte("agentz-local-client\x00"), ownerKey...))
+	return hex.EncodeToString(capability[:])
 }
 
 func (installed *installation) ensureRelay(ctx context.Context) error {
@@ -515,7 +521,10 @@ func (installed *installation) ensureRelay(ctx context.Context) error {
 			if err == nil {
 				response.Body.Close()
 				if response.Header.Get("X-AgentZ-Relay-Lifetime") != "app" {
-					err := fmt.Errorf("stop the old persistent relay with agentz relay stop --profile %q, then launch again", installed.name)
+					err := fmt.Errorf(
+						"stop the old persistent relay with agentz relay stop --profile %q, then launch again",
+						installed.name,
+					)
 					return false, backoff.Permanent(err)
 				}
 				// Another launcher may have started the relay first. Stop our
@@ -611,11 +620,8 @@ func (installed *installation) runAgent(ctx context.Context, child *exec.Cmd) er
 		started, err = app.CreateTimeWithContext(ctx)
 	}
 	if err == nil {
-		data, marshalErr := json.Marshal(appLifetime{PID: app.Pid, Started: started})
-		err = marshalErr
-		if err == nil {
-			err = writeProfileFile(path, data)
-		}
+		data, _ := json.Marshal(appLifetime{PID: app.Pid, Started: started})
+		err = writeProfileFile(path, data)
 	}
 	if err != nil {
 		child.Process.Kill()
@@ -680,7 +686,7 @@ func (lifetime appLifetime) running(ctx context.Context, path string) (bool, err
 	if err != nil || created != lifetime.Started {
 		return false, err
 	}
-	// Windows process existence excludes exited processes; it has no zombie status.
+	// Windows process existence excludes exited processes. Windows has no zombie status.
 	if runtime.GOOS == "windows" {
 		return true, nil
 	}

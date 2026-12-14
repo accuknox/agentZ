@@ -3,10 +3,12 @@
 {{- end -}}
 
 {{- define "web.fullname" -}}
-{{- if .Values.fullnameOverride -}}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- printf "%s-%s" .Release.Name (include "web.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- default (printf "%s%s" (include "web.namespacedPrefix" .Release) (include "web.name" .)) .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "web.namespacedPrefix" -}}
+{{- if not (and (eq .Name "agentz") (hasPrefix "agentz-" .Namespace)) -}}
+{{- printf "%s-" .Name -}}
 {{- end -}}
 {{- end -}}
 

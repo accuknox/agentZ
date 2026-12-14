@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/oapi-codegen/oapi-codegen/refs/heads/main/configuration-schema.json
+package: gatewayapi
+output: internal/gateway/openapi/server.gen.go
+generate:
+  chi-server: true
+  embedded-spec: true
+compatibility:
+  apply-chi-middleware-first-to-last: true
+output-options:
+  # Handlers read schemas that no operation references from the embedded spec.
+  skip-prune: true
+  include-tags:
+  - guardrails
+  - coding
+  - agents
+  - tenants
+  - workspaces
+  - event-trail
+  - lens
+  - secrets
+  - sandboxes
+  - inference
+  - skills
+  - mcp-connections
+  - workflows
+  - workflow-schedules
+  - workflow-runs
+  - workflow-webhooks
+  - chat-sessions
+  - dashboards
+  # The OpenCode proxy serves this operation, tagged coding for the client.
+  exclude-operation-ids:
+  - debug.location.evict

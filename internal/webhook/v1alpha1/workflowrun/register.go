@@ -26,7 +26,7 @@ import (
 // RegisterWithManager registers the WorkflowRun webhook.
 func RegisterWithManager(mgr ctrl.Manager, gatewayClient *gatewayapi.ClientWithResponses, tokenPath string) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.WorkflowRun{}).
-		WithValidator(NewValidator(gatewayClient, tokenPath)).
-		WithDefaulter(&Defaulter{}).
+		WithValidator(&Validator{}).
+		WithDefaulter(NewDefaulter(gatewayClient, tokenPath)).
 		Complete()
 }

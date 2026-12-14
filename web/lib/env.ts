@@ -61,14 +61,13 @@ const envSchema = z
     ENABLE_ENTERPRISE_UPGRADE: z.stringbool().default(false),
     // When set, only these exact email addresses may use credential auth.
     EMAIL_PASSWORD_AUTH_ALLOWED_USER: csvEmailListSchema.optional(),
-    // GitHub is optional: enabled iff GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET
-    // are both configured. The cross-validation below enforces the pair.
     CODING_GITHUB_CLIENT_ID: z.string().startsWith("Iv").optional(),
     CODING_GITHUB_CLIENT_SECRET: optionalNonEmptyStringSchema.optional(),
     CODING_GITHUB_ENCRYPTION_KEY: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .optional(),
+    // GitHub sign-in is enabled when GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET are both set.
     GITHUB_CLIENT_ID: optionalNonEmptyStringSchema.optional(),
     GITHUB_CLIENT_SECRET: optionalNonEmptyStringSchema.optional(),
     GITHUB_ALLOWED_USER_ID: optionalDigitsStringSchema.optional(),
@@ -91,7 +90,7 @@ const envSchema = z
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   })
   .superRefine((value, ctx) => {
-    // A provider is enabled only when both its ID and secret are set; a lone
+    // A provider is enabled only when both its ID and secret are set. A lone
     // client id or secret is a misconfiguration, not a partial enablement.
     if (value.CODING_GITHUB_CLIENT_ID || value.CODING_GITHUB_CLIENT_SECRET) {
       if (
@@ -109,7 +108,7 @@ const envSchema = z
     const githubEnabled = Boolean(value.GITHUB_CLIENT_ID)
     if (githubEnabled !== Boolean(value.GITHUB_CLIENT_SECRET)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must be set together.",
         path: ["GITHUB_CLIENT_SECRET"],
       })
@@ -117,19 +116,15 @@ const envSchema = z
     const googleEnabled = Boolean(value.GOOGLE_CLIENT_ID)
     if (googleEnabled !== Boolean(value.GOOGLE_CLIENT_SECRET)) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set together.",
         path: ["GOOGLE_CLIENT_SECRET"],
       })
     }
 
-    // GOOGLE_ALLOWED_EMAIL_DOMAINS is optional: when unset, Google sign-up is
-    // unrestricted (any Google account). When set, sign-ups are gated to the
-    // listed domains.
-
     if (!githubEnabled && !googleEnabled && !value.ENABLE_EMAIL_PASSWORD_AUTH) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "At least one auth method must be configured.",
         path: ["ENABLE_EMAIL_PASSWORD_AUTH"],
       })
@@ -137,7 +132,7 @@ const envSchema = z
 
     if (value.GITHUB_TEAM_SLUG && !value.GITHUB_ORG) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "GITHUB_TEAM_SLUG requires GITHUB_ORG.",
         path: ["GITHUB_TEAM_SLUG"],
       })
@@ -147,14 +142,14 @@ const envSchema = z
     const assetSecretKeyConfigured = Boolean(value.ORGANIZATION_ASSETS_S3_SECRET_ACCESS_KEY)
     if (assetAccessKeyConfigured !== assetSecretKeyConfigured) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Organisation asset access key ID and secret must be set together.",
         path: ["ORGANIZATION_ASSETS_S3_SECRET_ACCESS_KEY"],
       })
     }
     if (value.ORGANIZATION_ASSETS_S3_SESSION_TOKEN && !assetAccessKeyConfigured) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Organisation asset session token requires static credentials.",
         path: ["ORGANIZATION_ASSETS_S3_SESSION_TOKEN"],
       })
@@ -163,7 +158,7 @@ const envSchema = z
     const publicAssetsURL = new URL(value.ORGANIZATION_ASSETS_PUBLIC_BASE_URL)
     if (value.NODE_ENV === "production" && publicAssetsURL.protocol !== "https:") {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Organisation assets must use a public HTTPS URL in production.",
         path: ["ORGANIZATION_ASSETS_PUBLIC_BASE_URL"],
       })
@@ -175,14 +170,14 @@ const envSchema = z
       publicAssetsURL.hash
     ) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         message: "Organisation assets public URL cannot contain credentials, a query, or a hash.",
         path: ["ORGANIZATION_ASSETS_PUBLIC_BASE_URL"],
       })
     }
   })
 
-export type Env = z.infer<typeof envSchema>
+type Env = z.infer<typeof envSchema>
 
 let env: Env | undefined
 

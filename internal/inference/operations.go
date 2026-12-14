@@ -15,6 +15,8 @@ import (
 // inference base URL.
 type Operation string
 
+// Operations follow an inference base URL, or a model in the path of a native
+// Gemini, Vertex or Bedrock API.
 const (
 	ChatCompletions     Operation = "/chat/completions"
 	Responses           Operation = "/responses"
@@ -225,6 +227,11 @@ func Formats(spec agentzv1alpha1.InferenceProviderSpec) []agentgatewayv1alpha1.P
 
 // chatEndpoints are the endpoints a chat model serves.
 var chatEndpoints = []agentzv1alpha1.InferenceModelEndpoint{"/chat/completions", "/responses", "/messages"}
+
+// AcceptsImages reports whether a model can inspect attached images.
+func AcceptsImages(capabilities agentzv1alpha1.InferenceModelCapabilities, modalities agentzv1alpha1.InferenceModelModalities) bool {
+	return capabilities.Attachment && slices.Contains(modalities.Input, agentzv1alpha1.InferenceModelModalityImage)
+}
 
 // ChatModel reports whether model serves chat. Following agentgateway's
 // catalog, a model without endpoints is a chat model.

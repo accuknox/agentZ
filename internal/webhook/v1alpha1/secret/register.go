@@ -18,19 +18,14 @@ package secret
 
 import (
 	ctrl "sigs.k8s.io/controller-runtime"
-	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// nolint:unused
-// log is for logging in this package.
-var secretlog = logf.Log.WithName("secret-resource")
-
 // RegisterWithManager registers the webhook for Secret in the manager.
 func RegisterWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Secret{}).
-		WithValidator(NewValidator()).
-		WithDefaulter(NewDefaulter()).
+		WithValidator(&Validator{}).
+		WithDefaulter(&Defaulter{}).
 		Complete()
 }

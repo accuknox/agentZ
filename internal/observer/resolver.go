@@ -1,6 +1,7 @@
 package observer
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -59,10 +60,7 @@ func newResolver() (*resolver, error) {
 		return nil, fmt.Errorf("create kube client: %w", err)
 	}
 
-	return &resolver{
-		client: c,
-		cache:  map[string]string{},
-	}, nil
+	return &resolver{client: c, cache: map[string]string{}}, nil
 }
 
 func (r *resolver) resolve(ctx context.Context, namespace string, labels map[string]string, ownerName, podName string) (string, bool) {
@@ -70,17 +68,10 @@ func (r *resolver) resolve(ctx context.Context, namespace string, labels map[str
 		return "", false
 	}
 
-	agentName := labels[labelAgentName]
-	if agentName == "" {
-		agentName = ownerName
-	}
-	if agentName == "" {
-		agentName = podName
-	}
+	agentName := cmp.Or(labels[labelAgentName], ownerName, podName)
 	if agentName == "" {
 		return "", false
 	}
-
 	return r.resolveAgent(ctx, namespace, agentName)
 }
 
@@ -93,10 +84,7 @@ func (r *resolver) resolveNetwork(ctx context.Context, namespace string, labels 
 
 	switch labels[labelAppName] {
 	case appNameAgent:
-		agentName = labels[labelAgentName]
-		if agentName == "" {
-			agentName = podName
-		}
+		agentName = cmp.Or(labels[labelAgentName], podName)
 	case appNameSinjector:
 		agentName = labels[labelSinjectorName]
 	default:
@@ -120,10 +108,7 @@ func (r *resolver) resolveAgent(ctx context.Context, namespace, agentName string
 	}
 
 	agt := &agentzv1alpha1.Agent{}
-	agtKey := ctrlclient.ObjectKey{
-		Namespace: namespace,
-		Name:      agentName,
-	}
+	agtKey := ctrlclient.ObjectKey{Namespace: namespace, Name: agentName}
 	err := r.client.Get(ctx, agtKey, agt)
 	if err != nil {
 		return "", false
@@ -146,20 +131,13 @@ func (r *resolver) resolveServiceDomain(ctx context.Context, ip string) string {
 	}
 	r.mu.RUnlock()
 
-	if r.client == nil {
-		return ""
-	}
-
 	names, err := r.loadServiceDomains(ctx)
 	if err != nil {
 		return ""
 	}
 
 	r.mu.Lock()
-	r.svcs = serviceCache{
-		deadline:  now.Add(30 * time.Second),
-		namesByIP: names,
-	}
+	r.svcs = serviceCache{deadline: now.Add(30 * time.Second), namesByIP: names}
 	name := r.svcs.namesByIP[ip]
 	r.mu.Unlock()
 	return name
@@ -222,8 +200,6 @@ func serviceIPs(svc corev1.Service) []string {
 }
 
 func addPreferredDomain(names map[string]string, ip, name string) {
-	ip = strings.TrimSpace(ip)
-	name = strings.TrimSpace(name)
 	if ip == "" || name == "" {
 		return
 	}

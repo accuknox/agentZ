@@ -101,13 +101,13 @@ type Bundle struct {
 }
 
 // Parse reads and validates a Markdown or ZIP skill import.
-func Parse(name string, r io.Reader) (_ Bundle, retErr error) {
+func Parse(name string, r io.Reader) (Bundle, error) {
 	return parse(name, r, maxUploadBytes)
 }
 
 // ParseCanonicalZIP revalidates a gateway-generated ZIP whose size may exceed
 // the public upload limit after canonical re-encoding.
-func ParseCanonicalZIP(r io.Reader) (_ Bundle, retErr error) {
+func ParseCanonicalZIP(r io.Reader) (Bundle, error) {
 	return parse("skills.zip", r, maxCanonicalBytes)
 }
 
@@ -218,12 +218,9 @@ func (b Bundle) Decide(decisions []Decision) (Bundle, error) {
 		}
 		out.Skills = append(out.Skills, tree)
 	}
-	slices.SortFunc(
-		out.Skills,
-		func(a, b Tree) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(out.Skills, func(a, b Tree) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return out, nil
 }
 
@@ -232,10 +229,7 @@ func (b Bundle) WriteZIP(w io.Writer) error {
 	zw := zip.NewWriter(w)
 	for _, tree := range b.Skills {
 		for _, file := range tree.Files {
-			h := &zip.FileHeader{
-				Name:   path.Join(tree.Name, file.Path),
-				Method: zip.Deflate,
-			}
+			h := &zip.FileHeader{Name: path.Join(tree.Name, file.Path), Method: zip.Deflate}
 			entry, err := zw.CreateHeader(h)
 			if err != nil {
 				return errors.Join(fmt.Errorf("create skill archive entry: %w", err), zw.Close())
@@ -278,7 +272,7 @@ func parseMarkdown(name string, content []byte) (Bundle, error) {
 	return Bundle{
 		Skills: []Tree{{
 			Name:        metadata.Name,
-			Description: strings.TrimSpace(metadata.Description),
+			Description: metadata.Description,
 			Files:       []File{{Path: skillFileName, Content: canonical}},
 		}},
 	}, nil
@@ -428,12 +422,9 @@ func parseZIP(archiveName string, content io.ReaderAt, size int64) (Bundle, erro
 			tree.Files = append(tree.Files, File{Path: rel, Content: content})
 			claimed[name] = struct{}{}
 		}
-		slices.SortFunc(
-			tree.Files,
-			func(a, b File) int {
-				return strings.Compare(a.Path, b.Path)
-			},
-		)
+		slices.SortFunc(tree.Files, func(a, b File) int {
+			return strings.Compare(a.Path, b.Path)
+		})
 		skillFile, ok := files[root+skillFileName]
 		if !ok {
 			return Bundle{}, &ImportIssue{
@@ -447,7 +438,7 @@ func parseZIP(archiveName string, content io.ReaderAt, size int64) (Bundle, erro
 			return Bundle{}, err
 		}
 		tree.Name = metadata.Name
-		tree.Description = strings.TrimSpace(metadata.Description)
+		tree.Description = metadata.Description
 		for i := range tree.Files {
 			if tree.Files[i].Path == skillFileName {
 				tree.Files[i].Content = canonical
@@ -475,12 +466,9 @@ func parseZIP(archiveName string, content io.ReaderAt, size int64) (Bundle, erro
 			}
 		}
 	}
-	slices.SortFunc(
-		bundle.Skills,
-		func(a, b Tree) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(bundle.Skills, func(a, b Tree) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return bundle, nil
 }
 
@@ -519,11 +507,7 @@ func parseSkillFile(name string, content []byte) (skillFrontmatter, []byte, erro
 		}
 	}
 	if err := ValidateName(metadata.Name); err != nil {
-		return skillFrontmatter{}, nil, &ImportIssue{
-			Kind:    ImportIssueInvalidName,
-			Path:    name,
-			Message: err.Error(),
-		}
+		return skillFrontmatter{}, nil, &ImportIssue{Kind: ImportIssueInvalidName, Path: name, Message: err.Error()}
 	}
 	description := strings.TrimSpace(metadata.Description)
 	if description == "" || len(description) > 1024 {

@@ -10,7 +10,7 @@ import { getDB, schema } from "@/db"
 import { getAuthSession } from "@/lib/auth"
 import { routeFallback } from "@/lib/page-selection"
 
-/** Only successful pages record visits; prefetch and delayed responses cannot replace newer visits. */
+/** Only successful pages record visits. Prefetch and delayed responses cannot replace newer visits. */
 export async function RememberRoute() {
   const [requestHeaders, auth] = await Promise.all([headers(), getAuthSession()])
   if (

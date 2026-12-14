@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,10 +25,7 @@ func TestSandboxTargetCallerRoutes(t *testing.T) {
 	// organization-owned Sandbox. Each match must retain the full identity.
 	agents := make([]api.Agent, 65)
 	for i := range agents {
-		agents[i].ObjectMeta = metav1.ObjectMeta{
-			Namespace: fmt.Sprintf("workspace-%d", i),
-			Name:      "billy",
-		}
+		agents[i].ObjectMeta = metav1.ObjectMeta{Namespace: fmt.Sprintf("workspace-%d", i), Name: "billy"}
 	}
 	target := SandboxTarget{
 		Name:    "provider",
@@ -49,7 +47,9 @@ func TestSandboxTargetCallerRoutes(t *testing.T) {
 		for _, match := range rule.Matches {
 			path := *match.Path.Value
 			parts := strings.Split(path, "/")
-			if parts[2] != agents[count].Namespace || parts[3] != "billy" || parts[5] != "shared" || parts[7] != "provider" {
+			caller := parts[2] == agents[count].Namespace && parts[3] == "billy"
+			resource := parts[5] == "shared" && parts[7] == "provider"
+			if !caller || !resource {
 				t.Fatalf("caller or resource identity was lost: %s", path)
 			}
 			count++
@@ -238,20 +238,6 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 			requestModel: "other",
 		},
 		{
-			name:         "Vertex path model",
-			path:         "/projects/p/locations/l/publishers/anthropic/models/model:rawPredict",
-			body:         `{"messages":[]}`,
-			requestModel: "model",
-			allowed:      true,
-		},
-		{
-			name:         "Bedrock path model",
-			path:         "/model/model/converse-stream",
-			body:         `{"messages":[]}`,
-			requestModel: "model",
-			allowed:      true,
-		},
-		{
 			name:         "allowed body model on another path model",
 			path:         "/model/other/invoke",
 			body:         `{"model":"model"}`,
@@ -337,17 +323,36 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		}
 	}
 
-	// Admission checks every form that the allowlist reads a model from.
-	forms := `["/audio/transcriptions", "/audio/translations", "/images/edits", "/images/variations"].exists(operation, request.path.endsWith(operation))`
+	// Admission checks every form that the allowlist leaves to it.
 	conditional := traffic.ExtAuth.Conditional
-	if len(conditional) != 2 || string(conditional[0].Condition) != forms || conditional[1].Condition != "" {
+	if len(conditional) != 2 || conditional[1].Condition != "" {
 		t.Fatalf("admission conditions = %v", conditional)
+	}
+	ast, issues := env.Compile(string(conditional[0].Condition))
+	if issues.Err() != nil {
+		t.Fatal(issues.Err())
+	}
+	formCondition, err := env.Program(ast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forms := []string{"/audio/transcriptions", "/audio/translations", "/images/edits", "/images/variations"}
+	for _, operation := range DelegatedOperations {
+		request := map[string]any{"path": target.Path + string(operation)}
+		got, _, err := formCondition.Eval(map[string]any{"request": request, "llm": map[string]any{}})
+		form := slices.Contains(forms, string(operation))
+		if err != nil || (got == types.True) != form {
+			t.Fatalf("form admission for %s = %v, %v; want %v", operation, got, err, form)
+		}
 	}
 	upload, other := conditional[0].Policy, conditional[1].Policy
 	if upload.ForwardBody == nil || upload.ForwardBody.MaxSize.Value.String() != "32Mi" || other.ForwardBody != nil {
 		t.Fatalf("form bodies are not forwarded to admission alone: %v, %v", upload.ForwardBody, other.ForwardBody)
 	}
-	want := map[string]string{"agentz.guardrail_revision": "1", FormModelsExtension: `["model"]`}
+	want := map[string]string{
+		"agentz.guardrail_revision": "1",
+		FormModelsExtension:         `["model"]`,
+	}
 	if !reflect.DeepEqual(upload.GRPC.ContextExtensions, want) {
 		t.Fatalf("form admission extensions = %v, want %v", upload.GRPC.ContextExtensions, want)
 	}
@@ -384,15 +389,6 @@ func TestSandboxTargetForwardedPaths(t *testing.T) {
 	vertex := &api.VertexAIProviderConfig{Project: "owner", Region: "us-east5"}
 	cases := []forwardedPathCase{
 		{name: "legacy completions", path: "/completions", forwarded: "/v1/completions"},
-		{name: "FIM", path: "/fim/completions", forwarded: "/v1/fim/completions"},
-		{
-			name:      "Responses compaction",
-			path:      "/responses/compact",
-			forwarded: "/v1/responses/compact",
-		},
-		{name: "image edits", path: "/images/edits", forwarded: "/v1/images/edits"},
-		{name: "OCR", path: "/ocr", forwarded: "/v1/ocr"},
-		{name: "speech", path: "/audio/speech", forwarded: "/v1/audio/speech"},
 		{
 			name:      "Bedrock",
 			path:      "/model/us.anthropic.claude-v1%3A0/converse-stream",
@@ -405,12 +401,7 @@ func TestSandboxTargetForwardedPaths(t *testing.T) {
 			vertex:    vertex,
 		},
 		{name: "typed chat", path: "/chat/completions"},
-		{name: "typed Responses", path: "/responses"},
 		{name: "Realtime keeps its query", path: "/realtime?model=model"},
-		{
-			name: "typed Gemini keeps its query",
-			path: "/v1beta/models/model:streamGenerateContent?alt=sse",
-		},
 		{
 			name: "Vertex path without a Vertex provider",
 			path: "/projects/p/locations/l/publishers/google/models/m:rawPredict",

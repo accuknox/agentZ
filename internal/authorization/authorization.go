@@ -100,7 +100,6 @@ const (
 	OperationCreateMCPConnection Operation = "createMCPConnection"
 	// OperationReauthenticateMCPConnection replaces MCP credentials.
 	OperationReauthenticateMCPConnection Operation = "reauthenticateMCPConnection"
-
 	// OperationDeleteMCPConnection deletes an MCP Connection resource.
 	OperationDeleteMCPConnection Operation = "deleteMCPConnection"
 	// OperationListInferenceProviders lists Inference Provider resources.
@@ -124,7 +123,6 @@ const (
 	// OperationReauthenticateInferenceProviderOAuthTicket authorizes
 	// subscription replacement sign-in.
 	OperationReauthenticateInferenceProviderOAuthTicket Operation = "reauthenticateInferenceProviderOAuthTicket"
-
 	// OperationUpdateInferenceProvider modifies an Inference Provider resource.
 	OperationUpdateInferenceProvider Operation = "updateInferenceProvider"
 	// OperationDeleteInferenceProvider deletes an Inference Provider resource.
@@ -177,7 +175,7 @@ const (
 
 // BearerScope returns the generated bearer scope for the operation.
 func (o Operation) BearerScope() (string, bool) {
-	resource, action, ok := mapOperation(o)
+	resource, action, ok := o.Permission()
 	if !ok {
 		return "", false
 	}
@@ -242,13 +240,10 @@ func (r *Resolver) Resolve(ctx context.Context, subject Subject) (Effective, err
 		grants:          map[grantKey]struct{}{},
 	}
 
-	rows, err := r.queries.GatewayResolvePermissions(
-		ctx,
-		gatewaydb.GatewayResolvePermissionsParams{
-			UserID:         subject.UserID,
-			OrganizationID: subject.OrganizationID,
-		},
-	)
+	rows, err := r.queries.GatewayResolvePermissions(ctx, gatewaydb.GatewayResolvePermissionsParams{
+		UserID:         subject.UserID,
+		OrganizationID: subject.OrganizationID,
+	})
 	if err != nil {
 		return Effective{}, fmt.Errorf("resolve Role permissions: %w", err)
 	}
@@ -334,6 +329,16 @@ func (c AgentCapabilities) CoversShare(grants []gatewaydb.AgentShareCapability) 
 // AgentCapabilities evaluates Workspace grants, ownership, and Agent Shares
 // through the Cedar policy set.
 func (e Effective) AgentCapabilities(scope Scope, agent Agent) (AgentCapabilities, error) {
+	return e.agentCapabilities(scope, agent, false)
+}
+
+// CanUseAgent evaluates just the use action against the same Cedar entities.
+func (e Effective) CanUseAgent(scope Scope, agent Agent) (bool, error) {
+	c, err := e.agentCapabilities(scope, agent, true)
+	return c.Use, err
+}
+
+func (e Effective) agentCapabilities(scope Scope, agent Agent, useOnly bool) (AgentCapabilities, error) {
 	if !e.active || scope.OrganizationID != e.organizationID {
 		return AgentCapabilities{}, nil
 	}
@@ -344,23 +349,11 @@ func (e Effective) AgentCapabilities(scope Scope, agent Agent) (AgentCapabilitie
 		if grant.workspaceID != scope.WorkspaceID || grant.resource != gatewaydb.PermissionResourceAgent {
 			continue
 		}
-		workspaceGrants = append(
-			workspaceGrants,
-			cedar.NewEntityUID(
-				"Action",
-				cedar.String(grant.action),
-			),
-		)
+		workspaceGrants = append(workspaceGrants, cedar.NewEntityUID("Action", cedar.String(grant.action)))
 	}
 	shareGrants := make([]cedar.Value, 0, len(agent.ShareGrants))
 	for _, grant := range agent.ShareGrants {
-		shareGrants = append(
-			shareGrants,
-			cedar.NewEntityUID(
-				"Action",
-				cedar.String(grant),
-			),
-		)
+		shareGrants = append(shareGrants, cedar.NewEntityUID("Action", cedar.String(grant)))
 	}
 	entities := cedar.EntityMap{
 		principal: {
@@ -382,22 +375,22 @@ func (e Effective) AgentCapabilities(scope Scope, agent Agent) (AgentCapabilitie
 	}
 
 	allowed := func(action string) (bool, error) {
-		decision, diagnostic := cedar.Authorize(
-			agentPolicies,
-			entities,
-			cedar.Request{
-				Principal: principal,
-				Action:    cedar.NewEntityUID("Action", cedar.String(action)),
-				Resource:  resource,
-				Context:   cedar.NewRecord(nil),
-			},
-		)
+		decision, diagnostic := cedar.Authorize(agentPolicies, entities, cedar.Request{
+			Principal: principal,
+			Action:    cedar.NewEntityUID("Action", cedar.String(action)),
+			Resource:  resource,
+			Context:   cedar.NewRecord(nil),
+		})
 		if len(diagnostic.Errors) > 0 {
 			return false, fmt.Errorf("evaluate Agent action %q: %v", action, diagnostic.Errors)
 		}
 		return decision == cedar.Allow, nil
 	}
 
+	if useOnly {
+		use, err := allowed("use")
+		return AgentCapabilities{Use: use}, err
+	}
 	var capabilities AgentCapabilities
 	actions := []agentCapabilityCheck{
 		{name: "use", allowed: &capabilities.Use},
@@ -422,14 +415,8 @@ func (e Effective) AgentCapabilities(scope Scope, agent Agent) (AgentCapabilitie
 // CanReceiveAgentShare reports whether the subject's Workspace grants support
 // every effective capability in the proposed Agent Share.
 func (e Effective) CanReceiveAgentShare(scope Scope, grants []gatewaydb.AgentShareCapability) (bool, error) {
-	capabilities, err := e.AgentCapabilities(
-		scope,
-		Agent{
-			Name:        "prospective-share",
-			OwnerUserID: "owner",
-			ShareGrants: grants,
-		},
-	)
+	agent := Agent{Name: "prospective-share", OwnerUserID: "owner", ShareGrants: grants}
+	capabilities, err := e.AgentCapabilities(scope, agent)
 	if err != nil {
 		return false, err
 	}
@@ -457,10 +444,7 @@ func CanReceiveAgentShare(workspaceID string, workspaceGrants []gatewaydb.Permis
 		}
 		effective.grants[key] = struct{}{}
 	}
-	return effective.CanReceiveAgentShare(Scope{
-		OrganizationID: "organization",
-		WorkspaceID:    workspaceID,
-	}, grants)
+	return effective.CanReceiveAgentShare(Scope{OrganizationID: "organization", WorkspaceID: workspaceID}, grants)
 }
 
 // Active reports whether the subject has an enabled Membership in the
@@ -471,7 +455,7 @@ func (e Effective) Active() bool {
 
 // Allows reports whether an explicitly mapped operation is allowed in the exact scope.
 func (e Effective) Allows(scope Scope, operation Operation) bool {
-	resource, action, mapped := mapOperation(operation)
+	resource, action, mapped := operation.Permission()
 	if !mapped || scope.OrganizationID != e.organizationID {
 		return false
 	}
@@ -479,11 +463,7 @@ func (e Effective) Allows(scope Scope, operation Operation) bool {
 		return true
 	}
 
-	key := grantKey{
-		workspaceID: scope.WorkspaceID,
-		resource:    resource,
-		action:      action,
-	}
+	key := grantKey{workspaceID: scope.WorkspaceID, resource: resource, action: action}
 	_, allowed := e.grants[key]
 	return allowed
 }
@@ -496,11 +476,12 @@ func (e Effective) CanDelegate(scope Scope, resource gatewaydb.PermissionResourc
 	if e.CanAdminister(scope) {
 		return true
 	}
-	_, allowed := e.grants[grantKey{
+	key := grantKey{
 		workspaceID: scope.WorkspaceID,
 		resource:    resource,
 		action:      gatewaydb.PermissionActionDelegate,
-	}]
+	}
+	_, allowed := e.grants[key]
 	return allowed
 }
 
@@ -537,11 +518,14 @@ func (e Effective) HasAccess(scope Scope) bool {
 	return false
 }
 
-func mapOperation(operation Operation) (gatewaydb.PermissionResource, gatewaydb.PermissionAction, bool) {
-	switch operation {
+// Permission returns the resource and action required by this operation.
+func (o Operation) Permission() (gatewaydb.PermissionResource, gatewaydb.PermissionAction, bool) {
+	switch o {
 	case OperationListGuardrailEvents, OperationGetGuardrailEvent:
 		return gatewaydb.PermissionResourceGuardrailEvent, gatewaydb.PermissionActionRead, true
-	case OperationListGuardrailConnections, OperationDiscoverGuardrailConnectionResources, OperationGetGuardrailConnection:
+	case OperationListGuardrailConnections,
+		OperationDiscoverGuardrailConnectionResources,
+		OperationGetGuardrailConnection:
 		return gatewaydb.PermissionResourceGuardrailConnection, gatewaydb.PermissionActionRead, true
 	case OperationCreateGuardrailConnection:
 		return gatewaydb.PermissionResourceGuardrailConnection, gatewaydb.PermissionActionCreate, true
@@ -549,7 +533,10 @@ func mapOperation(operation Operation) (gatewaydb.PermissionResource, gatewaydb.
 		return gatewaydb.PermissionResourceGuardrailConnection, gatewaydb.PermissionActionModify, true
 	case OperationDeleteGuardrailConnection:
 		return gatewaydb.PermissionResourceGuardrailConnection, gatewaydb.PermissionActionDelete, true
-	case OperationListGuardrailPolicies, OperationGetGuardrailPolicy, OperationGetGuardrailSettings, OperationGetEffectiveGuardrails:
+	case OperationListGuardrailPolicies,
+		OperationGetGuardrailPolicy,
+		OperationGetGuardrailSettings,
+		OperationGetEffectiveGuardrails:
 		return gatewaydb.PermissionResourceGuardrailPolicy, gatewaydb.PermissionActionRead, true
 	case OperationCreateGuardrailPolicy:
 		return gatewaydb.PermissionResourceGuardrailPolicy, gatewaydb.PermissionActionCreate, true

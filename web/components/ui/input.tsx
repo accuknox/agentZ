@@ -13,6 +13,7 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
   ref
 ) {
   const [revealed, setRevealed] = React.useState(false)
+  React.useLayoutEffect(() => () => setRevealed(false), [])
 
   if (type !== "password") {
     return (
@@ -42,7 +43,7 @@ const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
         aria-label={revealed ? "Hide password" : "Show password"}
         aria-pressed={revealed}
         disabled={disabled}
-        className="absolute top-1/2 right-0 flex size-8 -translate-y-1/2 items-center justify-center rounded-r-lg text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/20 disabled:pointer-events-none"
+        className="absolute top-1/2 right-0 flex size-8 -translate-y-1/2 items-center justify-center rounded-r-lg text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none"
         onMouseDown={(event) => {
           event.preventDefault()
         }}

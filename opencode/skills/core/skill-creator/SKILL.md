@@ -17,21 +17,22 @@ knowledge, workflows, and tools. Think of them as "onboarding guides" for specif
 
 ### What Skills Provide
 
-1. Specialized workflows - Multi-step procedures for specific domains
-2. Tool integrations - Instructions for working with specific file formats or APIs
-3. Domain expertise - Company-specific knowledge, schemas, business logic
-4. Bundled resources - Scripts, references, and assets
+1. Specialized workflows: multi-step procedures for specific domains
+2. Tool integrations: instructions for working with specific file formats or APIs
+3. Domain expertise: company-specific knowledge, schemas, business logic
+4. Bundled resources: scripts, references, and assets
 
 ## Core Principles
 
 ### Concise is Key
 
-The context window is a public good. Skills share the context window with everything else you needs:
+The context window is a public good. Skills share the context window with everything else you need:
 system prompt, conversation history, other Skills' metadata, and the actual user request.
 
-**Default assumption: you are already very smart.** Only add context you didn't already have and had
-to explore resources or use user's guidance. Challenge each piece of information: "Do you really
-need this explanation?" and "Does this paragraph justify its token cost?"
+**Default assumption: you are already very smart.** Only add context you didn't already have, such
+as what you learned by exploring resources or from the user's guidance. Challenge each piece of
+information: "Do you really need this explanation?" and "Does this paragraph justify its token
+cost?"
 
 Prefer concise examples over verbose explanations.
 
@@ -48,7 +49,7 @@ some variation is acceptable, or configuration affects behavior.
 **Low freedom (specific scripts, few parameters)**: Use when operations are fragile and error-prone,
 consistency is critical, or a specific sequence must be followed.
 
-Think of you as exploring a path: a narrow bridge with cliffs needs specific guardrails (low
+Think of it as exploring a path: a narrow bridge with cliffs needs specific guardrails (low
 freedom), while an open field allows many routes (high freedom).
 
 ### Anatomy of a Skill
@@ -115,9 +116,9 @@ Documentation and reference material intended to be loaded as needed into contex
 - **Benefits**: Keeps SKILL.md lean, loaded only when needed
 - **Best practice**: If files are large (>10k words), include grep search patterns in SKILL.md
 - **Avoid duplication**: Information should live in either SKILL.md or references files, not both.
-  Prefer references files for detailed information unless it's truly core to the skill—this keeps
-  SKILL.md lean while making information discoverable without hogging the context window. Keep only
-  essential procedural instructions and workflow guidance in SKILL.md; move detailed reference
+  Prefer references files for detailed information unless it's truly core to the skill. This keeps
+  SKILL.md lean and makes information discoverable without hogging the context window. Keep only
+  essential procedural instructions and workflow guidance in SKILL.md. Move detailed reference
   material, schemas, and examples to references files.
 
 ##### Assets (`assets/`)
@@ -150,17 +151,17 @@ notes, setup instructions, and user-facing docs.
 
 Skills use a three-level loading system to manage context efficiently:
 
-1. **Metadata (name + description)** - Always in context
-2. **SKILL.md body** - When skill triggers (<5k words)
-3. **Bundled resources** - As needed by you (Unlimited because scripts can be executed without
+1. **Metadata (name + description)**: always in context
+2. **SKILL.md body**: when the skill triggers (<5k words)
+3. **Bundled resources**: as needed by you (unlimited because scripts can be executed without
    reading into context window)
 
 #### Progressive Disclosure Patterns
 
 Keep SKILL.md body to the essentials and under 500 lines to minimize context bloat. Split content
-into separate files when approaching this limit. When splitting out content into other files, it is
-very important to reference them from SKILL.md and describe clearly when to read them, to ensure the
-reader of the skill knows they exist and when to use them.
+into separate files when approaching this limit. When you split content into other files, reference
+them from SKILL.md and describe clearly when to read them. Otherwise the reader of the skill won't
+know they exist or when to use them.
 
 **Key principle:** When a skill supports multiple variations, frameworks, or options, keep only the
 core workflow and selection guidance in SKILL.md. Move variant-specific details (patterns, examples,
@@ -198,7 +199,7 @@ bigquery-skill/
     └── marketing.md (campaigns, attribution)
 ```
 
-When a user asks about sales metrics, you only reads sales.md.
+When a user asks about sales metrics, you only read sales.md.
 
 Similarly, for skills supporting multiple frameworks or variants, organize by variant:
 
@@ -211,7 +212,7 @@ cloud-deploy/
     └── azure.md (Azure deployment patterns)
 ```
 
-When the user chooses AWS, you only reads aws.md.
+When the user chooses AWS, you only read aws.md.
 
 **Pattern 3: Conditional details**
 
@@ -236,10 +237,10 @@ You read REDLINING.md or OOXML.md only when the user needs those features.
 
 **Important guidelines:**
 
-- **Avoid deeply nested references** - Keep references one level deep from SKILL.md. All reference
+- **Avoid deeply nested references.** Keep references one level deep from SKILL.md. All reference
   files should link directly from SKILL.md.
-- **Structure longer reference files** - For files longer than 100 lines, include a table of
-  contents at the top so you can see the full scope when previewing.
+- **Structure longer reference files.** For files longer than 100 lines, include a table of contents
+  at the top so you can see the full scope when previewing.
 
 ## Skill Creation Process
 
@@ -256,8 +257,8 @@ Follow these steps in order.
 
 ### Skill Naming
 
-- Use lowercase letters, digits, and hyphens only; normalize user-provided titles to hyphen-case
-  (e.g., "Plan Mode" -> `plan-mode`).
+- Use lowercase letters, digits, and hyphens only. Normalize user-provided titles to hyphen-case
+  (e.g., "Plan Mode" becomes `plan-mode`).
 - When generating names, generate a name under 32 characters (letters, digits, hyphens).
 - Prefer short, verb-led phrases that describe the action.
 - Namespace by tool when it improves clarity or triggering (e.g., `gh-address-comments`,
@@ -350,7 +351,7 @@ replace or delete placeholder files.
 When editing the (newly-generated or existing) skill, remember that the skill is being created for
 another instance of you to use. Include information that would be beneficial and non-obvious to you.
 Consider what procedural knowledge, domain-specific details, or reusable assets would help another
-you instance execute these tasks more effectively.
+instance of you execute these tasks more effectively.
 
 #### Start with Reusable Skill Contents
 
@@ -360,8 +361,8 @@ implementing a `brand-guidelines` skill, the user may need to provide brand asse
 store in `assets/`, or documentation to store in `references/`.
 
 Added scripts must be tested by actually running them to ensure there are no bugs and that the
-output matches what is expected. If there are many similar scripts, only a representative sample
-needs to be tested to ensure confidence that they all work while balancing time to completion.
+output matches what is expected. If there are many similar scripts, test a representative sample.
+That gives confidence that they all work without spending too long.
 
 Only create resource directories that are actually required.
 
@@ -374,7 +375,7 @@ Only create resource directories that are actually required.
 Write the YAML front matter with `name` and `description`:
 
 - `name`: The skill name
-- `description`: Write one short line stating when to call the skill. Include distinct triggers; put
+- `description`: Write one short line stating when to call the skill. Include distinct triggers. Put
   capabilities and procedures in the body. For example: "Use when creating or editing Word
   documents."
 

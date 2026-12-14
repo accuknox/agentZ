@@ -1,17 +1,19 @@
 import "server-only"
+import { assignmentMember, assignmentRole, exactPattern } from "./role-queries"
+import { desc, exists, ilike, and, asc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm"
 
 import { createHash, randomUUID } from "node:crypto"
 import type { UrlObject } from "node:url"
 import { cache } from "react"
-import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm"
+
 import { cacheLife, cacheTag } from "next/cache"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
 import {
   assertActiveSuperadmin,
   isActiveSuperadmin,
+  organizationActor,
   preserveActiveSuperadmin,
-  resolveOrganizationSlug,
 } from "@/data/organizations"
 import {
   analyzeRoleReductionEffects,
@@ -186,13 +188,7 @@ export type RoleImpact = {
 
 type RoleActor = {
   organization: { id: string; name: string; slug: string }
-  requestHeaders: Headers
   userId: string
-}
-
-type WorkspaceRoleActor = RoleActor & {
-  superadmin: boolean
-  workspace: RoleWorkspace & { slug: string }
 }
 
 function grantKey(grant: RoleGrantInput) {
@@ -319,17 +315,37 @@ function editorCatalog() {
   }
 }
 
-async function getRoleActor(orgSlug: string): Promise<RoleActor | undefined> {
-  const scope = await resolveOrganizationSlug(orgSlug)
-  if (scope.kind !== "ready" || !scope.organization.superadmin) {
-    return
-  }
+type RoleCascade = {
+  agents: CascadingAgent[]
+  keys: AffectedAPIKey[]
+  losses: WorkspaceAccessLoss[]
+  memberIds: string[]
+}
 
-  return {
-    organization: scope.organization,
-    requestHeaders: scope.organizationSession.requestHeaders,
-    userId: scope.organizationSession.session.user.id,
-  }
+/** roleFingerprint binds a save to the reduction effects its preview showed. */
+function roleFingerprint(
+  roleId: string,
+  updatedAt: string | undefined,
+  name: string,
+  grants: RoleGrant[],
+  cascade: RoleCascade
+) {
+  return createHash("sha256")
+    .update(
+      JSON.stringify({
+        roleId,
+        updatedAt,
+        name,
+        grants,
+        cascade: {
+          agents: cascade.agents.map(({ agentName, workspaceId }) => ({ agentName, workspaceId })),
+          keys: cascade.keys.map(({ id }) => id),
+          losses: cascade.losses.map(({ userId, workspaceId }) => ({ userId, workspaceId })),
+          memberIds: cascade.memberIds,
+        },
+      })
+    )
+    .digest("hex")
 }
 
 function roleEventTrail(
@@ -350,19 +366,6 @@ function roleEventTrail(
     targetId,
     targetType: "role" as const,
     workspaceId,
-  }
-}
-
-async function getDeniedRoleActor(orgSlug: string): Promise<RoleActor | undefined> {
-  const scope = await resolveOrganizationSlug(orgSlug)
-  if (scope.kind !== "ready") {
-    return
-  }
-
-  return {
-    organization: scope.organization,
-    requestHeaders: scope.organizationSession.requestHeaders,
-    userId: scope.organizationSession.session.user.id,
   }
 }
 
@@ -402,15 +405,22 @@ async function validateGrantScopes(organizationId: string, grants: RoleGrantInpu
 }
 
 export async function listOrganizationRoles(orgSlug: string, pageToken?: string) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
   const scope = await resolveRoleManagement(orgSlug)
   if (!scope) return
+  return readOrganizationRoles(scope, pageToken)
+}
+async function readOrganizationRoles(scope: RoleManagement, pageToken?: string) {
+  "use cache: private"
+  cacheLife("minutes")
   cacheTag(
     `organization:${scope.actor.organization.id}:roles`,
     `organization:${scope.actor.organization.id}:user:${scope.actor.userId}:roles`
   )
-  return { organization: scope.actor.organization, ...(await listRoles(scope, pageToken)) }
+  return {
+    organization: scope.actor.organization,
+    workspace: undefined,
+    ...(await listRoles(scope, pageToken)),
+  }
 }
 
 export const getRoleEditorData = cache(
@@ -421,195 +431,84 @@ export const getRoleEditorData = cache(
   }
 )
 
-export async function previewOrganizationRole(
-  orgSlug: string,
+export type RoleLocation = { orgSlug: string; workspaceSlug?: string }
+export async function previewScopedRole(
+  { orgSlug, workspaceSlug }: RoleLocation,
   roleId: string,
   name: string,
   inputs: RoleGrantInput[],
   updatedAt: string
-): Promise<RoleImpact | { error: "forbidden" | "invalid" | "not-found" | "stale" }> {
-  const scope = await resolveRoleManagement(orgSlug)
-  return scope ? previewRole(scope, roleId, name, inputs, updatedAt) : { error: "forbidden" }
-}
-
-export async function saveOrganizationRole(
-  orgSlug: string,
-  roleId: string | undefined,
-  input: { name: string; grants: RoleGrantInput[]; updatedAt?: string; previewFingerprint?: string }
 ) {
-  const scope = await resolveRoleManagement(orgSlug)
-  if (scope) return saveRole(scope, roleId, input)
-  const denied = await getDeniedRoleActor(orgSlug)
-  if (denied) {
+  const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
+  return scope
+    ? previewRole(scope, roleId, name, inputs, updatedAt)
+    : { error: "forbidden" as const }
+}
+async function deniedRole(
+  { orgSlug, workspaceSlug }: RoleLocation,
+  roleId: string,
+  operation: string
+) {
+  const actor: (RoleActor & { workspace?: RoleWorkspace }) | undefined =
+    workspaceSlug === undefined
+      ? await organizationActor(orgSlug, false)
+      : await workspaceActor(orgSlug, workspaceSlug)
+  if (actor) {
+    const workspaceId = actor.workspace?.id
     await getDB()
       .insert(schema.eventTrailEvents)
       .values(
-        roleEventTrail(denied, roleId ? "role.update" : "role.create", roleId ?? "new", "denied")
+        roleEventTrail(
+          actor,
+          (workspaceId ? "workspace_role." : "role.") + operation,
+          roleId,
+          "denied",
+          workspaceId
+        )
       )
   }
   return { error: "forbidden" as const }
 }
-
-export async function getOrganizationRoleUsers(orgSlug: string, roleId: string) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
-  const scope = await resolveRoleManagement(orgSlug)
-  return scope ? loadRoleUsers(scope, roleId) : undefined
+export async function saveScopedRole(
+  location: RoleLocation,
+  roleId: string | undefined,
+  input: Parameters<typeof saveRole>[2]
+) {
+  const scope = await resolveRoleManagement(location.orgSlug, location.workspaceSlug)
+  return scope
+    ? saveRole(scope, roleId, input)
+    : deniedRole(location, roleId ?? "new", roleId ? "update" : "create")
 }
-
-export async function assignOrganizationRoleUsers(
-  orgSlug: string,
+export async function assignScopedRoleUsers(
+  location: RoleLocation,
   roleId: string,
   memberIds: string[]
 ) {
+  const scope = await resolveRoleManagement(location.orgSlug, location.workspaceSlug)
+  return scope ? assignRoleUsers(scope, roleId, memberIds) : deniedRole(location, roleId, "assign")
+}
+export async function deleteScopedRole(location: RoleLocation, roleId: string) {
+  const scope = await resolveRoleManagement(location.orgSlug, location.workspaceSlug)
+  return scope ? removeRole(scope, roleId) : deniedRole(location, roleId, "delete")
+}
+export async function getOrganizationRoleUsers(orgSlug: string, roleId: string) {
   const scope = await resolveRoleManagement(orgSlug)
-  if (scope) return assignRoleUsers(scope, roleId, memberIds)
-  const denied = await getDeniedRoleActor(orgSlug)
-  if (denied) {
-    await getDB()
-      .insert(schema.eventTrailEvents)
-      .values(roleEventTrail(denied, "role.assign", roleId, "denied"))
-  }
-  return { error: "forbidden" as const }
+  if (!scope) return
+  return readRoleUsers(scope, roleId)
 }
 
-export async function deleteOrganizationRole(orgSlug: string, roleId: string) {
-  const scope = await resolveRoleManagement(orgSlug)
-  if (scope) return removeRole(scope, roleId)
-  const denied = await getDeniedRoleActor(orgSlug)
-  if (denied) {
-    await getDB()
-      .insert(schema.eventTrailEvents)
-      .values(roleEventTrail(denied, "role.delete", roleId, "denied"))
-  }
-  return { error: "forbidden" as const }
-}
-
-async function getWorkspaceRoleActor(
-  orgSlug: string,
-  workspaceSlug: string
-): Promise<WorkspaceRoleActor | undefined> {
-  const scope = await resolveOrganizationSlug(orgSlug)
-  if (scope.kind !== "ready") {
-    return
-  }
-
-  let [workspace] = await getDB()
-    .select({
-      id: schema.workspaces.id,
-      name: schema.workspaces.name,
-      slug: schema.workspaces.slug,
-    })
-    .from(schema.workspaces)
-    .where(
-      and(
-        eq(schema.workspaces.organizationId, scope.organization.id),
-        eq(schema.workspaces.slug, workspaceSlug),
-        isNull(schema.workspaces.deletedAt)
-      )
-    )
-    .limit(1)
-  if (!workspace) {
-    ;[workspace] = await getDB()
-      .select({
-        id: schema.workspaces.id,
-        name: schema.workspaces.name,
-        slug: schema.workspaces.slug,
-      })
-      .from(schema.workspaceSlugHistory)
-      .innerJoin(
-        schema.workspaces,
-        and(
-          eq(schema.workspaces.id, schema.workspaceSlugHistory.workspaceId),
-          eq(schema.workspaces.organizationId, schema.workspaceSlugHistory.organizationId)
-        )
-      )
-      .where(
-        and(
-          eq(schema.workspaceSlugHistory.organizationId, scope.organization.id),
-          eq(schema.workspaceSlugHistory.slug, workspaceSlug),
-          isNull(schema.workspaces.deletedAt)
-        )
-      )
-      .limit(1)
-  }
-  if (!workspace) {
-    return
-  }
-
-  const [authority] = await getDB()
-    .select({ systemRole: schema.roleScopes.systemRole })
-    .from(schema.memberRoleAssignments)
-    .innerJoin(
-      schema.members,
-      and(
-        eq(schema.memberRoleAssignments.memberId, schema.members.id),
-        eq(schema.memberRoleAssignments.organizationId, schema.members.organizationId)
-      )
-    )
-    .innerJoin(
-      schema.roleScopes,
-      and(
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-        eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .where(
-      and(
-        eq(schema.members.organizationId, scope.organization.id),
-        eq(schema.members.userId, scope.organizationSession.session.user.id),
-        isNull(schema.members.disabledAt),
-        eq(schema.roleScopes.immutable, true),
-        sql`(
-          (${schema.roleScopes.systemRole} = 'superadmin' AND
-            ${schema.roleScopes.workspaceId} IS NULL) OR
-          (${schema.roleScopes.systemRole} = 'workspace_admin' AND
-            ${schema.roleScopes.workspaceId} = ${workspace.id})
-        )`
-      )
-    )
-    .orderBy(sql`${schema.roleScopes.systemRole} = 'superadmin' DESC`)
-    .limit(1)
-  if (!authority) {
-    return
-  }
-
-  return {
-    organization: scope.organization,
-    requestHeaders: scope.organizationSession.requestHeaders,
-    superadmin: authority.systemRole === "superadmin",
-    userId: scope.organizationSession.session.user.id,
-    workspace,
-  }
-}
-
-async function getDeniedWorkspaceRoleActor(
-  orgSlug: string,
-  workspaceSlug: string
-): Promise<WorkspaceRoleActor | undefined> {
-  const actor = await getDeniedRoleActor(orgSlug)
-  if (!actor) {
-    return
-  }
+async function workspaceActor(orgSlug: string, workspaceSlug: string) {
+  const actor = await organizationActor(orgSlug, false)
+  if (!actor) return
+  const { workspaces } = schema
   const [workspace] = await getDB()
-    .select({
-      id: schema.workspaces.id,
-      name: schema.workspaces.name,
-      slug: schema.workspaces.slug,
-    })
-    .from(schema.workspaces)
+    .select({ id: workspaces.id, name: workspaces.name, slug: workspaces.slug })
+    .from(workspaces)
     .where(
       and(
-        eq(schema.workspaces.organizationId, actor.organization.id),
-        isNull(schema.workspaces.deletedAt),
-        sql`(
-          ${schema.workspaces.slug} = ${workspaceSlug} OR EXISTS (
-            SELECT 1 FROM workspace_slug_history
-            WHERE workspace_slug_history.organization_id = ${actor.organization.id}
-              AND workspace_slug_history.workspace_id = ${schema.workspaces.id}
-              AND workspace_slug_history.slug = ${workspaceSlug}
-          )
-        )`
+        eq(workspaces.organizationId, actor.organization.id),
+        eq(workspaces.slug, workspaceSlug),
+        isNull(workspaces.deletedAt)
       )
     )
     .limit(1)
@@ -617,7 +516,7 @@ async function getDeniedWorkspaceRoleActor(
     return
   }
 
-  return { ...actor, superadmin: false, workspace }
+  return { ...actor, workspace }
 }
 
 function validWorkspaceGrants(workspaceId: string, grants: RoleGrantInput[]) {
@@ -639,13 +538,19 @@ type RoleManagement = {
   workspace: (RoleWorkspace & { slug: string }) | null
 }
 
-async function resolveRoleManagement(orgSlug: string, workspaceSlug?: string) {
-  if (workspaceSlug) {
-    const actor = await getWorkspaceRoleActor(orgSlug, workspaceSlug)
-    return actor ? { actor, superadmin: actor.superadmin, workspace: actor.workspace } : undefined
+const resolveRoleManagement = cache(async (orgSlug: string, workspaceSlug?: string) => {
+  if (workspaceSlug !== undefined) {
+    const actor = await workspaceActor(orgSlug, workspaceSlug)
+    if (!actor) return
+    const [authority] = await roleAuthority(getDB(), actor, actor.workspace)
+    if (!authority) return
+    return {
+      actor: { organization: actor.organization, userId: actor.userId },
+      superadmin: authority.systemRole === "superadmin",
+      workspace: actor.workspace,
+    }
   }
-
-  const actor = await getRoleActor(orgSlug)
+  const actor = await organizationActor(orgSlug)
   if (!actor) {
     return
   }
@@ -653,8 +558,12 @@ async function resolveRoleManagement(orgSlug: string, workspaceSlug?: string) {
   if (!superadmin) {
     return
   }
-  return { actor, superadmin: true, workspace: null }
-}
+  return {
+    actor: { organization: actor.organization, userId: actor.userId },
+    superadmin: true,
+    workspace: null,
+  }
+})
 
 function roleScope(scope: RoleManagement) {
   return and(
@@ -665,26 +574,37 @@ function roleScope(scope: RoleManagement) {
   )
 }
 
-function managementAuthority(scope: RoleManagement) {
-  const { actor, workspace } = scope
-  return and(
-    eq(schema.members.organizationId, actor.organization.id),
-    eq(schema.members.userId, actor.userId),
-    isNull(schema.members.disabledAt),
-    eq(schema.memberRoleAssignments.organizationId, actor.organization.id),
-    eq(schema.roleScopes.organizationId, actor.organization.id),
-    eq(schema.roleScopes.immutable, true),
-    workspace
-      ? sql`(
-          (${schema.roleScopes.systemRole} = 'superadmin' AND
-            ${schema.roleScopes.workspaceId} IS NULL) OR
-          (${schema.roleScopes.systemRole} = 'workspace_admin' AND
-            ${schema.roleScopes.workspaceId} = ${workspace.id})
-        )`
-      : and(eq(schema.roleScopes.systemRole, "superadmin"), isNull(schema.roleScopes.workspaceId))
-  )
+function roleAuthority(
+  db: Pick<ReturnType<typeof getDB>, "select">,
+  actor: RoleActor,
+  workspace: RoleManagement["workspace"]
+) {
+  const { members, roleScopes, memberRoleAssignments } = schema
+  return db
+    .select({ systemRole: roleScopes.systemRole })
+    .from(memberRoleAssignments)
+    .innerJoin(members, assignmentMember)
+    .innerJoin(roleScopes, assignmentRole)
+    .where(
+      and(
+        eq(members.organizationId, actor.organization.id),
+        eq(members.userId, actor.userId),
+        isNull(members.disabledAt),
+        eq(roleScopes.immutable, true),
+        or(
+          and(eq(roleScopes.systemRole, "superadmin"), isNull(roleScopes.workspaceId)),
+          workspace
+            ? and(
+                eq(roleScopes.systemRole, "workspace_admin"),
+                eq(roleScopes.workspaceId, workspace.id)
+              )
+            : undefined
+        )
+      )
+    )
+    .orderBy(desc(eq(roleScopes.systemRole, "superadmin")))
+    .limit(1)
 }
-
 function grantScope(scope: RoleManagement) {
   return and(
     eq(schema.permissionGrants.organizationId, scope.actor.organization.id),
@@ -692,30 +612,33 @@ function grantScope(scope: RoleManagement) {
   )
 }
 
+function roleAssignments(db: Pick<ReturnType<typeof getDB>, "$count">) {
+  const { memberRoles, teamRoles, roleScopes } = schema
+  return {
+    users: db.$count(
+      memberRoles,
+      and(
+        eq(memberRoles.organizationId, roleScopes.organizationId),
+        eq(memberRoles.roleId, roleScopes.roleId)
+      )
+    ),
+    teams: db.$count(
+      teamRoles,
+      and(
+        eq(teamRoles.organizationId, roleScopes.organizationId),
+        eq(teamRoles.roleId, roleScopes.roleId)
+      )
+    ),
+  }
+}
+function roleSummary() {
+  const { roleId: id, immutable, displayName: name, systemRole, updatedAt } = schema.roleScopes
+  return { id, immutable, name, systemRole, updatedAt, ...roleAssignments(getDB()) }
+}
 async function listRoles(scope: RoleManagement, pageToken?: string) {
   const cursor = decodePageToken(rolePageCursor, pageToken)
   const rows = await getDB()
-    .select({
-      id: schema.roleScopes.roleId,
-      immutable: schema.roleScopes.immutable,
-      name: schema.roleScopes.displayName,
-      systemRole: schema.roleScopes.systemRole,
-      updatedAt: schema.roleScopes.updatedAt,
-      users: sql<number>`(
-        SELECT count(*)::int FROM member_roles
-        WHERE member_roles.role_id =
-          ${sql.identifier("role_scopes")}.${schema.roleScopes.roleId}
-          AND member_roles.organization_id =
-            ${sql.identifier("role_scopes")}.${schema.roleScopes.organizationId}
-      )`,
-      teams: sql<number>`(
-        SELECT count(*)::int FROM team_roles
-        WHERE team_roles.role_id =
-          ${sql.identifier("role_scopes")}.${schema.roleScopes.roleId}
-          AND team_roles.organization_id =
-            ${sql.identifier("role_scopes")}.${schema.roleScopes.organizationId}
-      )`,
-    })
+    .select(roleSummary())
     .from(schema.roleScopes)
     .where(
       and(
@@ -751,22 +674,14 @@ async function listRoles(scope: RoleManagement, pageToken?: string) {
         )
     : []
 
+  const byRole = Map.groupBy(stored, (row) => row.roleId)
   const roles = page.map((row): OrganizationRoleSummary => {
-    const roleGrants = stored.filter(({ roleId }) => roleId === row.id)
-    const expected = expandPermissionGrants(
-      roleGrants
-        .filter(({ locked }) => !locked)
-        .map(({ workspaceId, resource, action }) => ({ workspaceId, resource, action }))
-    )
+    const roleGrants = byRole.get(row.id) ?? []
+    const expected = expandPermissionGrants(roleGrants.filter((grant) => !grant.locked))
+    const storedLocks = new Map(roleGrants.map((grant) => [grantKey(grant), grant.locked]))
     const expanded =
       expected.length === roleGrants.length &&
-      expected.every((grant) =>
-        roleGrants.some(
-          (candidate) =>
-            grantKey(candidate) === grantKey(grant) && candidate.locked === grant.locked
-        )
-      )
-
+      expected.every((grant) => storedLocks.get(grantKey(grant)) === grant.locked)
     return {
       ...row,
       permissionCount: roleGrants.length,
@@ -778,6 +693,56 @@ async function listRoles(scope: RoleManagement, pageToken?: string) {
   return {
     nextPageToken: hasNextPage && last ? encodePageToken({ id: last.id, name: last.name }) : "",
     roles,
+  }
+}
+
+export const getRoleIdentity = cache(async (orgSlug: string, roleId: string) => {
+  const scope = await resolveRoleManagement(orgSlug)
+  if (!scope) return
+  return readRoleIdentity(scope, roleId)
+})
+export const getWorkspaceRoleIdentity = cache(
+  async (orgSlug: string, workspaceSlug: string, roleId: string) => {
+    const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
+    if (!scope?.workspace) return
+    return {
+      ...(await readRoleIdentity(scope, roleId)),
+      workspace: scope.workspace,
+      superadmin: scope.superadmin,
+    }
+  }
+)
+const readRoleRow = cache(
+  async (organizationId: string, workspaceId: string | null, roleId: string) => {
+    const [role] = await getDB()
+      .select(roleSummary())
+      .from(schema.roleScopes)
+      .where(
+        and(
+          eq(schema.roleScopes.organizationId, organizationId),
+          workspaceId
+            ? eq(schema.roleScopes.workspaceId, workspaceId)
+            : isNull(schema.roleScopes.workspaceId),
+          eq(schema.roleScopes.roleId, roleId)
+        )
+      )
+      .limit(1)
+    return role
+  }
+)
+
+async function readRoleIdentity(scope: RoleManagement, roleId: string) {
+  const role = await readRoleRow(scope.actor.organization.id, scope.workspace?.id ?? null, roleId)
+  return {
+    organization: scope.actor.organization,
+    role: role
+      ? {
+          id: role.id,
+          name: role.name,
+          immutable: role.immutable,
+          updatedAt: dayjs(role.updatedAt).toISOString(),
+        }
+      : undefined,
   }
 }
 
@@ -803,31 +768,7 @@ async function loadRoleEditor(scope: RoleManagement, roleId?: string): Promise<R
     return base
   }
 
-  const [role] = await getDB()
-    .select({
-      id: schema.roleScopes.roleId,
-      immutable: schema.roleScopes.immutable,
-      name: schema.roleScopes.displayName,
-      systemRole: schema.roleScopes.systemRole,
-      updatedAt: schema.roleScopes.updatedAt,
-      users: sql<number>`(
-        SELECT count(*)::int FROM member_roles
-        WHERE member_roles.role_id =
-          ${sql.identifier("role_scopes")}.${schema.roleScopes.roleId}
-          AND member_roles.organization_id =
-            ${sql.identifier("role_scopes")}.${schema.roleScopes.organizationId}
-      )`,
-      teams: sql<number>`(
-        SELECT count(*)::int FROM team_roles
-        WHERE team_roles.role_id =
-          ${sql.identifier("role_scopes")}.${schema.roleScopes.roleId}
-          AND team_roles.organization_id =
-            ${sql.identifier("role_scopes")}.${schema.roleScopes.organizationId}
-      )`,
-    })
-    .from(schema.roleScopes)
-    .where(and(roleScope(scope), eq(schema.roleScopes.roleId, roleId)))
-    .limit(1)
+  const role = await readRoleRow(scope.actor.organization.id, scope.workspace?.id ?? null, roleId)
   if (!role) {
     return base
   }
@@ -907,28 +848,19 @@ async function previewRole(
       ? scope.workspace.name
       : grant.workspaceId
         ? "Workspace grant removed"
-        : "Organisation grant removed",
+        : "Organization grant removed",
   }))
 
   if (!scope.workspace && removed.length) {
-    const [assignments] = await getDB()
-      .select({
-        users: sql<number>`(
-          SELECT count(*)::int FROM member_roles
-          WHERE role_id = ${roleId} AND organization_id = ${scope.actor.organization.id}
-        )`,
-        teams: sql<number>`(
-          SELECT count(*)::int FROM team_roles
-          WHERE role_id = ${roleId} AND organization_id = ${scope.actor.organization.id}
-        )`,
-      })
+    const [assignments = { users: 0, teams: 0 }] = await getDB()
+      .select(roleAssignments(getDB()))
       .from(schema.roleScopes)
       .where(and(roleScope(scope), eq(schema.roleScopes.roleId, roleId)))
       .limit(1)
-    if ((assignments?.users ?? 0) || (assignments?.teams ?? 0)) {
+    if (assignments.users || assignments.teams) {
       items.unshift({
         id: "assignments",
-        label: `${assignments?.users ?? 0} user and ${assignments?.teams ?? 0} team assignments may lose access`,
+        label: `${assignments.users} user and ${assignments.teams} team assignments may lose access`,
         detail: "Effective access remains the allow-only union of every other direct Role.",
       })
     }
@@ -954,10 +886,7 @@ async function previewRole(
     ...effects.losses.map((loss) => ({
       detail: `${loss.name} loses their final role-derived access path.`,
       group: "Access loss",
-      href: {
-        pathname: `/orgs/${scope.actor.organization.slug}/access/${loss.memberId}`,
-        query: { scope: loss.workspaceId },
-      },
+      href: { pathname: `/orgs/${scope.actor.organization.slug}/users/${loss.memberId}/access` },
       id: `workspace-loss:${loss.userId}:${loss.workspaceId}`,
       label: loss.workspace,
       severity: "critical" as const,
@@ -985,25 +914,7 @@ async function previewRole(
   )
 
   return {
-    fingerprint: createHash("sha256")
-      .update(
-        JSON.stringify({
-          roleId,
-          updatedAt,
-          name,
-          grants,
-          cascade: {
-            agents: effects.agents.map(({ agentName, workspaceId }) => ({
-              agentName,
-              workspaceId,
-            })),
-            keys: effects.keys.map(({ id }) => id),
-            losses: effects.losses.map(({ userId, workspaceId }) => ({ userId, workspaceId })),
-            memberIds: effects.memberIds,
-          },
-        })
-      )
-      .digest("hex"),
+    fingerprint: roleFingerprint(roleId, updatedAt, name, grants, effects),
     grants,
     items,
     reduction: removed.length > 0,
@@ -1035,16 +946,7 @@ async function saveRole(
       .where(eq(schema.organizations.id, actor.organization.id))
       .for("update")
 
-    const [authorized] = await tx
-      .select({ systemRole: schema.roleScopes.systemRole })
-      .from(schema.memberRoleAssignments)
-      .innerJoin(schema.members, eq(schema.members.id, schema.memberRoleAssignments.memberId))
-      .innerJoin(
-        schema.roleScopes,
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId)
-      )
-      .where(managementAuthority(scope))
-      .limit(1)
+    const [authorized] = await roleAuthority(tx, actor, workspace)
     if (!authorized) {
       await tx
         .insert(schema.eventTrailEvents)
@@ -1093,8 +995,8 @@ async function saveRole(
       .where(
         and(
           roleScope(scope),
-          sql`lower(btrim(${schema.roleScopes.displayName})) = lower(btrim(${input.name}))`,
-          roleId ? sql`${schema.roleScopes.roleId} <> ${roleId}` : undefined
+          ilike(schema.roleScopes.displayName, exactPattern(input.name)),
+          roleId ? ne(schema.roleScopes.roleId, roleId) : undefined
         )
       )
       .limit(1)
@@ -1104,14 +1006,7 @@ async function saveRole(
     let before: { name: string; updatedAt: Date } | undefined
     let oldGrants: RoleGrantInput[] = []
     let reduction = false
-    let cascade:
-      | {
-          agents: CascadingAgent[]
-          keys: AffectedAPIKey[]
-          losses: WorkspaceAccessLoss[]
-          memberIds: string[]
-        }
-      | undefined
+    let cascade: RoleCascade | undefined
     if (id) {
       ;[before] = await tx
         .select({ name: schema.roleScopes.displayName, updatedAt: schema.roleScopes.updatedAt })
@@ -1132,18 +1027,9 @@ async function saveRole(
           .where(and(roleScope(scope), eq(schema.roleScopes.roleId, id)))
           .limit(1)
         if (!immutable) return { error: "not-found" as const }
-        await tx.insert(schema.eventTrailEvents).values({
-          actorId: actor.userId,
-          actorType: "user",
-          action,
-          category: "role",
-          id: `event-trail-${randomUUID()}`,
-          organizationId: actor.organization.id,
-          result: "denied",
-          targetId: id,
-          targetType: "role",
-          workspaceId: workspace?.id,
-        })
+        await tx
+          .insert(schema.eventTrailEvents)
+          .values(roleEventTrail(actor, action, id, "denied", workspace?.id))
         return { error: "immutable" as const }
       }
       if (dayjs(before.updatedAt).toISOString() !== input.updatedAt) {
@@ -1212,25 +1098,7 @@ async function saveRole(
         id,
         removedWorkspaceIds
       )
-      const fingerprint = createHash("sha256")
-        .update(
-          JSON.stringify({
-            roleId: id,
-            updatedAt: input.updatedAt,
-            name: input.name,
-            grants,
-            cascade: {
-              agents: cascade.agents.map(({ agentName, workspaceId }) => ({
-                agentName,
-                workspaceId,
-              })),
-              keys: cascade.keys.map(({ id: keyId }) => keyId),
-              losses: cascade.losses.map(({ userId, workspaceId }) => ({ userId, workspaceId })),
-              memberIds: cascade.memberIds,
-            },
-          })
-        )
-        .digest("hex")
+      const fingerprint = roleFingerprint(id, input.updatedAt, input.name, grants, cascade)
       if (reduction && fingerprint !== input.previewFingerprint) {
         return { error: "preview-required" as const }
       }
@@ -1332,9 +1200,7 @@ async function saveRole(
       })
     }
     await tx.insert(schema.eventTrailEvents).values({
-      actorId: actor.userId,
-      actorType: "user",
-      action,
+      ...roleEventTrail(actor, action, id, "succeeded", workspace?.id),
       after: [
         { field: "name", value: input.name },
         { field: "state", value: `${grants.length} Permission Grants` },
@@ -1345,13 +1211,6 @@ async function saveRole(
             { field: "state", value: `${oldGrants.length} Permission Grants` },
           ]
         : null,
-      category: "role",
-      id: `event-trail-${randomUUID()}`,
-      organizationId: actor.organization.id,
-      result: "succeeded",
-      targetId: id,
-      targetType: "role",
-      workspaceId: workspace?.id,
     })
     return workspace
       ? { cleanupId, roleId: id, organizationId: actor.organization.id, workspaceId: workspace.id }
@@ -1359,10 +1218,19 @@ async function saveRole(
   })
 }
 
-async function loadRoleUsers(scope: RoleManagement, roleId: string) {
+async function readRoleUsers(scope: RoleManagement, roleId: string) {
+  "use cache: private"
+  cacheLife("minutes")
+  const root = `organization:${scope.actor.organization.id}`
+  cacheTag(`${root}:roles`, `${root}:role:${roleId}`)
+  if (scope.workspace)
+    cacheTag(
+      `${root}:workspace:${scope.workspace.id}:roles`,
+      `${root}:workspace:${scope.workspace.id}:role:${roleId}`
+    )
   const editor = await loadRoleEditor(scope, roleId)
   if (!editor.role) {
-    return
+    return null
   }
   const users = await getDB()
     .select({
@@ -1370,12 +1238,18 @@ async function loadRoleUsers(scope: RoleManagement, roleId: string) {
       image: schema.users.image,
       memberId: schema.members.id,
       name: schema.users.name,
-      assigned: sql<boolean>`EXISTS (
-        SELECT 1 FROM member_roles
-        WHERE member_roles.member_id = ${schema.members.id}
-          AND member_roles.role_id = ${roleId}
-          AND member_roles.organization_id = ${scope.actor.organization.id}
-      )`,
+      assigned: exists(
+        getDB()
+          .select({ id: schema.memberRoles.memberId })
+          .from(schema.memberRoles)
+          .where(
+            and(
+              eq(schema.memberRoles.memberId, schema.members.id),
+              eq(schema.memberRoles.roleId, roleId),
+              eq(schema.memberRoles.organizationId, scope.actor.organization.id)
+            )
+          )
+      ).mapWith(Boolean),
     })
     .from(schema.members)
     .innerJoin(schema.users, eq(schema.users.id, schema.members.userId))
@@ -1392,6 +1266,7 @@ async function loadRoleUsers(scope: RoleManagement, roleId: string) {
 
 async function assignRoleUsers(scope: RoleManagement, roleId: string, memberIds: string[]) {
   const { actor, workspace } = scope
+  const action = workspace ? "workspace_role.assign" : "role.assign"
   const selected = [...new Set(memberIds)]
   return preserveActiveSuperadmin(() =>
     getDB().transaction(async (tx) => {
@@ -1409,41 +1284,14 @@ async function assignRoleUsers(scope: RoleManagement, roleId: string, memberIds:
         .limit(1)
       if (!role) return { error: "not-found" as const }
 
-      const [authority] = await tx
-        .select({ systemRole: schema.roleScopes.systemRole })
-        .from(schema.memberRoleAssignments)
-        .innerJoin(
-          schema.members,
-          and(
-            eq(schema.memberRoleAssignments.memberId, schema.members.id),
-            eq(schema.memberRoleAssignments.organizationId, schema.members.organizationId)
-          )
-        )
-        .innerJoin(
-          schema.roleScopes,
-          and(
-            eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-            eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-          )
-        )
-        .where(managementAuthority(scope))
-        .orderBy(sql`${schema.roleScopes.systemRole} = 'superadmin' DESC`)
-        .limit(1)
+      const [authority] = await roleAuthority(tx, actor, workspace)
       if (
         !authority ||
         (role.systemRole === "workspace_admin" && authority.systemRole !== "superadmin")
       ) {
         await tx
           .insert(schema.eventTrailEvents)
-          .values(
-            roleEventTrail(
-              actor,
-              workspace ? "workspace_role.assign" : "role.assign",
-              roleId,
-              "denied",
-              workspace?.id
-            )
-          )
+          .values(roleEventTrail(actor, action, roleId, "denied", workspace?.id))
         return { error: "forbidden" as const }
       }
 
@@ -1504,18 +1352,9 @@ async function assignRoleUsers(scope: RoleManagement, roleId: string, memberIds:
       await projectMemberRoleTransports(tx, actor.organization.id, affected)
 
       await tx.insert(schema.eventTrailEvents).values({
-        actorId: actor.userId,
-        actorType: "user",
-        action: workspace ? "workspace_role.assign" : "role.assign",
+        ...roleEventTrail(actor, action, roleId, "succeeded", workspace?.id),
         after: selected.map((memberId) => ({ field: "member_id" as const, value: memberId })),
         before: current.map(({ memberId }) => ({ field: "member_id" as const, value: memberId })),
-        category: "role",
-        id: `event-trail-${randomUUID()}`,
-        organizationId: actor.organization.id,
-        result: "succeeded",
-        targetId: roleId,
-        targetType: "role",
-        workspaceId: workspace?.id,
       })
       return workspace
         ? { organizationId: actor.organization.id, workspaceId: workspace.id }
@@ -1526,6 +1365,7 @@ async function assignRoleUsers(scope: RoleManagement, roleId: string, memberIds:
 
 async function removeRole(scope: RoleManagement, roleId: string) {
   const { actor, workspace } = scope
+  const action = workspace ? "workspace_role.delete" : "role.delete"
   return getDB().transaction(async (tx) => {
     await tx
       .select({ id: schema.organizations.id })
@@ -1543,40 +1383,39 @@ async function removeRole(scope: RoleManagement, roleId: string) {
     if (role.immutable) {
       await tx
         .insert(schema.eventTrailEvents)
-        .values(
-          roleEventTrail(
-            actor,
-            workspace ? "workspace_role.delete" : "role.delete",
-            roleId,
-            "denied",
-            workspace?.id
-          )
-        )
+        .values(roleEventTrail(actor, action, roleId, "denied", workspace?.id))
       return { error: "immutable" as const }
     }
 
     const [references] = await tx
       .select({
-        users: sql<number>`(
-          SELECT count(*)::int FROM member_roles
-          WHERE role_id = ${roleId} AND organization_id = ${actor.organization.id}
-        )`,
-        teams: sql<number>`(
-          SELECT count(*)::int FROM team_roles
-          WHERE role_id = ${roleId} AND organization_id = ${actor.organization.id}
-        )`,
-        invitations: sql<number>`(
-          SELECT count(*)::int FROM invitation_roles
-          JOIN organization_invitations ON organization_invitations.id = invitation_roles.invitation_id
-          WHERE invitation_roles.role_id = ${roleId}
-            AND invitation_roles.organization_id = ${actor.organization.id}
-            AND organization_invitations.organization_id = ${actor.organization.id}
-            AND organization_invitations.status = 'pending'
-        )`,
-        socialDefaults: sql<number>`(
-          SELECT count(*)::int FROM social_admission_default_roles
-          WHERE role_id = ${roleId} AND organization_id = ${actor.organization.id}
-        )`,
+        ...roleAssignments(tx),
+        invitations: tx.$count(
+          schema.invitationRoles,
+          and(
+            eq(schema.invitationRoles.roleId, roleId),
+            eq(schema.invitationRoles.organizationId, actor.organization.id),
+            inArray(
+              schema.invitationRoles.invitationId,
+              tx
+                .select({ id: schema.organizationInvitations.id })
+                .from(schema.organizationInvitations)
+                .where(
+                  and(
+                    eq(schema.organizationInvitations.organizationId, actor.organization.id),
+                    eq(schema.organizationInvitations.status, "pending")
+                  )
+                )
+            )
+          )
+        ),
+        socialDefaults: tx.$count(
+          schema.socialAdmissionDefaultRoles,
+          and(
+            eq(schema.socialAdmissionDefaultRoles.roleId, roleId),
+            eq(schema.socialAdmissionDefaultRoles.organizationId, actor.organization.id)
+          )
+        ),
       })
       .from(schema.roleScopes)
       .where(and(roleScope(scope), eq(schema.roleScopes.roleId, roleId)))
@@ -1591,28 +1430,11 @@ async function removeRole(scope: RoleManagement, roleId: string) {
     ]
     if (blockers.length) return { error: "referenced" as const, references: blockers }
 
-    const [authorized] = await tx
-      .select({ systemRole: schema.roleScopes.systemRole })
-      .from(schema.memberRoleAssignments)
-      .innerJoin(schema.members, eq(schema.members.id, schema.memberRoleAssignments.memberId))
-      .innerJoin(
-        schema.roleScopes,
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId)
-      )
-      .where(managementAuthority(scope))
-      .limit(1)
+    const [authorized] = await roleAuthority(tx, actor, workspace)
     if (!authorized) {
       await tx
         .insert(schema.eventTrailEvents)
-        .values(
-          roleEventTrail(
-            actor,
-            workspace ? "workspace_role.delete" : "role.delete",
-            roleId,
-            "denied",
-            workspace?.id
-          )
-        )
+        .values(roleEventTrail(actor, action, roleId, "denied", workspace?.id))
       return { error: "forbidden" as const }
     }
 
@@ -1636,17 +1458,8 @@ async function removeRole(scope: RoleManagement, roleId: string) {
         )
       )
     await tx.insert(schema.eventTrailEvents).values({
-      actorId: actor.userId,
-      actorType: "user",
-      action: workspace ? "workspace_role.delete" : "role.delete",
+      ...roleEventTrail(actor, action, roleId, "succeeded", workspace?.id),
       before: [{ field: "name", value: role.name }],
-      category: "role",
-      id: `event-trail-${randomUUID()}`,
-      organizationId: actor.organization.id,
-      result: "succeeded",
-      targetId: roleId,
-      targetType: "role",
-      workspaceId: workspace?.id,
     })
     return workspace
       ? { organizationId: actor.organization.id, workspaceId: workspace.id }
@@ -1659,10 +1472,16 @@ export async function listWorkspaceRoles(
   workspaceSlug: string,
   pageToken?: string
 ) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
   const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
   if (!scope?.workspace) return
+  return readWorkspaceRoles({ ...scope, workspace: scope.workspace }, pageToken)
+}
+async function readWorkspaceRoles(
+  scope: RoleManagement & { workspace: NonNullable<RoleManagement["workspace"]> },
+  pageToken?: string
+) {
+  "use cache: private"
+  cacheLife("minutes")
   cacheTag(
     `organization:${scope.actor.organization.id}:roles`,
     `organization:${scope.actor.organization.id}:workspace:${scope.workspace.id}:roles`,
@@ -1692,89 +1511,13 @@ export const getWorkspaceRoleEditorData = cache(
   }
 )
 
-export async function previewWorkspaceRole(
-  orgSlug: string,
-  workspaceSlug: string,
-  roleId: string,
-  name: string,
-  inputs: RoleGrantInput[],
-  updatedAt: string
-): Promise<RoleImpact | { error: "forbidden" | "invalid" | "not-found" | "stale" }> {
-  const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
-  return scope?.workspace
-    ? previewRole(scope, roleId, name, inputs, updatedAt)
-    : { error: "forbidden" }
-}
-
-export async function saveWorkspaceRole(
-  orgSlug: string,
-  workspaceSlug: string,
-  roleId: string | undefined,
-  input: { name: string; grants: RoleGrantInput[]; updatedAt?: string; previewFingerprint?: string }
-) {
-  const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
-  if (scope?.workspace) return saveRole(scope, roleId, input)
-  const denied = await getDeniedWorkspaceRoleActor(orgSlug, workspaceSlug)
-  if (denied) {
-    await getDB()
-      .insert(schema.eventTrailEvents)
-      .values(
-        roleEventTrail(
-          denied,
-          roleId ? "workspace_role.update" : "workspace_role.create",
-          roleId ?? "new",
-          "denied",
-          denied.workspace.id
-        )
-      )
-  }
-  return { error: "forbidden" as const }
-}
-
 export async function getWorkspaceRoleUsers(
   orgSlug: string,
   workspaceSlug: string,
   roleId: string
 ) {
-  "use cache: private"
-  cacheLife({ stale: 30 })
   const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
   if (!scope?.workspace) return
-  const editor = await loadRoleUsers(scope, roleId)
-  return editor
-    ? { ...editor, superadmin: scope.superadmin, workspace: scope.workspace }
-    : undefined
-}
-
-export async function assignWorkspaceRoleUsers(
-  orgSlug: string,
-  workspaceSlug: string,
-  roleId: string,
-  memberIds: string[]
-) {
-  const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
-  if (scope?.workspace) return assignRoleUsers(scope, roleId, memberIds)
-  const denied = await getDeniedWorkspaceRoleActor(orgSlug, workspaceSlug)
-  if (denied) {
-    await getDB()
-      .insert(schema.eventTrailEvents)
-      .values(
-        roleEventTrail(denied, "workspace_role.assign", roleId, "denied", denied.workspace.id)
-      )
-  }
-  return { error: "forbidden" as const }
-}
-
-export async function deleteWorkspaceRole(orgSlug: string, workspaceSlug: string, roleId: string) {
-  const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
-  if (scope?.workspace) return removeRole(scope, roleId)
-  const denied = await getDeniedWorkspaceRoleActor(orgSlug, workspaceSlug)
-  if (denied) {
-    await getDB()
-      .insert(schema.eventTrailEvents)
-      .values(
-        roleEventTrail(denied, "workspace_role.delete", roleId, "denied", denied.workspace.id)
-      )
-  }
-  return { error: "forbidden" as const }
+  const editor = await readRoleUsers(scope, roleId)
+  return editor && { ...editor, superadmin: scope.superadmin, workspace: scope.workspace }
 }

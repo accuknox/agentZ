@@ -27,6 +27,6 @@ import (
 func RegisterWithManager(mgr ctrl.Manager, kubeClient client.Client) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.MCPConnection{}).
 		WithValidator(NewValidator(kubeClient)).
-		WithDefaulter(NewDefaulter()).
+		WithDefaulter(&Defaulter{}).
 		Complete()
 }

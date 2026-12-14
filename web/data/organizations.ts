@@ -1,9 +1,16 @@
 import "server-only"
+import { assignmentMember, roleJoin, grantJoin } from "./role-queries"
 
+import { ensureTenant } from "@/lib/gateway/client"
+import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { organizationSessionTag } from "./cache"
+import { cacheLife, cacheTag } from "next/cache"
 import type { Route } from "next"
 import { cache } from "react"
 import { and, asc, countDistinct, eq, isNotNull, isNull, or } from "drizzle-orm"
 import { getDB, schema } from "@/db"
+import { getEnv } from "@/lib/env"
+import { headers } from "next/headers"
 import { getAuth, getAuthSession } from "@/lib/auth"
 
 export type OrganizationSummary = {
@@ -33,20 +40,8 @@ export async function assertActiveSuperadmin(db: OrganizationDatabase, organizat
   const [row] = await db
     .select({ count: countDistinct(schema.memberRoleAssignments.memberId) })
     .from(schema.memberRoleAssignments)
-    .innerJoin(
-      schema.members,
-      and(
-        eq(schema.members.id, schema.memberRoleAssignments.memberId),
-        eq(schema.members.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .innerJoin(
-      schema.roleScopes,
-      and(
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-        eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
+    .innerJoin(schema.members, assignmentMember)
+    .innerJoin(schema.roleScopes, roleJoin(schema.memberRoleAssignments))
     .where(
       and(
         eq(schema.memberRoleAssignments.organizationId, organizationId),
@@ -65,20 +60,8 @@ export async function isActiveSuperadmin(
   const [role] = await db
     .select({ id: schema.memberRoleAssignments.roleId })
     .from(schema.memberRoleAssignments)
-    .innerJoin(
-      schema.members,
-      and(
-        eq(schema.memberRoleAssignments.memberId, schema.members.id),
-        eq(schema.memberRoleAssignments.organizationId, schema.members.organizationId)
-      )
-    )
-    .innerJoin(
-      schema.roleScopes,
-      and(
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-        eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
+    .innerJoin(schema.members, assignmentMember)
+    .innerJoin(schema.roleScopes, roleJoin(schema.memberRoleAssignments))
     .where(
       and(
         eq(schema.members.organizationId, organizationId),
@@ -106,13 +89,7 @@ export async function lockOrganizationForSuperadmin(
   return isActiveSuperadmin(db, organizationId, userId)
 }
 
-export const getOrganizationSession = cache(async () => {
-  const authSession = await getAuthSession()
-  if (!authSession) {
-    return
-  }
-  const { requestHeaders, session } = authSession
-
+async function accessibleOrganizations(userId: string): Promise<OrganizationSummary[]> {
   const db = getDB()
   const organizationRows = db
     .select({
@@ -123,7 +100,7 @@ export const getOrganizationSession = cache(async () => {
     })
     .from(schema.members)
     .innerJoin(schema.organizations, eq(schema.organizations.id, schema.members.organizationId))
-    .where(and(eq(schema.members.userId, session.user.id), isNull(schema.members.disabledAt)))
+    .where(and(eq(schema.members.userId, userId), isNull(schema.members.disabledAt)))
     .orderBy(asc(schema.organizations.createdAt), asc(schema.organizations.id))
   const assignmentRows = db
     .selectDistinct({
@@ -131,30 +108,12 @@ export const getOrganizationSession = cache(async () => {
       systemRole: schema.roleScopes.systemRole,
     })
     .from(schema.memberRoleAssignments)
-    .innerJoin(
-      schema.members,
-      and(
-        eq(schema.members.id, schema.memberRoleAssignments.memberId),
-        eq(schema.members.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .innerJoin(
-      schema.roleScopes,
-      and(
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-        eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .leftJoin(
-      schema.permissionGrants,
-      and(
-        eq(schema.permissionGrants.roleId, schema.memberRoleAssignments.roleId),
-        eq(schema.permissionGrants.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
+    .innerJoin(schema.members, assignmentMember)
+    .innerJoin(schema.roleScopes, roleJoin(schema.memberRoleAssignments))
+    .leftJoin(schema.permissionGrants, grantJoin(schema.memberRoleAssignments))
     .where(
       and(
-        eq(schema.members.userId, session.user.id),
+        eq(schema.members.userId, userId),
         isNull(schema.members.disabledAt),
         or(isNotNull(schema.permissionGrants.resource), isNotNull(schema.roleScopes.systemRole))
       )
@@ -166,20 +125,51 @@ export const getOrganizationSession = cache(async () => {
       .map(({ organizationId }) => organizationId)
   )
   const accessibleIds = new Set(assignments.map(({ organizationId }) => organizationId))
-  const organizations: OrganizationSummary[] = rows
+  return rows
     .filter((organization) => accessibleIds.has(organization.id))
     .map((organization) => ({
       ...organization,
       superadmin: superadminIds.has(organization.id),
     }))
+}
 
+export const getOrganizationSession = cache(async () => {
+  const authSession = await getAuthSession()
+  if (!authSession) {
+    return
+  }
+  const { requestHeaders, session } = authSession
   return {
     activeOrganizationId: session.session.activeOrganizationId,
-    organizations,
+    organizations: await accessibleOrganizations(session.user.id),
     requestHeaders,
     session,
   }
 })
+
+/**
+ * getPrivateOrganizationSession is getOrganizationSession for "use cache: private" scopes.
+ * React.cache does not cross those scopes, but Next.js shares this result across all of them
+ * within one request and never across production requests. Private scopes cannot write
+ * cookies, so this read never refreshes the session; request-scope reads keep refreshing it.
+ */
+export async function getPrivateOrganizationSession() {
+  "use cache: private"
+  cacheLife("minutes")
+  cacheTag(organizationSessionTag)
+  const session = await getAuth().api.getSession({
+    headers: await headers(),
+    query: { disableRefresh: true },
+  })
+  if (!session) {
+    return
+  }
+  return {
+    activeOrganizationId: session.session.activeOrganizationId,
+    organizations: await accessibleOrganizations(session.user.id),
+    session,
+  }
+}
 
 export const resolveOrganizationSlug = cache(async (slug: string) => {
   const organizationSession = await getOrganizationSession()
@@ -217,21 +207,20 @@ export const resolveOrganizationSlug = cache(async (slug: string) => {
         )
       )
       .limit(1)
-    if (membership?.disabledAt) {
+    // Without a membership an organization reads as missing, so a slug never
+    // reveals that it exists.
+    if (!membership) {
+      return { kind: "not-found" as const }
+    }
+    if (membership.disabledAt) {
       return {
         kind: "disabled" as const,
         organizationSession,
       }
     }
-    if (membership) {
-      return {
-        kind: "zero-access" as const,
-        organization: { ...organization, superadmin: false },
-        organizationSession,
-      }
-    }
     return {
-      kind: "forbidden" as const,
+      kind: "zero-access" as const,
+      organization: { ...organization, superadmin: false },
       organizationSession,
     }
   }
@@ -263,6 +252,11 @@ export async function activateOrganization(organizationId: string) {
   return organization
 }
 
+export const ensureActiveTenant = cache(async (organizationId: string) => {
+  if (!(await activateOrganization(organizationId))) return
+  return ensureTenant({ client: getGatewayServerClient() })
+})
+
 export async function rootOrganizationPath(): Promise<Route> {
   const organizationSession = await getOrganizationSession()
   if (!organizationSession) {
@@ -278,19 +272,8 @@ export async function rootOrganizationPath(): Promise<Route> {
     organizationSession.organizations.find(
       (candidate) => candidate.id === organizationSession.activeOrganizationId
     ) ?? firstOrganization
-  const [lastContext] = await getDB()
-    .select({ route: schema.lastAccessibleContexts.route })
-    .from(schema.lastAccessibleContexts)
-    .where(
-      and(
-        eq(schema.lastAccessibleContexts.userId, organizationSession.session.user.id),
-        eq(schema.lastAccessibleContexts.organizationId, organization.id)
-      )
-    )
-    .limit(1)
-
   await activateOrganization(organization.id)
-  return organizationDestination(organization, lastContext?.route)
+  return organizationDestination(organization, organizationSession.session.user.id)
 }
 
 export async function resolveOrganizationDestination(
@@ -304,21 +287,24 @@ export async function resolveOrganizationDestination(
     return
   }
 
+  return organizationDestination(organization, organizationSession.session.user.id)
+}
+
+async function organizationDestination(
+  organization: OrganizationSummary,
+  userId: string
+): Promise<Route> {
   const [lastContext] = await getDB()
     .select({ route: schema.lastAccessibleContexts.route })
     .from(schema.lastAccessibleContexts)
     .where(
       and(
-        eq(schema.lastAccessibleContexts.userId, organizationSession.session.user.id),
+        eq(schema.lastAccessibleContexts.userId, userId),
         eq(schema.lastAccessibleContexts.organizationId, organization.id)
       )
     )
     .limit(1)
-
-  return organizationDestination(organization, lastContext?.route)
-}
-
-function organizationDestination(organization: OrganizationSummary, savedRoute?: string): Route {
+  const savedRoute = lastContext?.route
   const root = `/orgs/${organization.slug}`
   if (savedRoute?.startsWith(`${root}/`)) {
     const segments = savedRoute.slice(root.length + 1).split("/")
@@ -333,4 +319,59 @@ function organizationDestination(organization: OrganizationSummary, savedRoute?:
   }
 
   return root as Route
+}
+
+export async function organizationActor(orgSlug: string, requireSuperadmin = true) {
+  const scope = await resolveOrganizationSlug(orgSlug)
+  if (scope.kind !== "ready" || (requireSuperadmin && !scope.organization.superadmin)) return
+  return {
+    organization: scope.organization,
+    organizationId: scope.organization.id,
+    userId: scope.organizationSession.session.user.id,
+    requestHeaders: scope.organizationSession.requestHeaders,
+  }
+}
+
+export async function getJoinOrganization(key: { slug: string } | { id: string }) {
+  const db = getDB()
+  const {
+    organizations,
+    socialAdmissionPolicies: policy,
+    socialAdmissionGoogleDomains: google,
+    socialAdmissionGithubRules: github,
+  } = schema
+  const [org] = await db
+    .select({
+      id: organizations.id,
+      name: organizations.name,
+      logo: organizations.logo,
+      slug: organizations.slug,
+      enabled: policy.enabled,
+      googleEnabled: policy.googleEnabled,
+      githubEnabled: policy.githubEnabled,
+      googleRules: db.$count(google, eq(google.organizationId, organizations.id)),
+      githubRules: db.$count(github, eq(github.organizationId, organizations.id)),
+    })
+    .from(organizations)
+    .leftJoin(policy, eq(policy.organizationId, organizations.id))
+    .where("id" in key ? eq(organizations.id, key.id) : eq(organizations.slug, key.slug))
+    .limit(1)
+  if (!org) return
+  const env = getEnv()
+  return {
+    id: org.id,
+    name: org.name,
+    logo: org.logo,
+    slug: org.slug,
+    googleAvailable:
+      org.enabled === true &&
+      org.googleEnabled === true &&
+      org.googleRules > 0 &&
+      env.GOOGLE_CLIENT_ID !== undefined,
+    githubAvailable:
+      org.enabled === true &&
+      org.githubEnabled === true &&
+      org.githubRules > 0 &&
+      env.GITHUB_CLIENT_ID !== undefined,
+  }
 }

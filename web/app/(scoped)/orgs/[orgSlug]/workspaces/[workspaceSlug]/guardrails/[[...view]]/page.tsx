@@ -1,29 +1,24 @@
+import { GuardrailsSkeleton } from "@/features/guardrails/guardrails-skeleton"
 import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
-import { connection } from "next/server"
 import { RememberRoute } from "@/data/route-memory"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
-import { GuardrailsPage } from "@/app/(app)/guardrails/guardrails-page"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { AdministrationState } from "@/components/administration"
+import { GuardrailsPage } from "@/features/guardrails/guardrails-page"
+import { resolveWorkspace } from "@/data/workspaces"
 
-export default function WorkspaceGuardrailsPage(
-  props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/guardrails/[[...view]]">
-) {
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/guardrails/[[...view]]">
+
+export default function WorkspaceGuardrailsPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<GuardrailsSkeleton />}>
       <WorkspaceGuardrails {...props} />
     </Suspense>
   )
 }
 
-async function WorkspaceGuardrails(
-  props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/guardrails/[[...view]]">
-) {
-  const { params, searchParams } = props
-
-  await connection()
-  const { orgSlug, workspaceSlug, view } = await params
-  const result = await getWorkspaceScope(orgSlug, workspaceSlug)
+async function WorkspaceGuardrails({ params, searchParams }: Props) {
+  const [{ orgSlug, workspaceSlug, view }, query] = await Promise.all([params, searchParams])
+  const result = await resolveWorkspace(orgSlug, workspaceSlug)
   if (result.kind === "error")
     return <RequestError title="Could not load this workspace" error={result.error} />
   if (result.kind !== "ready") return <AdministrationState kind="forbidden" />
@@ -38,7 +33,7 @@ async function WorkspaceGuardrails(
         connectionCapabilities={capabilities.guardrail_connections}
         eventCapabilities={capabilities.guardrail_events}
         policyCapabilities={capabilities.guardrail_policies}
-        searchParams={await searchParams}
+        searchParams={query}
         view={view ?? []}
         workspaceId={result.workspace.id}
       />

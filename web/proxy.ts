@@ -3,9 +3,10 @@ import { getSessionCookie } from "better-auth/cookies"
 import { signInURL } from "@/lib/sign-in-redirect"
 
 /**
- * proxy is the Next.js 16 request gate. Checks for a session cookie on
- * every matched navigation; redirects to /signin if absent. This catches
- * the no-cookie case (logged out, expired) at the boundary.
+ * proxy is the Next.js 16 request gate. It checks for a session cookie on
+ * every matched request and redirects to /signin if absent, or answers 401
+ * for API routes. This catches the no-cookie case (logged out, expired) at
+ * the boundary.
  *
  * Revoked sessions (cookie present but DB session deleted) are caught by
  * the GatewayUnauthorizedError flow in the error interceptors.
@@ -51,6 +52,9 @@ export function proxy(request: NextRequest) {
     return NextResponse.next({ request: { headers: requestHeaders } })
   }
 
+  if (path.startsWith("/api/")) {
+    return NextResponse.json({ message: "Unauthorized" }, { status: 401 })
+  }
   const returnTo = `${request.nextUrl.pathname}${request.nextUrl.search}`
   return NextResponse.redirect(new URL(signInURL({ returnTo }), request.url))
 }

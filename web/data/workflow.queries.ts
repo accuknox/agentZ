@@ -1,91 +1,78 @@
+import "server-only"
+
+import { privateCall } from "./gateway"
 import { cacheLife, cacheTag } from "next/cache"
 import {
   getWorkflow,
   listWorkflowSummaries,
-  type Error,
+  listWorkspaceWorkflows,
   type GetWorkflowData,
   type ListWorkflowSummariesData,
-  type Workflow,
-  type WorkflowSummary,
+  type ListWorkspaceWorkflowsData,
 } from "@/lib/gateway/client"
-import { agentWorkflowsTag, workflowTag } from "@/data/cache"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
-
-type WorkflowSummariesQueryResult =
-  | {
-      summaries: WorkflowSummary[]
-      error: undefined
-    }
-  | {
-      summaries: undefined
-      error: Error
-    }
-
-type WorkflowQueryResult =
-  | {
-      workflow: Workflow
-      error: undefined
-    }
-  | {
-      workflow: undefined
-      error: Error
-    }
+import {
+  workspaceWorkflowsTag,
+  workspaceWorkflowRunsTag,
+  agentWorkflowsTag,
+  workflowRunsTag,
+  workflowsTag,
+  workflowTag,
+} from "@/data/cache"
 
 export async function listWorkflowSummariesCachedQuery(
   agentName: ListWorkflowSummariesData["path"]["agentName"],
   workspaceId: string
-): Promise<WorkflowSummariesQueryResult> {
+) {
   "use cache: private"
-
   cacheLife("minutes")
   cacheTag(agentWorkflowsTag(agentName), `${agentWorkflowsTag(agentName)}:${workspaceId}`)
 
   const { data, error } = await listWorkflowSummaries({
+    ...privateCall(workspaceId),
     path: { agentName },
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
   })
-  if (error) {
-    return {
-      summaries: undefined,
-      error,
-    }
-  }
+  return error ? { error, summaries: undefined } : { summaries: data, error: undefined }
+}
 
-  return {
-    summaries: data,
-    error: undefined,
-  } satisfies WorkflowSummariesQueryResult
+export async function listWorkspaceWorkflowsCachedQuery(
+  workspaceId: string,
+  query: ListWorkspaceWorkflowsData["query"]
+) {
+  "use cache: private"
+
+  // Next run times move as slots pass, so the client keeps them only briefly.
+  cacheLife("seconds")
+  cacheTag(
+    workflowsTag,
+    workflowRunsTag,
+    workspaceWorkflowsTag(workspaceId),
+    workspaceWorkflowRunsTag(workspaceId)
+  )
+
+  const { data, error } = await listWorkspaceWorkflows({
+    ...privateCall(workspaceId),
+    query,
+  })
+  return error ? { workflows: undefined, error } : { workflows: data, error: undefined }
 }
 
 export async function getWorkflowCachedQuery(
   agentName: GetWorkflowData["path"]["agentName"],
   workflowName: GetWorkflowData["path"]["workflowName"],
   workspaceId: string
-): Promise<WorkflowQueryResult> {
+) {
   "use cache: private"
 
   cacheLife("minutes")
-  cacheTag(`${agentWorkflowsTag(agentName)}:${workspaceId}`)
-  cacheTag(workflowTag(agentName, workflowName))
+  cacheTag(
+    `${agentWorkflowsTag(agentName)}:${workspaceId}`,
+    workflowTag(agentName, workflowName),
+    `${workflowTag(agentName, workflowName)}:${workspaceId}`
+  )
 
   const { data, error } = await getWorkflow({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
-    path: {
-      agentName,
-      workflowName,
-    },
+    ...privateCall(workspaceId),
+    path: { agentName, workflowName },
   })
-  if (error) {
-    return {
-      workflow: undefined,
-      error,
-    }
-  }
-
-  return {
-    workflow: data,
-    error: undefined,
-  } satisfies WorkflowQueryResult
+  return error ? { error, workflow: undefined } : { workflow: data, error: undefined }
 }

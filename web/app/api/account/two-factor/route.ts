@@ -37,8 +37,8 @@ const manageBodySchema = z.object({
 
 /**
  * POST manages account-level two-factor enrollment and removal behind an
- * app-owned fresh-session check so account settings can force re-auth without
- * exposing Better Auth's password-only enable/disable contract in the UI.
+ * app-owned fresh-session check. This lets account settings force re-auth
+ * without exposing Better Auth's password-only enable/disable contract in the UI.
  */
 export async function POST(request: Request): Promise<NextResponse> {
   const baseURL = new URL(getEnv().BETTER_AUTH_URL).origin

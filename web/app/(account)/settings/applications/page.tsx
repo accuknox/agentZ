@@ -1,9 +1,9 @@
-import { Suspense } from "react"
+import { cache, Suspense } from "react"
 import Link from "next/link"
 import { KeyRound } from "lucide-react"
 import { and, arrayContains, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
-import { AdministrationLoadingState, AdministrationPageHeader } from "@/components/administration"
+import { AdministrationPageHeader } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -12,18 +12,21 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { apiKeyGrantType } from "@/data/schema"
+import { apiKeyGrantType } from "@/lib/validation/delegation"
 import { getAuthSession } from "@/lib/auth"
 import { getDB, schema } from "@/db"
 import { listAPIKeys } from "@/data/delegations"
-import { APIKeys } from "./api-keys"
-import { ConnectedApplications, type ConnectedApplication } from "./connected-applications"
+import { APIKeys } from "@/features/applications/api-keys"
+import {
+  ConnectedApplications,
+  type ConnectedApplication,
+} from "@/features/applications/connected-applications"
 
 export const metadata = { title: "Connected applications" }
 
 export default function ConnectedApplicationsPage() {
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
         title="Connected applications"
         actions={
@@ -32,10 +35,13 @@ export default function ConnectedApplicationsPage() {
           </Suspense>
         }
       />
-      <Suspense fallback={<AdministrationLoadingState />}>
+      <Suspense fallback={<ConnectedApplications applications={[]} loading workspaces={{}} />}>
         <ConnectedApplicationsContent />
       </Suspense>
-    </main>
+      <Suspense fallback={null}>
+        <ApplicationKeys />
+      </Suspense>
+    </div>
   )
 }
 
@@ -88,43 +94,40 @@ async function ConnectedApplicationsContent() {
   const session = await getAuthSession()
   if (!session) return null
   const resourceOrganizations = alias(schema.organizations, "resource_organizations")
-  const [apiKeys, rows] = await Promise.all([
-    listAPIKeys({ userId: session.session.user.id }),
-    getDB()
-      .select({
-        clientId: schema.oauthClients.clientId,
-        name: schema.oauthClients.name,
-        owner: schema.organizations.name,
-        organization: resourceOrganizations.name,
-        organizationId: schema.delegationGrants.organizationId,
-        scopes: schema.delegationGrants.scopes,
-        selection: schema.delegationGrants.selection,
-        createdAt: schema.delegationGrants.createdAt,
-      })
-      .from(schema.delegationGrants)
-      .innerJoin(
-        schema.oauthClients,
-        eq(schema.oauthClients.clientId, schema.delegationGrants.clientId)
+  const rows = await getDB()
+    .select({
+      clientId: schema.oauthClients.clientId,
+      name: schema.oauthClients.name,
+      owner: schema.organizations.name,
+      organization: resourceOrganizations.name,
+      organizationId: schema.delegationGrants.organizationId,
+      scopes: schema.delegationGrants.scopes,
+      selection: schema.delegationGrants.selection,
+      createdAt: schema.delegationGrants.createdAt,
+    })
+    .from(schema.delegationGrants)
+    .innerJoin(
+      schema.oauthClients,
+      eq(schema.oauthClients.clientId, schema.delegationGrants.clientId)
+    )
+    .leftJoin(schema.organizations, eq(schema.organizations.id, schema.oauthClients.referenceId))
+    .leftJoin(
+      resourceOrganizations,
+      eq(resourceOrganizations.id, schema.delegationGrants.organizationId)
+    )
+    .leftJoin(
+      schema.delegationAPIKeys,
+      eq(schema.delegationAPIKeys.grantId, schema.delegationGrants.id)
+    )
+    .where(
+      and(
+        eq(schema.delegationGrants.userId, session.session.user.id),
+        isNull(schema.delegationGrants.revokedAt),
+        isNotNull(schema.delegationGrants.approvedAt),
+        isNull(schema.delegationAPIKeys.id)
       )
-      .leftJoin(schema.organizations, eq(schema.organizations.id, schema.oauthClients.referenceId))
-      .leftJoin(
-        resourceOrganizations,
-        eq(resourceOrganizations.id, schema.delegationGrants.organizationId)
-      )
-      .leftJoin(
-        schema.delegationAPIKeys,
-        eq(schema.delegationAPIKeys.grantId, schema.delegationGrants.id)
-      )
-      .where(
-        and(
-          eq(schema.delegationGrants.userId, session.session.user.id),
-          isNull(schema.delegationGrants.revokedAt),
-          isNotNull(schema.delegationGrants.approvedAt),
-          isNull(schema.delegationAPIKeys.id)
-        )
-      )
-      .orderBy(desc(schema.delegationGrants.createdAt)),
-  ])
+    )
+    .orderBy(desc(schema.delegationGrants.createdAt))
   const grouped = new Map<string, ConnectedApplication>()
   for (const row of rows) {
     const current: ConnectedApplication = grouped.get(row.clientId) ?? {
@@ -178,24 +181,28 @@ async function ConnectedApplicationsContent() {
         .from(schema.workspaces)
         .where(inArray(schema.workspaces.id, workspaceIds))
     : []
+  if (!grouped.size && (await applicationKeys(session.session.user.id)).length) return null
   return (
-    <>
-      {grouped.size || !apiKeys.length ? (
-        <ConnectedApplications
-          applications={[...grouped.values()]}
-          workspaces={Object.fromEntries(
-            workspaces.map((workspace) => [workspace.id, workspace.name])
-          )}
-        />
-      ) : null}
-      {apiKeys.length ? (
-        <section className="flex min-w-0 flex-col gap-3" aria-labelledby="api-keys">
-          <h2 id="api-keys" className="px-4 text-base font-semibold md:px-6">
-            API keys
-          </h2>
-          <APIKeys keys={apiKeys} view="member" />
-        </section>
-      ) : null}
-    </>
+    <ConnectedApplications
+      applications={[...grouped.values()]}
+      workspaces={Object.fromEntries(workspaces.map((workspace) => [workspace.id, workspace.name]))}
+    />
+  )
+}
+
+const applicationKeys = cache((userId: string) => listAPIKeys({ userId }))
+
+async function ApplicationKeys() {
+  const session = await getAuthSession()
+  if (!session) return null
+  const apiKeys = await applicationKeys(session.session.user.id)
+  if (!apiKeys.length) return null
+  return (
+    <section className="flex min-w-0 flex-col gap-3" aria-labelledby="api-keys">
+      <h2 id="api-keys" className="px-4 text-base font-semibold md:px-6">
+        API keys
+      </h2>
+      <APIKeys keys={apiKeys} view="member" />
+    </section>
   )
 }

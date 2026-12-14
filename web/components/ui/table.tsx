@@ -73,14 +73,19 @@ function TableCell({ children, className, ...props }: React.ComponentProps<"td">
       )}
       {...props}
     >
-      {empty ? <span className="text-muted-foreground">_</span> : children}
+      {empty ? <EmptyValue /> : children}
     </td>
   )
 }
 
 /** EmptyValue renders the standard placeholder for unavailable table data. */
 function EmptyValue() {
-  return <span className="text-muted-foreground">_</span>
+  return (
+    <span className="text-muted-foreground">
+      <span aria-hidden="true">—</span>
+      <span className="sr-only">None</span>
+    </span>
+  )
 }
 
 export { EmptyValue, Table, TableHeader, TableBody, TableHead, TableRow, TableCell }

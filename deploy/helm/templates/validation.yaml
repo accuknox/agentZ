@@ -7,9 +7,6 @@
 {{- if and .Values.gateway.enabled (not .Values.web.enabled) (not .Values.gateway.config.externalJWTJWKSURL) }}
 {{- fail "gateway.config.externalJWTJWKSURL is required when web.enabled=false" }}
 {{- end }}
-{{- if and .Values.gateway.enabled (not .Values.observer.enabled) (not .Values.gateway.config.agentTraceEndpoint) }}
-{{- fail "gateway.config.agentTraceEndpoint is required when observer.enabled=false" }}
-{{- end }}
 {{- if and .Values.manager.enabled .Values.gateway.enabled (or .Values.gateway.nameOverride .Values.gateway.fullnameOverride) (not .Values.manager.config.gatewayURL) }}
 {{- fail "manager.config.gatewayURL is required when the gateway name is overridden" }}
 {{- end }}
@@ -18,9 +15,6 @@
 {{- end }}
 {{- if and .Values.gateway.enabled .Values.web.enabled (or .Values.web.nameOverride .Values.web.fullnameOverride) (not .Values.gateway.config.externalJWTJWKSURL) }}
 {{- fail "gateway.config.externalJWTJWKSURL is required when the web name is overridden" }}
-{{- end }}
-{{- if and .Values.gateway.enabled .Values.observer.enabled (or .Values.observer.nameOverride .Values.observer.fullnameOverride) (not .Values.gateway.config.agentTraceEndpoint) }}
-{{- fail "gateway.config.agentTraceEndpoint is required when the observer name is overridden" }}
 {{- end }}
 {{- if and .Values.web.enabled .Values.gateway.enabled (or .Values.gateway.nameOverride .Values.gateway.fullnameOverride) (not .Values.web.env.internalGatewayBaseURL) }}
 {{- fail "web.env.internalGatewayBaseURL is required when the gateway name is overridden" }}
@@ -35,7 +29,7 @@
 {{- end }}
 {{- end }}
 {{- if and .Values.manager.enabled .Values.gateway.enabled (or .Values.global.agentz.delegationEnabled .Values.global.agentz.copilotStudioEnabled) }}
-{{- $namespace := printf "%s-delegations" (include "agentz.gatewayFullname" .) | trunc 63 | trimSuffix "-" }}
+{{- $namespace := include "gateway.delegationNamespace" .Subcharts.gateway }}
 {{- $managerNamespace := default (printf "%s-gateway-delegations" .Release.Name | trunc 63 | trimSuffix "-") .Values.manager.delegation.namespace }}
 {{- if ne $managerNamespace $namespace }}
 {{- fail (printf "manager.delegation.namespace must be %s to match the gateway delegation namespace" $namespace) }}

@@ -9,12 +9,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -41,7 +44,7 @@ type activityCase struct {
 	actor         requestActorType
 	workspaceType agentzv1alpha1.WorkspaceType
 	activity      gatewaydb.GatewayAgentActivityRow
-	statuses      map[string]string
+	active        string
 	status        int
 	inFlight      bool
 	dialed        bool
@@ -67,7 +70,7 @@ func (q *activityQueries) GatewayAgentActivity(context.Context, gatewaydb.Gatewa
 
 func activityLease(t *testing.T, svc *Service) *coordinationv1.Lease {
 	t.Helper()
-	lease, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Get(t.Context(), activityLeaseName, metav1.GetOptions{})
+	lease, err := svc.kube.clientset.CoordinationV1().Leases(testWorkspaceNS).Get(t.Context(), activityLeaseName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +81,7 @@ func updateLease(t *testing.T, svc *Service, update func(*coordinationv1.Lease))
 	t.Helper()
 	lease := activityLease(t, svc)
 	update(lease)
-	_, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Update(t.Context(), lease, metav1.UpdateOptions{})
+	_, err := svc.kube.clientset.CoordinationV1().Leases(testWorkspaceNS).Update(t.Context(), lease, metav1.UpdateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,7 +118,7 @@ func woken(t *testing.T, svc *Service) bool {
 
 func leaseUpdates(svc *Service) int {
 	updates := 0
-	for _, action := range svc.k8s.(*k8sfake.Clientset).Actions() {
+	for _, action := range svc.kube.clientset.(*k8sfake.Clientset).Actions() {
 		if action.Matches("update", "leases") {
 			updates++
 		}
@@ -125,7 +128,7 @@ func leaseUpdates(svc *Service) int {
 
 func failNextLeaseUpdate(svc *Service) {
 	failed := false
-	svc.k8s.(*k8sfake.Clientset).PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+	svc.kube.clientset.(*k8sfake.Clientset).PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		if failed {
 			return false, nil, nil
 		}
@@ -144,12 +147,11 @@ func wakeEndpoint(t *testing.T, svc *Service) *httptest.ResponseRecorder {
 // TestUserCallsWakeAgent renews a sleeping Agent's Lease from user mutations
 // while they still get 409, and leaves it alone for reads and streams.
 func TestUserCallsWakeAgent(t *testing.T) {
-	opencode := opencodePrefix + "/" + readinessAgentName
+	opencode := opencodePrefix + "/" + readinessAgentName + "/api"
 	calls := map[string]activityCall{
-		"OpenCode mutation": {method: http.MethodPatch, path: opencode + "/config", wake: true},
+		"OpenCode mutation": {method: http.MethodPost, path: opencode + "/pty", wake: true},
 		"terminal connect":  {method: http.MethodGet, path: opencode + "/pty/pty_1/connect", wake: true},
 		"OpenCode read":     {method: http.MethodGet, path: opencode + "/config"},
-		"event stream":      {method: http.MethodGet, path: opencode + "/event"},
 		"filesystem write":  {method: http.MethodPut, path: "/fs/file", wake: true},
 		"filesystem read":   {method: http.MethodGet, path: "/fs/file"},
 	}
@@ -212,7 +214,7 @@ func TestTryAgainAfterFailedWake(t *testing.T) {
 
 	agt := &agentzv1alpha1.Agent{}
 	key := types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName}
-	if err := svc.k8sClient.Get(t.Context(), key, agt); err != nil {
+	if err := svc.kube.client.Get(t.Context(), key, agt); err != nil {
 		t.Fatal(err)
 	}
 	agt.Status.SetCondition(metav1.Condition{
@@ -220,7 +222,7 @@ func TestTryAgainAfterFailedWake(t *testing.T) {
 		Status: metav1.ConditionTrue,
 		Reason: agentzv1alpha1.ReasonWakeFailed,
 	})
-	if err := svc.k8sClient.Update(t.Context(), agt); err != nil {
+	if err := svc.kube.client.Update(t.Context(), agt); err != nil {
 		t.Fatal(err)
 	}
 	renew(t, svc, time.Now().Add(-time.Hour))
@@ -254,7 +256,7 @@ func TestWakeRenewsOnceAMinuteAndOnlyForward(t *testing.T) {
 		t.Fatalf("Lease updates = %d, want 1 within a minute", leaseUpdates(svc))
 	}
 
-	value, _ := svc.wakes.Load(types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName})
+	value, _ := svc.agents.wakes.Load(types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName})
 	wake := value.(*agentWake)
 	wake.renewed = wake.renewed.Add(-time.Minute)
 	wakeAgent()
@@ -278,7 +280,7 @@ func TestStoppingAgentGetsNoWork(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
 	call := func() *httptest.ResponseRecorder {
-		return callAgent(svc, http.MethodPatch, opencodePrefix+"/"+readinessAgentName+"/config")
+		return callAgent(svc, http.MethodPost, opencodePrefix+"/"+readinessAgentName+"/api/pty")
 	}
 	markAsleep(t, svc, true)
 	failNextLeaseUpdate(svc)
@@ -368,7 +370,7 @@ func TestTerminalInputWakesAgent(t *testing.T) {
 // running, and fails rather than guessing when the Agent cannot answer.
 func TestAgentActivity(t *testing.T) {
 	ready := readinessAgent(agentzv1alpha1.ConditionTypeReady)
-	busy := `{"ses_test":{"type":"retry","attempt":1,"message":"rate limited","next":1}}`
+	busy := `{"ses_test":{"type":"running"}}`
 	cases := map[string]activityCase{
 		"queued prompt": {
 			agent:    hibernatingAgent(agentzv1alpha1.ReasonAsleep),
@@ -378,22 +380,22 @@ func TestAgentActivity(t *testing.T) {
 		},
 		"busy turn": {
 			agent:    ready,
-			statuses: map[string]string{"": busy},
+			active:   busy,
 			status:   http.StatusOK,
 			inFlight: true,
 			dialed:   true,
 		},
 		"idle turn": {
-			agent:    ready,
-			statuses: map[string]string{"": `{"ses_test":{"type":"idle"}}`},
-			status:   http.StatusOK,
-			dialed:   true,
+			agent:  ready,
+			active: "{}",
+			status: http.StatusOK,
+			dialed: true,
 		},
 		"busy checkout": {
 			agent:         ready,
 			workspaceType: agentzv1alpha1.WorkspaceTypeCoding,
 			activity:      gatewaydb.GatewayAgentActivityRow{BusyCheckouts: []string{"repo"}},
-			statuses:      map[string]string{"/home/agentz/repo": busy},
+			active:        busy,
 			status:        http.StatusOK,
 			inFlight:      true,
 			dialed:        true,
@@ -416,11 +418,11 @@ func TestAgentActivity(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			upstream := newReadinessUpstream(t)
-			for directory, statuses := range tc.statuses {
-				upstream.setStatuses(directory, statuses)
+			if tc.active != "" {
+				upstream.setActive(tc.active)
 			}
 			svc, queries, _ := readinessService(t, upstream, tc.agent)
-			svc.queries = &activityQueries{readinessQueries: queries, activity: tc.activity}
+			svc.db.queries = &activityQueries{readinessQueries: queries, activity: tc.activity}
 			req := systemRequest(httptest.NewRequest(http.MethodGet, "/", nil), tc.workspaceType)
 			if tc.actor != "" {
 				auth, _ := requestAuthState(req.Context())
@@ -498,7 +500,7 @@ func TestQueuedPromptWaitsForAgent(t *testing.T) {
 				t.Fatal("admission reached the Agent or did not wake it")
 			}
 
-			svc.wakes.Clear()
+			svc.agents.wakes.Clear()
 			renew(t, svc, time.Now().Add(-time.Hour))
 			if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
 				t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)
@@ -534,16 +536,147 @@ func (transport failedAgentTransport) RoundTrip(*http.Request) (*http.Response, 
 	return nil, transport.err
 }
 
+// TestOnlyUndeliveredAgentRequestsAreSafeToRetry reports a failed dial as an
+// unreachable Agent and a failure after sending as a proxy error.
 func TestOnlyUndeliveredAgentRequestsAreSafeToRetry(t *testing.T) {
 	upstream := &readinessUpstream{Server: &httptest.Server{URL: "http://agent.test"}}
 	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
 	codes := map[string]string{"dial": apiutil.AgentUnreachableCode, "read": "proxy_error"}
 	for op, code := range codes {
 		err := &net.OpError{Op: op, Err: errors.New("connection failed")}
-		svc.agentHTTP = &http.Client{Transport: failedAgentTransport{err: err}}
-		res := callAgent(svc, http.MethodPatch, opencodePrefix+"/"+readinessAgentName+"/config")
+		svc.agents.http = &http.Client{Transport: failedAgentTransport{err: err}}
+		res := callAgent(svc, http.MethodPost, opencodePrefix+"/"+readinessAgentName+"/api/pty")
 		if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), code) {
 			t.Errorf("%s returned %d %s, want 502 %s", op, res.Code, res.Body, code)
 		}
+	}
+}
+
+// statusQueries mirrors one turn and records what the mirror syncs it to.
+type statusQueries struct {
+	*readinessQueries
+}
+
+func (q *statusQueries) GatewayUnconfirmedRunningAgents(context.Context, pgtype.Timestamptz) ([]gatewaydb.GatewayUnconfirmedRunningAgentsRow, error) {
+	if !q.busy {
+		return nil, nil
+	}
+	return []gatewaydb.GatewayUnconfirmedRunningAgentsRow{{
+		WorkspaceID: testWorkspaceID,
+		AgentName:   readinessAgentName,
+		Namespace:   testWorkspaceNS,
+	}}, nil
+}
+
+func (q *statusQueries) GatewaySyncAgentChatSessionStatuses(_ context.Context, arg gatewaydb.GatewaySyncAgentChatSessionStatusesParams) error {
+	q.busy = slices.Contains(arg.BusySessionIds, readinessSessionID)
+	return nil
+}
+
+type unwatchedTurnCase struct {
+	agent  *agentzv1alpha1.Agent
+	active string
+	busy   bool
+	dialed bool
+}
+
+// TestUnwatchedTurnSettles settles a turn the mirror shows running without a
+// reader: from the Agent while it is awake, and idle once it sleeps.
+func TestUnwatchedTurnSettles(t *testing.T) {
+	cases := map[string]unwatchedTurnCase{
+		"running turn": {
+			agent:  readinessAgent(agentzv1alpha1.ConditionTypeReady),
+			active: `{"ses_test":{"type":"running"}}`,
+			busy:   true,
+			dialed: true,
+		},
+		"finished turn": {
+			agent:  readinessAgent(agentzv1alpha1.ConditionTypeReady),
+			active: "{}",
+			dialed: true,
+		},
+		"sleeping Agent": {
+			agent: hibernatingAgent(agentzv1alpha1.ReasonAsleep),
+		},
+		"waking Agent": {
+			agent: hibernatingAgent(agentzv1alpha1.ReasonWaking),
+			busy:  true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			upstream := newReadinessUpstream(t)
+			if tc.active != "" {
+				upstream.setActive(tc.active)
+			}
+			svc, readiness, _ := readinessService(t, upstream, tc.agent)
+			readiness.busy = true
+			svc.db.queries = &statusQueries{readinessQueries: readiness}
+			ctx := context.WithValue(t.Context(), gatewayLockKey{}, gatewaydb.New(readinessLocks{}))
+			if err := svc.confirmChatStatuses(ctx); err != nil {
+				t.Fatalf("confirmChatStatuses() error = %v", err)
+			}
+			if readiness.busy != tc.busy {
+				t.Fatalf("busy = %t, want %t", readiness.busy, tc.busy)
+			}
+			if (upstream.hits.Load() != 0) != tc.dialed {
+				t.Fatalf("dialed the Agent = %t, want %t", !tc.dialed, tc.dialed)
+			}
+		})
+	}
+}
+
+// externalCall sends a request through the OpenCode proxy as an OpenCode API key.
+func externalCall(ctx context.Context, svc *Service, path string) *httptest.ResponseRecorder {
+	router := chi.NewRouter()
+	router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
+	ctx = readinessUserContext(ctx)
+	auth, _ := requestAuthState(ctx)
+	auth.actorType = requestActorAPIKey
+	auth.authority = svc.streams.authority.Load()
+	ctx = context.WithValue(ctx, authContextKey{}, auth)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, opencodePrefix+"/"+readinessAgentName+path, nil)
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	return res
+}
+
+// TestExternalClientWakesAgent holds an OpenCode client's read of a sleeping
+// Agent until the Agent has woken for it. The client's event stream alone
+// leaves the Agent asleep.
+func TestExternalClientWakesAgent(t *testing.T) {
+	upstream := newReadinessUpstream(t)
+	svc, _, agents := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	markAsleep(t, svc, true)
+
+	listen, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if res := externalCall(listen, svc, "/api/event"); res.Code != http.StatusConflict {
+		t.Fatalf("event stream status = %d, want %d: %s", res.Code, http.StatusConflict, res.Body)
+	}
+	if woken(t, svc) {
+		t.Fatal("an event stream woke the Agent")
+	}
+
+	done := make(chan *httptest.ResponseRecorder)
+	go func() { done <- externalCall(t.Context(), svc, "/api/info") }()
+	for !woken(t, svc) {
+		select {
+		case res := <-done:
+			t.Fatalf("read returned %d before the Agent woke: %s", res.Code, res.Body)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if upstream.hits.Load() != 0 {
+		t.Fatal("the read reached the Agent before it was ready")
+	}
+	markAsleep(t, svc, false)
+	ready := readinessAgent(agentzv1alpha1.ConditionTypeReady)
+	if err := agents.Update(ready); err != nil {
+		t.Fatal(err)
+	}
+	svc.kube.resolver.agents.publish(ready, false)
+	if res := <-done; res.Code != http.StatusOK || upstream.hits.Load() == 0 {
+		t.Fatalf("read status = %d after the Agent woke, want it served: %s", res.Code, res.Body)
 	}
 }

@@ -3,35 +3,28 @@ import type { Metadata, Route } from "next"
 import { redirect } from "next/navigation"
 import { Suspense } from "react"
 import { Shimmer } from "@/components/ai-elements/shimmer"
-import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
-import { ensureTenant } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { ensureActiveTenant, resolveOrganizationSlug } from "@/data/organizations"
 import { signInURL } from "@/lib/sign-in-redirect"
 import { RequestError } from "@/components/request-error"
+import { FlowPage } from "@/features/auth/auth-page"
 
 export const metadata: Metadata = {
   title: "Setting up",
 }
 
-export default function OrganizationProvisioningPage({
-  params,
-}: {
-  params: Promise<{ orgSlug: string }>
-}) {
+type Props = PageProps<"/orgs/[orgSlug]/setting-up">
+
+export default function OrganizationProvisioningPage({ params }: Props) {
   return (
-    <Suspense
-      fallback={
-        <main className="flex min-h-svh w-full items-center justify-center">
-          <Shimmer className="text-center">Checking Organisation provisioning...</Shimmer>
-        </main>
-      }
-    >
-      <OrganizationProvisioning params={params} />
-    </Suspense>
+    <FlowPage>
+      <Suspense fallback={<Shimmer className="mt-10">Checking organization provisioning…</Shimmer>}>
+        <OrganizationProvisioning params={params} />
+      </Suspense>
+    </FlowPage>
   )
 }
 
-async function OrganizationProvisioning({ params }: { params: Promise<{ orgSlug: string }> }) {
+async function OrganizationProvisioning({ params }: Pick<Props, "params">) {
   const { orgSlug } = await params
   const scope = await resolveOrganizationSlug(orgSlug)
   if (scope.kind === "unauthorized") {
@@ -40,21 +33,25 @@ async function OrganizationProvisioning({ params }: { params: Promise<{ orgSlug:
   if (scope.kind !== "ready") {
     return missingRoute()
   }
-  await activateOrganization(scope.organization.id)
-  const tenant = await ensureTenant({
-    client: getGatewayServerClient(),
-  })
+  const tenant = await ensureActiveTenant(scope.organization.id)
+  if (!tenant) return missingRoute()
   if (tenant.error)
-    return <RequestError title="Could not check organization setup" error={tenant.error} />
+    return (
+      <RequestError
+        className="mt-10"
+        title="Could not check organization setup"
+        error={tenant.error}
+      />
+    )
   if (tenant.data.ready) {
     redirect(`/orgs/${scope.organization.slug}` as Route)
   }
 
   return (
-    <main className="flex min-h-svh w-full items-center justify-center">
+    <>
       <RememberRoute />
       <meta httpEquiv="refresh" content="2" />
-      <Shimmer className="text-center">We are provisioning this Organisation.</Shimmer>
-    </main>
+      <Shimmer className="mt-10">We are provisioning this Organization.</Shimmer>
+    </>
   )
 }

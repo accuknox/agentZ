@@ -18,59 +18,39 @@ package agent
 
 import (
 	"context"
-	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
-	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	ctrl "sigs.k8s.io/controller-runtime"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 func (r *Reconciler) reconcileEgressPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) error {
-	name := agt.Name + egressPolicySuffix
 	spec, err := r.buildEgressPolicySpec(agt, envCfg)
 	if err != nil {
 		return err
 	}
-	if len(spec.Egress) == 0 {
-		policy := &ciliumv2.CiliumNetworkPolicy{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: agt.Namespace},
+	policy := &ciliumv2.CiliumNetworkPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: agt.Name + egressPolicySuffix, Namespace: agt.Namespace},
+	}
+	return r.apply(ctx, agt, policy, resourceLabels(agt), func() error {
+		if envCfg.WorkspaceType == agentzv1alpha1.WorkspaceTypeGeneral {
+			policy.Spec, policy.Specs = nil, agentAndStepRules(spec)
+			return nil
 		}
-		if err := r.Delete(ctx, policy); err != nil && !apierr.IsNotFound(err) {
-			return fmt.Errorf("delete egress policy: %w", err)
-		}
+		policy.Spec, policy.Specs = spec, nil
 		return nil
-	}
-
-	current := &ciliumv2.CiliumNetworkPolicy{}
-	current.Name = name
-	current.Namespace = agt.Namespace
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		current,
-		func() error {
-			current.Labels = resourceLabels(agt)
-			current.Annotations = agt.Annotations
-			current.Spec = spec
-			return ctrl.SetControllerReference(agt, current, r.Scheme)
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("create or patch egress policy: %w", err)
-	}
-	return nil
+	})
 }
 
 func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) (*ciliumapi.Rule, error) {
@@ -78,52 +58,82 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 	if err != nil {
 		return nil, err
 	}
-	egressHosts := append([]sandboxutil.Host{}, hosts...)
-	dnsHosts := append([]sandboxutil.Host{}, hosts...)
-	if agt.Spec.Telemetry.Enabled {
-		endpointHosts := egressHostForEndpoint(agt.Spec.Telemetry.TraceEndpoint)
-		egressHosts = append(egressHosts, endpointHosts...)
-		dnsHosts = append(dnsHosts, dnsHostForEndpoint(agt.Spec.Telemetry.TraceEndpoint)...)
+	traceEndpoint := r.traceEndpoint(agt)
+	egressHosts := slices.Concat(hosts, egressHostForEndpoint(traceEndpoint), egressHostForEndpoint(r.Config.GatewayURL))
+	dnsHosts := slices.Concat(
+		hosts,
+		dnsHostForEndpoint(traceEndpoint),
+		dnsHostForEndpoint(r.Config.GatewayURL),
+		dnsHostForEndpoint(r.proxyAddress(agt)),
+		dnsHostForEndpoint(envCfg.MCPURL),
+		dnsHostForEndpoint(envCfg.InferenceURL),
+	)
+	services := []string{r.Config.GatewayURL, traceEndpoint}
+	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
+		// The policy selects the Agent and its step pods. Both move
+		// WorkflowRun files to and from the bucket through presigned URLs.
+		bucket := r.Config.SkillStore.Endpoint
+		egressHosts = append(egressHosts, egressHostForEndpoint(bucket)...)
+		dnsHosts = append(dnsHosts, dnsHostForEndpoint(bucket)...)
+		services = append(services, bucket)
 	}
-	endpointHosts := egressHostForEndpoint(r.Config.GatewayURL)
-	egressHosts = append(egressHosts, endpointHosts...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.Config.GatewayURL)...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.proxyAddress(agt))...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.MCPURL)...)
-	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.InferenceURL)...)
 
-	egress := buildHostEgressRules(
-		uniqueHosts(egressHosts),
-		uniqueHosts(dnsHosts),
-	)
-	egress = append(
-		egress,
-		serviceEgressRules(
-			r.Config.GatewayURL,
-			agt.Spec.Telemetry.TraceEndpoint,
-		)...,
-	)
-	if envCfg.MCPURL != "" {
-		egress = append(egress, serviceEgressRules(envCfg.MCPURL)...)
-	}
-	if envCfg.InferenceURL == "" {
-		egress = append(egress, gatewayEgressRule(agt.Namespace, inference.GatewayName))
-	}
-	if envCfg.InferenceURL != "" {
-		egress = append(egress, serviceEgressRules(envCfg.InferenceURL)...)
-	}
+	egress := buildHostEgressRules(uniqueHosts(egressHosts), uniqueHosts(dnsHosts))
+	egress = append(egress, serviceEgressRules(services...)...)
+	egress = append(egress, serviceEgressRules(envCfg.MCPURL)...)
+	egress = append(egress, serviceEgressRules(envCfg.InferenceURL)...)
 	egress = append(egress, sinjectorEgressRule(agt))
 
 	return &ciliumapi.Rule{
 		EndpointSelector: ciliumapi.NewESFromLabels(
-			ciliumlabels.NewLabel(
-				"agentz.accuknox.com/agent",
-				agt.Name,
-				ciliumlabels.LabelSourceK8s,
-			),
+			ciliumlabels.NewLabel(agentzv1alpha1.AgentLabel, agt.Name, ciliumlabels.LabelSourceK8s),
 		),
 		Egress: egress,
+		// A public CIDR also selects an apiserver or node outside private space.
+		EgressDeny: append(networkpolicy.MetadataEgressDeny(), ciliumapi.EgressDenyRule{
+			EgressCommonRule: ciliumapi.EgressCommonRule{ToEntities: ciliumapi.EntitySlice{
+				ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode,
+			}},
+		}),
 	}, nil
+}
+
+func agentAndStepRules(agent *ciliumapi.Rule) ciliumapi.Rules {
+	const stepUID = ciliumlabels.LabelSourceK8sKeyPrefix + agentzv1alpha1.StepRunUIDLabel
+	const instance = ciliumlabels.LabelSourceK8sKeyPrefix + agentzv1alpha1.ArgoInstanceIDLabel
+	step := agent.DeepCopy()
+	agent.EndpointSelector.AddMatchExpression(stepUID, slimv1.LabelSelectorOpDoesNotExist, nil)
+	step.EndpointSelector.AddMatchExpression(stepUID, slimv1.LabelSelectorOpExists, nil)
+	step.EndpointSelector.AddMatch(instance, agentzv1alpha1.ArgoInstanceID)
+
+	// the API server can share a host identity. A blanket node deny overrides
+	// the workspace's API allow for Argo's wait container.
+	const apiServer = ciliumlabels.LabelSourceReservedKeyPrefix + ciliumlabels.IDNameKubeAPIServer
+	nodes := make([]ciliumapi.EndpointSelector, 0, 2)
+	for _, name := range []string{ciliumlabels.IDNameHost, ciliumlabels.IDNameRemoteNode} {
+		label := ciliumlabels.NewLabel(name, "", ciliumlabels.LabelSourceReserved)
+		node := ciliumapi.NewESFromLabels(label)
+		node.AddMatchExpression(apiServer, slimv1.LabelSelectorOpDoesNotExist, nil)
+		nodes = append(nodes, node)
+	}
+
+	// deny all API host ports except TCP 443 and 6443, even with a public CIDR allow.
+	blocked := []ciliumapi.PortProtocol{
+		{Port: "1", EndPort: 442, Protocol: ciliumapi.ProtoTCP},
+		{Port: "444", EndPort: 6442, Protocol: ciliumapi.ProtoTCP},
+		{Port: "6444", EndPort: 65535, Protocol: ciliumapi.ProtoTCP},
+		{Port: "0", Protocol: ciliumapi.ProtoUDP},
+		{Port: "0", Protocol: ciliumapi.ProtoSCTP},
+	}
+	step.EgressDeny = append(networkpolicy.MetadataEgressDeny(),
+		ciliumapi.EgressDenyRule{
+			EgressCommonRule: ciliumapi.EgressCommonRule{ToEndpoints: nodes},
+		},
+		ciliumapi.EgressDenyRule{
+			EgressCommonRule: networkpolicy.KubeAPIServerEgress().EgressCommonRule,
+			ToPorts:          ciliumapi.PortDenyRules{{Ports: blocked}},
+		})
+	return ciliumapi.Rules{agent, step}
 }
 
 func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host) []ciliumapi.EgressRule {
@@ -136,7 +146,7 @@ func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host)
 		case sandboxutil.HostKindWildcard, sandboxutil.HostKindDeepWildcard:
 			fqdns = append(fqdns, ciliumapi.FQDNSelector{MatchPattern: host.Value})
 		case sandboxutil.HostKindCIDR:
-			cidrs = append(cidrs, ciliumapi.CIDRRule{Cidr: ciliumapi.CIDR(host.Value)})
+			cidrs = append(cidrs, networkpolicy.PublicCIDRRule(netip.MustParsePrefix(host.Value)))
 		}
 	}
 
@@ -149,12 +159,9 @@ func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host)
 		egress = append(egress, ciliumapi.EgressRule{ToFQDNs: fqdns})
 	}
 	if len(cidrs) > 0 {
-		egress = append(
-			egress,
-			ciliumapi.EgressRule{
-				EgressCommonRule: ciliumapi.EgressCommonRule{ToCIDRSet: cidrs},
-			},
-		)
+		egress = append(egress, ciliumapi.EgressRule{
+			EgressCommonRule: ciliumapi.EgressCommonRule{ToCIDRSet: cidrs},
+		})
 	}
 	return egress
 }
@@ -190,16 +197,8 @@ func dnsEgressRule(hosts []sandboxutil.Host) *ciliumapi.EgressRule {
 		EgressCommonRule: ciliumapi.EgressCommonRule{
 			ToEndpoints: []ciliumapi.EndpointSelector{
 				ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel(
-						"io.kubernetes.pod.namespace",
-						"kube-system",
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"k8s-app",
-						"kube-dns",
-						ciliumlabels.LabelSourceK8s,
-					),
+					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", "kube-system", ciliumlabels.LabelSourceK8s),
+					ciliumlabels.NewLabel("k8s-app", "kube-dns", ciliumlabels.LabelSourceK8s),
 				),
 			},
 		},
@@ -214,58 +213,13 @@ func dnsEgressRule(hosts []sandboxutil.Host) *ciliumapi.EgressRule {
 	}
 }
 
-func gatewayEgressRule(namespace, gatewayName string) ciliumapi.EgressRule {
-	return ciliumapi.EgressRule{
-		EgressCommonRule: ciliumapi.EgressCommonRule{
-			ToEndpoints: []ciliumapi.EndpointSelector{
-				ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel(
-						"io.kubernetes.pod.namespace",
-						namespace,
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"app.kubernetes.io/name",
-						gatewayName,
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"app.kubernetes.io/instance",
-						gatewayName,
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"gateway.networking.k8s.io/gateway-name",
-						gatewayName,
-						ciliumlabels.LabelSourceK8s,
-					),
-				),
-			},
-		},
-		ToPorts: []ciliumapi.PortRule{{
-			Ports: []ciliumapi.PortProtocol{{
-				Port:     "80",
-				Protocol: ciliumapi.ProtoTCP,
-			}},
-		}},
-	}
-}
-
 func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
 	return ciliumapi.EgressRule{
 		EgressCommonRule: ciliumapi.EgressCommonRule{
 			ToEndpoints: []ciliumapi.EndpointSelector{
 				ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel(
-						"io.kubernetes.pod.namespace",
-						agt.Namespace,
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"agentz.accuknox.com/sinjector",
-						agt.Name,
-						ciliumlabels.LabelSourceK8s,
-					),
+					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", agt.Namespace, ciliumlabels.LabelSourceK8s),
+					ciliumlabels.NewLabel(sinjectorLabel, agt.Name, ciliumlabels.LabelSourceK8s),
 				),
 			},
 		},
@@ -280,7 +234,7 @@ func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent) []string {
+func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent, workspace agentzv1alpha1.WorkspaceType) []string {
 	rawHosts := []string{
 		"127.0.0.1",
 		"::1",
@@ -288,17 +242,19 @@ func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent) []string {
 		".cluster.local",
 		".svc",
 	}
-	gatewayHost := endpointHost(r.Config.GatewayURL)
-	if gatewayHost != "" {
-		rawHosts = append(rawHosts, gatewayHost)
+	endpoints := []string{r.Config.GatewayURL}
+	// Presigned bucket URLs carry their own authorization. The sinjector
+	// proxy has nothing to add to them. Only general Workspaces may reach
+	// the bucket.
+	if workspace != agentzv1alpha1.WorkspaceTypeCoding {
+		endpoints = append(endpoints, r.Config.SkillStore.Endpoint)
 	}
-	if agt.Spec.Telemetry.Enabled {
-		host := endpointHost(agt.Spec.Telemetry.TraceEndpoint)
-		if host != "" {
+	endpoints = append(endpoints, r.traceEndpoint(agt))
+	for _, endpoint := range endpoints {
+		if host := endpointHost(endpoint); host != "" {
 			rawHosts = append(rawHosts, host)
 		}
 	}
-
 	seen := make(map[string]struct{}, len(rawHosts))
 	hosts := make([]string, 0, len(rawHosts))
 	for _, host := range rawHosts {
@@ -333,11 +289,7 @@ func dnsHostForEndpoint(endpoint string) []sandboxutil.Host {
 			Value: netip.PrefixFrom(addr, bits).String(),
 		}}
 	}
-	parsed, err := sandboxutil.ParseHost(host)
-	if err != nil {
-		return []sandboxutil.Host{}
-	}
-	return []sandboxutil.Host{parsed}
+	return []sandboxutil.Host{{Kind: sandboxutil.HostKindDomain, Value: strings.ToLower(host)}}
 }
 
 func endpointHost(endpoint string) string {
@@ -346,7 +298,6 @@ func endpointHost(endpoint string) string {
 		return ""
 	}
 	host := parsed.Hostname()
-	host = strings.Trim(host, "[]")
 	if host == "" || host == "localhost" {
 		return ""
 	}
@@ -386,25 +337,22 @@ func serviceEgressRules(endpoints ...string) []ciliumapi.EgressRule {
 			continue
 		}
 		seen[target] = struct{}{}
-		rules = append(
-			rules,
-			ciliumapi.EgressRule{
-				EgressCommonRule: ciliumapi.EgressCommonRule{
-					ToServices: []ciliumapi.Service{{
-						K8sService: &ciliumapi.K8sServiceNamespace{
-							ServiceName: target.name,
-							Namespace:   target.namespace,
-						},
-					}},
-				},
-				ToPorts: ciliumapi.PortRules{{
-					Ports: []ciliumapi.PortProtocol{{
-						Port:     target.port,
-						Protocol: ciliumapi.ProtoTCP,
-					}},
+		rules = append(rules, ciliumapi.EgressRule{
+			EgressCommonRule: ciliumapi.EgressCommonRule{
+				ToServices: []ciliumapi.Service{{
+					K8sService: &ciliumapi.K8sServiceNamespace{
+						ServiceName: target.name,
+						Namespace:   target.namespace,
+					},
 				}},
 			},
-		)
+			ToPorts: ciliumapi.PortRules{{
+				Ports: []ciliumapi.PortProtocol{{
+					Port:     target.port,
+					Protocol: ciliumapi.ProtoTCP,
+				}},
+			}},
+		})
 	}
 	return rules
 }
@@ -415,7 +363,7 @@ func parseServiceEgressTarget(endpoint string) (serviceEgressTarget, bool) {
 		return serviceEgressTarget{}, false
 	}
 
-	host := strings.ToLower(strings.Trim(parsed.Hostname(), "[]"))
+	host := strings.ToLower(parsed.Hostname())
 	parts := strings.Split(host, ".")
 	if len(parts) != 5 {
 		return serviceEgressTarget{}, false
@@ -429,11 +377,9 @@ func parseServiceEgressTarget(endpoint string) (serviceEgressTarget, bool) {
 
 	port := parsed.Port()
 	if port == "" {
-		switch strings.ToLower(parsed.Scheme) {
-		case "https":
+		port = "80"
+		if parsed.Scheme == "https" {
 			port = "443"
-		default:
-			port = "80"
 		}
 	}
 	if _, err := strconv.ParseUint(port, 10, 16); err != nil {

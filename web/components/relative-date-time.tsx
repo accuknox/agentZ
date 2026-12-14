@@ -2,45 +2,80 @@
 
 import * as React from "react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { dayjs } from "@/lib/format"
+import { dayjs, guessTimeZone } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-type RelativeDateTimeProps = {
-  value: string | number | Date
-  exact?: boolean
-  className?: string
+const minute = 60_000
+const listeners = new Set<() => void>()
+let timer = 0
+
+const currentMinute = () => Math.floor(Date.now() / minute) * minute
+const serverMinute = () => null
+
+function notify() {
+  for (const listener of listeners) listener()
 }
 
-export function RelativeDateTime({ value, exact = false, className }: RelativeDateTimeProps) {
-  const [, refresh] = React.useReducer((count: number) => count + 1, 0)
+function schedule() {
+  timer = window.setTimeout(
+    () => {
+      notify()
+      schedule()
+    },
+    minute - (Date.now() % minute)
+  )
+}
 
-  React.useEffect(() => {
-    if (exact) return
-    const interval = window.setInterval(refresh, 60_000)
-    return () => window.clearInterval(interval)
-  }, [exact])
+// Every relative date shares one timer that fires on minute boundaries while any is shown.
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  if (listeners.size === 1) {
+    schedule()
+    document.addEventListener("visibilitychange", notify)
+  }
+  return () => {
+    listeners.delete(listener)
+    if (listeners.size) return
+    window.clearTimeout(timer)
+    document.removeEventListener("visibilitychange", notify)
+  }
+}
+
+export function RelativeDateTime({
+  value,
+  className,
+}: {
+  value: string | number | Date
+  className?: string
+}) {
+  const now = React.useSyncExternalStore<number | null>(subscribe, currentMinute, serverMinute)
 
   const date = dayjs(value)
-  const exactLabel = date.tz(dayjs.tz.guess()).format("LLLL z")
-  const age = dayjs().diff(date)
-  const relativeLabel = age >= 0 && age < 60_000 ? "just now" : date.fromNow()
-  const timestamp = (
-    <time
-      className={cn("text-muted-foreground tabular-nums", className)}
-      dateTime={date.toISOString()}
-      suppressHydrationWarning
-      tabIndex={exact ? undefined : 0}
-    >
-      {exact ? exactLabel : relativeLabel}
-    </time>
-  )
-
-  if (exact) return timestamp
-
+  const relativeLabel =
+    now === null
+      ? date.utc().format("MMM D, YYYY")
+      : Math.abs(now - date.valueOf()) < minute
+        ? "just now"
+        : date.from(now)
   return (
     <Tooltip>
-      <TooltipTrigger asChild>{timestamp}</TooltipTrigger>
-      <TooltipContent>{exactLabel}</TooltipContent>
+      <TooltipTrigger asChild>
+        <time
+          className={cn("text-muted-foreground tabular-nums", className)}
+          dateTime={date.toISOString()}
+          tabIndex={0}
+        >
+          {relativeLabel}
+        </time>
+      </TooltipTrigger>
+      <TooltipContent>
+        <ExactDateTime value={value} />
+      </TooltipContent>
     </Tooltip>
   )
+}
+
+// Time-zone formatting costs about ten relative labels, so it waits for the tooltip to open.
+function ExactDateTime({ value }: { value: string | number | Date }) {
+  return dayjs(value).tz(guessTimeZone()).format("LLLL z")
 }

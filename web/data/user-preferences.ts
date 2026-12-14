@@ -1,5 +1,7 @@
 import "server-only"
 
+import { cacheLife, cacheTag } from "next/cache"
+import { userPreferencesTag } from "./cache"
 import { cache } from "react"
 import { eq } from "drizzle-orm"
 import { getDB, schema } from "@/db"
@@ -20,9 +22,6 @@ export type UserPreferences = Pick<
   | "hideLeftNavScrollbar"
 >
 
-/**
- * defaultUserPreferences provides the app-wide default preference values.
- */
 const defaultUserPreferences: UserPreferences = {
   theme: "system",
   followUpBehavior: "steer",
@@ -35,7 +34,13 @@ const defaultUserPreferences: UserPreferences = {
 // Root and page layouts share the read even when sign-in requirements differ.
 const readCurrentUserPreferences = cache(async (): Promise<UserPreferences | null> => {
   const authSession = await getAuthSession()
-  if (!authSession) return null
+  return authSession ? readUserPreferences(authSession.session.user.id) : null
+})
+
+async function readUserPreferences(userId: string): Promise<UserPreferences> {
+  "use cache: private"
+  cacheLife("minutes")
+  cacheTag(userPreferencesTag)
   const [row] = await getDB()
     .select({
       theme: schema.userPreferences.theme,
@@ -46,13 +51,12 @@ const readCurrentUserPreferences = cache(async (): Promise<UserPreferences | nul
       showReasoningAndTools: schema.userPreferences.showReasoningAndTools,
     })
     .from(schema.userPreferences)
-    .where(eq(schema.userPreferences.userId, authSession.session.user.id))
+    .where(eq(schema.userPreferences.userId, userId))
     .limit(1)
 
   return row ?? defaultUserPreferences
-})
+}
 
-/** getCurrentUserPreferences returns the signed-in user's saved preferences. */
 export async function getCurrentUserPreferences({
   required = true,
 }: { required?: boolean } = {}): Promise<UserPreferences> {
@@ -62,9 +66,6 @@ export async function getCurrentUserPreferences({
   return defaultUserPreferences
 }
 
-/**
- * saveCurrentUserPreferences upserts the current user's saved preferences.
- */
 export async function saveCurrentUserPreferences(
   preferences: UserPreferences
 ): Promise<UserPreferences> {

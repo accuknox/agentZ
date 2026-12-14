@@ -86,7 +86,7 @@ export async function beginGitHubConnection(): Promise<`https://github.com/login
 }
 
 // The library's code exchange does not support PKCE yet. Validate GitHub's wire
-// response here; the rest of this module uses typed Octokit endpoints.
+// response here. The rest of this module uses typed Octokit endpoints.
 const exchangeResponse = z.object({
   access_token: z.string().startsWith("ghu_"),
   refresh_token: z.string().startsWith("ghr_"),

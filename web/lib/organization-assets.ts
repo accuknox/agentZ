@@ -16,7 +16,6 @@ const maximumUploadBytes = 2 * 1024 * 1024
 const uploadSize = 1024
 const publishedSize = 512
 const profilePrefix = "organization-profiles/"
-const stagingPrefix = "organization-profile-staging/"
 
 type OrganizationAssetsErrorCode = "invalid-upload" | "missing-upload" | "public-access-unavailable"
 
@@ -26,6 +25,10 @@ export class OrganizationAssetsError extends Error {
     super(code)
     this.name = "OrganizationAssetsError"
   }
+}
+
+function stagingKey(organizationId: string, userId: string) {
+  return `organization-profile-staging/${organizationId}/${userId}/profile.webp`
 }
 
 let client: S3Client | undefined
@@ -73,7 +76,7 @@ export async function createOrganizationLogoUpload(
     s3,
     new PutObjectCommand({
       Bucket: bucket,
-      Key: `${stagingPrefix}${organizationId}/${userId}/profile.webp`,
+      Key: stagingKey(organizationId, userId),
       ContentLength: byteLength,
       ContentType: "image/webp",
       Metadata: { sha256 },
@@ -101,8 +104,8 @@ export async function publishOrganizationLogo(
   sha256: string
 ): Promise<string> {
   const { bucket, client: s3, publicBaseURL } = organizationAssets()
-  const stagingKey = `${stagingPrefix}${organizationId}/${userId}/profile.webp`
-  const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: stagingKey }))
+  const staged = stagingKey(organizationId, userId)
+  const head = await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: staged }))
   if (
     head.ContentLength === undefined ||
     head.ContentLength < 1 ||
@@ -113,7 +116,7 @@ export async function publishOrganizationLogo(
     throw new OrganizationAssetsError("invalid-upload")
   }
 
-  const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: stagingKey }))
+  const object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: staged }))
   if (!object.Body) {
     throw new OrganizationAssetsError("missing-upload")
   }
@@ -207,7 +210,7 @@ export async function deleteOrganizationLogoUpload(
   await s3.send(
     new DeleteObjectCommand({
       Bucket: bucket,
-      Key: `${stagingPrefix}${organizationId}/${userId}/profile.webp`,
+      Key: stagingKey(organizationId, userId),
     })
   )
 }

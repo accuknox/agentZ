@@ -48,15 +48,13 @@ type Config struct {
 func Reconcile(ctx context.Context, client cmclientset.Interface, cfg Config) (bool, error) {
 	certs := client.CertmanagerV1().Certificates(cfg.Namespace)
 	current, err := certs.Get(ctx, cfg.Name, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
+	missing := apierrors.IsNotFound(err)
+	if err != nil && !missing {
 		return false, fmt.Errorf("get sinjector certificate: %w", err)
 	}
-	if apierrors.IsNotFound(err) {
+	if missing {
 		current = &cmapi.Certificate{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      cfg.Name,
-				Namespace: cfg.Namespace,
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: cfg.Name, Namespace: cfg.Namespace},
 		}
 	}
 	for _, owner := range current.OwnerReferences {
@@ -91,9 +89,8 @@ func Reconcile(ctx context.Context, client cmclientset.Interface, cfg Config) (b
 		},
 	}
 
-	if apierrors.IsNotFound(err) {
-		_, err = certs.Create(ctx, desired, metav1.CreateOptions{})
-		if err != nil {
+	if missing {
+		if _, err := certs.Create(ctx, desired, metav1.CreateOptions{}); err != nil {
 			return false, fmt.Errorf("create sinjector certificate: %w", err)
 		}
 		return false, nil
@@ -102,8 +99,7 @@ func Reconcile(ctx context.Context, client cmclientset.Interface, cfg Config) (b
 	ownersChanged := !apiequality.Semantic.DeepEqual(current.OwnerReferences, desired.OwnerReferences)
 	specChanged := !apiequality.Semantic.DeepEqual(current.Spec, desired.Spec)
 	if labelsChanged || ownersChanged || specChanged {
-		_, err = certs.Update(ctx, desired, metav1.UpdateOptions{})
-		if err != nil {
+		if _, err := certs.Update(ctx, desired, metav1.UpdateOptions{}); err != nil {
 			return false, fmt.Errorf("update sinjector certificate: %w", err)
 		}
 		return false, nil

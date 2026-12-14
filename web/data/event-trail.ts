@@ -5,7 +5,7 @@ import { z } from "zod"
 import { getDB, schema } from "@/db"
 import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
 import type { EventsChartData } from "@/data/types"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import {
   listEventTrailEvents,
   type EventTrailEvent,
@@ -96,7 +96,7 @@ export async function listOrganizationEventTrailEvents(
   body: ListEventTrailEventsData["body"]
 ) {
   const scope = await resolveOrganizationSlug(orgSlug)
-  if (scope.kind !== "ready") {
+  if (scope.kind !== "ready" || !scope.organization.superadmin) {
     return
   }
 
@@ -109,9 +109,8 @@ export async function listWorkspaceEventTrailEvents(
   workspaceSlug: string,
   body: ListEventTrailEventsData["body"]
 ) {
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (
-    scope.scope.kind !== "ready" ||
     scope.kind !== "ready" ||
     (!scope.scope.organization.superadmin && !scope.workspace.capabilities.administer)
   ) {
@@ -119,12 +118,7 @@ export async function listWorkspaceEventTrailEvents(
   }
 
   const headers = { "X-AgentZ-Workspace-ID": scope.workspace.id }
-  const events = await loadEventTrail(body, getGatewayServerClient(scope.workspace.id), headers)
-
-  return {
-    ...events,
-    workspace: { name: scope.workspace.name },
-  }
+  return loadEventTrail(body, getGatewayServerClient(scope.workspace.id), headers)
 }
 
 function eventTrailChart(events: EventTrailEvent[]): EventsChartData {

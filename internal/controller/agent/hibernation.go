@@ -73,8 +73,12 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 		leaseLabels := resourceLabels(agt)
 		leaseLabels[agentzv1alpha1.AgentActivityLeaseLabel] = agt.Name
 		lease = &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: leaseLabels},
-			Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now()}},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      key.Name,
+				Namespace: key.Namespace,
+				Labels:    leaseLabels,
+			},
+			Spec: coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now()}},
 		}
 		if err := ctrl.SetControllerReference(agt, lease, r.Scheme); err != nil {
 			return 1, 0, fmt.Errorf("set controller reference: %w", err)
@@ -155,8 +159,17 @@ func runningRunAgent(obj client.Object) []string {
 	return []string{run.Spec.AgentName}
 }
 
-// inFlight reports a Running WorkflowRun for the Agent, or a turn or prompt
-// the gateway reports in flight.
+const activeStepsAgentIndex = "agentz.activeStepRun.agentName"
+
+func activeStepsAgent(obj client.Object) []string {
+	run := obj.(*agentzv1alpha1.StepRun)
+	if !run.Status.Active {
+		return nil
+	}
+	return []string{run.Spec.AgentName}
+}
+
+// A chat can end its turn while its steps still need the Agent's proxy.
 func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
 	runs := &agentzv1alpha1.WorkflowRunList{}
 	err := r.List(ctx, runs, client.InNamespace(agt.Namespace), client.MatchingFields{runningRunAgentIndex: agt.Name})
@@ -164,6 +177,14 @@ func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (b
 		return false, fmt.Errorf("list workflow runs: %w", err)
 	}
 	if len(runs.Items) > 0 {
+		return true, nil
+	}
+	steps := &agentzv1alpha1.StepRunList{}
+	err = r.List(ctx, steps, client.InNamespace(agt.Namespace), client.MatchingFields{activeStepsAgentIndex: agt.Name})
+	if err != nil {
+		return false, fmt.Errorf("list active step runs: %w", err)
+	}
+	if len(steps.Items) > 0 {
 		return true, nil
 	}
 	resp, err := r.GatewayClient.GetAgentActivityWithResponse(ctx, agt.Name, gwreq.RequestEditor(r.TokenPath, agt.Namespace))
@@ -198,7 +219,7 @@ func (r *Reconciler) agentForWake(ctx context.Context, lease client.Object) []re
 // agentForPod enqueues the Agent a pod or its sinjector's pod belongs to,
 // whose wake it may advance.
 func agentForPod(_ context.Context, pod client.Object) []reconcile.Request {
-	name := pod.GetLabels()[agentLabel]
+	name := pod.GetLabels()[agentzv1alpha1.AgentLabel]
 	if name == "" {
 		name = pod.GetLabels()[sinjectorLabel]
 	}
@@ -304,11 +325,14 @@ func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) 
 			continue
 		}
 		statuses := pod.Status.ContainerStatuses
-		running := len(statuses) > 0 && !slices.ContainsFunc(statuses, func(c corev1.ContainerStatus) bool {
+		stage = max(stage, 1)
+		if len(statuses) == 0 {
+			continue
+		}
+		waiting := slices.ContainsFunc(statuses, func(c corev1.ContainerStatus) bool {
 			return c.State.Running == nil
 		})
-		stage = max(stage, 1)
-		if running {
+		if !waiting {
 			stage = 2
 		}
 	}
@@ -328,7 +352,8 @@ func podFailure(pod *corev1.Pod, now time.Time) string {
 	}
 	if pod.Status.StartTime != nil && now.Sub(pod.Status.StartTime.Time) >= stuckLimit {
 		for _, c := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
-			if waiting := c.State.Waiting; waiting != nil && slices.Contains(stuckReasons, waiting.Reason) {
+			waiting := c.State.Waiting
+			if waiting != nil && slices.Contains(stuckReasons, waiting.Reason) {
 				return c.Name + ": " + waiting.Reason + ": " + waiting.Message
 			}
 		}

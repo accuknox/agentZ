@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,11 +41,7 @@ func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error
 		return requestAuth{}, invalidAPIKeyAuthError(err)
 	}
 
-	scope, targets, err := s.resolveAPIKeyTargets(
-		r.Context(),
-		key,
-		gatewaydb.ApiKeyTargetTypeAgent,
-	)
+	scope, targets, err := s.resolveAPIKeyTargets(r.Context(), key, gatewaydb.ApiKeyTargetTypeAgent)
 	if err != nil {
 		return requestAuth{}, invalidAPIKeyAuthError(err)
 	}
@@ -53,17 +50,11 @@ func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error
 	if agentName == "" {
 		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
 	}
-	var allowed bool
-	for _, target := range targets {
-		if target.AgentName == agentName {
-			allowed = true
-			break
-		}
-	}
+	allowed := slices.ContainsFunc(targets, func(target gatewaydb.GatewayListAPIKeyTargetsRow) bool {
+		return target.AgentName == agentName
+	})
 	if !allowed {
-		return requestAuth{}, invalidAPIKeyAuthError(
-			fmt.Errorf("api key %q is not authorized for agent %q", key.ID, agentName),
-		)
+		return requestAuth{}, invalidAPIKeyAuthError(fmt.Errorf("api key %q is not authorized for agent %q", key.ID, agentName))
 	}
 	actorName := key.ID
 	if key.Name.Valid {
@@ -71,6 +62,7 @@ func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error
 	}
 	return requestAuth{
 		apiKeyID:        key.ID,
+		apiKeyExpiry:    key.ExpiresAt.Time,
 		userID:          scope.CreatorUserID,
 		userName:        scope.CreatorUserName,
 		actorType:       requestActorAPIKey,
@@ -93,11 +85,7 @@ func (s *Service) resolveWebhookAPIKeyAuth(r *http.Request) (requestAuth, error)
 		return requestAuth{}, invalidAPIKeyAuthError(err)
 	}
 
-	scope, targets, err := s.resolveAPIKeyTargets(
-		r.Context(),
-		key,
-		gatewaydb.ApiKeyTargetTypeWorkflow,
-	)
+	scope, targets, err := s.resolveAPIKeyTargets(r.Context(), key, gatewaydb.ApiKeyTargetTypeWorkflow)
 	if err != nil {
 		return requestAuth{}, invalidAPIKeyAuthError(err)
 	}
@@ -107,25 +95,16 @@ func (s *Service) resolveWebhookAPIKeyAuth(r *http.Request) (requestAuth, error)
 	if agentName == "" || workflowName == "" {
 		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
 	}
-	var allowed bool
-	for _, target := range targets {
-		if target.AgentName == agentName && target.WorkflowName == workflowName {
-			allowed = true
-			break
-		}
-	}
+	allowed := slices.ContainsFunc(targets, func(target gatewaydb.GatewayListAPIKeyTargetsRow) bool {
+		return target.AgentName == agentName && target.WorkflowName == workflowName
+	})
 	if !allowed {
-		return requestAuth{}, invalidAPIKeyAuthError(
-			fmt.Errorf(
-				"api key %q is not authorized for workflow %q/%q",
-				key.ID,
-				agentName,
-				workflowName,
-			),
-		)
+		denied := fmt.Errorf("api key %q is not authorized for workflow %q/%q", key.ID, agentName, workflowName)
+		return requestAuth{}, invalidAPIKeyAuthError(denied)
 	}
 	return requestAuth{
 		apiKeyID:        key.ID,
+		apiKeyExpiry:    key.ExpiresAt.Time,
 		userID:          scope.CreatorUserID,
 		userName:        scope.CreatorUserName,
 		organizationID:  key.ReferenceID,
@@ -136,17 +115,11 @@ func (s *Service) resolveWebhookAPIKeyAuth(r *http.Request) (requestAuth, error)
 
 func (s *Service) getAPIKeyByHash(ctx context.Context, rawKey string, configID string) (gatewaydb.GatewayGetAPIKeyByHashRow, error) {
 	sum := sha256.Sum256([]byte(rawKey))
-	return s.queries.GatewayGetAPIKeyByHash(
-		ctx,
-		gatewaydb.GatewayGetAPIKeyByHashParams{
-			Key:      base64.RawURLEncoding.EncodeToString(sum[:]),
-			ConfigID: configID,
-			NowAt: pgtype.Timestamp{
-				Time:  time.Now().UTC(),
-				Valid: true,
-			},
-		},
-	)
+	return s.db.queries.GatewayGetAPIKeyByHash(ctx, gatewaydb.GatewayGetAPIKeyByHashParams{
+		Key:      base64.RawURLEncoding.EncodeToString(sum[:]),
+		ConfigID: configID,
+		NowAt:    pgtype.Timestamp{Time: time.Now().UTC(), Valid: true},
+	})
 }
 
 type apiKeyScope struct {
@@ -155,23 +128,17 @@ type apiKeyScope struct {
 }
 
 func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKeyByHashRow) (apiKeyScope, error) {
-	scope, err := s.queries.GatewayGetAPIKeyScopeByKey(
-		ctx,
-		gatewaydb.GatewayGetAPIKeyScopeByKeyParams{
-			ApiKeyID:       key.ID,
-			OrganizationID: key.ReferenceID,
-		},
-	)
+	scope, err := s.db.queries.GatewayGetAPIKeyScopeByKey(ctx, gatewaydb.GatewayGetAPIKeyScopeByKeyParams{
+		ApiKeyID:       key.ID,
+		OrganizationID: key.ReferenceID,
+	})
 	if err != nil {
 		return apiKeyScope{}, fmt.Errorf("resolve api key scope: %w", err)
 	}
-	workspace, err := s.queries.GatewayGetWorkspace(
-		ctx,
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             scope.WorkspaceID,
-			OrganizationID: scope.OrganizationID,
-		},
-	)
+	workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+		ID:             scope.WorkspaceID,
+		OrganizationID: scope.OrganizationID,
+	})
 	if err != nil {
 		return apiKeyScope{}, fmt.Errorf("resolve api key workspace: %w", err)
 	}
@@ -193,7 +160,7 @@ func (s *Service) resolveAPIKeyTargets(ctx context.Context, key gatewaydb.Gatewa
 	if err != nil {
 		return apiKeyScope{}, nil, err
 	}
-	targets, err := s.queries.GatewayListAPIKeyTargets(ctx, key.ID)
+	targets, err := s.db.queries.GatewayListAPIKeyTargets(ctx, key.ID)
 	if err != nil {
 		return apiKeyScope{}, nil, fmt.Errorf("list api key targets: %w", err)
 	}
@@ -221,40 +188,33 @@ func (s *Service) resolveAPIKeyTargets(ctx context.Context, key gatewaydb.Gatewa
 }
 
 func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, targets []gatewaydb.GatewayListAPIKeyTargetsRow) error {
-	claims := gatewayClaims{
-		OrganizationID: scope.OrganizationID,
-		ScopeType:      gatewayScopeWorkspace,
-		ScopeID:        scope.WorkspaceID,
+	subject := authorization.Subject{
 		UserID:         scope.CreatorUserID,
-		WorkspaceID:    scope.WorkspaceID,
+		OrganizationID: scope.OrganizationID,
 	}
-	effective, err := authorization.New(s.queries).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         scope.CreatorUserID,
-			OrganizationID: scope.OrganizationID,
-		},
-	)
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, subject)
 	if err != nil {
 		return fmt.Errorf("resolve api key creator permissions: %w", err)
 	}
+	// A disabled Membership can be restored, so its keys stay inert instead of revoked.
+	if !effective.Active() {
+		return errors.New("api key creator has no active Organisation Membership")
+	}
 	access := resourceAccess{
-		claims:      claims,
-		effective:   effective,
-		workspaceID: scope.WorkspaceID,
+		userID:         scope.CreatorUserID,
+		organizationID: scope.OrganizationID,
+		effective:      effective,
+		workspaceID:    scope.WorkspaceID,
 	}
 	validatedAgents := make(map[string]struct{}, len(targets))
-	workflows := workflowdb.New(s.db)
+	workflows := workflowdb.New(s.db.pool)
 	for _, target := range targets {
 		if _, ok := validatedAgents[target.AgentName]; !ok {
-			_, err := s.queries.GatewayGetAgentOwner(
-				ctx,
-				gatewaydb.GatewayGetAgentOwnerParams{
-					OrganizationID: scope.OrganizationID,
-					WorkspaceID:    scope.WorkspaceID,
-					AgentName:      target.AgentName,
-				},
-			)
+			_, err := s.db.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
+				OrganizationID: scope.OrganizationID,
+				WorkspaceID:    scope.WorkspaceID,
+				AgentName:      target.AgentName,
+			})
 			if err != nil {
 				if !errors.Is(err, pgx.ErrNoRows) {
 					return fmt.Errorf("resolve api key Agent target: %w", err)
@@ -265,12 +225,7 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 				}
 				return errors.New(reason)
 			}
-			allowed, err := s.agentOperationAllowed(
-				ctx,
-				access,
-				target.AgentName,
-				authorization.OperationUseSharedAgent,
-			)
+			allowed, err := s.agentOperationAllowed(ctx, access, target.AgentName, authorization.OperationUseSharedAgent)
 			if err != nil {
 				return err
 			}
@@ -287,14 +242,11 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 		if target.TargetType != gatewaydb.ApiKeyTargetTypeWorkflow {
 			continue
 		}
-		_, err := workflows.WorkflowGet(
-			ctx,
-			workflowdb.WorkflowGetParams{
-				TenantNamespace: scope.TenantNamespace,
-				AgentName:       target.AgentName,
-				WorkflowName:    target.WorkflowName,
-			},
-		)
+		_, err := workflows.WorkflowGet(ctx, workflowdb.WorkflowGetParams{
+			TenantNamespace: scope.TenantNamespace,
+			AgentName:       target.AgentName,
+			WorkflowName:    target.WorkflowName,
+		})
 		if err == nil {
 			continue
 		}
@@ -312,18 +264,15 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 
 func (s *Service) revokeAPIKeyScope(ctx context.Context, scope apiKeyScope, reason string) error {
 	now := pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
-	_, err := s.queries.GatewayRevokeScopedAPIKey(
-		ctx,
-		gatewaydb.GatewayRevokeScopedAPIKeyParams{
-			ApiKeyID:       scope.ApiKeyID,
-			EventTrailID:   "event-trail-" + uuid.NewString(),
-			OrganizationID: scope.OrganizationID,
-			WorkspaceID:    scope.WorkspaceID,
-			RevokedAt:      now,
-			RevokedReason:  pgtype.Text{String: reason, Valid: true},
-			UpdatedAt:      pgtype.Timestamp{Time: now.Time, Valid: true},
-		},
-	)
+	_, err := s.db.queries.GatewayRevokeScopedAPIKey(ctx, gatewaydb.GatewayRevokeScopedAPIKeyParams{
+		ApiKeyID:       scope.ApiKeyID,
+		EventTrailID:   "event-trail-" + uuid.NewString(),
+		OrganizationID: scope.OrganizationID,
+		WorkspaceID:    scope.WorkspaceID,
+		RevokedAt:      now,
+		RevokedReason:  pgtype.Text{String: reason, Valid: true},
+		UpdatedAt:      pgtype.Timestamp{Time: now.Time, Valid: true},
+	})
 	if err != nil {
 		return fmt.Errorf("revoke api key scope: %w", err)
 	}
@@ -331,10 +280,5 @@ func (s *Service) revokeAPIKeyScope(ctx context.Context, scope apiKeyScope, reas
 }
 
 func invalidAPIKeyAuthError(err error) *apiutil.APIError {
-	return apiutil.NewError(
-		http.StatusUnauthorized,
-		"unauthorized",
-		"missing or invalid credentials",
-		err,
-	)
+	return apiutil.Unauthorized("missing or invalid credentials", err)
 }

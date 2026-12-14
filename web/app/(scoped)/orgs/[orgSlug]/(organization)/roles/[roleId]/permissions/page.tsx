@@ -1,30 +1,28 @@
+import { AdministrationState } from "@/components/administration"
+import { RoleEditorSkeleton } from "@/features/roles/role-skeletons"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
-import { AdministrationLoadingState } from "@/components/administration"
 import { Suspense } from "react"
 import { getRoleEditorData } from "@/data/roles"
-import { RoleEditor } from "../../role-editor"
+import { RoleEditor } from "@/features/roles/role-editor"
 
 export const metadata = { title: "Permissions" }
 
-export default function RolePermissionsPage(
-  props: PageProps<"/orgs/[orgSlug]/roles/[roleId]/permissions">
-) {
+type Props = PageProps<"/orgs/[orgSlug]/roles/[roleId]/permissions">
+
+export default function RolePermissionsPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <RolePermissionsContent {...props} />
+    <Suspense fallback={<RoleEditorSkeleton />}>
+      <RolePermissions {...props} />
     </Suspense>
   )
 }
 
-async function RolePermissionsContent({
-  params,
-}: PageProps<"/orgs/[orgSlug]/roles/[roleId]/permissions">) {
+async function RolePermissions({ params }: Props) {
   const { orgSlug, roleId: encodedRoleId } = await params
   const roleId = decodeURIComponent(encodedRoleId)
   const data = await getRoleEditorData(orgSlug, roleId)
-  if (!data?.role) {
-    return missingRoute()
-  }
+  if (data === undefined) return <AdministrationState kind="forbidden" />
+  if (!data?.role) return missingRoute()
 
   return (
     <>

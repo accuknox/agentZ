@@ -1,9 +1,9 @@
 {{- if and .Values.enabled .Values.agentPriorityClasses.create }}
 {{- /*
-Agent classes stay between -8 and -1. Below -10 the cluster autoscaler treats
-pods as expendable and won't scale up for them, and overprovisioning
-placeholders conventionally use -10 and -9. Kubernetes can't change a class's
-value, so different numbers need a new name.
+Agent and step classes stay between -8 and -1, steps below free Agents. Below
+-10 the cluster autoscaler treats pods as expendable and won't scale up for
+them, and overprovisioning placeholders conventionally use -10 and -9.
+Kubernetes can't change a class's value, so different numbers need a new name.
 */}}
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
@@ -21,5 +21,14 @@ metadata:
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 value: -4
+preemptionPolicy: Never
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: agentz-step
+  labels:
+    {{- include "manager.labels" . | nindent 4 }}
+value: -6
 preemptionPolicy: Never
 {{- end }}

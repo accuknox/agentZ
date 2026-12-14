@@ -7,7 +7,7 @@
 {{- $umbrella := dig "agentz" "umbrella" false (.Values.global | default dict) }}
 {{- $internalGatewayBaseURL := .Values.env.internalGatewayBaseURL }}
 {{- if and $umbrella (not $internalGatewayBaseURL) }}
-{{- $gatewayName := printf "%s-gateway" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $gatewayName := printf "%sgateway" (include "web.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
 {{- $internalGatewayBaseURL = printf "http://%s.%s.svc.cluster.local:8090" $gatewayName .Release.Namespace }}
 {{- end }}
 apiVersion: apps/v1

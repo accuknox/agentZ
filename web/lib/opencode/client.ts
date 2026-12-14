@@ -1,16 +1,21 @@
-import { createOpencodeClient, type OpencodeClient } from "@opencode-ai/sdk/v2/client"
+import { OpenCode, type OpenCodeClient } from "@opencode/client"
 import { gatewayAuthenticatedFetch, getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 
 // createAgentOpencodeClient builds a browser OpenCode client that relies on
 // gatewayAuthenticatedFetch to refresh scoped credentials when needed,
-// including SDK-managed SSE reconnects.
+// including event stream reconnects. Coding checkouts scope every request,
+// including the shared event stream, to their directory.
 export async function createAgentOpencodeClient(
   agentName: string,
-  workspaceId: string
-): Promise<OpencodeClient> {
-  return createOpencodeClient({
+  workspaceId: string,
+  directory?: string
+): Promise<OpenCodeClient> {
+  return OpenCode.make({
     baseUrl: `${await getGatewayBaseURL()}/api/opencode/${encodeURIComponent(agentName)}`,
     fetch: gatewayAuthenticatedFetch,
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    headers: {
+      "X-AgentZ-Workspace-ID": workspaceId,
+      ...(directory && { "X-Opencode-Directory": encodeURIComponent(directory) }),
+    },
   })
 }

@@ -1,3 +1,7 @@
+import "server-only"
+
+import { privateCall, serverCall } from "./gateway"
+import { allPages } from "@/lib/gateway/call"
 import { cacheLife, cacheTag } from "next/cache"
 import {
   getDashboard,
@@ -7,8 +11,7 @@ import {
   type DashboardSummary,
   type Error,
 } from "@/lib/gateway/client"
-import { dashboardTag, dashboardsTag } from "@/data/cache"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { dashboardTag, workspaceDashboardsTag } from "@/data/cache"
 
 export async function listDashboardsCachedQuery(
   workspaceId: string
@@ -17,22 +20,13 @@ export async function listDashboardsCachedQuery(
 > {
   "use cache: private"
   cacheLife("minutes")
-  cacheTag(`${dashboardsTag}:${workspaceId}`)
-  const dashboards: DashboardSummary[] = []
-  let pageToken: string | undefined
-  // A Workspace can contain more than one Agent, so its dashboard list can span pages.
-  do {
-    const { data, error } = await listDashboards({
-      client: getGatewayServerClient(workspaceId),
-      headers: { "X-AgentZ-Workspace-ID": workspaceId },
-      query: pageToken ? { page_token: pageToken } : undefined,
-    })
-    if (error) return { dashboards: undefined, error }
-    dashboards.push(...data.dashboards)
-    pageToken = data.next_page_token || undefined
-  } while (pageToken)
-
-  return { dashboards, error: undefined }
+  cacheTag(workspaceDashboardsTag(workspaceId))
+  const call = privateCall(workspaceId)
+  const { data, error } = await allPages(
+    ({ page_token }) => listDashboards({ ...call, query: { page_token } }),
+    (page) => page.dashboards
+  )
+  return error ? { dashboards: undefined, error } : { dashboards: data, error: undefined }
 }
 
 export async function getDashboardCachedQuery(
@@ -42,10 +36,9 @@ export async function getDashboardCachedQuery(
 ): Promise<{ dashboard: Dashboard; error: undefined } | { dashboard: undefined; error: Error }> {
   "use cache: private"
   cacheLife("minutes")
-  cacheTag(dashboardTag(agentName, dashboardName))
+  cacheTag(dashboardTag(agentName, dashboardName), workspaceDashboardsTag(workspaceId))
   const { data, error } = await getDashboard({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    ...privateCall(workspaceId),
     path: { agentName, dashboardName },
   })
   return error ? { dashboard: undefined, error } : { dashboard: data, error: undefined }
@@ -60,8 +53,7 @@ export function queryDashboardInitial(
   maxPoints: number
 ) {
   return queryDashboard({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    ...serverCall(workspaceId),
     path: { agentName, dashboardName },
     body: { from, to, max_points: maxPoints },
   })

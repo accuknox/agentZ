@@ -76,15 +76,10 @@ var MigrateCmd = &cli.Command{
 			return fmt.Errorf("connect to migration database: %w", err)
 		}
 
-		owners := []string{
-			"gateway", "observer", "gateway/workflow", "gateway/dashboard",
-		}
+		owners := []string{"gateway", "observer", "gateway/workflow", "gateway/dashboard"}
 		for _, owner := range owners {
 			// give each stream its own lock retry budget.
-			locker, err := lock.NewPostgresSessionLocker(
-				lock.WithLockTimeout(1, 30),
-				lock.WithUnlockTimeout(1, 5),
-			)
+			locker, err := lock.NewPostgresSessionLocker(lock.WithLockTimeout(1, 30), lock.WithUnlockTimeout(1, 5))
 			if err != nil {
 				return fmt.Errorf("create migration locker: %w", err)
 			}
@@ -107,13 +102,7 @@ var MigrateCmd = &cli.Command{
 			if err != nil {
 				return fmt.Errorf("apply %s migrations: %w", name, err)
 			}
-			slog.InfoContext(
-				ctx,
-				"Migrations complete",
-				"owner", name,
-				"applied", len(results),
-				"duration", time.Since(start),
-			)
+			slog.InfoContext(ctx, "Migrations complete", "owner", name, "applied", len(results), "duration", time.Since(start))
 		}
 		return nil
 	},

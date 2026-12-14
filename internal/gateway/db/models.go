@@ -150,6 +150,7 @@ type ChatInputOrigin string
 const (
 	ChatInputOriginUser           ChatInputOrigin = "user"
 	ChatInputOriginWorkflowResult ChatInputOrigin = "workflow_result"
+	ChatInputOriginStepResult     ChatInputOrigin = "step_result"
 )
 
 func (e *ChatInputOrigin) Scan(src interface{}) error {
@@ -315,6 +316,50 @@ func (ns NullChatSessionStatus) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.ChatSessionStatus), nil
+}
+
+type ChatStepDeliveryState string
+
+const (
+	ChatStepDeliveryStateReceiving  ChatStepDeliveryState = "receiving"
+	ChatStepDeliveryStateReceived   ChatStepDeliveryState = "received"
+	ChatStepDeliveryStateContinued  ChatStepDeliveryState = "continued"
+	ChatStepDeliveryStateSuppressed ChatStepDeliveryState = "suppressed"
+)
+
+func (e *ChatStepDeliveryState) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ChatStepDeliveryState(s)
+	case string:
+		*e = ChatStepDeliveryState(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ChatStepDeliveryState: %T", src)
+	}
+	return nil
+}
+
+type NullChatStepDeliveryState struct {
+	ChatStepDeliveryState ChatStepDeliveryState `json:"chat_step_delivery_state"`
+	Valid                 bool                  `json:"valid"` // Valid is true if ChatStepDeliveryState is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullChatStepDeliveryState) Scan(value interface{}) error {
+	if value == nil {
+		ns.ChatStepDeliveryState, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ChatStepDeliveryState.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullChatStepDeliveryState) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ChatStepDeliveryState), nil
 }
 
 type CleanupState string
@@ -909,30 +954,32 @@ type AgentShareGrant struct {
 }
 
 type ChatInput struct {
-	ID             uuid.UUID                 `json:"id"`
-	Sequence       pgtype.Int8               `json:"sequence"`
-	WorkspaceID    string                    `json:"workspace_id"`
-	AgentName      string                    `json:"agent_name"`
-	SessionID      string                    `json:"session_id"`
-	OrganizationID string                    `json:"organization_id"`
-	AuthorID       string                    `json:"author_id"`
-	AuthorName     string                    `json:"author_name"`
-	Directory      string                    `json:"directory"`
-	Resume         bool                      `json:"resume"`
-	Content        []byte                    `json:"content"`
-	Delivery       string                    `json:"delivery"`
-	State          string                    `json:"state"`
-	Revision       int64                     `json:"revision"`
-	MessageID      string                    `json:"message_id"`
-	Error          string                    `json:"error"`
-	CreatedAt      time.Time                 `json:"created_at"`
-	UpdatedAt      time.Time                 `json:"updated_at"`
-	Origin         ChatInputOrigin           `json:"origin"`
-	SourceID       pgtype.Text               `json:"source_id"`
-	PartID         pgtype.Text               `json:"part_id"`
-	Generation     int64                     `json:"generation"`
-	CompletedAt    pgtype.Timestamptz        `json:"completed_at"`
-	Outcome        NullChatBackgroundOutcome `json:"outcome"`
+	ID              uuid.UUID                 `json:"id"`
+	Sequence        pgtype.Int8               `json:"sequence"`
+	WorkspaceID     string                    `json:"workspace_id"`
+	AgentName       string                    `json:"agent_name"`
+	SessionID       string                    `json:"session_id"`
+	OrganizationID  string                    `json:"organization_id"`
+	AuthorID        string                    `json:"author_id"`
+	AuthorName      string                    `json:"author_name"`
+	Directory       string                    `json:"directory"`
+	Resume          bool                      `json:"resume"`
+	Content         []byte                    `json:"content"`
+	Delivery        string                    `json:"delivery"`
+	State           string                    `json:"state"`
+	Revision        int64                     `json:"revision"`
+	MessageID       string                    `json:"message_id"`
+	Error           string                    `json:"error"`
+	CreatedAt       time.Time                 `json:"created_at"`
+	UpdatedAt       time.Time                 `json:"updated_at"`
+	Origin          ChatInputOrigin           `json:"origin"`
+	SourceID        pgtype.Text               `json:"source_id"`
+	Generation      int64                     `json:"generation"`
+	CompletedAt     pgtype.Timestamptz        `json:"completed_at"`
+	Outcome         NullChatBackgroundOutcome `json:"outcome"`
+	WorkflowName    pgtype.Text               `json:"workflow_name"`
+	WorkflowRunName pgtype.Text               `json:"workflow_run_name"`
+	Stopped         bool                      `json:"stopped"`
 }
 
 type ChatSession struct {

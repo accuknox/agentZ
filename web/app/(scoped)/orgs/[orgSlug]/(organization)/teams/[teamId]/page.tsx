@@ -1,45 +1,74 @@
+import { AdministrationState } from "@/components/administration"
+import { Skeleton } from "@/components/ui/skeleton"
+import { TeamFormSkeleton } from "@/features/teams/team-form-skeleton"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
-import { AdministrationLoadingState } from "@/components/administration"
 import { Suspense } from "react"
 import { getDestructiveImpact } from "@/data/operations"
 import { getTeamEditorData } from "@/data/teams"
-import { TeamDelete } from "../team-delete"
-import { TeamForm } from "../team-form"
+import { TeamDelete } from "@/features/teams/team-delete"
+import { TeamForm } from "@/features/teams/team-form"
 
 export const metadata = { title: "Summary" }
 
-export default function TeamSummaryPage(props: PageProps<"/orgs/[orgSlug]/teams/[teamId]">) {
+type Props = PageProps<"/orgs/[orgSlug]/teams/[teamId]">
+
+export default function TeamSummaryPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <TeamSummaryContent {...props} />
+    <Suspense
+      fallback={
+        <div className="flex flex-col gap-6">
+          <TeamFormSkeleton />
+          <div className="flex max-w-3xl items-center justify-between gap-3 px-4 pb-6 md:px-6">
+            <Skeleton className="h-5 w-26" />
+            <Skeleton className="h-8 w-30" />
+          </div>
+        </div>
+      }
+    >
+      <TeamSummary {...props} />
     </Suspense>
   )
 }
 
-async function TeamSummaryContent({ params }: PageProps<"/orgs/[orgSlug]/teams/[teamId]">) {
+async function TeamSummary({ params }: Props) {
   const { orgSlug, teamId } = await params
-  const [data, impact] = await Promise.all([
-    getTeamEditorData(orgSlug, teamId),
-    getDestructiveImpact(orgSlug, {
-      operation: "team_delete",
-      targetId: teamId,
-      targetType: "team",
-    }),
-  ])
-  if (!data?.team) return missingRoute()
+  const impactPromise = getDestructiveImpact(orgSlug, {
+    operation: "team_delete",
+    targetId: teamId,
+    targetType: "team",
+  })
+  const data = await getTeamEditorData(orgSlug, teamId)
+  if (!data) return <AdministrationState kind="forbidden" />
+  if (!data.team) return missingRoute()
   return (
     <div className="flex flex-col gap-6">
       <RememberRoute />
       <TeamForm data={data} embedded orgSlug={orgSlug} />
-      {impact ? (
-        <TeamDelete
-          confirmation={impact.confirmation}
-          fingerprint={impact.fingerprint}
-          orgSlug={orgSlug}
-          teamId={teamId}
-          teamName={impact.targetLabel}
-        />
-      ) : null}
+      <Suspense fallback={null}>
+        <DeleteTeam impactPromise={impactPromise} orgSlug={orgSlug} teamId={teamId} />
+      </Suspense>
     </div>
   )
+}
+
+async function DeleteTeam({
+  impactPromise,
+  orgSlug,
+  teamId,
+}: {
+  impactPromise: ReturnType<typeof getDestructiveImpact>
+  orgSlug: string
+  teamId: string
+}) {
+  const impact = await impactPromise
+  return impact ? (
+    <TeamDelete
+      confirmation={impact.confirmation}
+      fingerprint={impact.fingerprint}
+      items={impact.items}
+      orgSlug={orgSlug}
+      teamId={teamId}
+      teamName={impact.targetLabel}
+    />
+  ) : null
 }

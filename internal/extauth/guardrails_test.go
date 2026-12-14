@@ -57,7 +57,7 @@ func TestSandboxAdmissionChecksFormModels(t *testing.T) {
 
 	const form = "multipart/form-data; boundary=b"
 	model := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\na\r\n"
-	file := "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF�\r\n"
+	file := "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF\ufffd\r\n"
 	other := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nforbidden\r\n"
 	cases := []admissionCase{
 		{

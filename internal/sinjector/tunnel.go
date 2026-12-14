@@ -11,15 +11,15 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
-	"net/url"
+	"slices"
 	"strings"
 	"sync"
 )
 
 // readBufferedConn wraps a net.Conn so that reads come from a buffered reader
 // first, then fall through to the underlying connection. This is necessary when
-// peeking bytes to decide which protocol handler to use - the peeked bytes must
-// still be available to the handler.
+// peeking bytes to decide which protocol handler to use, because the peeked bytes
+// must still be available to the handler.
 type readBufferedConn struct {
 	net.Conn
 	r io.Reader
@@ -35,6 +35,10 @@ func (c *readBufferedConn) Read(p []byte) (int, error) {
 // or raw passthrough.
 func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if !p.allowed.permits(r.Host) {
+		http.Error(w, "destination is not allowed by the sandbox", http.StatusForbidden)
+		return
+	}
 
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
@@ -54,7 +58,7 @@ func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		host += ":443"
 	}
 
-	upstream, err := net.Dial("tcp", host)
+	upstream, err := p.dialer.DialContext(ctx, "tcp", host)
 	if err != nil {
 		slog.ErrorContext(ctx, "dial upstream failed", slog.Any("err", err))
 		_, _ = client.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
@@ -67,15 +71,11 @@ func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 
 	br := bufio.NewReader(client)
-	peek, err := br.Peek(8)
-	if err != nil {
-		relay(&readBufferedConn{Conn: client, r: br}, upstream)
-		return
-	}
-
 	clientBuf := &readBufferedConn{Conn: client, r: br}
-
+	peek, err := br.Peek(8)
 	switch {
+	case err != nil:
+		relay(clientBuf, upstream)
 	case looksLikeTLS(peek):
 		p.handleTLS(ctx, clientBuf, upstream, host)
 	case looksLikeHTTP(peek):
@@ -88,8 +88,9 @@ func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 // handleTLS terminates TLS from the client with a dynamically-generated
 // certificate, then re-encrypts to the upstream. After decryption, it peeks
 // again to decide between HTTP inspection and raw passthrough.
-func (p *proxy) handleTLS(ctx context.Context, client net.Conn, upstream net.Conn, host string) {
-	tlsConfig, err := mitmServerConfig(stripPort(host), p.ca, p.certCache)
+func (p *proxy) handleTLS(ctx context.Context, client, upstream net.Conn, host string) {
+	hostname := stripPort(host)
+	tlsConfig, err := mitmServerConfig(hostname, p.ca, p.certCache)
 	if err != nil {
 		slog.ErrorContext(ctx, "mitm tls config failed", slog.Any("err", err))
 		return
@@ -102,32 +103,22 @@ func (p *proxy) handleTLS(ctx context.Context, client net.Conn, upstream net.Con
 	}
 	defer tlsClient.Close()
 
-	upstreamHost := stripPort(host)
+	tlsBr := bufio.NewReader(tlsClient)
+	tlsPeek, err := tlsBr.Peek(8)
+	tlsClientBuf := &readBufferedConn{Conn: tlsClient, r: tlsBr}
+	if err == nil && looksLikeHTTP(tlsPeek) {
+		_ = upstream.Close()
+		p.handleHTTP(ctx, tlsClientBuf, host, "https")
+		return
+	}
+
 	// Keep the upstream on HTTP/1.1 for request inspection.
-	tlsUpstream := tls.Client(upstream, &tls.Config{
-		ServerName: upstreamHost,
-		NextProtos: []string{"http/1.1"},
-	})
+	tlsUpstream := tls.Client(upstream, &tls.Config{ServerName: hostname, NextProtos: []string{"http/1.1"}})
 	if err := tlsUpstream.HandshakeContext(ctx); err != nil {
 		slog.DebugContext(ctx, "tls upstream handshake failed", slog.Any("err", err))
 		return
 	}
 	defer tlsUpstream.Close()
-
-	tlsBr := bufio.NewReader(tlsClient)
-	tlsPeek, err := tlsBr.Peek(8)
-	if err != nil {
-		relay(&readBufferedConn{Conn: tlsClient, r: tlsBr}, tlsUpstream)
-		return
-	}
-
-	tlsClientBuf := &readBufferedConn{Conn: tlsClient, r: tlsBr}
-
-	if looksLikeHTTP(tlsPeek) {
-		_ = tlsUpstream.Close()
-		p.handleHTTP(ctx, tlsClientBuf, host, "https")
-		return
-	}
 
 	relay(tlsClientBuf, tlsUpstream)
 }
@@ -198,13 +189,10 @@ func writeResponseHead(dst net.Conn, resp *http.Response, closeConn bool) error 
 	}
 
 	header := resp.Header.Clone()
-	chunked := resp.ContentLength < 0 && resp.Body != nil && bodyAllowed(resp.StatusCode)
-	if chunked {
+	header.Del("Transfer-Encoding")
+	if resp.ContentLength < 0 && resp.Body != nil && bodyAllowed(resp.StatusCode) {
 		header.Del("Content-Length")
 		header.Set("Transfer-Encoding", "chunked")
-	}
-	if !chunked {
-		header.Del("Transfer-Encoding")
 	}
 	if resp.Close || closeConn {
 		header.Set("Connection", "close")
@@ -213,16 +201,18 @@ func writeResponseHead(dst net.Conn, resp *http.Response, closeConn bool) error 
 	if err := header.Write(dst); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(dst, "\r\n"); err != nil {
-		return err
-	}
-	return nil
+	_, err := io.WriteString(dst, "\r\n")
+	return err
 }
+
+var chunkBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
 
 // writeChunkedBody preserves streaming semantics by emitting chunk frames as
 // each upstream read completes instead of buffering behind a bufio.Writer.
 func writeChunkedBody(dst net.Conn, body io.Reader) error {
-	buf := make([]byte, 32*1024)
+	block := chunkBuffers.Get().(*[32 << 10]byte)
+	defer chunkBuffers.Put(block)
+	buf := block[:]
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
@@ -270,16 +260,7 @@ func relay(a, b net.Conn) {
 
 // looksLikeTLS reports whether the first bytes look like a TLS handshake.
 func looksLikeTLS(peek []byte) bool {
-	if len(peek) < 3 {
-		return false
-	}
-	if peek[0] != 0x16 {
-		return false
-	}
-	if peek[1] != 0x03 {
-		return false
-	}
-	return peek[2] <= 0x04
+	return len(peek) >= 3 && peek[0] == 0x16 && peek[1] == 0x03 && peek[2] <= 0x04
 }
 
 // looksLikeHTTP reports whether the first bytes look like an HTTP/1.1
@@ -296,39 +277,26 @@ func looksLikeHTTP(peek []byte) bool {
 		"TRACE ",
 		"CONNECT ",
 	}
-	for _, m := range methods {
-		if len(peek) >= len(m) && string(peek[:len(m)]) == m {
-			return true
-		}
-	}
-	return false
+	request := string(peek)
+	return slices.ContainsFunc(methods, func(method string) bool {
+		return strings.HasPrefix(request, method)
+	})
 }
 
 // upstreamRequest converts an inbound proxy request into a client request
 // suitable for RoundTrip while preserving the rewritten request body.
 func upstreamRequest(req *http.Request, target, scheme string) *http.Request {
 	out := req.Clone(req.Context())
-	if out.URL == nil {
-		out.URL = &url.URL{}
-	}
 	out.URL.Scheme = scheme
 	out.URL.Host = target
 	if out.Host == "" {
 		out.Host = target
 	}
 	out.RequestURI = ""
-	out.Close = req.Close
-	out.Header = cloneHeaderWithoutHopByHop(req.Header)
-	return out
-}
-
-// cloneHeaderWithoutHopByHop removes hop-by-hop headers before upstream proxying.
-func cloneHeaderWithoutHopByHop(in http.Header) http.Header {
-	out := in.Clone()
-	for _, key := range hopByHopHeaders(out) {
-		out.Del(key)
+	for _, key := range hopByHopHeaders(out.Header) {
+		out.Header.Del(key)
 	}
-	out.Del("Proxy-Connection")
+	out.Header.Del("Proxy-Connection")
 	return out
 }
 

@@ -1,4 +1,4 @@
-{{- if and .Values.enabled .Values.browser.seccomp.enabled }}
+{{- if and .Values.browser.seccomp.enabled (or .Values.enabled .Values.browser.seccomp.standalone) }}
 {{- if .Values.browser.seccomp.localhostProfile }}
 {{- fail "Set browser.seccomp.enabled=false to use an externally managed browser.seccomp.localhostProfile" }}
 {{- end }}

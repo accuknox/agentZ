@@ -4,13 +4,11 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strconv"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
-	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
@@ -18,14 +16,16 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/authorization"
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	sandboxcontroller "github.com/accuknox/agentz/internal/controller/sandbox"
 	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -53,7 +53,12 @@ var mcpError agw.CELExpression
 //go:embed delegation_filter.cel
 var delegationFilter agw.CELExpression
 
-const delegationParametersAnnotation = "agentz.accuknox.com/delegation-parameters"
+const (
+	delegationParametersAnnotation = "agentz.accuknox.com/delegation-parameters"
+	// batchSizeEnv sizes the proxy's trace export batches. Delegation exports
+	// full request content, so it sends one span per batch.
+	batchSizeEnv = "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
+)
 
 type delegationParameters struct {
 	Batch *corev1.EnvVar `json:"batch"`
@@ -74,21 +79,21 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 		return delegated
 	})
 	backend := &agw.AgentgatewayBackend{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "delegation-extauth",
-			Namespace: ns,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: "delegation-extauth", Namespace: ns},
 	}
-	if delegated {
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, backend, func() error {
+	switch {
+	case delegated:
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
 			backend.OwnerReferences = ownerRefs
 			backend.Spec = agw.AgentgatewayBackendSpec{
-				Static: &agw.StaticBackend{Host: "extauth." + ns + ".svc.cluster.local", Port: 18084},
+				Static: &agw.StaticBackend{
+					Host: "extauth." + ns + ".svc.cluster.local",
+					Port: 18084,
+				},
 			}
 			return nil
 		})
-	}
-	if !delegated {
+	default:
 		err = client.IgnoreNotFound(r.Delete(ctx, backend))
 	}
 	if err != nil {
@@ -126,62 +131,8 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 			return err
 		}
 		if !needed {
-			// Sandbox reconciliation creates Gateways before their routes.
-			// Only delete a Gateway adopted by the delegation controller.
-			if !consumed && metav1.IsControlledBy(gateway, namespace) {
-				if err := client.IgnoreNotFound(r.Delete(ctx, gateway)); err != nil {
-					return err
-				}
-				parameters := &agw.AgentgatewayParameters{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      desired.Spec.Infrastructure.ParametersRef.Name,
-						Namespace: ns,
-					},
-				}
-				if err := client.IgnoreNotFound(r.Delete(ctx, parameters)); err != nil {
-					return err
-				}
-				continue
-			}
-			if missing {
-				continue
-			}
-			parameters := &agw.AgentgatewayParameters{}
-			key := client.ObjectKey{
-				Namespace: ns,
-				Name:      desired.Spec.Infrastructure.ParametersRef.Name,
-			}
-			err := r.Get(ctx, key, parameters)
-			if err != nil && !apierrors.IsNotFound(err) {
-				return err
-			}
-			if err == nil {
-				patch := client.MergeFrom(parameters.DeepCopy())
-				if saved := parameters.Annotations[delegationParametersAnnotation]; saved != "" {
-					var original delegationParameters
-					if err := json.Unmarshal([]byte(saved), &original); err != nil {
-						return err
-					}
-					index := slices.IndexFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
-						return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE" && variable.Value == "1"
-					})
-					if index >= 0 {
-						parameters.Spec.Env = slices.Delete(parameters.Spec.Env, index, index+1)
-						if original.Batch != nil {
-							parameters.Spec.Env = append(parameters.Spec.Env, *original.Batch)
-						}
-					}
-					delete(parameters.Annotations, delegationParametersAnnotation)
-				}
-				if err := r.Patch(ctx, parameters, patch); err != nil {
-					return err
-				}
-			}
-			patch := client.MergeFrom(gateway.DeepCopy())
-			gateway.Spec.Listeners = slices.DeleteFunc(gateway.Spec.Listeners, func(listener gwv1.Listener) bool {
-				return listener.Name == "delegation"
-			})
-			if err := r.Patch(ctx, gateway, patch); err != nil {
+			err := r.removeDelegation(ctx, namespace, gateway, desired.Spec.Infrastructure.ParametersRef.Name, consumed, missing)
+			if err != nil {
 				return err
 			}
 			continue
@@ -192,13 +143,13 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 				Namespace: ns,
 			},
 		}
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, parameters, func() error {
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, parameters, func() error {
 			parameters.OwnerReferences = ownerRefs
 			var original delegationParameters
 			switch saved := parameters.Annotations[delegationParametersAnnotation]; saved {
 			case "":
 				index := slices.IndexFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
-					return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
+					return variable.Name == batchSizeEnv
 				})
 				if index >= 0 {
 					original.Batch = parameters.Spec.Env[index].DeepCopy()
@@ -226,15 +177,15 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 			parameters.Spec.Resources = r.ProxyResources.DeepCopy()
 			parameters.Spec.Deployment = proxyDeployment
 			parameters.Spec.Env = slices.DeleteFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
-				return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
+				return variable.Name == batchSizeEnv
 			})
-			parameters.Spec.Env = append(parameters.Spec.Env, corev1.EnvVar{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"})
+			parameters.Spec.Env = append(parameters.Spec.Env, corev1.EnvVar{Name: batchSizeEnv, Value: "1"})
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, gateway, func() error {
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, gateway, func() error {
 			if gateway.CreationTimestamp.IsZero() {
 				gateway.Spec = desired.Spec
 			}
@@ -254,6 +205,58 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 		}
 	}
 	return nil
+}
+
+// removeDelegation drops the delegation listener from a Gateway that no
+// delegated route needs and restores the parameters it overrode.
+func (r *ExtAuthRuntimeReconciler) removeDelegation(ctx context.Context, namespace *corev1.Namespace, gateway *gwv1.Gateway, parametersName string, consumed, missing bool) error {
+	ns := namespace.Name
+	// Sandbox reconciliation creates Gateways before their routes.
+	// Only delete a Gateway adopted by the delegation controller.
+	if !consumed && metav1.IsControlledBy(gateway, namespace) {
+		if err := client.IgnoreNotFound(r.Delete(ctx, gateway)); err != nil {
+			return err
+		}
+		parameters := &agw.AgentgatewayParameters{
+			ObjectMeta: metav1.ObjectMeta{Name: parametersName, Namespace: ns},
+		}
+		return client.IgnoreNotFound(r.Delete(ctx, parameters))
+	}
+	if missing {
+		return nil
+	}
+	parameters := &agw.AgentgatewayParameters{}
+	err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: parametersName}, parameters)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return err
+	}
+	if err == nil {
+		patch := client.MergeFrom(parameters.DeepCopy())
+		if saved := parameters.Annotations[delegationParametersAnnotation]; saved != "" {
+			var original delegationParameters
+			if err := json.Unmarshal([]byte(saved), &original); err != nil {
+				return err
+			}
+			index := slices.IndexFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
+				return variable.Name == batchSizeEnv && variable.Value == "1"
+			})
+			if index >= 0 {
+				parameters.Spec.Env = slices.Delete(parameters.Spec.Env, index, index+1)
+				if original.Batch != nil {
+					parameters.Spec.Env = append(parameters.Spec.Env, *original.Batch)
+				}
+			}
+			delete(parameters.Annotations, delegationParametersAnnotation)
+		}
+		if err := r.Patch(ctx, parameters, patch); err != nil {
+			return err
+		}
+	}
+	patch := client.MergeFrom(gateway.DeepCopy())
+	gateway.Spec.Listeners = slices.DeleteFunc(gateway.Spec.Listeners, func(listener gwv1.Listener) bool {
+		return listener.Name == "delegation"
+	})
+	return r.Patch(ctx, gateway, patch)
 }
 
 func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Context, namespace, gateway string, needed bool, owners []metav1.OwnerReference) error {
@@ -278,35 +281,43 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 	if err := r.TraceBackend.Validate(); err != nil {
 		return err
 	}
-	if r.TraceBackend.Mode == sandboxcontroller.TraceBackendModeStatic {
-		_, err := ctrlutil.CreateOrPatch(ctx, r.Client, backend, func() error {
+	switch r.TraceBackend.Mode {
+	case sandboxcontroller.TraceBackendModeStatic:
+		_, err := controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
 			backend.OwnerReferences = owners
 			backend.Spec = agw.AgentgatewayBackendSpec{
-				Static: &agw.StaticBackend{
-					Host: r.TraceBackend.Host,
-					Port: r.TraceBackend.Port,
-				},
+				Static: &agw.StaticBackend{Host: r.TraceBackend.Host, Port: r.TraceBackend.Port},
 			}
 			return nil
 		})
 		if err != nil {
 			return err
 		}
-	}
-	if r.TraceBackend.Mode == sandboxcontroller.TraceBackendModeService {
+	case sandboxcontroller.TraceBackendModeService:
 		if err := client.IgnoreNotFound(r.Delete(ctx, backend)); err != nil {
 			return err
 		}
 	}
-	attrs := []agw.AttributeAdd{}
 	fields := []string{
-		"client_id", "app_name", "grant_id", "api_key_id", "user_id", "organization_id", "workspace_id",
-		"resource_kind", "resource_namespace", "resource_name", "resource_uid", "target_id", "tenant_namespace",
+		"client_id",
+		"app_name",
+		"grant_id",
+		"api_key_id",
+		"user_id",
+		"organization_id",
+		"workspace_id",
+		"resource_kind",
+		"resource_namespace",
+		"resource_name",
+		"resource_uid",
+		"target_id",
+		"tenant_namespace",
 	}
+	attrs := make([]agw.AttributeAdd, 0, len(fields))
 	for _, field := range fields {
 		attrs = append(attrs, agw.AttributeAdd{
 			Name:       "agentz." + field,
-			Expression: agw.CELExpression(fmt.Sprintf(`metadata.agentz_observability.%s`, field)),
+			Expression: agw.CELExpression("metadata.agentz_observability." + field),
 		})
 	}
 	// Registration controls which native metadata is accepted as conversation identity.
@@ -342,35 +353,20 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 				Name:       "gen_ai.request.model",
 				Expression: `default(llm.requestModel, json(request.body).model)`,
 			},
-			agw.AttributeAdd{
-				Name:       "llm.output_messages",
-				Expression: inferenceOutput,
-			},
+			agw.AttributeAdd{Name: "llm.output_messages", Expression: inferenceOutput},
 		)
 	}
 	if gateway == mcp.GatewayName {
 		attrs = append(attrs,
-			agw.AttributeAdd{
-				Name:       "session.id",
-				Expression: mcpSession,
-			},
-			agw.AttributeAdd{
-				Name:       "agentz.turn_id",
-				Expression: mcpTurn,
-			},
-			agw.AttributeAdd{
-				Name:       "gen_ai.tool.call.id",
-				Expression: mcpCallID,
-			},
+			agw.AttributeAdd{Name: "session.id", Expression: mcpSession},
+			agw.AttributeAdd{Name: "agentz.turn_id", Expression: mcpTurn},
+			agw.AttributeAdd{Name: "gen_ai.tool.call.id", Expression: mcpCallID},
 			agw.AttributeAdd{
 				Name:       "tool.parameters",
 				Expression: `toJson(default(mcp.tool.arguments, json(request.body).params.arguments))`,
 			},
 			agw.AttributeAdd{Name: "output.value", Expression: `toJson(mcp.tool.result)`},
-			agw.AttributeAdd{
-				Name:       "tool.error",
-				Expression: mcpError,
-			},
+			agw.AttributeAdd{Name: "tool.error", Expression: mcpError},
 			agw.AttributeAdd{Name: "mcp.request.id", Expression: `json(request.body).id`},
 			agw.AttributeAdd{
 				Name:       "mcp.method.name",
@@ -385,21 +381,12 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 	sample := agw.CELExpression(`true`)
 	filter := delegationFilter
 	bufferSize := resource.MustParse("32Mi")
-	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, policy, func() error {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, policy, func() error {
 		policy.OwnerReferences = owners
 		policy.Spec = agw.AgentgatewayPolicySpec{
-			TargetRefs: []agw.LocalPolicyTargetReferenceWithSectionName{{
-				LocalPolicyTargetReference: agw.LocalPolicyTargetReference{
-					Group: "gateway.networking.k8s.io",
-					Kind:  "Gateway",
-					Name:  gwv1.ObjectName(gateway),
-				},
-				Port: new(int32(8080)),
-			}},
+			TargetRefs: ctrlutil.GatewayTarget(gateway, new(int32(8080))),
 			Frontend: &agw.Frontend{
-				HTTP: &agw.FrontendHTTP{
-					MaxBufferSize: &agw.ByteSize{Value: &bufferSize},
-				},
+				HTTP: &agw.FrontendHTTP{MaxBufferSize: &agw.ByteSize{Value: &bufferSize}},
 				Tracing: &agw.Tracing{
 					PolicyBackendEndpoint: agw.PolicyBackendEndpoint{
 						BackendRef: r.TraceBackend.BackendRef(backend.Name),
@@ -428,13 +415,11 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 	if err != nil {
 		return err
 	}
-	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, network, func() error {
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, network, func() error {
 		network.OwnerReferences = owners
 		network.Spec = &ciliumapi.Rule{
-			EndpointSelector: ciliumapi.NewESFromLabels(ciliumlabels.NewLabel(
-				"gateway.networking.k8s.io/gateway-name", gateway, ciliumlabels.LabelSourceK8s,
-			)),
-			Egress: r.TraceBackend.Egress(),
+			EndpointSelector: networkpolicy.GatewayPods(gateway),
+			Egress:           r.TraceBackend.Egress(),
 		}
 		return nil
 	})

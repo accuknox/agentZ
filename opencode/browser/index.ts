@@ -13,6 +13,7 @@ import {
   type Dialog,
   type FileChooser,
   type Locator,
+  type Request,
 } from "playwright-core"
 import { WebSocketServer, WebSocket } from "ws"
 import { z } from "zod"
@@ -32,8 +33,8 @@ import { Control } from "./control"
 import { recordingEncoderScript } from "./recording"
 
 const root = process.env.BROWSER_DATA ?? "/var/lib/browser"
-const scratch = process.env.BROWSER_TEMP ?? "/tmp/browser"
-const port = Number(process.env.BROWSER_PORT ?? "4098")
+const scratch = "/tmp/browser"
+const port = 4098
 const agentTokenPath = process.env.BROWSER_TOKEN_PATH ?? "/var/run/agentz/browser/token"
 const gatewayTokenPath =
   process.env.BROWSER_GATEWAY_TOKEN_PATH ?? "/var/run/agentz/browser/gateway-token"
@@ -47,6 +48,8 @@ let artifactBytes = 0
 // Playwright rejects in-memory uploads at or above 50 MiB.
 const maxUploadBytes = 50_000_000
 const maxUploadRequestBytes = maxUploadBytes + 1024 * 1024
+// A small window keeps a network round trip from blocking every frame.
+const frameWindow = 6
 const presets: BrowserPreset[] = [
   { id: "iphone-se", label: "iPhone SE", width: 375, height: 667 },
   { id: "iphone-xr", label: "iPhone XR", width: 414, height: 896 },
@@ -142,7 +145,6 @@ interface Recording {
 
 interface Viewer {
   socket: WebSocket
-  frameWindow: number
   captureWidth: number
   captureHeight: number
   inFlight: number[]
@@ -227,7 +229,6 @@ function context(profile: string, session: string) {
   }
   const pending = chromium
     .launchPersistentContext(directory, {
-      executablePath: process.env.CHROMIUM_PATH,
       headless: true,
       chromiumSandbox: true,
       // The worker closes contexts before exiting so profile writes finish.
@@ -312,19 +313,17 @@ async function refreshMetadata(tab: Tab) {
   if (tab.dialog || tab.metadataPending || Date.now() - tab.metadataUpdated < 400) return
   tab.metadataPending = true
   tab.metadataUpdated = Date.now()
-  try {
-    await Promise.allSettled([
-      tab.page.title().then((title) => {
-        tab.title = title
-      }),
-      tab.cdp.send("Page.getNavigationHistory").then((history) => {
-        tab.canGoBack = history.currentIndex > 0
-        tab.canGoForward = history.currentIndex < history.entries.length - 1
-      }),
-    ])
-  } finally {
-    tab.metadataPending = false
-  }
+  // The browser process answers this without the renderer, which Chromium
+  // stops reaching while a navigation is pending.
+  await tab.cdp
+    .send("Page.getNavigationHistory")
+    .then((history) => {
+      tab.title = history.entries[history.currentIndex]?.title ?? tab.title
+      tab.canGoBack = history.currentIndex > 0
+      tab.canGoForward = history.currentIndex < history.entries.length - 1
+    })
+    .catch(() => {})
+  tab.metadataPending = false
 }
 
 function report(tab: Tab, kind: BrowserDiagnostic["kind"], text: string) {
@@ -345,7 +344,7 @@ function sendFrame(viewer: Viewer, frame: Buffer) {
   // Leave room for a large frame when the window is empty. Otherwise cap
   // both the number and size of frames a slow viewer has yet to consume.
   if (
-    viewer.inFlight.length >= viewer.frameWindow ||
+    viewer.inFlight.length >= frameWindow ||
     (viewer.inFlight.length && viewer.inFlightBytes + frame.length > 512 * 1024)
   ) {
     viewer.pending = frame
@@ -574,13 +573,7 @@ async function attach(
     if (name !== "agentzPointer" || !tab.control.viewer) return
     const view = tab.viewers.get(tab.control.viewer)
     const pointer = payload === "1"
-    if (
-      !view ||
-      view.frameWindow === 1 ||
-      view.pointer === pointer ||
-      view.socket.readyState !== WebSocket.OPEN
-    )
-      return
+    if (!view || view.pointer === pointer || view.socket.readyState !== WebSocket.OPEN) return
     view.pointer = pointer
     const hint: BrowserCursorHint = { type: "cursor", pointer }
     view.socket.send(JSON.stringify(hint))
@@ -817,7 +810,7 @@ async function operate(
     const page = selected.page
     const timeout = budget
     const deadline = Date.now() + timeout
-    const locator = target(selected, input.locator ?? input.selector)
+    const locator = target(selected, input.locator)
     if (input.operation === "snapshot" && selected.dialog)
       return result(session, caller, { tabId: selected.id })
     report(selected, "action", input.operation)
@@ -1249,6 +1242,18 @@ async function operate(
       navigation || ["click", "press", "type", "evaluate"].includes(input.operation)
     if (navigation) selected.stop = stopped
     if (mayOpenDialog) selected.page.once("dialog", opened)
+    let failure: string | undefined
+    const failed = (request: Request) => {
+      const error = request.failure()?.errorText
+      if (
+        error &&
+        error !== "net::ERR_ABORTED" &&
+        request.isNavigationRequest() &&
+        request.frame() === selected.page.mainFrame()
+      )
+        failure = `Navigation to ${new URL(request.url()).host} failed with ${error}. Its host may be unreachable or blocked by the sandbox egress policy.`
+    }
+    if (!read) selected.page.on("requestfailed", failed)
     const abort = () => {
       if (read) {
         reply.reject(operation.reason)
@@ -1266,18 +1271,32 @@ async function operate(
     try {
       // A mutation holds the queue through cancellation. A pending dialog
       // is the exception because its answer needs the queue to run.
-      return await Promise.race([run(operation), reply.promise])
+      const value = await Promise.race([run(operation), reply.promise])
+      if (failure) throw new Error(failure)
+      return value
     } catch (error) {
       if (stop.signal.aborted) return result(session, caller, { tabId: selected.id })
-      if (navigation && operation.aborted) {
-        // The navigation waiter can abort after Chromium has started loading.
+      // Chromium holds DevTools commands for a frame until its pending
+      // navigation commits, and hosts that egress policy blocks never answer.
+      // Stop the navigation so later operations on the tab can run.
+      if (
+        operation.aborted &&
+        (navigation || selected.loading) &&
+        (!read || selected.control.viewer === viewer)
+      ) {
         await selected.cdp.send("Page.stopLoading").catch(() => {})
         selected.loading = false
+        if (deadline.signal.aborted)
+          throw new Error(
+            `The page did not load within ${budget}ms, so the navigation was stopped. Its host may be unreachable or blocked by the sandbox egress policy.`
+          )
       }
+      if (failure) throw new Error(failure)
       operation.throwIfAborted()
       throw error
     } finally {
       clearTimeout(timer)
+      selected.page.off("requestfailed", failed)
       operation.removeEventListener("abort", abort)
       if (selected.stop === stopped) selected.stop = undefined
       if (mayOpenDialog) selected.page.off("dialog", opened)
@@ -1335,11 +1354,8 @@ const server = createServer(async (req, res) => {
     let bytes = 0
     const contentType = req.headers["content-type"] ?? "application/octet-stream"
     const multipart = req.method === "PUT" && contentType.startsWith("multipart/form-data")
-    const requestLimit = multipart
-      ? maxUploadRequestBytes
-      : req.method === "PUT"
-        ? maxUploadBytes
-        : 50 * 1024 * 1024
+    let requestLimit = 50 * 1024 * 1024
+    if (req.method === "PUT") requestLimit = multipart ? maxUploadRequestBytes : maxUploadBytes
     for await (const chunk of req) {
       bytes += chunk.length
       if (bytes > requestLimit) throw new Error("Browser request is too large")
@@ -1430,14 +1446,8 @@ server.on("upgrade", async (req, socket, head) => {
   }
   sockets.handleUpgrade(req, socket, head, (ws) => {
     tab.viewers.get(viewer)?.socket.close(4409, "Viewer reconnected")
-    // Legacy viewers receive one frame at a time. The current UI opts in to
-    // a small window so a network round trip doesn't block every frame.
     const view: Viewer = {
       socket: ws,
-      frameWindow: Math.max(
-        1,
-        Math.min(6, Math.trunc(Number(url.searchParams.get("frameWindow"))) || 1)
-      ),
       captureWidth:
         zBrowserInput.shape.captureWidth.safeParse(Number(url.searchParams.get("captureWidth")))
           .data ?? 2560,
@@ -1458,7 +1468,7 @@ server.on("upgrade", async (req, socket, head) => {
       if (ws.readyState !== WebSocket.OPEN) return
       const canOperate = tab.control.viewer === viewer
       if (!canOperate) view.pointer = undefined
-      if (canOperate && view.frameWindow > 1 && !tab.tracksPointer) {
+      if (canOperate && !tab.tracksPointer) {
         tab.tracksPointer = true
         void trackPointer(tab).catch(() => {})
       }
@@ -1466,7 +1476,6 @@ server.on("upgrade", async (req, socket, head) => {
         type: "state",
         state: state(tab, !canOperate),
         canOperate,
-        supportsCaptureSize: true,
       })
       // Static pages still need traffic so viewers can detect a broken link.
       if (message === previous && Date.now() - published < 5000) return

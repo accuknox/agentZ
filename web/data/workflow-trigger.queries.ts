@@ -1,26 +1,21 @@
-import { cacheLife, cacheTag } from "next/cache"
-import { workflowRunsTag } from "@/data/cache"
-import { listWorkflowWebhookTriggers } from "@/lib/gateway/client"
-import type {
-  Error,
-  ListWorkflowWebhookTriggersData,
-  WorkflowWebhookTrigger,
-} from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import "server-only"
 
-export type ListWorkflowWebhookTriggersQueryResult =
-  | {
-      webhookTriggers: WorkflowWebhookTrigger[]
-      nextPageToken: string
-      hasNextPage: boolean
-      error: undefined
-    }
-  | {
-      webhookTriggers: undefined
-      nextPageToken?: undefined
-      hasNextPage?: undefined
-      error: Error
-    }
+import { privateCall, gatewayPage } from "./gateway"
+import type { Page } from "@/data/types"
+import { cacheLife, cacheTag } from "next/cache"
+import {
+  agentWorkflowsTag,
+  workflowsTag,
+  workspaceWorkflowRunsTag,
+  workflowRunsTag,
+} from "@/data/cache"
+import {
+  listWorkflowWebhookTriggers,
+  type ListWorkflowWebhookTriggersData,
+  type WorkflowWebhookTrigger,
+} from "@/lib/gateway/client"
+
+type ListWorkflowWebhookTriggersQueryResult = Page<"webhookTriggers", WorkflowWebhookTrigger>
 
 export async function listWorkflowWebhookTriggersCachedQuery(
   agentName: ListWorkflowWebhookTriggersData["path"]["agentName"],
@@ -30,28 +25,20 @@ export async function listWorkflowWebhookTriggersCachedQuery(
   "use cache: private"
 
   cacheLife("minutes")
-  cacheTag(workflowRunsTag, `${workflowRunsTag}:${workspaceId}`)
+  cacheTag(
+    workflowRunsTag,
+    workspaceWorkflowRunsTag(workspaceId),
+    workflowsTag,
+    `${agentWorkflowsTag(agentName)}:${workspaceId}`
+  )
 
-  const { data, error } = await listWorkflowWebhookTriggers({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
-    path: { agentName },
-    query,
-  })
-  if (error) {
-    return {
-      webhookTriggers: undefined,
-      error,
-    }
-  }
-
-  const webhookTriggers = data.webhook_triggers
-  const nextPageToken = data.next_page_token
-
-  return {
-    webhookTriggers,
-    nextPageToken,
-    hasNextPage: nextPageToken.length > 0,
-    error: undefined,
-  }
+  return gatewayPage(
+    "webhookTriggers",
+    listWorkflowWebhookTriggers({
+      ...privateCall(workspaceId),
+      path: { agentName },
+      query,
+    }),
+    (data) => data.webhook_triggers
+  )
 }

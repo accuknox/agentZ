@@ -1,3 +1,7 @@
+import "server-only"
+
+import { privateCall, gatewayPage } from "./gateway"
+import { allPages } from "@/lib/gateway/call"
 import { cacheLife, cacheTag } from "next/cache"
 import {
   getAgentOwner,
@@ -13,7 +17,6 @@ import {
 } from "@/lib/gateway/client"
 import type { ListAgentActionResponse } from "@/data/types"
 import { agentsTag } from "@/data/cache"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
 export type AgentShareTarget = AgentAccessTarget
 
@@ -26,7 +29,7 @@ export type AgentShareRow = AgentShare & {
   created_by_image?: string
 }
 
-export type WorkspaceAgentDetail = {
+type WorkspaceAgentDetail = {
   agent: Agent
   owner: AgentOwner
   ownerTarget?: AgentAccessTarget
@@ -45,57 +48,31 @@ export async function listAgentsCachedQuery(
   workspaceId: string
 ): Promise<ListAgentActionResponse> {
   "use cache: private"
-
   cacheLife("minutes")
   cacheTag(agentsTag, `${agentsTag}:${workspaceId}`)
 
-  const { data, error } = await listAgents({
-    query,
-    client: getGatewayServerClient(workspaceId),
-  })
-  if (error) {
-    return {
-      agents: undefined,
-      nextPageToken: undefined,
-      hasNextPage: undefined,
-      error,
-    }
-  }
-
-  const nextPageToken = data.next_page_token
-
-  return {
-    agents: data.agents,
-    nextPageToken,
-    hasNextPage: nextPageToken.length > 0,
-    error: undefined,
-  } satisfies ListAgentActionResponse<Agent>
+  return gatewayPage(
+    "agents",
+    listAgents({ ...privateCall(workspaceId), query }),
+    (data) => data.agents
+  )
 }
 
 export async function listAllAgentsCachedQuery(
   workspaceId: string
 ): Promise<ListAgentActionResponse> {
   "use cache: private"
-
   cacheLife("minutes")
   cacheTag(agentsTag, `${agentsTag}:${workspaceId}`)
 
-  const client = getGatewayServerClient(workspaceId)
-  const agents: Agent[] = []
-  let pageToken: string | undefined
-  do {
-    const result = await listAgents({
-      query: { limit: 200, page_token: pageToken, sort_by: "name" },
-      client,
-    })
-    if (result.error) {
-      return { agents: undefined, error: result.error }
-    }
-    agents.push(...result.data.agents)
-    pageToken = result.data.next_page_token || undefined
-  } while (pageToken)
-
-  return { agents, error: undefined, hasNextPage: false, nextPageToken: "" }
+  const call = privateCall(workspaceId)
+  const { data, error } = await allPages(
+    (query) => listAgents({ ...call, query: { ...query, sort_by: "name" } }),
+    (page) => page.agents
+  )
+  return error
+    ? { error, agents: undefined }
+    : { agents: data, error: undefined, nextPageToken: "" }
 }
 
 export async function getWorkspaceAgentDetail(
@@ -110,21 +87,22 @@ export async function getWorkspaceAgentDetail(
   cacheLife("minutes")
   cacheTag(agentsTag, `${agentsTag}:${workspaceId}`, `${agentsTag}:${workspaceId}:${agentName}`)
 
-  const client = getGatewayServerClient(workspaceId)
-  const agents = await listAgents({ query: { agent_name: [agentName], limit: 1 }, client })
+  const { client, auth } = privateCall(workspaceId)
+  const agents = await listAgents({ query: { agent_name: [agentName], limit: 1 }, client, auth })
   if (agents.error) return { data: undefined, error: agents.error }
   const agent = agents.data?.agents.find((item) => item.name === agentName)
   if (!agent) return undefined
 
   const canManageAccess = agent.capabilities.share || agent.capabilities.manage_ownership
   const [owner, targets, shares] = await Promise.all([
-    getAgentOwner({ path: { agentName }, client }),
-    canManageAccess ? listAgentAccessTargets({ path: { agentName }, client }) : undefined,
+    getAgentOwner({ path: { agentName }, client, auth }),
+    canManageAccess ? listAgentAccessTargets({ path: { agentName }, client, auth }) : undefined,
     agent.capabilities.share
       ? listAgentShares({
           path: { agentName },
           query: { limit: 50, page_token: sharePageToken },
           client,
+          auth,
         })
       : undefined,
   ])

@@ -94,13 +94,13 @@ type GuardrailCheck struct {
 	// Mode controls enforcement independently of operational failure handling.
 	// +kubebuilder:validation:Enum=enforce;audit
 	Mode string `json:"mode"`
-	// FailureMode controls checker errors; webhook providers must implement the native verdict contract.
+	// FailureMode controls checker errors. Webhook providers must implement the native verdict contract.
 	// +kubebuilder:validation:Enum=closed;open
 	FailureMode string `json:"failureMode"`
 	// Action selects a regex action. Remote checks enforce their provider-native verdict.
 	// +kubebuilder:validation:Enum=deny;mask
 	Action string `json:"action"`
-	// Connection selects a reusable detector; absent for regex checks.
+	// Connection selects a reusable detector. Regex checks leave it empty.
 	// +optional
 	Connection *ResourceReference `json:"connection,omitempty"`
 	// Regex configures a local regex check.
@@ -134,7 +134,6 @@ type GuardrailPolicySpec struct {
 	Checks []GuardrailCheck `json:"checks"`
 }
 
-// +genclient
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=guardrailconnections
@@ -157,7 +156,6 @@ type GuardrailConnectionList struct {
 	Items           []GuardrailConnection `json:"items"`
 }
 
-// +genclient
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:path=guardrailpolicies
@@ -184,11 +182,7 @@ func init() {
 	SchemeBuilder.Register(&GuardrailConnection{}, &GuardrailConnectionList{}, &GuardrailPolicy{}, &GuardrailPolicyList{})
 }
 
-// CredentialPath identifies the active OpenBao key, including legacy connections.
+// CredentialPath identifies the active OpenBao key.
 func (c *GuardrailConnection) CredentialPath() string {
-	path := c.Namespace + "/guardrail-connections/" + c.Name
-	if c.Spec.CredentialRevision != "" {
-		path += "/" + c.Spec.CredentialRevision
-	}
-	return path
+	return c.Namespace + "/guardrail-connections/" + c.Name + "/" + c.Spec.CredentialRevision
 }

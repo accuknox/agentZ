@@ -148,7 +148,7 @@ WHERE client.reference_id = sqlc.arg(organization_id)
 ORDER BY workspace_id;
 
 -- name: GatewayGetAPIKeyByHash :one
-SELECT id, reference_id, name
+SELECT id, reference_id, name, expires_at
 FROM apikeys
 WHERE key = sqlc.arg(key)
   AND config_id = sqlc.arg(config_id)
@@ -163,12 +163,6 @@ INSERT INTO agents(tenant_namespace, agent_name)
 VALUES (@tenant_namespace, @agent_name)
 RETURNING *;
 
--- name: GatewayGetAgent :one
-SELECT *
-FROM agents
-WHERE tenant_namespace = $1
-  AND agent_name = $2;
-
 -- name: GatewayTouchAgent :one
 UPDATE agents
 SET updated_at = sqlc.arg(updated_at)
@@ -178,6 +172,14 @@ RETURNING *;
 
 -- name: GatewayNotifyChatSessionPolicy :exec
 SELECT pg_notify('agentz_chat_sessions', '');
+
+-- name: GatewayAgentNamespaces :many
+SELECT DISTINCT tenant_namespace FROM agents;
+
+-- name: GatewayLockAgentRow :one
+SELECT agent_name FROM agents
+WHERE tenant_namespace = $1 AND agent_name = $2
+FOR UPDATE;
 
 -- name: GatewayDeleteAgent :execrows
 DELETE FROM agents
@@ -322,6 +324,12 @@ LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
 LEFT JOIN coding_projects project ON project.id = tree.project_id
 GROUP BY changed.workspace_id, project.owner_id;
 
+-- name: GatewayUnconfirmedRunningAgents :many
+-- Agents with a turn the mirror has shown running since before stale_before.
+SELECT DISTINCT s.workspace_id, s.agent_name, w.namespace
+FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
+WHERE s.status <> 'idle' AND s.updated_at < @stale_before;
+
 -- name: GatewayMarkChatSessionBusy :exec
 -- A turn the gateway starts shows in the mirror without a status reader, so
 -- GatewayAgentActivity always names its checkout.
@@ -345,7 +353,6 @@ INSERT INTO chat_session_participants(
   agent_name,
   session_id,
   user_id,
-  first_messaged_at,
   last_messaged_at
 )
 VALUES (
@@ -353,7 +360,6 @@ VALUES (
   sqlc.arg(agent_name),
   sqlc.arg(session_id),
   sqlc.arg(user_id),
-  sqlc.arg(messaged_at),
   sqlc.arg(messaged_at)
 )
 ON CONFLICT (workspace_id, agent_name, session_id, user_id) DO UPDATE SET
@@ -1236,32 +1242,26 @@ WHERE id = sqlc.arg(organization_id)
 FOR UPDATE;
 
 -- name: GatewayCreateWorkspace :exec
-WITH created AS (
-  INSERT INTO workspaces(
-    id,
-    organization_id,
-    name,
-    slug,
-    namespace,
-    type,
-    state,
-    provisioning_attempt
-  )
-  VALUES (
-    sqlc.arg(id),
-    sqlc.arg(organization_id),
-    sqlc.arg(name),
-    sqlc.arg(slug),
-    sqlc.arg(namespace),
-    sqlc.arg(type),
-    'provisioning',
-    1
-  )
-  RETURNING *
+INSERT INTO workspaces(
+  id,
+  organization_id,
+  name,
+  slug,
+  namespace,
+  type,
+  state,
+  provisioning_attempt
 )
-INSERT INTO workspace_slug_history(organization_id, workspace_id, slug)
-SELECT organization_id, id, slug
-FROM created;
+VALUES (
+  sqlc.arg(id),
+  sqlc.arg(organization_id),
+  sqlc.arg(name),
+  sqlc.arg(slug),
+  sqlc.arg(namespace),
+  sqlc.arg(type),
+  'provisioning',
+  1
+);
 
 -- name: GatewayGetWorkspace :one
 SELECT workspaces.*
@@ -1371,6 +1371,7 @@ SELECT
   ) AS can_administer
 FROM workspaces
 WHERE workspaces.organization_id = sqlc.arg(organization_id)
+  AND (sqlc.narg(selected_id)::text IS NULL OR workspaces.id = sqlc.narg(selected_id))
   AND workspaces.deleted_at IS NULL
   AND EXISTS (
     SELECT 1
@@ -1456,12 +1457,9 @@ WITH actor_roles AS (
 )
 SELECT
   sqlc.embed(workspaces)
-FROM workspace_slug_history
-JOIN workspaces
-  ON workspaces.id = workspace_slug_history.workspace_id
-  AND workspaces.organization_id = workspace_slug_history.organization_id
-WHERE workspace_slug_history.organization_id = sqlc.arg(organization_id)
-  AND workspace_slug_history.slug = sqlc.arg(slug)
+FROM workspaces
+WHERE workspaces.organization_id = sqlc.arg(organization_id)
+  AND workspaces.slug = sqlc.arg(slug)
   AND workspaces.deleted_at IS NULL
   AND EXISTS (
     SELECT 1
@@ -2095,7 +2093,7 @@ ON CONFLICT DO NOTHING;
 SELECT agent_share_grants.share_id, agent_share_grants.capability
 FROM agent_share_grants
 JOIN agent_shares ON agent_shares.id = agent_share_grants.share_id
-WHERE agent_share_grants.share_id = sqlc.arg(share_id)
+WHERE agent_share_grants.share_id = ANY(sqlc.arg(share_ids)::text[])
   AND agent_shares.organization_id = sqlc.arg(organization_id)
   AND agent_shares.workspace_id = sqlc.arg(workspace_id)
 ORDER BY agent_share_grants.capability;
@@ -2345,6 +2343,7 @@ SELECT
       WHEN 'workspace' THEN target_workspaces.name
       WHEN 'organization_membership' THEN target_users.name
       WHEN 'team' THEN target_teams.name
+      WHEN 'api_key' THEN target_api_keys.name
     END,
     event_trail_events.target_id
   ) AS target_name,
@@ -2389,6 +2388,10 @@ LEFT JOIN teams AS target_teams
   ON event_trail_events.target_type = 'team'
   AND target_teams.id = event_trail_events.target_id
   AND target_teams.organization_id = event_trail_events.organization_id
+LEFT JOIN apikeys AS target_api_keys
+  ON event_trail_events.target_type = 'api_key'
+  AND target_api_keys.id = event_trail_events.target_id
+  AND target_api_keys.reference_id = event_trail_events.organization_id
 WHERE event_trail_events.organization_id = sqlc.arg(organization_id)
   AND event_trail_events.created_at >= sqlc.arg(retained_after)
   AND (
@@ -2632,8 +2635,11 @@ JOIN workspaces w ON w.id = p.workspace_id
 WHERE p.deleting ORDER BY p.id;
 
 -- name: GatewayCodingProjectAgents :many
-SELECT DISTINCT agent_name FROM coding_worktrees WHERE project_id = @project_id
-ORDER BY agent_name;
+SELECT DISTINCT t.agent_name, (a.agent_name IS NOT NULL)::boolean AS agent_exists
+FROM coding_worktrees t
+LEFT JOIN agents a ON a.tenant_namespace = @tenant_namespace AND a.agent_name = t.agent_name
+WHERE t.project_id = @project_id
+ORDER BY t.agent_name;
 
 -- name: GatewayDeleteCodingAgentCheckouts :exec
 WITH threads AS (
@@ -2896,6 +2902,23 @@ WHERE coding_worktrees.workspace_id = @workspace_id
 ORDER BY length(coding_worktrees.directory) DESC
 LIMIT 1;
 
+-- name: GatewayCodingSessionsInDirectory :many
+WITH RECURSIVE ancestors(requested, session_id) AS (
+  SELECT id, id FROM unnest(@session_ids::text[]) AS ids(id)
+  UNION
+  SELECT ancestors.requested, s.parent_session_id
+  FROM chat_sessions s JOIN ancestors ON ancestors.session_id = s.session_id
+  WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
+    AND s.parent_session_id IS NOT NULL
+)
+SELECT DISTINCT ancestors.requested::text AS session_id
+FROM ancestors
+JOIN coding_threads t ON t.session_id = ancestors.session_id
+JOIN coding_worktrees w ON w.id = t.worktree_id
+JOIN coding_projects p ON p.id = w.project_id
+WHERE t.workspace_id = @workspace_id AND t.agent_name = @agent_name
+  AND p.owner_id = @owner_id AND w.directory = @directory;
+
 -- name: GatewayResolveCodingSession :one
 WITH RECURSIVE ancestors(session_id) AS (
   SELECT @session_id::text
@@ -2940,19 +2963,33 @@ SELECT * FROM chat_inputs WHERE id = @id AND workspace_id = @workspace_id
   AND agent_name = @agent_name AND session_id = @session_id;
 
 -- name: GatewayUpdateChatInput :one
+WITH changed AS (
 UPDATE chat_inputs SET state = @state, error = @error,
   content = @content, delivery = @delivery,
   message_id = @message_id, resume = @resume, revision = revision + 1, updated_at = now()
-WHERE id = @id AND revision = @revision RETURNING *;
+WHERE chat_inputs.id = @id AND chat_inputs.revision = @revision RETURNING *
+), busy AS (
+  UPDATE chat_sessions s SET status = 'busy', updated_at = now()
+  FROM changed c WHERE c.state = 'sending' AND s.status = 'idle'
+    AND (s.workspace_id,s.agent_name,s.session_id) = (c.workspace_id,c.agent_name,c.session_id)
+), notified AS (
+  SELECT pg_notify('agentz_chat_sessions', c.workspace_id || coalesce('/' || p.owner_id, ''))
+  FROM changed c
+  LEFT JOIN coding_threads t ON t.workspace_id = c.workspace_id AND t.agent_name = c.agent_name AND t.session_id = c.session_id
+  LEFT JOIN coding_worktrees tree ON tree.id = t.worktree_id
+  LEFT JOIN coding_projects p ON p.id = tree.project_id
+)
+SELECT changed.* FROM changed CROSS JOIN notified;
 
 -- name: GatewayAgentActivity :one
 -- Busy checkouts are where a Coding Agent may run turns; the caller confirms
--- them against the Agent, since a mirrored status goes stale without a reader.
+-- them against the Agent, since a mirrored status lags the Agent.
 SELECT
   EXISTS (
     SELECT 1 FROM chat_inputs input
     WHERE input.workspace_id = @workspace_id AND input.agent_name = @agent_name
       AND input.state IN ('queued', 'sending')
+      AND (input.origin = 'user' OR input.completed_at IS NULL)
   )::boolean AS pending_inputs,
   ARRAY(
     SELECT DISTINCT tree.directory
@@ -2988,6 +3025,13 @@ SELECT EXISTS (SELECT 1 FROM chat_sessions WHERE workspace_id = @workspace_id
   AND agent_name = @agent_name AND session_id = @session_id)::boolean;
 
 -- name: GatewayStopChatInputs :exec
+-- Stop fences every admitted input for good, so a delayed tool call of the
+-- interrupted turn can never act, even after the barrier clears.
+WITH fenced AS (
+  UPDATE chat_inputs SET stopped = true
+  WHERE @stopping::boolean AND workspace_id = @workspace_id AND agent_name = @agent_name
+    AND session_id = @session_id AND message_id <> '' AND NOT stopped
+)
 INSERT INTO chat_input_sessions (workspace_id, agent_name, session_id, stopping)
 VALUES (@workspace_id, @agent_name, @session_id, @stopping)
 ON CONFLICT (workspace_id, agent_name, session_id) DO UPDATE SET stopping = EXCLUDED.stopping;
@@ -3031,9 +3075,45 @@ END, sequence
 LIMIT 1;
 
 -- name: GatewayGetDelegationGrant :one
-SELECT g.*
+SELECT sqlc.embed(g), a.organization_id AS agent_organization_id, a.workspace_id, a.user_id AS agent_user_id, a.kind,
+  (w.id IS NOT NULL)::boolean AS workspace_ready, access.policies, app.policies AS app_policies,
+  (@session_id::text = '' OR EXISTS (
+    SELECT 1 FROM sessions WHERE id = @session_id AND user_id = g.user_id AND expires_at > now()
+  ))::boolean AS session_active,
+  (@key_hash::text = '' OR EXISTS (
+    SELECT 1 FROM delegation_api_keys k WHERE k.hash = @key_hash AND k.grant_id = g.id
+      AND (k.expires_at IS NULL OR k.expires_at > now())
+  ))::boolean AS key_active,
+  authority.inference_workspaces::text[] AS inference_workspaces,
+  authority.mcp_workspaces::text[] AS mcp_workspaces
 FROM delegation_grants g
 JOIN oauth_clients c ON c.client_id = g.client_id AND c.disabled IS NOT TRUE AND g.scopes <@ c.scopes
+LEFT JOIN external_agents a ON a.client_id = g.client_id
+LEFT JOIN workspaces w ON w.id = a.workspace_id AND w.organization_id = a.organization_id
+  AND w.deleted_at IS NULL AND w.state = 'ready'
+LEFT JOIN guardrail_client_access access ON access.client_id = a.client_id
+  AND access.organization_id = a.organization_id AND access.workspace_id = a.workspace_id
+LEFT JOIN application_guardrails app ON app.client_id = c.client_id AND c.reference_id = g.organization_id
+CROSS JOIN LATERAL (
+  SELECT array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'inference_provider' OR
+      (r.immutable AND ((r.system_role = 'superadmin' AND r.workspace_id IS NULL) OR
+        (r.system_role = 'workspace_admin' AND r.workspace_id = ws.id)))) AS inference_workspaces,
+    array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'mcp_connection' OR
+      (r.immutable AND ((r.system_role = 'superadmin' AND r.workspace_id IS NULL) OR
+        (r.system_role = 'workspace_admin' AND r.workspace_id = ws.id)))) AS mcp_workspaces
+  FROM members m
+  JOIN member_role_assignments ma ON ma.member_id = m.id AND ma.organization_id = m.organization_id
+  JOIN role_scopes r ON r.role_id = ma.role_id AND r.organization_id = ma.organization_id
+  JOIN workspaces ws ON ws.organization_id = r.organization_id AND (r.workspace_id IS NULL OR r.workspace_id = ws.id)
+  LEFT JOIN permission_grants p ON p.role_id = r.role_id AND p.organization_id = r.organization_id
+    AND p.workspace_id = ws.id AND p.action = 'delegate'
+  WHERE m.user_id = g.user_id AND m.organization_id = coalesce(a.organization_id, g.organization_id)
+    AND m.disabled_at IS NULL AND ws.deleted_at IS NULL AND ws.state = 'ready'
+    AND ws.id = ANY(CASE WHEN a.workspace_id IS NOT NULL THEN ARRAY[a.workspace_id]
+      ELSE ARRAY(SELECT item->>'workspace_id' FROM jsonb_array_elements(
+        coalesce(g.selection->'models', '[]') || coalesce(g.selection->'mcp', '[]')
+      ) item) END)
+) authority
 WHERE g.id = sqlc.arg(id) AND g.client_id = sqlc.arg(client_id)
   AND g.user_id = sqlc.arg(user_id)
   AND (
@@ -3073,6 +3153,15 @@ WITH key AS (
     AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')
 )
 SELECT id, client_id, user_id, scopes FROM key;
+
+-- name: GatewayGetDelegationAgent :one
+SELECT a.organization_id, a.workspace_id, a.user_id, a.kind,
+  EXISTS (
+    SELECT 1 FROM workspaces w
+    WHERE w.id = a.workspace_id AND w.organization_id = a.organization_id
+      AND w.deleted_at IS NULL AND w.state = 'ready'
+  ) AS workspace_ready
+FROM external_agents a WHERE a.client_id = @client_id;
 
 -- name: GatewayGetExternalAgent :one
 SELECT * FROM external_agents WHERE client_id = sqlc.arg(client_id);
@@ -3132,9 +3221,6 @@ DELETE FROM delegation_mcp_sessions WHERE expires_at <= now();
 
 -- name: GatewayPruneDelegationTransactions :exec
 DELETE FROM delegation_transactions WHERE expires_at <= now();
-
--- name: GatewayCheckDelegationSession :one
-SELECT EXISTS(SELECT 1 FROM sessions WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id) AND expires_at > now());
 
 -- name: GatewayGetBrowserSessionExpiry :one
 SELECT (expires_at AT TIME ZONE 'UTC')::timestamptz AS expires_at
@@ -3642,6 +3728,19 @@ UPDATE chat_sessions SET pending_title = NULL
 WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id
   AND pending_title = @title;
 
+-- name: GatewaySessionMetadata :many
+SELECT s.session_id, s.parent_session_id, s.title, s.source_created_at, s.source_updated_at
+FROM chat_sessions s
+WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
+  AND s.session_id = ANY(@session_ids::text[]) AND NOT s.deleting
+  AND (@directory::text = '' OR EXISTS (
+    SELECT 1 FROM coding_threads t
+    JOIN coding_worktrees w ON w.id = t.worktree_id
+    JOIN coding_projects p ON p.id = w.project_id
+    WHERE t.workspace_id = s.workspace_id AND t.agent_name = s.agent_name AND t.session_id = s.session_id
+      AND p.owner_id = @owner_id AND w.directory = @directory AND w.ready AND NOT w.deleting AND NOT p.deleting
+  ));
+
 -- name: GatewayGetChatSession :one
 SELECT * FROM chat_sessions
 WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id;
@@ -3700,10 +3799,11 @@ UPDATE chat_inputs SET completed_at = now(), outcome = 'failed', error = @error,
 
 -- name: GatewayEnqueueWorkflowSession :exec
 INSERT INTO chat_inputs(id,workspace_id,agent_name,session_id,organization_id,author_id,
- author_name,directory,content,delivery,origin,source_id,part_id,generation)
+ author_name,directory,content,delivery,origin,source_id,generation,
+ workflow_name,workflow_run_name)
 SELECT gen_random_uuid(),s.workspace_id,s.agent_name,s.session_id,w.organization_id,u.id,
- u.name,'/home/agentz',@content,'queue','workflow_result',@run_uid,
- 'prt_' || replace(gen_random_uuid()::text,'-',''),s.generation
+ u.name,'/home/agentz',@content,'queue','workflow_result',@run_uid,s.generation,
+ @workflow_name::text,@workflow_run_name::text
 FROM chat_sessions s JOIN workspaces w ON w.id=s.workspace_id
 JOIN agent_owners o ON o.workspace_id=s.workspace_id AND o.agent_name=s.agent_name
 JOIN users u ON u.id=o.owner_user_id
@@ -3716,8 +3816,8 @@ UPDATE chat_sessions SET cleanup_completed_at = now()
 WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id AND deleting;
 
 -- name: GatewayWorkflowDestinations :many
-SELECT session_id, generation FROM chat_sessions
-WHERE workspace_id = @workspace_id AND agent_name = @agent_name
+SELECT agent_name, session_id, generation FROM chat_sessions
+WHERE workspace_id = @workspace_id AND agent_name = ANY(@agent_names::text[])
  AND kind = 'chat' AND parent_session_id IS NULL AND NOT deleting;
 
 -- name: GatewayGetChatSessionState :one
@@ -3856,3 +3956,138 @@ SELECT e.* FROM copilot_studio_agents a JOIN external_agents e ON e.client_id = 
 JOIN oauth_clients c ON c.client_id = a.client_id AND c.disabled IS NOT TRUE
 WHERE a.integration_id = @integration_id AND a.agent_id = @agent_id
 LIMIT 1;
+
+-- name: GatewayStepInput :one
+-- An admitted input of a live root chat that Stop has not fenced. Its author
+-- is the participant on whose authority the Agent acts.
+SELECT * FROM chat_inputs i
+WHERE i.id = @id AND i.workspace_id = @workspace_id AND i.agent_name = @agent_name
+  AND i.session_id = @session_id AND i.origin IN ('user', 'step_result')
+  AND i.message_id <> '' AND i.state IN ('sending', 'delivered') AND NOT i.stopped
+  AND EXISTS (
+    SELECT 1 FROM chat_sessions s
+    WHERE s.workspace_id = i.workspace_id AND s.agent_name = i.agent_name
+      AND s.session_id = i.session_id AND s.kind = 'chat'
+      AND s.parent_session_id IS NULL AND NOT s.deleting
+  );
+
+-- name: GatewayStepDestination :one
+SELECT s.workspace_id FROM chat_sessions s
+JOIN workspaces w ON w.id = s.workspace_id
+WHERE w.namespace = @namespace AND s.agent_name = @agent_name AND s.session_id = @session_id
+  AND s.generation = @generation AND NOT s.deleting;
+
+-- name: GatewayStepSubmitters :many
+WITH batches AS (
+  SELECT unnest(@batch_ids::text[]) AS batch_id, unnest(@input_ids::uuid[]) AS input_id
+)
+SELECT b.batch_id::text AS batch_id, i.id, i.author_id, i.author_name, i.organization_id, i.stopped
+FROM batches b JOIN chat_inputs i ON i.id = b.input_id
+WHERE i.workspace_id = @workspace_id AND i.agent_name = @agent_name AND i.session_id = @session_id;
+
+-- name: GatewayStepDeliveries :many
+SELECT d.step_id, d.state, d.message_id, d.call_id,
+  (d.state = 'received' OR d.state = 'continued' AND i.message_id <> '')::boolean AS delivered
+FROM chat_step_deliveries d
+JOIN chat_inputs i ON i.id = d.input_id WHERE d.run_uid = @run_uid::text;
+
+-- name: GatewayContinuedSteps :one
+SELECT run_uid, array_agg(step_id ORDER BY step_id)::text[] AS step_ids
+FROM chat_step_deliveries WHERE input_id = @input_id::uuid AND state = 'continued'
+GROUP BY run_uid;
+
+-- name: GatewayUnprocessedSteps :many
+-- A lost admission reuses its original message ID and cutoff. Only the next
+-- delivered user prompt for this participant consumes the reminder.
+SELECT d.step_id FROM chat_inputs prompt
+JOIN chat_sessions s USING (workspace_id, agent_name, session_id)
+JOIN chat_inputs failed ON (failed.workspace_id, failed.agent_name, failed.session_id, failed.author_id)
+  = (prompt.workspace_id, prompt.agent_name, prompt.session_id, prompt.author_id)
+JOIN chat_step_deliveries d ON d.input_id = failed.id
+WHERE prompt.id = @id AND failed.origin = 'step_result' AND failed.outcome = 'failed'
+  AND failed.generation = s.generation AND NOT s.deleting AND NOT failed.stopped
+  AND d.state = 'continued' AND failed.completed_at <= prompt.updated_at
+  AND NOT EXISTS (
+    SELECT 1 FROM chat_inputs prior
+    WHERE (prior.workspace_id, prior.agent_name, prior.session_id, prior.author_id)
+      = (prompt.workspace_id, prompt.agent_name, prompt.session_id, prompt.author_id)
+      AND prior.origin = 'user' AND prior.state = 'delivered'
+      AND prior.updated_at >= failed.completed_at
+  )
+ORDER BY failed.sequence, d.step_id;
+
+-- name: GatewaySuppressSteps :exec
+INSERT INTO chat_step_deliveries (run_uid, step_id, input_id, state)
+SELECT @run_uid::text, step, @input_id::uuid, 'suppressed' FROM unnest(@step_ids::text[]) AS step
+ON CONFLICT (run_uid, step_id) DO NOTHING;
+
+-- name: GatewayEnqueueStepResults :many
+-- Claims the unclaimed steps and queues them in one statement. Results for the
+-- same participant join a continuation that has not been sent yet.
+WITH destination AS (
+  SELECT s.workspace_id, s.agent_name, s.session_id, s.generation FROM chat_sessions s
+  WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
+    AND s.session_id = @session_id AND s.kind = 'chat' AND s.parent_session_id IS NULL
+    AND NOT s.deleting AND s.generation = @generation
+), unclaimed AS (
+  SELECT step FROM unnest(@step_ids::text[]) AS step
+  WHERE NOT EXISTS (
+    SELECT 1 FROM chat_step_deliveries d WHERE d.run_uid = @run_uid::text AND d.step_id = step
+  )
+), pending AS (
+  SELECT i.id FROM chat_inputs i JOIN destination d ON (d.workspace_id, d.agent_name, d.session_id)
+    = (i.workspace_id, i.agent_name, i.session_id)
+  WHERE i.origin = 'step_result' AND i.author_id = @author_id AND i.state = 'queued'
+    AND i.message_id = '' AND i.completed_at IS NULL AND NOT i.stopped
+    AND i.generation = d.generation
+    AND EXISTS (
+      SELECT 1 FROM chat_step_deliveries c
+      WHERE c.input_id = i.id AND c.run_uid = @run_uid::text AND c.state = 'continued'
+    )
+  ORDER BY i.sequence LIMIT 1
+), created AS (
+  INSERT INTO chat_inputs (id, workspace_id, agent_name, session_id, organization_id,
+    author_id, author_name, directory, content, delivery, origin, source_id, generation)
+  SELECT @id::uuid, d.workspace_id, d.agent_name, d.session_id, @organization_id::text,
+    @author_id::text, @author_name::text, '/home/agentz', '{}'::jsonb, 'queue', 'step_result',
+    (@id::uuid)::text, d.generation
+  FROM destination d
+  WHERE EXISTS (SELECT 1 FROM unclaimed) AND NOT EXISTS (SELECT 1 FROM pending)
+  RETURNING id
+), target AS (
+  SELECT id FROM pending UNION ALL SELECT id FROM created
+)
+INSERT INTO chat_step_deliveries (run_uid, step_id, input_id, state)
+SELECT @run_uid::text, u.step, t.id, 'continued' FROM unclaimed u CROSS JOIN target t
+ON CONFLICT (run_uid, step_id) DO NOTHING
+RETURNING step_id;
+
+-- name: GatewayReceiveSteps :many
+-- A tentative inline claim wins over a continuation not sent yet, never over
+-- another tool call's claim. It returns the steps delivered some other way.
+WITH received AS (
+  INSERT INTO chat_step_deliveries AS d (run_uid, step_id, input_id, state, message_id, call_id)
+  SELECT @run_uid::text, step, @input_id::uuid, 'receiving', @message_id::text, @call_id::text
+  FROM unnest(@step_ids::text[]) AS step
+  ON CONFLICT (run_uid, step_id) DO UPDATE SET input_id = EXCLUDED.input_id,
+    state = 'receiving', message_id = EXCLUDED.message_id, call_id = EXCLUDED.call_id
+  WHERE d.state = 'receiving' AND d.message_id = EXCLUDED.message_id AND d.call_id = EXCLUDED.call_id
+    OR d.state = 'continued' AND EXISTS (
+      SELECT 1 FROM chat_inputs i WHERE i.id = d.input_id AND i.message_id = ''
+    )
+  RETURNING d.step_id
+)
+SELECT step::text FROM unnest(@step_ids::text[]) AS step
+WHERE step NOT IN (SELECT step_id FROM received);
+
+-- name: GatewaySettleReceipt :exec
+-- Only the tool's recorded receipt confirms an inline delivery. Steps it does
+-- not list return to the continuation path.
+WITH released AS (
+  DELETE FROM chat_step_deliveries
+  WHERE run_uid = @run_uid::text AND state = 'receiving' AND message_id = @message_id::text
+    AND call_id = @call_id::text AND NOT step_id = ANY(@received::text[])
+)
+UPDATE chat_step_deliveries SET state = 'received'
+WHERE run_uid = @run_uid::text AND state = 'receiving' AND message_id = @message_id::text
+  AND call_id = @call_id::text AND step_id = ANY(@received::text[]);

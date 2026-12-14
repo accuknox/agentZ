@@ -1,3 +1,3 @@
 "use client"
 
-export { PageError as default } from "@/components/error-state"
+export { PageError as default } from "@/components/route-error"

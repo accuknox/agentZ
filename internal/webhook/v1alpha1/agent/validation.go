@@ -27,6 +27,7 @@ import (
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -99,24 +100,13 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldAgt, newAgt *agentzv1
 	// Kubernetes supports expanding PVCs but cannot shrink their capacity.
 	if oldAgt.Spec.NixStoreSize.Cmp(newAgt.Spec.NixStoreSize) > 0 {
 		path := field.NewPath("spec").Child("nixStoreSize")
-		allErrs = append(
-			allErrs,
-			field.Invalid(
-				path,
-				newAgt.Spec.NixStoreSize.String(),
-				"must not decrease",
-			),
-		)
+		allErrs = append(allErrs, field.Invalid(path, newAgt.Spec.NixStoreSize.String(), "must not decrease"))
 	}
 	if len(allErrs) == 0 {
 		return nil, nil
 	}
 
-	return nil, apierrors.NewInvalid(
-		newAgt.GroupVersionKind().GroupKind(),
-		newAgt.Name,
-		allErrs,
-	)
+	return nil, apierrors.NewInvalid(newAgt.GroupVersionKind().GroupKind(), newAgt.Name, allErrs)
 }
 
 // ValidateDelete validates Agent deletion.
@@ -142,98 +132,61 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 			return append(allErrs, field.InternalError(specPath.Child("memory"), err))
 		}
 		if workspace.Spec.Type == agentzv1alpha1.WorkspaceTypeCoding {
-			allErrs = append(allErrs, field.Forbidden(
-				specPath.Child("memory"),
-				"memory is disabled in coding workspaces",
-			))
+			allErrs = append(allErrs, field.Forbidden(specPath.Child("memory"), "memory is disabled in coding workspaces"))
 		}
 	}
 
-	if agt.Name == agentzv1alpha1.AgentNameMCPConnection {
-		allErrs = append(
-			allErrs,
-			field.Invalid(
-				field.NewPath("metadata").Child("name"),
-				agt.Name,
-				"reserved agent name",
-			),
-		)
+	// Agents carry literal env values only. A reference could hand the Agent
+	// any Secret or ConfigMap in its namespace.
+	for i, item := range agt.Spec.Env {
+		if item.ValueFrom != nil {
+			path := specPath.Child("env").Index(i).Child("valueFrom")
+			allErrs = append(allErrs, field.Forbidden(path, "env values must be literal"))
+		}
+		if agentzv1alpha1.IsPlatformEnvName(item.Name) {
+			path := specPath.Child("env").Index(i).Child("name")
+			allErrs = append(allErrs, field.Invalid(path, item.Name, "is reserved by the platform"))
+		}
 	}
 
-	if strings.TrimSpace(agt.Spec.SandboxRef.Name) == "" {
-		allErrs = append(
-			allErrs,
-			field.Required(
-				specPath.Child("sandboxRef").Child("name"),
-				"field is required",
-			),
-		)
+	namePath := field.NewPath("metadata", "name")
+	for _, msg := range validation.IsDNS1123Label(agt.Name) {
+		allErrs = append(allErrs, field.Invalid(namePath, agt.Name, msg))
 	}
-	if v.reader != nil && agt.Spec.SandboxRef.Name != "" {
-		namespace, err := scope.SelectedNamespace(
-			ctx,
-			v.reader,
-			agt.Namespace,
-			scope.Selection{
-				Scope: agt.Spec.SandboxRef.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-				Name:  agt.Spec.SandboxRef.Name,
-			},
-		)
+	if agt.Name == agentzv1alpha1.AgentNameMCPConnection {
+		allErrs = append(allErrs, field.Invalid(namePath, agt.Name, "reserved agent name"))
+	}
+
+	sandboxPath := specPath.Child("sandboxRef")
+	if strings.TrimSpace(agt.Spec.SandboxRef.Name) == "" {
+		allErrs = append(allErrs, field.Required(sandboxPath.Child("name"), "field is required"))
+	}
+	if agt.Spec.SandboxRef.Name != "" {
+		namespace, err := scope.SelectedNamespace(ctx, v.reader, agt.Namespace, scope.Selection{
+			Scope: agt.Spec.SandboxRef.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+			Name:  agt.Spec.SandboxRef.Name,
+		})
 		if err != nil {
-			allErrs = append(
-				allErrs,
-				field.Invalid(
-					specPath.Child("sandboxRef").Child("scope"),
-					agt.Spec.SandboxRef.Scope,
-					"scope cannot be resolved from the Agent namespace",
-				),
-			)
-			return allErrs
+			message := "scope cannot be resolved from the Agent namespace"
+			return append(allErrs, field.Invalid(sandboxPath.Child("scope"), agt.Spec.SandboxRef.Scope, message))
 		}
 		sandbox := &agentzv1alpha1.Sandbox{}
 		key := client.ObjectKey{Namespace: namespace, Name: agt.Spec.SandboxRef.Name}
 		err = v.reader.Get(ctx, key, sandbox)
 		switch {
 		case apierrors.IsNotFound(err):
-			allErrs = append(
-				allErrs,
-				field.NotFound(
-					specPath.Child("sandboxRef").Child("name"),
-					agt.Spec.SandboxRef.Name,
-				),
-			)
+			allErrs = append(allErrs, field.NotFound(sandboxPath.Child("name"), agt.Spec.SandboxRef.Name))
 		case err != nil:
-			allErrs = append(
-				allErrs,
-				field.InternalError(
-					specPath.Child("sandboxRef").Child("name"),
-					fmt.Errorf("get sandbox: %w", err),
-				),
-			)
+			allErrs = append(allErrs, field.InternalError(sandboxPath.Child("name"), fmt.Errorf("get sandbox: %w", err)))
 		case !sandbox.DeletionTimestamp.IsZero():
-			allErrs = append(
-				allErrs,
-				field.Forbidden(
-					specPath.Child("sandboxRef").Child("name"),
-					"referenced sandbox is terminating",
-				),
-			)
+			allErrs = append(allErrs, field.Forbidden(sandboxPath.Child("name"), "referenced sandbox is terminating"))
 		}
 	}
 
 	if utf8.RuneCountInString(agt.Spec.Instruction) > 32000 {
-		allErrs = append(
-			allErrs,
-			field.Invalid(
-				specPath.Child("instruction"),
-				agt.Spec.Instruction,
-				"instruction must be at most 32000 characters",
-			),
-		)
+		message := "instruction must be at most 32000 characters"
+		allErrs = append(allErrs, field.Invalid(specPath.Child("instruction"), agt.Spec.Instruction, message))
 	}
-	if v.reader != nil {
-		allErrs = append(allErrs, skill.ValidateReferences(ctx, v.reader, agt.Namespace, agt.Spec.Skills)...)
-	}
-	return allErrs
+	return append(allErrs, skill.ValidateReferences(ctx, v.reader, agt.Namespace, agt.Spec.Skills)...)
 }

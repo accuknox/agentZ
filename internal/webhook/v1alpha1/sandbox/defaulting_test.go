@@ -2,7 +2,7 @@ package sandbox
 
 import (
 	"encoding/json"
-	"strings"
+	"slices"
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -22,7 +22,7 @@ func TestDefaulterDefaultParsesAndDeduplicatesHosts(t *testing.T) {
 				" GitHub.com ",
 				"*.GitHub.com",
 				"**.GitHub.com",
-				"10.0.0.4/24",
+				"203.0.113.4/24",
 				"github.com",
 			},
 		},
@@ -31,14 +31,13 @@ func TestDefaulterDefaultParsesAndDeduplicatesHosts(t *testing.T) {
 	ctx := admission.NewContextWithRequest(t.Context(), admission.Request{
 		AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create},
 	})
-	if err := NewDefaulter().Default(ctx, sandbox); err != nil {
+	if err := (&Defaulter{}).Default(ctx, sandbox); err != nil {
 		t.Fatalf("Default() error = %v", err)
 	}
 
-	got := "[" + strings.Join(sandbox.Spec.AllowedHosts, ",") + "]"
-	want := "[github.com,*.github.com,**.github.com,10.0.0.0/24]"
-	if got != want {
-		t.Fatalf("AllowedHosts = %s, want %s", got, want)
+	want := []string{"github.com", "*.github.com", "**.github.com", "203.0.113.0/24"}
+	if !slices.Equal(sandbox.Spec.AllowedHosts, want) {
+		t.Fatalf("AllowedHosts = %v, want %v", sandbox.Spec.AllowedHosts, want)
 	}
 }
 
@@ -58,7 +57,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 			OldObject: runtime.RawExtension{Raw: raw},
 		},
 	})
-	if err := NewDefaulter().Default(ctx, updated); err != nil {
+	if err := (&Defaulter{}).Default(ctx, updated); err != nil {
 		t.Fatal(err)
 	}
 	if !apiequality.Semantic.DeepEqual(old.Spec, updated.Spec) {

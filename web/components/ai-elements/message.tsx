@@ -14,12 +14,20 @@ import { useQuery } from "@tanstack/react-query"
 import { cjk } from "@streamdown/cjk"
 import { code } from "@streamdown/code"
 import { math } from "@streamdown/math"
-import { mermaid } from "@streamdown/mermaid"
+import type { DiagramPlugin } from "@streamdown/mermaid"
 import { Film, FolderOpen, LoaderCircle, Play } from "lucide-react"
 import type { Parents, Root } from "mdast"
-import { useInView } from "motion/react"
 import type { ComponentProps, HTMLAttributes, FC, ReactNode } from "react"
-import { Children, cloneElement, isValidElement, memo, useMemo, useRef, useState } from "react"
+import {
+  Children,
+  cloneElement,
+  isValidElement,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { bundledLanguages } from "shiki"
 import type { BundledLanguage } from "shiki"
 import type { ExtraProps } from "streamdown"
@@ -65,13 +73,31 @@ type MessageResponseProps = ComponentProps<typeof Streamdown> & {
   agentName?: string
   workspaceId?: string
   onAgentFileOpen?: (path: string, name: string) => void
-  plainCodeBlocks?: boolean
+}
+
+// Mermaid is large and few messages contain diagrams, so load it on first render.
+const mermaid: DiagramPlugin = {
+  getMermaid(config) {
+    let current = config
+    return {
+      initialize(next) {
+        current = next
+      },
+      async render(id, source) {
+        const { mermaid } = await import("@streamdown/mermaid")
+        return mermaid.getMermaid(current).render(id, source)
+      },
+    }
+  },
+  language: "mermaid",
+  name: "mermaid",
+  type: "diagram",
 }
 
 const streamdownPlugins = { cjk, code, math, mermaid }
 const codeLanguagePattern = /language-([^\s]+)/
 
-function isBundledLanguage(language: string): language is BundledLanguage {
+export function isBundledLanguage(language: string): language is BundledLanguage {
   return language in bundledLanguages
 }
 
@@ -89,31 +115,11 @@ type MarkdownCodeProps = ComponentProps<"code"> &
     "data-block"?: string
   }
 
-type MarkdownCodeElementProps = MarkdownCodeProps & {
-  plainCodeBlocks?: boolean
-}
-
-const MarkdownCode = ({
-  children,
-  className,
-  plainCodeBlocks = false,
-  ...props
-}: MarkdownCodeProps & { plainCodeBlocks?: boolean }) => {
+const MarkdownCode = ({ children, className, ...props }: MarkdownCodeProps) => {
   const blockCode = typeof children === "string" ? children : Children.toArray(children).join("")
   const trimmedBlockCode = blockCode.replace(/\n+$/u, "")
 
   if (props["data-block"]) {
-    if (plainCodeBlocks) {
-      return (
-        <code
-          className={cn("block font-mono text-sm wrap-break-word whitespace-pre-wrap", className)}
-          {...props}
-        >
-          {trimmedBlockCode}
-        </code>
-      )
-    }
-
     const language = className?.match(codeLanguagePattern)?.[1] ?? "text"
 
     return (
@@ -138,34 +144,12 @@ const MarkdownCode = ({
   )
 }
 
-const MarkdownPre: FC<ComponentProps<"pre"> & ExtraProps & { plainCodeBlocks?: boolean }> = ({
-  children,
-  className,
-  plainCodeBlocks = false,
-  ...props
-}) => {
-  if (!isValidElement<MarkdownCodeElementProps>(children)) {
+const MarkdownPre: FC<ComponentProps<"pre"> & ExtraProps> = ({ children }) => {
+  if (!isValidElement<MarkdownCodeProps>(children)) {
     return <>{children}</>
   }
 
-  if (plainCodeBlocks) {
-    return (
-      <pre
-        className={cn("my-2 overflow-auto wrap-break-word whitespace-pre-wrap", className)}
-        {...props}
-      >
-        {cloneElement(children, {
-          plainCodeBlocks,
-          "data-block": "true",
-        })}
-      </pre>
-    )
-  }
-
-  return cloneElement(children, {
-    plainCodeBlocks,
-    "data-block": "true",
-  })
+  return cloneElement(children, { "data-block": "true" })
 }
 
 const MarkdownUl: FC<ComponentProps<"ul"> & ExtraProps> = ({ children, className, ...props }) => (
@@ -251,7 +235,19 @@ function AgentMedia({
   workspaceId: string
 }) {
   const frame = useRef<HTMLSpanElement>(null)
-  const nearViewport = useInView(frame, { margin: "200px", once: true })
+  const [nearViewport, setNearViewport] = useState(false)
+  useEffect(() => {
+    const target = frame.current
+    if (!target || nearViewport) return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) setNearViewport(true)
+      },
+      { rootMargin: "200px" }
+    )
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [nearViewport])
   const [requested, setRequested] = useState(false)
   const [decoded, setDecoded] = useState<{ url: string; ok: boolean }>()
   const enabled = video ? requested : nearViewport
@@ -458,14 +454,7 @@ const MarkdownLink = ({
 }
 
 export const MessageResponse = memo(
-  ({
-    agentName,
-    className,
-    onAgentFileOpen,
-    plainCodeBlocks = false,
-    workspaceId,
-    ...props
-  }: MessageResponseProps) => {
+  ({ agentName, className, onAgentFileOpen, workspaceId, ...props }: MessageResponseProps) => {
     // Stable renderer identities let Streamdown reuse completed Markdown blocks.
     const components = useMemo<ComponentProps<typeof Streamdown>["components"]>(
       () => ({
@@ -477,14 +466,14 @@ export const MessageResponse = memo(
             onAgentFileOpen={onAgentFileOpen}
           />
         ),
-        code: (codeProps) => <MarkdownCode {...codeProps} plainCodeBlocks={plainCodeBlocks} />,
+        code: MarkdownCode,
         li: MarkdownLi,
         ol: MarkdownOl,
         p: MarkdownParagraph,
-        pre: (preProps) => <MarkdownPre {...preProps} plainCodeBlocks={plainCodeBlocks} />,
+        pre: MarkdownPre,
         ul: MarkdownUl,
       }),
-      [agentName, onAgentFileOpen, plainCodeBlocks, workspaceId]
+      [agentName, onAgentFileOpen, workspaceId]
     )
     return (
       <Streamdown

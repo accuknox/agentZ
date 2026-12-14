@@ -410,14 +410,6 @@ CREATE TABLE "workspace_inherited_resources" (
 	CONSTRAINT "workspace_inherited_resources_name_ck" CHECK (NULLIF(BTRIM("workspace_inherited_resources"."resource_name"), '') IS NOT NULL)
 );
 
-CREATE TABLE "workspace_slug_history" (
-	"organization_id" text NOT NULL,
-	"workspace_id" text NOT NULL,
-	"slug" text NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	CONSTRAINT "workspace_slug_history_organization_id_slug_pk" PRIMARY KEY("organization_id","slug")
-);
-
 CREATE TABLE "workspaces" (
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
@@ -834,9 +826,6 @@ ALTER TABLE "team_roles" ADD CONSTRAINT "team_roles_team_id_teams_id_fk" FOREIGN
 ALTER TABLE "team_roles" ADD CONSTRAINT "team_roles_role_organization_fk" FOREIGN KEY ("role_id","organization_id") REFERENCES "public"."role_scopes"("role_id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "user_preferences" ADD CONSTRAINT "user_preferences_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "workspace_inherited_resources" ADD CONSTRAINT "workspace_inherited_resources_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "workspace_slug_history" ADD CONSTRAINT "workspace_slug_history_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
-ALTER TABLE "workspace_slug_history" ADD CONSTRAINT "workspace_slug_history_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE restrict ON UPDATE no action;
-ALTER TABLE "workspace_slug_history" ADD CONSTRAINT "workspace_slug_history_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "workspaces" ADD CONSTRAINT "workspaces_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "accounts" ADD CONSTRAINT "accounts_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "invitations" ADD CONSTRAINT "invitations_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
@@ -888,7 +877,6 @@ CREATE UNIQUE INDEX "role_scopes_organization_system_uidx" ON "role_scopes" USIN
 CREATE UNIQUE INDEX "role_scopes_workspace_system_uidx" ON "role_scopes" USING btree ("organization_id","workspace_id","system_role") WHERE "role_scopes"."system_role" IS NOT NULL AND "role_scopes"."workspace_id" IS NOT NULL;
 CREATE INDEX "role_scopes_organization_idx" ON "role_scopes" USING btree ("organization_id");
 CREATE INDEX "workspace_inherited_resources_organization_resource_idx" ON "workspace_inherited_resources" USING btree ("organization_id","resource","resource_name");
-CREATE INDEX "workspace_slug_history_workspace_idx" ON "workspace_slug_history" USING btree ("workspace_id");
 CREATE UNIQUE INDEX "workspaces_organization_slug_uidx" ON "workspaces" USING btree ("organization_id","slug");
 CREATE INDEX "workspaces_organization_state_idx" ON "workspaces" USING btree ("organization_id","state");
 CREATE INDEX "accounts_userId_idx" ON "accounts" USING btree ("user_id");

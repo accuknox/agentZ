@@ -13,9 +13,9 @@ import {
   externalAgentAccess,
   type DelegationRequest,
 } from "@/lib/delegation"
-import { Consent, ResumeAuthorization } from "./consent"
-import { AuthorizationState } from "./authorization-state"
-import { DeviceCodeForm } from "./device-code-form"
+import { Consent, ResumeAuthorization } from "@/features/oauth/consent"
+import { AuthorizationState } from "@/features/auth/authorization-state"
+import { DeviceCodeForm } from "@/features/oauth/device-code-form"
 
 export const metadata = { title: "Authorize application", robots: { index: false, follow: false } }
 
@@ -134,48 +134,50 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
     return <ResumeAuthorization oauthQuery={oauthQuery} />
   const organizationId =
     transaction.type === "api_key" ? transaction.organizationId : client.agent?.organizationId
-  const organizations = await getDB()
-    .select({ id: schema.organizations.id, name: schema.organizations.name })
-    .from(schema.members)
-    .innerJoin(schema.organizations, eq(schema.organizations.id, schema.members.organizationId))
-    .innerJoin(
-      schema.organizationDelegation,
-      and(
-        eq(schema.organizationDelegation.organizationId, schema.members.organizationId),
-        eq(schema.organizationDelegation.enabled, true)
+  const [organizations, workspaces] = await Promise.all([
+    getDB()
+      .select({ id: schema.organizations.id, name: schema.organizations.name })
+      .from(schema.members)
+      .innerJoin(schema.organizations, eq(schema.organizations.id, schema.members.organizationId))
+      .innerJoin(
+        schema.organizationDelegation,
+        and(
+          eq(schema.organizationDelegation.organizationId, schema.members.organizationId),
+          eq(schema.organizationDelegation.enabled, true)
+        )
       )
-    )
-    .where(
-      and(
-        eq(schema.members.userId, session.session.user.id),
-        isNull(schema.members.disabledAt),
-        organizationId ? eq(schema.organizations.id, organizationId) : undefined
+      .where(
+        and(
+          eq(schema.members.userId, session.session.user.id),
+          isNull(schema.members.disabledAt),
+          organizationId ? eq(schema.organizations.id, organizationId) : undefined
+        )
       )
-    )
-    .orderBy(asc(schema.organizations.name))
-  const workspaces = await getDB()
-    .select({
-      id: schema.workspaces.id,
-      organizationId: schema.workspaces.organizationId,
-      name: schema.workspaces.name,
-    })
-    .from(schema.workspaces)
-    .innerJoin(
-      schema.members,
-      and(
-        eq(schema.members.organizationId, schema.workspaces.organizationId),
-        eq(schema.members.userId, session.session.user.id),
-        isNull(schema.members.disabledAt)
+      .orderBy(asc(schema.organizations.name)),
+    getDB()
+      .select({
+        id: schema.workspaces.id,
+        organizationId: schema.workspaces.organizationId,
+        name: schema.workspaces.name,
+      })
+      .from(schema.workspaces)
+      .innerJoin(
+        schema.members,
+        and(
+          eq(schema.members.organizationId, schema.workspaces.organizationId),
+          eq(schema.members.userId, session.session.user.id),
+          isNull(schema.members.disabledAt)
+        )
       )
-    )
-    .where(
-      and(
-        isNull(schema.workspaces.deletedAt),
-        eq(schema.workspaces.state, "ready"),
-        client.agent ? eq(schema.workspaces.id, client.agent.workspaceId) : undefined
+      .where(
+        and(
+          isNull(schema.workspaces.deletedAt),
+          eq(schema.workspaces.state, "ready"),
+          client.agent ? eq(schema.workspaces.id, client.agent.workspaceId) : undefined
+        )
       )
-    )
-    .orderBy(asc(schema.workspaces.name))
+      .orderBy(asc(schema.workspaces.name)),
+  ])
   return (
     <Consent
       initialWorkspace={

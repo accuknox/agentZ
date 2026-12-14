@@ -1,4 +1,4 @@
-import { queryOptions, skipToken } from "@tanstack/react-query"
+import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query"
 import {
   runCodingGit,
   getCodingThread,
@@ -211,4 +211,16 @@ export async function startWorkspaceOperation(workspaceId: string, body: CodingO
   })
   if (result.error) throw new Error(result.error.message)
   return result.data
+}
+
+export function cacheWorkspaceOperation(
+  client: QueryClient,
+  workspaceId: string,
+  userId: string | undefined,
+  operation: Awaited<ReturnType<typeof startWorkspaceOperation>>
+) {
+  client.setQueryData(codingOperationOptions(workspaceId, userId).queryKey, (current) => [
+    operation,
+    ...(current ?? []).filter((item) => item.id !== operation.id),
+  ])
 }

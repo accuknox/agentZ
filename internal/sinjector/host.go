@@ -1,6 +1,7 @@
 package sinjector
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -8,6 +9,9 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/sandboxutil"
 )
 
 const maxSecretHosts = 100
@@ -39,7 +43,7 @@ type requestTarget struct {
 // ParseSecretHosts validates secret hosts and returns stable values.
 func ParseSecretHosts(hosts []string) ([]string, error) {
 	if len(hosts) == 0 {
-		return nil, fmt.Errorf("at least one host is required")
+		return nil, errors.New("at least one host is required")
 	}
 	if len(hosts) > maxSecretHosts {
 		return nil, fmt.Errorf("must contain at most %d hosts", maxSecretHosts)
@@ -52,6 +56,12 @@ func ParseSecretHosts(hosts []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		if _, err := SandboxHost(parsed.raw); err != nil {
+			return nil, fmt.Errorf("invalid host %q: %w", host, err)
+		}
+		if parsed.kind == hostCIDR && len(networkpolicy.PublicCIDRRule(parsed.prefix).ExceptCIDRs) > 0 {
+			return nil, fmt.Errorf("invalid host %q: must not span private or reserved addresses", host)
+		}
 		if _, ok := seen[parsed.raw]; ok {
 			continue
 		}
@@ -61,6 +71,15 @@ func ParseSecretHosts(hosts []string) ([]string, error) {
 
 	slices.Sort(out)
 	return out, nil
+}
+
+// SandboxHost returns the Sandbox allowed host that admits egress to a
+// canonical secret host. A secret host is valid only if a Sandbox may allow it.
+func SandboxHost(host string) (sandboxutil.Host, error) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		host = netip.PrefixFrom(addr, addr.BitLen()).String()
+	}
+	return sandboxutil.ParseHost(host)
 }
 
 // SecretHostMatches reports whether a CONNECT destination matches any
@@ -86,7 +105,7 @@ func parseRequestTarget(host string) (requestTarget, error) {
 	host = stripPort(strings.TrimSpace(host))
 	host = strings.Trim(host, "[]")
 	if host == "" {
-		return requestTarget{}, fmt.Errorf("host is required")
+		return requestTarget{}, errors.New("host is required")
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
 		return requestTarget{raw: addr.String(), addr: addr}, nil
@@ -102,24 +121,16 @@ func parseRequestTarget(host string) (requestTarget, error) {
 func parseSecretHost(target string) (secretHost, error) {
 	target = strings.TrimSpace(target)
 	if target == "" {
-		return secretHost{}, fmt.Errorf("host is required")
+		return secretHost{}, errors.New("host is required")
 	}
 
 	if prefix, err := netip.ParsePrefix(target); err == nil {
 		prefix = prefix.Masked()
-		return secretHost{
-			raw:    prefix.String(),
-			kind:   hostCIDR,
-			prefix: prefix,
-		}, nil
+		return secretHost{raw: prefix.String(), kind: hostCIDR, prefix: prefix}, nil
 	}
 
 	if addr, err := netip.ParseAddr(strings.Trim(target, "[]")); err == nil {
-		return secretHost{
-			raw:  addr.String(),
-			kind: hostIP,
-			addr: addr,
-		}, nil
+		return secretHost{raw: addr.String(), kind: hostIP, addr: addr}, nil
 	}
 
 	if suffix, ok := strings.CutPrefix(target, "**."); ok {
@@ -128,11 +139,7 @@ func parseSecretHost(target string) (secretHost, error) {
 			return secretHost{}, fmt.Errorf("invalid wildcard host %q: %w", target, err)
 		}
 		domain := strings.TrimSuffix(suffix, ".")
-		return secretHost{
-			raw:    "**." + domain,
-			kind:   hostDeepWildcardDomain,
-			domain: domain,
-		}, nil
+		return secretHost{raw: "**." + domain, kind: hostDeepWildcardDomain, domain: domain}, nil
 	}
 
 	if suffix, ok := strings.CutPrefix(target, "*."); ok {
@@ -141,11 +148,7 @@ func parseSecretHost(target string) (secretHost, error) {
 			return secretHost{}, fmt.Errorf("invalid wildcard host %q: %w", target, err)
 		}
 		domain := strings.TrimSuffix(suffix, ".")
-		return secretHost{
-			raw:    "*." + domain,
-			kind:   hostWildcardDomain,
-			domain: domain,
-		}, nil
+		return secretHost{raw: "*." + domain, kind: hostWildcardDomain, domain: domain}, nil
 	}
 
 	target = strings.ToLower(target)
@@ -153,11 +156,7 @@ func parseSecretHost(target string) (secretHost, error) {
 		return secretHost{}, fmt.Errorf("invalid host %q: %w", target, err)
 	}
 	domain := strings.TrimSuffix(target, ".")
-	return secretHost{
-		raw:    domain,
-		kind:   hostDomain,
-		domain: domain,
-	}, nil
+	return secretHost{raw: domain, kind: hostDomain, domain: domain}, nil
 }
 
 func (t secretHost) matches(req requestTarget) bool {
@@ -182,12 +181,12 @@ func (t secretHost) matches(req requestTarget) bool {
 }
 
 func validateHostname(host string) error {
-	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
+	host = strings.TrimSuffix(host, ".")
 	if host == "" {
-		return fmt.Errorf("hostname is required")
+		return errors.New("hostname is required")
 	}
 	if net.ParseIP(host) != nil {
-		return fmt.Errorf("IP hosts must be valid IP literals")
+		return errors.New("IP hosts must be valid IP literals")
 	}
 	if errs := validation.IsDNS1123Subdomain(host); len(errs) > 0 {
 		return fmt.Errorf("hostname is invalid: %s", strings.Join(errs, "; "))

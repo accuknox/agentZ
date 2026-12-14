@@ -8,6 +8,8 @@ import { gatewayErrorInterceptor, GatewayUnauthorizedError } from "@/lib/gateway
 import { serverGatewayBaseURL } from "@/lib/gateway/server-base-url"
 import { signInURL } from "@/lib/sign-in-redirect"
 
+// Workspace IDs are unbounded, so only recently used scopes keep a client.
+const maxClients = 128
 const clients = new Map<string, Client>()
 
 /**
@@ -18,6 +20,8 @@ export function getGatewayServerClient(workspaceId?: string): Client {
   const scope = workspaceId ?? ""
   const existing = clients.get(scope)
   if (existing) {
+    clients.delete(scope)
+    clients.set(scope, existing)
     return existing
   }
 
@@ -45,5 +49,8 @@ export function getGatewayServerClient(workspaceId?: string): Client {
   })
 
   clients.set(scope, client)
+  if (clients.size > maxClients) {
+    clients.delete(clients.keys().next().value!)
+  }
   return client
 }

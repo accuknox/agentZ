@@ -10,10 +10,10 @@ import {
   listDashboardsCachedQuery,
   queryDashboardInitial,
 } from "@/data/dashboard.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { resolveWorkspace } from "@/data/workspaces"
 import { dayjs } from "@/lib/format"
-import { DashboardSkeleton } from "./dashboard-skeleton"
-import { DashboardView } from "./dashboard-view"
+import { DashboardSkeleton } from "@/features/dashboards/dashboard-skeleton"
+import { DashboardView } from "@/features/dashboards/dashboard-view"
 
 export const metadata: Metadata = { title: "Dashboards" }
 
@@ -28,12 +28,12 @@ export default function DashboardsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/dashboards">
 ) {
   return (
-    <main className="flex min-w-0 flex-1 flex-col">
+    <div className="flex min-w-0 flex-1 flex-col">
       <AdministrationPageHeader title="Dashboards" />
       <Suspense fallback={<DashboardSkeleton />}>
         <DashboardContent {...props} />
       </Suspense>
-    </main>
+    </div>
   )
 }
 
@@ -42,7 +42,7 @@ async function DashboardContent({
   searchParams,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/dashboards">) {
   const route = await params
-  const scope = await getWorkspaceScope(route.orgSlug, route.workspaceSlug)
+  const scope = await resolveWorkspace(route.orgSlug, route.workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type === "coding") notFound()
@@ -119,21 +119,18 @@ async function DashboardData(
     maxPoints
   )
   return (
-    <>
-      <RememberRoute />
-      <DashboardView
-        key={JSON.stringify([
-          props.workspaceId,
-          props.dashboard.agent_name,
-          props.dashboard.name,
-          props.from,
-          props.to,
-        ])}
-        {...props}
-        initialData={initialData.data}
-        initialError={initialData.error}
-        maxPoints={maxPoints}
-      />
-    </>
+    <DashboardView
+      key={JSON.stringify([
+        props.workspaceId,
+        props.dashboard.agent_name,
+        props.dashboard.name,
+        props.from,
+        props.to,
+      ])}
+      {...props}
+      initialData={initialData.data}
+      initialError={initialData.error}
+      maxPoints={maxPoints}
+    />
   )
 }

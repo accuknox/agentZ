@@ -28,20 +28,10 @@ func ReadField[T any](ctx context.Context, kv *baoapi.KVv2, path, key string) (T
 
 	payload, err := fieldPayload(raw)
 	if err != nil {
-		return out, fmt.Errorf(
-			"decode openbao secret %q key %q: %w",
-			path,
-			key,
-			err,
-		)
+		return out, fmt.Errorf("decode openbao secret %q key %q: %w", path, key, err)
 	}
 	if err := json.Unmarshal(payload, &out); err != nil {
-		return out, fmt.Errorf(
-			"unmarshal openbao secret %q key %q: %w",
-			path,
-			key,
-			err,
-		)
+		return out, fmt.Errorf("unmarshal openbao secret %q key %q: %w", path, key, err)
 	}
 	return out, nil
 }

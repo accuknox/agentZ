@@ -50,7 +50,7 @@ spec:
                       - mask
                       type: string
                     connection:
-                      description: Connection selects a reusable detector; absent for regex checks.
+                      description: Connection selects a reusable detector. Regex checks leave it empty.
                       properties:
                         name:
                           description: Name is the immutable Kubernetes metadata name of the resource.
@@ -69,7 +69,7 @@ spec:
                       - scope
                       type: object
                     failureMode:
-                      description: FailureMode controls checker errors; webhook providers must implement the native verdict contract.
+                      description: FailureMode controls checker errors. Webhook providers must implement the native verdict contract.
                       enum:
                       - closed
                       - open

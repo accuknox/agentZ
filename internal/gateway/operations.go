@@ -13,10 +13,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/google/go-github/v91/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -27,23 +28,16 @@ import (
 // codingWorkerAccess resolves current grants from the saved owner identity. A
 // worker is never a system actor and cannot bypass personal project ownership.
 func (s *Service) codingWorkerAccess(ctx context.Context, project gatewaydb.GatewayCodingProjectIdentityRow, agent string) (resourceAccess, error) {
-	claims := gatewayClaims{
-		UserID:         project.CodingProject.OwnerID,
-		OrganizationID: project.OrganizationID,
-		WorkspaceID:    project.CodingProject.WorkspaceID,
-	}
 	access := resourceAccess{
-		claims:      claims,
-		workspaceID: claims.WorkspaceID,
-		operation:   authorization.OperationUseSharedAgent,
+		userID:         project.CodingProject.OwnerID,
+		organizationID: project.OrganizationID,
+		workspaceID:    project.CodingProject.WorkspaceID,
+		operation:      authorization.OperationUseSharedAgent,
 	}
-	effective, err := authorization.New(s.queries).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
+		UserID:         access.userID,
+		OrganizationID: access.organizationID,
+	})
 	if err != nil {
 		return access, err
 	}
@@ -52,7 +46,7 @@ func (s *Service) codingWorkerAccess(ctx context.Context, project gatewaydb.Gate
 	if err != nil || !allowed {
 		return access, errors.New("project owner no longer has access to this agent")
 	}
-	namespace, owner, apiErr := s.resolveResourceScope(ctx, claims, claims.WorkspaceID, "Agent")
+	namespace, owner, apiErr := s.resolveResourceScope(ctx, access.organizationID, access.workspaceID, "Agent")
 	if apiErr != nil {
 		return access, apiErr
 	}
@@ -60,11 +54,12 @@ func (s *Service) codingWorkerAccess(ctx context.Context, project gatewaydb.Gate
 	return access, nil
 }
 
-// StartCodingOperation persists intent before returning; the browser does not
-// own execution and resubmitting a lost response cannot repeat a remote write.
+// StartCodingOperation persists intent before returning. The browser does not
+// own execution, and resubmitting a lost response cannot repeat a remote write.
 func (s *Service) StartCodingOperation(w http.ResponseWriter, r *http.Request) {
 	var input gatewayapi.CodingOperationRequest
-	if !decodeJSONBody(w, r, &input, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &input, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	access, apiErr := s.codingAccess(r.Context(), input.AgentName)
@@ -72,23 +67,21 @@ func (s *Service) StartCodingOperation(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	row, err := s.queries.GatewayGetCodingThread(
-		r.Context(),
-		gatewaydb.GatewayGetCodingThreadParams{
-			WorkspaceID: access.workspaceID,
-			AgentName:   input.AgentName,
-			SessionID:   pgtype.Text{String: input.SessionId, Valid: true},
-		},
-	)
+	row, err := s.db.queries.GatewayGetCodingThread(r.Context(), gatewaydb.GatewayGetCodingThreadParams{
+		WorkspaceID: access.workspaceID,
+		AgentName:   input.AgentName,
+		SessionID:   pgtype.Text{String: input.SessionId, Valid: true},
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get coding thread", err))
 		return
 	}
 	unavailable := row.CodingProject.Deleting || row.CodingWorktree.Deleting || !row.CodingWorktree.Ready
-	if row.CodingProject.OwnerID != access.claims.UserID || unavailable {
+	if row.CodingProject.OwnerID != access.userID || unavailable {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get checkout", pgx.ErrNoRows))
 		return
 	}
+	now := time.Now().UTC()
 	result := gatewayapi.CodingOperation{
 		Id:         input.Id,
 		ProjectId:  row.CodingProject.ID,
@@ -98,57 +91,50 @@ func (s *Service) StartCodingOperation(w http.ResponseWriter, r *http.Request) {
 		Action:     input.Action,
 		State:      gatewayapi.CodingOperationQueued,
 		Stage:      "Queued",
-		CreatedAt:  time.Now().UTC(),
-		UpdatedAt:  time.Now().UTC(),
+		CreatedAt:  now,
+		UpdatedAt:  now,
 	}
 	request, err := json.Marshal(input)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	body, err := json.Marshal(result)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	job, err := s.queries.GatewayCreateCodingOperation(
-		r.Context(),
-		gatewaydb.GatewayCreateCodingOperationParams{
-			ID:             input.Id,
-			WorkspaceID:    access.workspaceID,
-			OrganizationID: access.claims.OrganizationID,
-			OwnerID:        access.claims.UserID,
-			ProjectID:      row.CodingProject.ID,
-			WorktreeID:     row.CodingWorktree.ID,
-			Request:        request,
-			Result:         body,
-		},
-	)
+	job, err := s.db.queries.GatewayCreateCodingOperation(r.Context(), gatewaydb.GatewayCreateCodingOperationParams{
+		ID:             input.Id,
+		WorkspaceID:    access.workspaceID,
+		OrganizationID: access.organizationID,
+		OwnerID:        access.userID,
+		ProjectID:      row.CodingProject.ID,
+		WorktreeID:     row.CodingWorktree.ID,
+		Request:        request,
+		Result:         body,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create coding operation", err))
 		return
 	}
 	var previous gatewayapi.CodingOperationRequest
 	if err := json.Unmarshal(job.Request, &previous); err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	canonical, err := json.Marshal(previous)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if !bytes.Equal(canonical, request) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"operation_conflict",
-			"Operation ID already belongs to another request",
-			nil,
-		))
+		message := "Operation ID already belongs to another request"
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "operation_conflict", message, nil))
 		return
 	}
 	if err := json.Unmarshal(job.Result, &result); err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusAccepted, result)
@@ -161,15 +147,12 @@ func (s *Service) ListCodingOperations(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	rows, err := s.queries.GatewayListCodingOperations(
-		r.Context(),
-		gatewaydb.GatewayListCodingOperationsParams{
-			WorkspaceID: access.workspaceID,
-			OwnerID:     access.claims.UserID,
-		},
-	)
+	rows, err := s.db.queries.GatewayListCodingOperations(r.Context(), gatewaydb.GatewayListCodingOperationsParams{
+		WorkspaceID: access.workspaceID,
+		OwnerID:     access.userID,
+	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	result := []gatewayapi.CodingOperation{}
@@ -177,7 +160,7 @@ func (s *Service) ListCodingOperations(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		var operation gatewayapi.CodingOperation
 		if err := json.Unmarshal(row.Result, &operation); err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		allowed, ok := checked[operation.AgentName]
@@ -189,34 +172,30 @@ func (s *Service) ListCodingOperations(w http.ResponseWriter, r *http.Request) {
 		if !allowed {
 			continue
 		}
-
 		result = append(result, operation)
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
 }
 
 // GetCodingOperation reads a persisted result on any gateway replica.
-func (s *Service) GetCodingOperation(w http.ResponseWriter, r *http.Request, operationId string) {
+func (s *Service) GetCodingOperation(w http.ResponseWriter, r *http.Request, operationID string) {
 	access, apiErr := s.codingAccess(r.Context(), "")
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	job, err := s.queries.GatewayGetCodingOperation(
-		r.Context(),
-		gatewaydb.GatewayGetCodingOperationParams{
-			ID:          operationId,
-			WorkspaceID: access.workspaceID,
-			OwnerID:     access.claims.UserID,
-		},
-	)
+	job, err := s.db.queries.GatewayGetCodingOperation(r.Context(), gatewaydb.GatewayGetCodingOperationParams{
+		ID:          operationID,
+		WorkspaceID: access.workspaceID,
+		OwnerID:     access.userID,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get coding operation", err))
 		return
 	}
 	var result gatewayapi.CodingOperation
 	if err := json.Unmarshal(job.Result, &result); err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if _, apiErr := s.codingAccess(r.Context(), result.AgentName); apiErr != nil {
@@ -238,7 +217,7 @@ func (s *Service) runCoding(ctx context.Context) {
 					return
 				case <-ticker.C:
 				}
-				job, err := s.queries.GatewayClaimCodingOperation(ctx, uuid.NewString())
+				job, err := s.db.queries.GatewayClaimCodingOperation(ctx, uuid.NewString())
 				if err == nil {
 					s.runCodingOperation(ctx, job)
 					continue
@@ -247,7 +226,7 @@ func (s *Service) runCoding(ctx context.Context) {
 					slog.ErrorContext(ctx, "claim coding operation", "error", err)
 					continue
 				}
-				snapshot, err := s.queries.GatewayClaimCodingSnapshot(ctx)
+				snapshot, err := s.db.queries.GatewayClaimCodingSnapshot(ctx)
 				if err == nil {
 					s.refreshCodingSnapshot(ctx, snapshot)
 					continue
@@ -274,23 +253,23 @@ func (s *Service) runCoding(ctx context.Context) {
 		ticker := time.NewTicker(15 * time.Second)
 		defer ticker.Stop()
 		for {
-			if err := s.queries.GatewayPruneCodingSnapshots(ctx); err != nil {
+			if err := s.db.queries.GatewayPruneCodingSnapshots(ctx); err != nil {
 				slog.ErrorContext(ctx, "prune coding snapshots", "error", err)
 			}
-			if err := s.queries.GatewaySeedCodingSnapshots(ctx); err != nil {
+			if err := s.db.queries.GatewaySeedCodingSnapshots(ctx); err != nil {
 				slog.ErrorContext(ctx, "seed coding refresh", "error", err)
 			}
-			workspaces, err := s.queries.GatewayInterruptCodingOperations(ctx)
+			workspaces, err := s.db.queries.GatewayInterruptCodingOperations(ctx)
 			if err != nil {
 				slog.ErrorContext(ctx, "interrupt abandoned coding operations", "error", err)
 			}
 			for _, workspace := range workspaces {
-				err := s.queries.GatewayNotifyCoding(ctx, gatewaydb.GatewayNotifyCodingParams(workspace))
+				err := s.db.queries.GatewayNotifyCoding(ctx, gatewaydb.GatewayNotifyCodingParams(workspace))
 				if err != nil {
 					slog.ErrorContext(ctx, "notify interrupted coding operation", "error", err)
 				}
 			}
-			if err := s.queries.GatewayDeleteOldCodingOperations(ctx); err != nil {
+			if err := s.db.queries.GatewayDeleteOldCodingOperations(ctx); err != nil {
 				slog.ErrorContext(ctx, "expire coding operations", "error", err)
 			}
 			select {
@@ -326,13 +305,11 @@ func (s *Service) runCodingOperation(ctx context.Context, job gatewaydb.CodingOp
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				rows, err := s.queries.GatewayHeartbeatCodingOperation(
-					ctx,
-					gatewaydb.GatewayHeartbeatCodingOperationParams{
-						ID:         job.ID,
-						LeaseToken: job.LeaseToken,
-					},
-				)
+				params := gatewaydb.GatewayHeartbeatCodingOperationParams{
+					ID:         job.ID,
+					LeaseToken: job.LeaseToken,
+				}
+				rows, err := s.db.queries.GatewayHeartbeatCodingOperation(ctx, params)
 				if err != nil || rows != 1 {
 					cancel()
 					return
@@ -350,24 +327,18 @@ func (s *Service) runCodingOperation(ctx context.Context, job gatewaydb.CodingOp
 		if err != nil {
 			return err
 		}
-		rows, err := s.queries.GatewayUpdateCodingOperation(
-			ctx,
-			gatewaydb.GatewayUpdateCodingOperationParams{
-				ID:         job.ID,
-				LeaseToken: job.LeaseToken,
-				Result:     body,
-			},
-		)
+		rows, err := s.db.queries.GatewayUpdateCodingOperation(ctx, gatewaydb.GatewayUpdateCodingOperationParams{
+			ID:         job.ID,
+			LeaseToken: job.LeaseToken,
+			Result:     body,
+		})
 		if err != nil || rows != 1 {
 			return errors.New("operation lease lost")
 		}
-		return s.queries.GatewayNotifyCoding(
-			ctx,
-			gatewaydb.GatewayNotifyCodingParams{
-				WorkspaceID: job.WorkspaceID,
-				OwnerID:     job.OwnerID,
-			},
-		)
+		return s.db.queries.GatewayNotifyCoding(ctx, gatewaydb.GatewayNotifyCodingParams{
+			WorkspaceID: job.WorkspaceID,
+			OwnerID:     job.OwnerID,
+		})
 	}
 	err := s.executeCodingOperation(ctx, job, input, &result, publish)
 	if ctx.Err() != nil {
@@ -376,7 +347,7 @@ func (s *Service) runCodingOperation(ctx context.Context, job gatewaydb.CodingOp
 		return
 	}
 	// Completion wakes readers, so discard pre-mutation snapshots first.
-	cacheErr := s.queries.GatewayInvalidateCodingSnapshots(ctx, job.ProjectID)
+	cacheErr := s.db.queries.GatewayInvalidateCodingSnapshots(ctx, job.ProjectID)
 	if cacheErr != nil {
 		slog.ErrorContext(ctx, "invalidate coding snapshots", "error", cacheErr)
 		err = errors.Join(err, fmt.Errorf("invalidate coding snapshots: %w", cacheErr))
@@ -399,18 +370,17 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 	if err := publish("Preparing checkout"); err != nil {
 		return err
 	}
-	_, release, err := lockGatewayResource(ctx, s.lockDB, job.ProjectID, false)
+	_, release, err := lockGatewayResource(ctx, s.db.locks, job.ProjectID, false)
 	if err != nil {
 		return err
 	}
 	defer release()
-	project, err := s.queries.GatewayCodingProjectIdentity(ctx, job.ProjectID)
+	project, err := s.db.queries.GatewayCodingProjectIdentity(ctx, job.ProjectID)
 	if err != nil {
 		return err
 	}
 	ownerChanged := project.CodingProject.OwnerID != job.OwnerID ||
-		project.CodingProject.WorkspaceID != job.WorkspaceID ||
-		project.OrganizationID != job.OrganizationID
+		project.CodingProject.WorkspaceID != job.WorkspaceID || project.OrganizationID != job.OrganizationID
 	if ownerChanged {
 		return errors.New("project ownership changed")
 	}
@@ -418,19 +388,15 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 	if err != nil {
 		return err
 	}
-	row, err := s.queries.GatewayGetCodingThread(
-		ctx,
-		gatewaydb.GatewayGetCodingThreadParams{
-			WorkspaceID: job.WorkspaceID,
-			AgentName:   input.AgentName,
-			SessionID:   pgtype.Text{String: input.SessionId, Valid: true},
-		},
-	)
+	row, err := s.db.queries.GatewayGetCodingThread(ctx, gatewaydb.GatewayGetCodingThreadParams{
+		WorkspaceID: job.WorkspaceID,
+		AgentName:   input.AgentName,
+		SessionID:   pgtype.Text{String: input.SessionId, Valid: true},
+	})
 	if err != nil {
 		return err
 	}
-	checkoutChanged := row.CodingWorktree.ID != job.WorktreeID ||
-		row.CodingProject.ID != job.ProjectID
+	checkoutChanged := row.CodingWorktree.ID != job.WorktreeID || row.CodingProject.ID != job.ProjectID
 	unavailable := row.CodingProject.Deleting || row.CodingWorktree.Deleting || !row.CodingWorktree.Ready
 	if checkoutChanged || unavailable {
 		return errors.New("conversation checkout changed or is unavailable")
@@ -439,9 +405,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		if _, err := s.codingWorkerAccess(ctx, project, input.AgentName); err != nil {
 			return gatewayapi.CodingGitResult{}, err
 		}
-		return s.codingFilesystem(
-			ctx, access.namespace, row.CodingWorktree, row.CodingProject, false, request,
-		)
+		return s.codingFilesystem(ctx, access.namespace, row.CodingWorktree, row.CodingProject, false, request)
 	}
 	current, err := local(gatewayapi.CodingGitRequest{
 		Operation:    gatewayapi.CodingGitStatus,
@@ -451,7 +415,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		return err
 	}
 	if current.Branch != input.Branch || current.Revision != input.Revision {
-		return errors.New("checkout changed; refresh before retrying")
+		return errors.New("checkout changed. Refresh before retrying")
 	}
 	identity, err := s.codingIdentity(ctx, job.OwnerID)
 	if err != nil {
@@ -472,11 +436,9 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		return err
 	}
 	defer os.RemoveAll(repo.dir)
-	message := ""
-	if input.Message != nil {
-		message = strings.TrimSpace(*input.Message)
-	}
-	if input.FeatureBranch != nil && *input.FeatureBranch {
+	sessionID := row.CodingThread.SessionID.String
+	message := strings.TrimSpace(ptr.Deref(input.Message, ""))
+	if ptr.Deref(input.FeatureBranch, false) {
 		if err := publish("Creating feature branch"); err != nil {
 			return err
 		}
@@ -487,14 +449,8 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 				text += "\n" + file.Path
 			}
 		}
-		suggestion, err := s.codingSuggestion(
-			ctx,
-			access,
-			row.CodingWorktree,
-			row.CodingProject,
-			row.CodingThread.SessionID.String,
-			gatewayapi.CodingTextRequest{Purpose: gatewayapi.CodingTextBranch, Text: &text},
-		)
+		prompt := gatewayapi.CodingTextRequest{Purpose: gatewayapi.CodingTextBranch, Text: &text}
+		suggestion, err := s.codingSuggestion(ctx, access, row.CodingWorktree, row.CodingProject, sessionID, prompt)
 		if err != nil {
 			return err
 		}
@@ -506,13 +462,10 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		if err != nil {
 			return err
 		}
-		err = s.queries.GatewayUpdateCodingBranch(
-			ctx,
-			gatewaydb.GatewayUpdateCodingBranchParams{
-				ID:     job.WorktreeID,
-				Branch: current.Branch,
-			},
-		)
+		err = s.db.queries.GatewayUpdateCodingBranch(ctx, gatewaydb.GatewayUpdateCodingBranchParams{
+			ID:     job.WorktreeID,
+			Branch: current.Branch,
+		})
 		if err != nil {
 			return err
 		}
@@ -539,8 +492,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		return err
 	}
 	commit := input.Action == gatewayapi.CodingActionCommit ||
-		input.Action == gatewayapi.CodingActionCommitPush ||
-		input.Action == gatewayapi.CodingActionCommitPushPR
+		input.Action == gatewayapi.CodingActionCommitPush || input.Action == gatewayapi.CodingActionCommitPushPR
 	if commit && len(current.Files) > 0 {
 		if err := publish("Preparing commit"); err != nil {
 			return err
@@ -557,7 +509,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 				return err
 			}
 		case current.Tree == nil || *current.Tree != *input.ExpectedTree:
-			return errors.New("staged changes changed; review before committing")
+			return errors.New("staged changes changed. Review before committing")
 		}
 		if current.Tree == nil {
 			return errors.New("resolve conflicts before committing")
@@ -566,17 +518,11 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 			if err := publish("Generating commit message"); err != nil {
 				return err
 			}
-			suggestion, err := s.codingSuggestion(
-				ctx,
-				access,
-				row.CodingWorktree,
-				row.CodingProject,
-				row.CodingThread.SessionID.String,
-				gatewayapi.CodingTextRequest{
-					Purpose:      gatewayapi.CodingTextCommit,
-					ExpectedTree: current.Tree,
-				},
-			)
+			prompt := gatewayapi.CodingTextRequest{
+				Purpose:      gatewayapi.CodingTextCommit,
+				ExpectedTree: current.Tree,
+			}
+			suggestion, err := s.codingSuggestion(ctx, access, row.CodingWorktree, row.CodingProject, sessionID, prompt)
 			if err != nil {
 				return err
 			}
@@ -615,20 +561,11 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 			return errors.New("no staged changes to commit")
 		}
 		sha, err := repo.run(
-			ctx,
-			false,
-			"-c",
-			"user.name="+identity.name,
-			"-c",
-			"user.email="+identity.email,
-			"-c",
-			"commit.gpgSign=false",
-			"commit-tree",
-			tree,
-			"-p",
-			current.Head,
-			"-m",
-			message,
+			ctx, false,
+			"-c", "user.name="+identity.name,
+			"-c", "user.email="+identity.email,
+			"-c", "commit.gpgSign=false",
+			"commit-tree", tree, "-p", current.Head, "-m", message,
 		)
 		if err != nil {
 			return err
@@ -659,8 +596,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 	if input.Action == gatewayapi.CodingActionCommit {
 		return nil
 	}
-	creatingPR := input.Action == gatewayapi.CodingActionCreatePR ||
-		input.Action == gatewayapi.CodingActionCommitPushPR
+	creatingPR := input.Action == gatewayapi.CodingActionCreatePR || input.Action == gatewayapi.CodingActionCommitPushPR
 	if creatingPR && current.Branch == repository.GetDefaultBranch() {
 		return errors.New("create a feature branch before opening a PR")
 	}
@@ -670,14 +606,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 	if err := publish("Checking remote branch"); err != nil {
 		return err
 	}
-	_, err = repo.run(
-		ctx,
-		true,
-		"fetch",
-		"--no-tags",
-		repo.url,
-		"+refs/heads/*:refs/remotes/origin/*",
-	)
+	_, err = repo.run(ctx, true, "fetch", "--no-tags", repo.url, "+refs/heads/*:refs/remotes/origin/*")
 	if err != nil {
 		return err
 	}
@@ -686,7 +615,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		remote = ""
 	}
 	if remote != current.RemoteHead {
-		return errors.New("remote branch changed; fetch and review before publishing")
+		return errors.New("remote branch changed. Fetch and review before publishing")
 	}
 	if remote != current.Head {
 		if err := publish("Pushing"); err != nil {
@@ -705,25 +634,22 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		if remote != "" {
 			_, err = repo.run(ctx, false, "merge-base", "--is-ancestor", remote, current.Head)
 			if err != nil {
-				return errors.New("remote branch diverged; reconcile before pushing")
+				return errors.New("remote branch diverged. Reconcile before pushing")
 			}
 		}
 		if _, err := s.codingWorkerAccess(ctx, project, input.AgentName); err != nil {
 			return err
 		}
-		if _, err := s.queries.GatewayCodingConnection(ctx, job.OwnerID); err != nil {
+		if _, err := s.db.queries.GatewayCodingConnection(ctx, job.OwnerID); err != nil {
 			return errors.New("GitHub account disconnected")
 		}
 		_, err = repo.run(
-			ctx,
-			true,
-			"push",
-			repo.url,
+			ctx, true, "push", repo.url,
 			"--force-with-lease=refs/heads/"+current.Branch+":"+remote,
 			current.Head+":refs/heads/"+current.Branch,
 		)
 		if err != nil {
-			return fmt.Errorf("push failed; refresh remote state before retrying: %w", err)
+			return fmt.Errorf("push failed. Refresh remote state before retrying: %w", err)
 		}
 		result.Pushed = true
 		if err := publish("Pushed"); err != nil {
@@ -758,10 +684,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		Operation:    gatewayapi.CodingGitExport,
 		ExpectedHead: &current.Head,
 	})
-	invalidExport := err != nil ||
-		exported.Bundle == nil ||
-		len(exported.Files) > 0 ||
-		exported.Branch != current.Branch
+	invalidExport := err != nil || exported.Bundle == nil || len(exported.Files) > 0 || exported.Branch != current.Branch
 	if invalidExport {
 		return errors.New("commit changes before creating a PR")
 	}
@@ -769,10 +692,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		return err
 	}
 	base := "refs/remotes/origin/" + repository.GetDefaultBranch()
-	patch, err := repo.run(
-		ctx, false, "diff", "--no-ext-diff", "--no-textconv",
-		base+"..."+current.Head, "--",
-	)
+	patch, err := repo.run(ctx, false, "diff", "--no-ext-diff", "--no-textconv", base+"..."+current.Head, "--")
 	if err != nil || patch == "" {
 		return errors.New("no changes against the default branch")
 	}
@@ -787,14 +707,8 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		commits[:min(len(commits), 6000)],
 		patch[:min(len(patch), 40000)],
 	)
-	suggestion, err := s.codingSuggestion(
-		ctx,
-		access,
-		row.CodingWorktree,
-		row.CodingProject,
-		row.CodingThread.SessionID.String,
-		gatewayapi.CodingTextRequest{Purpose: gatewayapi.CodingTextPR, Text: &text},
-	)
+	prompt := gatewayapi.CodingTextRequest{Purpose: gatewayapi.CodingTextPR, Text: &text}
+	suggestion, err := s.codingSuggestion(ctx, access, row.CodingWorktree, row.CodingProject, sessionID, prompt)
 	if err != nil || suggestion.PullRequest == nil {
 		return errors.New("could not generate PR content")
 	}
@@ -809,27 +723,22 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 	if err != nil || ref.GetObject().GetSHA() != current.Head {
 		return errors.New("remote branch changed while generating PR content")
 	}
-	if _, err := s.queries.GatewayCodingConnection(ctx, job.OwnerID); err != nil {
+	if _, err := s.db.queries.GatewayCodingConnection(ctx, job.OwnerID); err != nil {
 		return errors.New("GitHub account disconnected")
 	}
 	if err := publish("Creating pull request"); err != nil {
 		return err
 	}
-	pr, _, err := identity.client.PullRequests.Create(
-		ctx,
-		owner,
-		name,
-		github.CreatePullRequest{
-			Title: &suggestion.PullRequest.Title,
-			Body:  &suggestion.PullRequest.Body,
-			Head:  current.Branch,
-			Base:  repository.GetDefaultBranch(),
-		},
-	)
+	pr, _, err := identity.client.PullRequests.Create(ctx, owner, name, github.CreatePullRequest{
+		Title: &suggestion.PullRequest.Title,
+		Body:  &suggestion.PullRequest.Body,
+		Head:  current.Branch,
+		Base:  repository.GetDefaultBranch(),
+	})
 	if err != nil {
 		pulls, _, lookupErr := identity.client.PullRequests.List(ctx, owner, name, filter)
 		if lookupErr != nil || len(pulls) == 0 {
-			return errors.New("could not confirm PR creation; refresh before retrying")
+			return errors.New("could not confirm PR creation. Refresh before retrying")
 		}
 		pr = pulls[0]
 	}
@@ -840,7 +749,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 // nameCodingBranch generates outside the project lock so the first agent turn
 // can proceed. Only the original private temporary branch may be renamed.
 func (s *Service) nameCodingBranch(ctx context.Context, job gatewaydb.CodingOperation, input gatewayapi.CodingOperationRequest, publish func(string) error) error {
-	project, err := s.queries.GatewayCodingProjectIdentity(ctx, job.ProjectID)
+	project, err := s.db.queries.GatewayCodingProjectIdentity(ctx, job.ProjectID)
 	if err != nil {
 		return err
 	}
@@ -848,20 +757,16 @@ func (s *Service) nameCodingBranch(ctx context.Context, job gatewaydb.CodingOper
 	if err != nil {
 		return err
 	}
-	row, err := s.queries.GatewayGetCodingThread(
-		ctx,
-		gatewaydb.GatewayGetCodingThreadParams{
-			WorkspaceID: job.WorkspaceID,
-			AgentName:   input.AgentName,
-			SessionID:   pgtype.Text{String: input.SessionId, Valid: true},
-		},
-	)
+	row, err := s.db.queries.GatewayGetCodingThread(ctx, gatewaydb.GatewayGetCodingThreadParams{
+		WorkspaceID: job.WorkspaceID,
+		AgentName:   input.AgentName,
+		SessionID:   pgtype.Text{String: input.SessionId, Valid: true},
+	})
 	if err != nil {
 		return err
 	}
 	checkoutChanged := row.CodingProject.OwnerID != job.OwnerID ||
-		row.CodingProject.ID != job.ProjectID ||
-		row.CodingWorktree.ID != job.WorktreeID
+		row.CodingProject.ID != job.ProjectID || row.CodingWorktree.ID != job.WorktreeID
 	if checkoutChanged {
 		return errors.New("conversation checkout changed")
 	}
@@ -871,33 +776,24 @@ func (s *Service) nameCodingBranch(ctx context.Context, job gatewaydb.CodingOper
 	if err := publish("Naming branch"); err != nil {
 		return err
 	}
-	suggestion, err := s.codingSuggestion(
-		ctx,
-		access,
-		row.CodingWorktree,
-		row.CodingProject,
-		row.CodingThread.SessionID.String,
-		gatewayapi.CodingTextRequest{
-			Purpose: gatewayapi.CodingTextBranch,
-			Text:    input.Text,
-			Model:   input.Model,
-		},
-	)
+	prompt := gatewayapi.CodingTextRequest{
+		Purpose: gatewayapi.CodingTextBranch,
+		Text:    input.Text,
+		Model:   input.Model,
+	}
+	suggestion, err := s.codingSuggestion(ctx, access, row.CodingWorktree, row.CodingProject, row.CodingThread.SessionID.String, prompt)
 	if err != nil {
 		return err
 	}
-	q, release, err := lockGatewayResource(ctx, s.lockDB, job.ProjectID, false)
+	q, release, err := lockGatewayResource(ctx, s.db.locks, job.ProjectID, false)
 	if err != nil {
 		return err
 	}
 	defer release()
-	current, err := q.GatewayGetCodingWorktree(
-		ctx,
-		gatewaydb.GatewayGetCodingWorktreeParams{
-			ID:          job.WorktreeID,
-			WorkspaceID: job.WorkspaceID,
-		},
-	)
+	current, err := q.GatewayGetCodingWorktree(ctx, gatewaydb.GatewayGetCodingWorktreeParams{
+		ID:          job.WorktreeID,
+		WorkspaceID: job.WorkspaceID,
+	})
 	if err != nil {
 		return err
 	}
@@ -909,25 +805,16 @@ func (s *Service) nameCodingBranch(ctx context.Context, job gatewaydb.CodingOper
 	if _, err := s.codingWorkerAccess(ctx, project, input.AgentName); err != nil {
 		return err
 	}
-	renamed, err := s.codingFilesystem(
-		ctx,
-		access.namespace,
-		current.CodingWorktree,
-		current.CodingProject,
-		false,
-		gatewayapi.CodingGitRequest{
-			Operation: gatewayapi.CodingGitRename,
-			Ref:       &suggestion.Text,
-		},
-	)
+	rename := gatewayapi.CodingGitRequest{
+		Operation: gatewayapi.CodingGitRename,
+		Ref:       &suggestion.Text,
+	}
+	renamed, err := s.codingFilesystem(ctx, access.namespace, current.CodingWorktree, current.CodingProject, false, rename)
 	if err != nil {
 		return err
 	}
-	return q.GatewayUpdateCodingBranch(
-		ctx,
-		gatewaydb.GatewayUpdateCodingBranchParams{
-			ID:     job.WorktreeID,
-			Branch: renamed.Branch,
-		},
-	)
+	return q.GatewayUpdateCodingBranch(ctx, gatewaydb.GatewayUpdateCodingBranchParams{
+		ID:     job.WorktreeID,
+		Branch: renamed.Branch,
+	})
 }

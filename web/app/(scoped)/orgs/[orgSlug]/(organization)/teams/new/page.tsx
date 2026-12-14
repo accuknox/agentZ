@@ -1,16 +1,20 @@
+import { TeamFormSkeleton } from "@/features/teams/team-form-skeleton"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { getTeamEditorData } from "@/data/teams"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
-import { TeamForm } from "../team-form"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
+import { TeamForm } from "@/features/teams/team-form"
 
 export const metadata = { title: "New team" }
 
 export default function NewTeamPage(props: PageProps<"/orgs/[orgSlug]/teams/new">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <NewTeamContent {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-col gap-6">
+      <AdministrationPageHeader title="Create Team" />
+      <Suspense fallback={<TeamFormSkeleton />}>
+        <NewTeamContent {...props} />
+      </Suspense>
+    </div>
   )
 }
 
@@ -21,7 +25,7 @@ async function NewTeamContent({ params }: PageProps<"/orgs/[orgSlug]/teams/new">
   return (
     <>
       <RememberRoute />
-      <TeamForm data={data} orgSlug={orgSlug} />
+      <TeamForm embedded data={data} orgSlug={orgSlug} />
     </>
   )
 }

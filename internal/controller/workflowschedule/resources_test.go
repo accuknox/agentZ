@@ -1,0 +1,69 @@
+package workflowschedule
+
+import (
+	"slices"
+	"testing"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// newSchedule returns a reconciler on an empty cluster and a schedule on cron.
+func newSchedule(cron string) (*Reconciler, *agentzv1alpha1.WorkflowSchedule) {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	r := &Reconciler{
+		Scheme:          scheme,
+		Client:          fake.NewClientBuilder().WithScheme(scheme).Build(),
+		ControllerImage: "controller",
+	}
+	schedule := &agentzv1alpha1.WorkflowSchedule{
+		ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "workspace", UID: "uid"},
+	}
+	schedule.Spec.Schedule = cron
+	return r, schedule
+}
+
+// TestScheduleTriggerSecurity runs the trigger as its own restricted, non-root
+// service account on every reconcile.
+func TestScheduleTriggerSecurity(t *testing.T) {
+	r, schedule := newSchedule("0 0 * * *")
+	for range 2 {
+		job, err := r.reconcileCronJob(t.Context(), schedule, agentzv1alpha1.Placement{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		pod := job.Spec.JobTemplate.Spec.Template.Spec
+		container := pod.Containers[0]
+		if pod.ServiceAccountName != "daily-schedule-runner" {
+			t.Fatalf("unexpected schedule trigger: %+v", pod)
+		}
+		sc := container.SecurityContext
+		nonRoot := *sc.RunAsNonRoot && *sc.RunAsUser != 0
+		locked := !*sc.AllowPrivilegeEscalation && *sc.ReadOnlyRootFilesystem && slices.Contains(sc.Capabilities.Drop, "ALL")
+		seccomp := pod.SecurityContext.SeccompProfile.Type == corev1.SeccompProfileTypeRuntimeDefault
+		if !nonRoot || !locked || !seccomp {
+			t.Fatalf("unrestricted trigger: %+v", sc)
+		}
+	}
+}
+
+// TestScheduleSkipsMissedSlots keeps an edited or resumed schedule from
+// starting a slot that passed before it.
+func TestScheduleSkipsMissedSlots(t *testing.T) {
+	r, schedule := newSchedule("*/30 * * * *")
+	job, err := r.reconcileCronJob(t.Context(), schedule, agentzv1alpha1.Placement{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deadline := job.Spec.StartingDeadlineSeconds; deadline == nil || *deadline > 60 {
+		t.Fatalf("starting deadline = %v, want at most a minute", deadline)
+	}
+}

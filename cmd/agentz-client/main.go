@@ -62,10 +62,7 @@ func main() {
 					{
 						Name:   "headers",
 						Hidden: true,
-						Flags: []cli.Flag{&cli.StringFlag{
-							Name:     "profile-directory",
-							Required: true,
-						}},
+						Flags:  []cli.Flag{&cli.StringFlag{Name: "profile-directory", Required: true}},
 						Action: launcher.Run,
 					},
 					{Name: "status", Action: launcher.Run},

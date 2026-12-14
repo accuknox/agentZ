@@ -11,7 +11,6 @@ type CanvasProps<NodeType extends Node = Node, EdgeType extends Edge = Edge> = R
   children?: ReactNode
 }
 
-const deleteKeyCode = ["Backspace", "Delete"]
 const reactFlowProOptions = { hideAttribution: true } as const
 
 export const Canvas = <NodeType extends Node = Node, EdgeType extends Edge = Edge>({
@@ -19,8 +18,9 @@ export const Canvas = <NodeType extends Node = Node, EdgeType extends Edge = Edg
   ...props
 }: CanvasProps<NodeType, EdgeType>) => (
   <ReactFlow
-    deleteKeyCode={deleteKeyCode}
+    deleteKeyCode={null}
     fitView
+    forceColorMode="light"
     panOnDrag
     panOnScroll
     proOptions={reactFlowProOptions}

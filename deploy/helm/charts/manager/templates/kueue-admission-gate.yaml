@@ -1,0 +1,87 @@
+{{- if .Values.enabled }}
+{{- $gate := "kueue.x-k8s.io/admission" }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "manager.clusterFullname" . }}-kueue-admission-gate
+  labels:
+    {{- include "manager.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods"]
+    namespaceSelector:
+      matchExpressions:
+        - key: agentz.accuknox.com/workspace
+          operator: Exists
+  matchConditions:
+    - name: removes-kueue-admission-gate
+      expression: >-
+        has(oldObject.spec.schedulingGates) &&
+        oldObject.spec.schedulingGates.exists(g, g.name == '{{ $gate }}') &&
+        !(has(object.spec.schedulingGates) &&
+        object.spec.schedulingGates.exists(g, g.name == '{{ $gate }}'))
+  validations:
+    - expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:{{ .Values.kueue.serviceAccountNamespace }}:{{ .Values.kueue.serviceAccountName }}'
+      message: only Kueue may remove the {{ $gate }} scheduling gate
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "manager.clusterFullname" . }}-kueue-admission-gate
+  labels:
+    {{- include "manager.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "manager.clusterFullname" . }}-kueue-admission-gate
+  validationActions: [Deny]
+{{- $queue := "kueue.x-k8s.io/queue-name" }}
+---
+# Kueue meters only pods that name a queue, so no Argo pod in a Workspace may
+# omit one.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "manager.clusterFullname" . }}-kueue-queue-name
+  labels:
+    {{- include "manager.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+    namespaceSelector:
+      matchExpressions:
+        - key: agentz.accuknox.com/workspace
+          operator: Exists
+  matchConditions:
+    - name: argo-pod
+      expression: >-
+        has(object.metadata.labels) &&
+        'workflows.argoproj.io/workflow' in object.metadata.labels
+  validations:
+    - expression: >-
+        '{{ $queue }}' in object.metadata.labels &&
+        object.metadata.labels['{{ $queue }}'] != ''
+      message: Argo pods in Workspace namespaces must name a Kueue queue in {{ $queue }}
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "manager.clusterFullname" . }}-kueue-queue-name
+  labels:
+    {{- include "manager.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "manager.clusterFullname" . }}-kueue-queue-name
+  validationActions: [Deny]
+{{- end }}

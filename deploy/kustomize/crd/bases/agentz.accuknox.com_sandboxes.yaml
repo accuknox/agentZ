@@ -30,6 +30,10 @@ spec:
       jsonPath: .status.modelCount
       name: Models
       type: integer
+    - description: Environment build state
+      jsonPath: .status.conditions[?(@.type=="EnvironmentReady")].reason
+      name: Environment
+      type: string
     - description: Age of the Sandbox
       jsonPath: .metadata.creationTimestamp
       name: Age
@@ -275,10 +279,10 @@ spec:
                 type: array
               packages:
                 description: |-
-                  Packages lists nix packages (e.g. "python3", "nodejs_22", "ripgrep") to
-                  install into referencing Agent runtimes. Each entry is prefixed with
-                  nixpkgs# automatically.
+                  Packages lists nixpkgs attribute paths to install into referencing Agent
+                  runtimes, such as "python3", "nodejs_22" or "python3Packages.requests".
                 items:
+                  pattern: ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$
                   type: string
                 type: array
               skills:
@@ -327,16 +331,7 @@ spec:
                 description: AllowedHostCount is the number of allowed hosts configured.
                 type: integer
               conditions:
-                description: |-
-                  conditions represent the current state of the Sandbox resource.
-                  Each condition has a unique type and reflects the status of a specific aspect of the resource.
-
-                  Standard condition types include:
-                  - "Available": the resource is fully functional
-                  - "Progressing": the resource is being created or updated
-                  - "Degraded": the resource failed to reach or maintain its desired state
-
-                  The status of each condition is one of True, False, or Unknown.
+                description: Conditions represent the current state of the Sandbox resource.
                 items:
                   description: Condition contains details for one aspect of the current state of this API Resource.
                   properties:
@@ -394,6 +389,22 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              environment:
+                description: |-
+                  Environment identifies the environment for the admitted packages. The
+                  EnvironmentReady condition reports its build.
+                properties:
+                  hash:
+                    description: Hash identifies the environment by builder image and admitted packages.
+                    type: string
+                  image:
+                    description: |-
+                      Image is the multi-arch environment image by index digest, set once
+                      the environment for Hash is built.
+                    type: string
+                required:
+                - hash
+                type: object
               inferenceReady:
                 description: InferenceReady reports whether referenced providers and models are ready.
                 type: boolean

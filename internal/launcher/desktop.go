@@ -2,9 +2,7 @@ package launcher
 
 import (
 	"context"
-	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,9 +18,9 @@ import (
 	"unicode"
 
 	"github.com/shirou/gopsutil/v4/process"
+	"github.com/urfave/cli/v3"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/urfave/cli/v3"
 )
 
 //go:embed instructions/*.tmpl
@@ -112,23 +110,17 @@ func (installed *installation) claudeDesktop(ctx context.Context, command *cli.C
 		Models: desktopModels{List: []desktopModel{}},
 	}
 	for _, model := range catalog.Models {
-		if model.ModelInfo == nil || model.ApiCompatibility == nil {
+		if model.ModelInfo == nil || !model.ModelInfo.Capabilities.ToolCall || !strings.HasPrefix(model.Model, "claude-") {
 			continue
 		}
-		if !model.ModelInfo.Capabilities.ToolCall || !strings.HasPrefix(model.Model, "claude-") {
+		if !supportsAPI(model, gatewayapi.Messages, false) {
 			continue
 		}
-		for _, compatibility := range *model.ApiCompatibility {
-			if compatibility.Api != gatewayapi.Messages || compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportUnsupported {
-				continue
-			}
-			config.Models.List = append(config.Models.List, desktopModel{
-				Name:          model.Id,
-				LabelOverride: model.ModelDisplayName,
-				BehavesAs:     model.Model,
-			})
-			break
-		}
+		config.Models.List = append(config.Models.List, desktopModel{
+			Name:          model.Id,
+			LabelOverride: model.ModelDisplayName,
+			BehavesAs:     model.Model,
+		})
 	}
 	if len(config.Models.List) == 0 {
 		return errors.New("approve a tool-capable Claude model with Messages API support, then reconnect")
@@ -216,8 +208,9 @@ func writeDesktopHeaders(writer io.Writer, profile string) error {
 	if len(key) < 32 {
 		return errors.New("invalid AgentZ relay key")
 	}
-	capability := sha256.Sum256(append([]byte("agentz-local-client\x00"), key...))
-	return json.NewEncoder(writer).Encode(map[string]string{"Authorization": "Bearer " + hex.EncodeToString(capability[:])})
+	return json.NewEncoder(writer).Encode(map[string]string{
+		"Authorization": "Bearer " + clientKey(key),
+	})
 }
 
 // Track the profile across native process replacement and launcher exits.

@@ -9,7 +9,7 @@ import type {
   OAuthRefreshToken,
   SchemaClient,
 } from "@better-auth/oauth-provider"
-import { apiKeyGrantType } from "@/data/schema"
+import { apiKeyGrantType } from "@/lib/validation/delegation"
 import { agentZDeviceAuthorization, agentZOAuthProvider } from "./delegation"
 
 test("revocation binds tokens to their client before invalidating a refresh family", async () => {

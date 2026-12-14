@@ -629,6 +629,8 @@ func (s *Service) runChatInputs(ctx context.Context) {
 	}
 }
 
+const authorLostAccess = "The author no longer has access to this conversation or its agent. Restore access before retrying."
+
 func chatInputAuthor(row gatewaydb.ChatInput) requestAuth {
 	claims := gatewayClaims{
 		UserID:         row.AuthorID,
@@ -663,7 +665,8 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	}
 	ctx = context.WithValue(ctx, authContextKey{}, chatInputAuthor(row))
 	access, directory, project, err := s.chatAccess(ctx, row.AgentName, row.SessionID)
-	if (err == nil || agentNotReady(err)) && row.State == string(gatewayapi.ChatInputStateQueued) {
+	queued := row.State == string(gatewayapi.ChatInputStateQueued)
+	if queued && (err == nil || agentNotReady(err)) {
 		// A waiting prompt is user activity; this retries a wake its admission
 		// lost, and keeps the prompt from an Agent that is stopping.
 		if wakeErr := s.wakeAgent(ctx, access.namespace, row.AgentName); wakeErr != nil {
@@ -674,8 +677,8 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		if row.Origin == gatewaydb.ChatInputOriginWorkflowResult {
 			return err
 		}
-		var denied *apiutil.APIError
-		forbidden := errors.As(err, &denied) && denied.Status == http.StatusForbidden
+		denied, ok := errors.AsType[*apiutil.APIError](err)
+		forbidden := ok && denied.Status == http.StatusForbidden
 		if errors.Is(err, pgx.ErrNoRows) || forbidden {
 			release, lockErr := s.lockChatInputs(ctx, row.WorkspaceID, row.AgentName, row.SessionID, "")
 			if lockErr != nil {
@@ -693,7 +696,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 				return err
 			}
 			row.State = string(gatewayapi.ChatInputStateFailed)
-			row.Error = "The author no longer has access to this conversation or its agent. Restore access before retrying."
+			row.Error = authorLostAccess
 			_, saveErr := s.saveChatInput(ctx, row)
 			return saveErr
 		}
@@ -1024,7 +1027,7 @@ func (s *Service) chatInputReady(ctx context.Context, client gatewayapi.ClientWi
 	if session != nil && session.JSON200 == nil {
 		if session.JSON404 != nil && row.Origin == gatewaydb.ChatInputOriginUser {
 			row.State = string(gatewayapi.ChatInputStateFailed)
-			row.Error = "The author no longer has access to this conversation or its agent. Restore access before retrying."
+			row.Error = authorLostAccess
 			_, err := s.saveChatInput(ctx, row)
 			return false, err
 		}

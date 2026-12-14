@@ -637,14 +637,7 @@ func (s *Service) ImportMutableSkills(w http.ResponseWriter, r *http.Request, _ 
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("create canonical skill archive: %w", err)))
 		return
 	}
-	actions := make(map[string]skill.DecisionAction, len(decisions))
-	for _, decision := range decisions {
-		destination := decision.Name
-		if decision.Action == skill.DecisionRename {
-			destination = decision.Rename
-		}
-		actions[destination] = decision.Action
-	}
+	actions := skillDecisionActions(decisions)
 	decisionHeaders := make([][]byte, len(agents))
 	for i, agent := range agents {
 		existing, err := s.mutableSkillNames(r.Context(), agent)
@@ -811,14 +804,9 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 		WorkspaceID:    access.workspaceID,
 	}
 	canModify := access.effective.Allows(scope, authorization.OperationUpdateSkill)
-	actions := make(map[string]skill.DecisionAction, len(decisions))
-	for _, decision := range decisions {
-		name := decision.Name
-		if decision.Action == skill.DecisionRename {
-			name = decision.Rename
-		}
-		actions[name] = decision.Action
-	}
+	actions := skillDecisionActions(decisions)
+	updateAccess := access
+	updateAccess.operation = authorization.OperationUpdateSkill
 	plans := make([]immutableImportPlan, 0, len(bundle.Skills))
 	for _, tree := range bundle.Skills {
 		if err := skill.ValidateName(tree.Name); err != nil {
@@ -841,9 +829,7 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 		}
 		overwriteDenied := action == skill.DecisionOverwrite && !canModify && current.Spec.CreatedByUserID != access.userID
 		if overwriteDenied {
-			eventTrailAccess := access
-			eventTrailAccess.operation = authorization.OperationUpdateSkill
-			err := s.recordResourceEvent(ctx, eventTrailAccess, tree.Name, gatewaydb.EventTrailResultDenied)
+			err := s.recordResourceEvent(ctx, updateAccess, tree.Name, gatewaydb.EventTrailResultDenied)
 			if err != nil {
 				return apiutil.Internal("unexpected server error", err)
 			}
@@ -933,9 +919,7 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 			return s.kube.client.Update(ctx, item)
 		})
 		if err != nil {
-			eventTrailAccess := access
-			eventTrailAccess.operation = authorization.OperationUpdateSkill
-			eventTrailErr := s.recordResourceEvent(ctx, eventTrailAccess, plan.tree.Name, gatewaydb.EventTrailResultFailed)
+			eventTrailErr := s.recordResourceEvent(ctx, updateAccess, plan.tree.Name, gatewaydb.EventTrailResultFailed)
 			applied := plans[:i+1]
 			if apierrors.IsConflict(err) {
 				applied = plans[:i]
@@ -943,15 +927,26 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 			cleanupErr := s.rollbackImmutableImport(ctx, namespace, applied, plans)
 			return mapKubeHTTPError("update immutable skill", errors.Join(err, cleanupErr, eventTrailErr))
 		}
-		eventTrailAccess := access
-		eventTrailAccess.operation = authorization.OperationUpdateSkill
-		err = s.recordResourceEvent(ctx, eventTrailAccess, plan.tree.Name, gatewaydb.EventTrailResultSucceeded)
+		err = s.recordResourceEvent(ctx, updateAccess, plan.tree.Name, gatewaydb.EventTrailResultSucceeded)
 		if err != nil {
 			return apiutil.Internal("unexpected server error", err)
 		}
 	}
 
 	return nil
+}
+
+// skillDecisionActions maps each import destination to its decided action.
+func skillDecisionActions(decisions []skill.Decision) map[string]skill.DecisionAction {
+	actions := make(map[string]skill.DecisionAction, len(decisions))
+	for _, decision := range decisions {
+		destination := decision.Name
+		if decision.Action == skill.DecisionRename {
+			destination = decision.Rename
+		}
+		actions[destination] = decision.Action
+	}
+	return actions
 }
 
 func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string, applied, uploaded []immutableImportPlan) error {
@@ -1082,13 +1077,10 @@ func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, *api
 
 		status := http.StatusBadRequest
 		code := "invalid_archive"
-		message := "The skill could not be imported."
 		fields := []gatewayapi.FieldError{{Field: "file:" + issue.Path, Message: issue.Message}}
 		switch issue.Kind {
 		case skill.ImportIssueUnsupportedFileType:
 			code = "unsupported_file_type"
-		case skill.ImportIssueInvalidArchive:
-			code = "invalid_archive"
 		case skill.ImportIssueInvalidTree:
 			code = "invalid_skill_tree"
 		case skill.ImportIssueLimitExceeded:
@@ -1100,7 +1092,7 @@ func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, *api
 			skill.ImportIssueInvalidUTF8:
 			code = "malformed_skill_metadata"
 		}
-		return skill.Bundle{}, apiutil.NewError(status, code, message, err, fields...)
+		return skill.Bundle{}, apiutil.NewError(status, code, "The skill could not be imported.", err, fields...)
 	}
 	if !hasFile {
 		return skill.Bundle{}, apiutil.BadRequest("skill file is required", errBadRequest)

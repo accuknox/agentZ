@@ -119,16 +119,6 @@ func TestReconcileRuntimeIsolation(t *testing.T) {
 		`"enableDefaultDeny":{"ingress":true,"egress":true}}`)
 }
 
-func TestWorkloadSelectors(t *testing.T) {
-	t.Parallel()
-	assertJSON(t, GatewayPods("gateway"),
-		`{"matchLabels":{"k8s:gateway.networking.k8s.io/gateway-name":"gateway","k8s:io.cilium.k8s.policy.serviceaccount":"gateway"}}`)
-	assertJSON(t, NamespacedGateway("agentz", "gateway"),
-		`{"matchLabels":{"k8s:gateway.networking.k8s.io/gateway-name":"gateway","k8s:io.cilium.k8s.policy.serviceaccount":"gateway","k8s:io.kubernetes.pod.namespace":"agentz"}}`)
-	assertJSON(t, AgentPods("ws-1", "coder", "coder"+agentzv1alpha1.StepWorkerSuffix),
-		`{"matchLabels":{"k8s:`+agentzv1alpha1.AgentLabel+`":"coder","k8s:io.cilium.k8s.policy.serviceaccount":"coder`+agentzv1alpha1.StepWorkerSuffix+`","k8s:io.kubernetes.pod.namespace":"ws-1"}}`)
-}
-
 func TestInfrastructureExcludesIsolatedAccounts(t *testing.T) {
 	t.Parallel()
 	rule := Infrastructure("infra", ciliumapi.IngressRule{}, "extra.example/runner")

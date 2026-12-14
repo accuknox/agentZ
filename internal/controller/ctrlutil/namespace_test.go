@@ -22,6 +22,7 @@ type namespaceCase struct {
 	change func(*corev1.Namespace)
 }
 
+// TestNamespaceOwnership refuses to adopt a namespace owned by another identity.
 func TestNamespaceOwnership(t *testing.T) {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))

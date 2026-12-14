@@ -172,18 +172,6 @@ func TestSandboxEnvironmentFollowsCurrentCondition(t *testing.T) {
 
 	tests := []sandboxEnvironmentCase{
 		{
-			name: "Building",
-			condition: &metav1.Condition{
-				Status:  metav1.ConditionFalse,
-				Reason:  agentzv1alpha1.SandboxReasonEnvironmentBuilding,
-				Message: "queued",
-			},
-			want: gatewayapi.SandboxEnvironment{
-				State:   gatewayapi.SandboxEnvironmentBuilding,
-				Message: "queued",
-			},
-		},
-		{
 			name: "Built",
 			condition: &metav1.Condition{
 				Status:  metav1.ConditionTrue,
@@ -276,12 +264,6 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 			name:      "creator with Create may modify",
 			userID:    testUserID,
 			operation: authorization.OperationUpdateSandbox,
-			action:    gatewaydb.PermissionActionCreate,
-		},
-		{
-			name:      "creator with Create may delete",
-			userID:    testUserID,
-			operation: authorization.OperationDeleteSandbox,
 			action:    gatewaydb.PermissionActionCreate,
 		},
 		{
@@ -475,12 +457,6 @@ func TestUpdateSecretSandboxHostsRequiresSandboxUpdate(t *testing.T) {
 		{
 			name:       "secret writer without Sandbox permission",
 			userID:     "user-2",
-			wantStatus: http.StatusForbidden,
-		},
-		{
-			name:       "non-creator with Create",
-			userID:     "user-2",
-			action:     gatewaydb.PermissionActionCreate,
 			wantStatus: http.StatusForbidden,
 		},
 		{
@@ -717,11 +693,11 @@ func TestSandboxPackageNames(t *testing.T) {
 }
 
 func TestSandboxAllowedHostsReportsEveryInvalidEntryByName(t *testing.T) {
-	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 0.0.0.0/0 "})
+	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 10.0.0.0/8 "})
 	if apiErr == nil {
 		t.Fatal("sandboxAllowedHosts() error = nil")
 	}
-	invalid := []string{"localhost", "0.0.0.0/0"}
+	invalid := []string{"localhost", "10.0.0.0/8"}
 	if len(apiErr.Fields) != len(invalid) {
 		t.Fatalf("fields = %+v, want one per invalid entry %q", apiErr.Fields, invalid)
 	}

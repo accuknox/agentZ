@@ -66,12 +66,22 @@ const privateRanges = [
   "fc00::/7",
 ].map((range) => ipaddr.parseCIDR(range))
 
-function overlaps(ranges: [ipaddr.IPv4 | ipaddr.IPv6, number][], host: string) {
+function within(ranges: [ipaddr.IPv4 | ipaddr.IPv6, number][], host: string) {
   const [address, bits] = ipaddr.parseCIDR(host)
   return ranges.some(
     ([range, rangeBits]) =>
-      range.kind() === address.kind() &&
-      (address.match(range, rangeBits) || range.match(address, bits))
+      range.kind() === address.kind() && rangeBits <= bits && address.match(range, rangeBits)
+  )
+}
+
+// The gateway carves reserved and private ranges out of a wider Sandbox range,
+// but a secret must never be sent to them.
+export function spansNonPublic(host: string) {
+  if (!ipaddr.isValidCIDR(host)) return false
+  const [address, bits] = ipaddr.parseCIDR(host)
+  return [...reservedRanges, ...privateRanges].some(
+    ([range, rangeBits]) =>
+      range.kind() === address.kind() && rangeBits > bits && range.match(address, bits)
   )
 }
 
@@ -81,10 +91,10 @@ export function tenantHostError(host: string): string | undefined {
     return tenantHostError(`${address.toString()}/${address.kind() === "ipv4" ? 32 : 128}`)
   }
   if (ipaddr.isValidCIDR(host)) {
-    if (overlaps(reservedRanges, host)) {
+    if (within(reservedRanges, host)) {
       return "Must not reach loopback, link-local, metadata, multicast, or other reserved addresses"
     }
-    return overlaps(privateRanges, host) ? "Must not reach private networks" : undefined
+    return within(privateRanges, host) ? "Must not reach private networks" : undefined
   }
   const wildcard = host.startsWith("*.") || host.startsWith("**.")
   const labels = host.replace(/^\*{1,2}\./, "").split(".")

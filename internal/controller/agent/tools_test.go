@@ -42,6 +42,8 @@ func effect(rules []gatewayapi.OpencodePermissionRule, action, resource string) 
 	return gatewayapi.Ask
 }
 
+// TestRejectUploadedBrowserTool reserves browser tool names whether or not the
+// browser is enabled.
 func TestRejectUploadedBrowserTool(t *testing.T) {
 	agt := &agentzv1alpha1.Agent{}
 	agt.Spec.Tools = []agentzv1alpha1.AgentTool{{Name: "preview_open"}}

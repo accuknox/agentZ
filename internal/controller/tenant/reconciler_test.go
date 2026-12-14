@@ -20,6 +20,8 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// TestTenantIsolationExcludesPrivateRuntimes leaves private runtimes to their
+// own default-deny policy, owned by the namespace, instead of the broad one.
 func TestTenantIsolationExcludesPrivateRuntimes(t *testing.T) {
 	t.Parallel()
 

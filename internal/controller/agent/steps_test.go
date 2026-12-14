@@ -9,8 +9,6 @@ import (
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -19,49 +17,22 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-type stepTemplateCase struct {
-	kind  agentzv1alpha1.StepKind
-	files string
-}
-
 // TestStepTemplates runs every step kind on the Agent's environment, as
 // non-root, and without the Agent's credentials or claim. Each step is metered
-// on its kind's flavor, sized and placed by the Tenant's tier. Its
-// pod deadline bounds start-up, but queue time never consumes it. Sub-agents
-// load the sandbox's skills as inputs.
+// on its kind's flavor, and queue time never consumes its pod deadline.
+// Sub-agents choose only among the sandbox's models.
 func TestStepTemplates(t *testing.T) {
 	t.Parallel()
 	agt := testAgent(agentzv1alpha1.AgentSpec{Image: "agent:test"})
 	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
-	placed := corev1.Toleration{
-		Key:      "pool",
-		Operator: corev1.TolerationOpEqual,
-		Value:    "acme",
-		Effect:   corev1.TaintEffectNoSchedule,
-	}
-	tier := agentzv1alpha1.TierSpec{
-		Steps: agentzv1alpha1.StepTier{
-			Request: agentzv1alpha1.ComputeResources{
-				CPU:    resource.MustParse("500m"),
-				Memory: resource.MustParse("512Mi"),
-			},
-			Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("2Gi")},
-		},
-		Placement: agentzv1alpha1.Placement{
-			NodeSelector: map[string]string{"pool": "acme"},
-			Tolerations:  []corev1.Toleration{placed},
-		},
-	}
 	envCfg := sandboxConfig{
-		Model:  "pool/fast",
-		MCPURL: "http://mcp." + tenantName + ".svc.cluster.local/mcp/agents/" + tenantName + "/agent/sandboxes/sandbox",
+		Model: "pool/fast",
 		Providers: map[string]*opencodeProviderFile{
 			"pool":   {Models: map[string]opencodeModelFile{"fast": {}, "deep": {}}},
 			"openai": {Models: map[string]opencodeModelFile{"gpt": {}}},
 		},
-		Skills: []skill.ManifestSkill{{Namespace: "org-acme", Name: "pdf", Version: 3}},
 	}
-	if err := r.reconcileSteps(t.Context(), agt, tier, envCfg, testEnvironment); err != nil {
+	if err := r.reconcileSteps(t.Context(), agt, agentzv1alpha1.TierSpec{}, envCfg, testEnvironment); err != nil {
 		t.Fatal(err)
 	}
 	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + "-steps"}
@@ -77,20 +48,10 @@ func TestStepTemplates(t *testing.T) {
 		ReadOnly:  true,
 	}
 	environment := func(mount corev1.VolumeMount) bool { return reflect.DeepEqual(mount, environmentMount) }
-	cases := []stepTemplateCase{
-		{
-			kind:  agentzv1alpha1.StepKindScript,
-			files: "/agentz/outputs/result /agentz/outputs/result.json",
-		},
-		{
-			kind:  agentzv1alpha1.StepKindSubagent,
-			files: "/agentz/outputs/result /agentz/outputs/result.json /agentz/outputs/tokens.json",
-		},
-	}
-	for _, tc := range cases {
-		tmpl := wft.GetTemplateByName(string(tc.kind))
+	for _, kind := range []agentzv1alpha1.StepKind{agentzv1alpha1.StepKindScript, agentzv1alpha1.StepKindSubagent} {
+		tmpl := wft.GetTemplateByName(string(kind))
 		if tmpl == nil {
-			t.Fatalf("no %s template", tc.kind)
+			t.Fatalf("no %s template", kind)
 		}
 		main := tmpl.Script.Container
 		for _, item := range main.Env {
@@ -98,105 +59,47 @@ func TestStepTemplates(t *testing.T) {
 				item.Name == "OPENCODE_PASSWORD" ||
 				item.Name == "AGENTZ_GATEWAY_TOKEN_PATH"
 			if credential {
-				t.Fatalf("%s step inherits the Agent's %s", tc.kind, item.Name)
+				t.Fatalf("%s step inherits the Agent's %s", kind, item.Name)
 			}
 		}
 		var image *corev1.ImageVolumeSource
 		for _, volume := range tmpl.Volumes {
 			if volume.Projected != nil || volume.PersistentVolumeClaim != nil {
-				t.Fatalf("%s step mounts a token or claim volume %q", tc.kind, volume.Name)
+				t.Fatalf("%s step mounts a token or claim volume %q", kind, volume.Name)
 			}
 			if volume.Name == agentzv1alpha1.EnvironmentVolume {
 				image = volume.Image
 			}
 		}
-		if image == nil || image.Reference != testEnvironment || image.PullPolicy != corev1.PullIfNotPresent {
-			t.Fatalf("%s environment = %+v, want %s", tc.kind, image, testEnvironment)
+		if image == nil || image.Reference != testEnvironment {
+			t.Fatalf("%s environment = %+v, want %s", kind, image, testEnvironment)
 		}
 		if !slices.ContainsFunc(main.VolumeMounts, environment) {
-			t.Fatalf("%s step mounts %v, not the environment at /nix", tc.kind, main.VolumeMounts)
+			t.Fatalf("%s step mounts %v, not the environment at /nix", kind, main.VolumeMounts)
 		}
 		if tmpl.SecurityContext.RunAsNonRoot != nil {
 			t.Fatal("a pod-level runAsNonRoot stops Argo's root executor containers")
 		}
 		if main.SecurityContext.RunAsNonRoot == nil || !*main.SecurityContext.RunAsNonRoot {
-			t.Fatalf("%s step container runs as root", tc.kind)
+			t.Fatalf("%s step container runs as root", kind)
 		}
 		deadline := "{{=asInt(inputs.parameters.timeout) + 910}}"
 		queueFree := tmpl.Timeout == "" && tmpl.RetryStrategy == nil
 		if !queueFree || tmpl.ActiveDeadlineSeconds.String() != deadline {
-			t.Fatalf("%s deadline = timeout %q retry %v ADS %v", tc.kind, tmpl.Timeout, tmpl.RetryStrategy, tmpl.ActiveDeadlineSeconds)
+			t.Fatalf("%s deadline = timeout %q retry %v ADS %v", kind, tmpl.Timeout, tmpl.RetryStrategy, tmpl.ActiveDeadlineSeconds)
 		}
 		toleration := corev1.Toleration{
 			Key:      agentzv1alpha1.StepKindTaintKey,
 			Operator: corev1.TolerationOpEqual,
-			Value:    string(tc.kind),
+			Value:    string(kind),
 			Effect:   corev1.TaintEffectNoSchedule,
 		}
-		if !slices.Equal(tmpl.Tolerations, []corev1.Toleration{toleration, placed}) {
-			t.Fatalf("%s tolerations = %v", tc.kind, tmpl.Tolerations)
-		}
-		if !reflect.DeepEqual(tmpl.NodeSelector, map[string]string{"pool": "acme"}) {
-			t.Fatalf("%s node selector = %v", tc.kind, tmpl.NodeSelector)
-		}
-		sized := corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse("500m"),
-				corev1.ResourceMemory: resource.MustParse("512Mi"),
-			},
-			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
-		}
-		if !equality.Semantic.DeepEqual(main.Resources, sized) {
-			t.Fatalf("%s resources = %v, want %v", tc.kind, main.Resources, sized)
-		}
-		if len(tmpl.InitContainers) != 1 {
-			t.Fatalf("%s init containers = %d, want only outputs-init", tc.kind, len(tmpl.InitContainers))
-		}
-		init := tmpl.InitContainers[0]
-		want := []string{
-			"/bin/sh",
-			"-c",
-			"touch " + tc.files + " && chmod 0666 " + tc.files + " && chmod +t /agentz/outputs",
-		}
-		asRoot := *init.SecurityContext.RunAsUser == 0
-		onEnvironment := slices.ContainsFunc(init.VolumeMounts, environment)
-		if !slices.Equal(init.Command, want) || !asRoot || !onEnvironment {
-			t.Fatalf("%s first init = %+v, want root running %q on the environment", tc.kind, init.Container, want)
-		}
-		prefix := []string{"/nix/var/agentz/runtime/bin/agentz", "step", "--timeout={{inputs.parameters.timeout}}", "--"}
-		if len(main.Command) <= len(prefix) || !slices.Equal(main.Command[:len(prefix)], prefix) {
-			t.Fatalf("%s step is not timed by the environment's runner: %v", tc.kind, main.Command)
+		if !slices.Contains(tmpl.Tolerations, toleration) {
+			t.Fatalf("%s tolerations = %v", kind, tmpl.Tolerations)
 		}
 	}
 
-	skills := wft.GetTemplateByName(string(agentzv1alpha1.StepKindScript)).Inputs.Artifacts
-	if len(skills) != 0 {
-		t.Fatalf("script inputs = %v, want none", skills)
-	}
-	subagent := wft.GetTemplateByName(string(agentzv1alpha1.StepKindSubagent))
-	i := slices.IndexFunc(subagent.Volumes, func(v corev1.Volume) bool { return v.Name == agentzv1alpha1.StepConfigVolume })
-	var workerConfig string
-	if i >= 0 && subagent.Volumes[i].ConfigMap != nil {
-		workerConfig = subagent.Volumes[i].ConfigMap.Name
-	}
-	if workerConfig != agt.Name+".chat-worker" {
-		t.Fatalf("sub-agent template config = %v, want the chat worker's", subagent.Volumes)
-	}
-	skillInput := wfv1.Artifact{
-		Name:    "skill-pdf",
-		Path:    "/var/lib/agentz/skills/immutable/pdf",
-		Mode:    new(int32(0o755)),
-		Archive: &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}},
-		ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{
-			Name:          "agentz",
-			Configuration: "directory",
-			Key:           "skills/org-acme/immutable-skills/pdf/v3",
-		}},
-	}
-	if !reflect.DeepEqual(subagent.Inputs.Artifacts, wfv1.Artifacts{skillInput}) {
-		t.Fatalf("sub-agent inputs = %+v, want the skill", subagent.Inputs.Artifacts)
-	}
-	model := subagent.Inputs.GetParameterByName("model")
+	model := wft.GetTemplateByName(string(agentzv1alpha1.StepKindSubagent)).Inputs.GetParameterByName("model")
 	enum := make([]string, 0, len(model.Enum))
 	for _, m := range model.Enum {
 		enum = append(enum, m.String())

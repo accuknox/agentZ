@@ -159,7 +159,8 @@ func DecodeJSONBody(r *http.Request, dst any, allowEmpty bool) *APIError {
 	}
 	var extra json.RawMessage
 	if err := dec.Decode(&extra); err != io.EOF {
-		return BadRequest("request body must contain one JSON object", err, gatewayapi.FieldError{Field: "body", Message: "must contain one JSON object"})
+		field := gatewayapi.FieldError{Field: "body", Message: "must contain one JSON object"}
+		return BadRequest("request body must contain one JSON object", err, field)
 	}
 	return nil
 }

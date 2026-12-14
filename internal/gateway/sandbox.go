@@ -252,7 +252,8 @@ func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 		s.rejectResource(w, r, access, name, apiErr)
 		return
 	}
-	fields := validateUpdateSandboxRequest(req, workspaceID != "")
+	fields := validateSandboxInferenceScopes(req.Inference, workspaceID != "")
+	fields = append(fields, validateMCPConnectionRefList(req.McpConnectionRefs, workspaceID != "")...)
 	if len(fields) > 0 {
 		s.rejectResource(w, r, access, name, invalidRequest(fields...))
 		return
@@ -508,47 +509,29 @@ func validateCreateSandboxRequest(req gatewayapi.CreateSandboxRequest, workspace
 	return name, fields
 }
 
-func validateUpdateSandboxRequest(req gatewayapi.UpdateSandboxRequest, workspace bool) []gatewayapi.FieldError {
-	fields := validateSandboxInferenceScopes(req.Inference, workspace)
-	return append(fields, validateMCPConnectionRefList(req.McpConnectionRefs, workspace)...)
-}
-
 func validateSandboxInferenceScopes(inference gatewayapi.SandboxInference, workspace bool) []gatewayapi.FieldError {
-	if workspace {
-		return []gatewayapi.FieldError{}
-	}
-
 	fields := []gatewayapi.FieldError{}
-	for i, model := range inference.Models {
-		if model.Scope == gatewayapi.ResourceScopeOrganisation {
-			continue
+	if workspace {
+		return fields
+	}
+	check := func(field string, scope gatewayapi.ResourceScope) {
+		if scope == gatewayapi.ResourceScopeOrganisation {
+			return
 		}
 		fields = append(fields, gatewayapi.FieldError{
-			Field:   fmt.Sprintf("inference.models[%d].scope", i),
+			Field:   field,
 			Message: "workspace scope is not available in Organisation scope",
 		})
 	}
-	if inference.DefaultModel.Scope != gatewayapi.ResourceScopeOrganisation {
-		fields = append(fields, gatewayapi.FieldError{
-			Field:   "inference.default_model.scope",
-			Message: "workspace scope is not available in Organisation scope",
-		})
+	for i, model := range inference.Models {
+		check(fmt.Sprintf("inference.models[%d].scope", i), model.Scope)
 	}
-	invalidSmallModel := inference.SmallModel != nil &&
-		inference.SmallModel.Scope != gatewayapi.ResourceScopeOrganisation
-	if invalidSmallModel {
-		fields = append(fields, gatewayapi.FieldError{
-			Field:   "inference.small_model.scope",
-			Message: "workspace scope is not available in Organisation scope",
-		})
+	check("inference.default_model.scope", inference.DefaultModel.Scope)
+	if inference.SmallModel != nil {
+		check("inference.small_model.scope", inference.SmallModel.Scope)
 	}
-	invalidAttachmentModel := inference.AttachmentModel != nil &&
-		inference.AttachmentModel.Scope != gatewayapi.ResourceScopeOrganisation
-	if invalidAttachmentModel {
-		fields = append(fields, gatewayapi.FieldError{
-			Field:   "inference.attachment_model.scope",
-			Message: "workspace scope is not available in Organisation scope",
-		})
+	if inference.AttachmentModel != nil {
+		check("inference.attachment_model.scope", inference.AttachmentModel.Scope)
 	}
 	return fields
 }

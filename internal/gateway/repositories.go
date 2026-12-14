@@ -542,10 +542,8 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 			var bundle []byte
 			bundle, remoteErr = repo.fetchBundle(ctx)
 			if remoteErr == nil {
-				_, remoteErr = s.codingFilesystem(ctx, access.namespace, tree, project, false, gatewayapi.CodingGitRequest{
-					Operation: gatewayapi.CodingGitImport,
-					Bundle:    &bundle,
-				})
+				request := gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitImport, Bundle: &bundle}
+				_, remoteErr = s.codingFilesystem(ctx, access.namespace, tree, project, false, request)
 			}
 		}
 		if remoteErr == nil {

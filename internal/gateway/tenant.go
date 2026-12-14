@@ -90,48 +90,34 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tenant, err := s.findTenant(r.Context(), auth)
-	if err == nil {
-		view, err := s.tenantView(r.Context(), *auth.claims, tenant)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+	if apierrors.IsNotFound(err) {
+		tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, auth.claims.OrganizationID)
+		tenant = &agentzv1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   tenantName,
+				Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: tenantName},
+			},
+			Spec: agentzv1alpha1.TenantSpec{OrganizationID: auth.claims.OrganizationID},
+		}
+		err = s.kube.client.Create(r.Context(), tenant)
+		if err != nil && !apierrors.IsAlreadyExists(err) {
+			apiutil.WriteError(w, r, mapKubeHTTPError("create tenant", err))
 			return
 		}
-		apiutil.WriteJSON(w, http.StatusOK, view)
-		return
+		if err != nil {
+			err = s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{Name: tenantName}, tenant)
+		}
+		if err == nil && tenant.Spec.OrganizationID != auth.claims.OrganizationID {
+			apiutil.WriteError(w, r, apiutil.Conflict("tenant identity conflicts with current state", errors.New("tenant identity conflict")))
+			return
+		}
 	}
-	if !apierrors.IsNotFound(err) {
+	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get tenant", err))
 		return
 	}
 
-	tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, auth.claims.OrganizationID)
-	created := agentzv1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:   tenantName,
-			Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: tenantName},
-		},
-		Spec: agentzv1alpha1.TenantSpec{OrganizationID: auth.claims.OrganizationID},
-	}
-	err = s.kube.client.Create(r.Context(), &created)
-	if err != nil && !apierrors.IsAlreadyExists(err) {
-		apiutil.WriteError(w, r, mapKubeHTTPError("create tenant", err))
-		return
-	}
-	if apierrors.IsAlreadyExists(err) {
-		createdKey := ctrlclient.ObjectKey{Name: tenantName}
-		err = s.kube.authorityReader().Get(r.Context(), createdKey, &created)
-		if err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("get tenant", err))
-			return
-		}
-	}
-
-	if created.Spec.OrganizationID != auth.claims.OrganizationID {
-		apiutil.WriteError(w, r, apiutil.Conflict("tenant identity conflicts with current state", errors.New("tenant identity conflict")))
-		return
-	}
-
-	view, err := s.tenantView(r.Context(), *auth.claims, &created)
+	view, err := s.tenantView(r.Context(), *auth.claims, tenant)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -655,112 +641,47 @@ func serviceAccountUser(username string) (serviceAccountName, error) {
 	return serviceAccountName{namespace: namespace, name: name}, nil
 }
 
+// agentRouteVerbs maps each method and route an Agent's service account may
+// call to the RBAC verb it needs on that Agent.
+var agentRouteVerbs = map[string]string{
+	"GET /api/agent/{agentName}/dashboard":                                                 "list-dashboards",
+	"POST /api/agent/{agentName}/dashboard":                                                "create-dashboard",
+	"GET /api/agent/{agentName}/dashboard/{dashboardName}":                                 "get-dashboard",
+	"DELETE /api/agent/{agentName}/dashboard/{dashboardName}":                              "delete-dashboard",
+	"POST /api/agent/{agentName}/dashboard/{dashboardName}/widget/{widgetName}/data":       "publish-dashboard-data",
+	"GET /api/workflow/{agentName}":                                                        "list-workflows",
+	"POST /api/workflow/{agentName}":                                                       "create-workflow",
+	"DELETE /api/workflow/{agentName}":                                                     "delete-workflows",
+	"GET /api/workflow/{agentName}/schedule":                                               "list-workflow-schedules",
+	"GET /api/workflow/{agentName}/{workflowName}":                                         "get-workflow",
+	"GET /api/workflow/{agentName}/{workflowName}/schedule":                                "list-workflow-schedules",
+	"POST /api/workflow/{agentName}/{workflowName}/schedule":                               "create-workflow-schedule",
+	"DELETE /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}":              "delete-workflow-schedule",
+	"PUT /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}":                 "update-workflow-schedule",
+	"GET /api/workflow/{agentName}/{workflowName}/run":                                     "list-workflow-runs",
+	"POST /api/workflow/{agentName}/{workflowName}/run":                                    "start-workflow-run",
+	"GET /api/workflow/{agentName}/{workflowName}/run/{runName}":                           "get-workflow-run",
+	"POST /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel":                   "cancel-workflow-run",
+	"PATCH /api/workflow/{agentName}/{workflowName}/run/{runName}/status":                  "set-workflowrun-status",
+	"PATCH /api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status": "set-workflowrun-status",
+	"POST /api/agent/{agentName}/steps/{scope}/{scopeId}/batches":                          "submit-steps",
+	"POST /api/agent/{agentName}/steps/{scope}/{scopeId}/batches/{batchId}/cancel":         "cancel-steps",
+	"GET /api/agent/{agentName}/steps/{scope}/{scopeId}":                                   "get-steps",
+	"POST /api/agent/{agentName}/steps/{scope}/{scopeId}/receive":                          "receive-steps",
+	"POST /api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download":               "get-artifact",
+	"POST /api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/upload":                 "put-artifact",
+}
+
 func agentRequestAccess(r *http.Request) (string, string, bool) {
 	agentName := strings.TrimSpace(chi.URLParam(r, "agentName"))
 	if agentName == "" {
 		return "", "", false
 	}
-
-	switch chi.RouteContext(r.Context()).RoutePattern() {
-	case "/api/agent/{agentName}/dashboard":
-		switch r.Method {
-		case http.MethodGet:
-			return agentName, "list-dashboards", true
-		case http.MethodPost:
-			return agentName, "create-dashboard", true
-		}
-	case "/api/agent/{agentName}/dashboard/{dashboardName}":
-		switch r.Method {
-		case http.MethodGet:
-			return agentName, "get-dashboard", true
-		case http.MethodDelete:
-			return agentName, "delete-dashboard", true
-		}
-	case "/api/agent/{agentName}/dashboard/{dashboardName}/widget/{widgetName}/data":
-		if r.Method == http.MethodPost {
-			return agentName, "publish-dashboard-data", true
-		}
-	case "/api/workflow/{agentName}":
-		switch r.Method {
-		case http.MethodGet:
-			return agentName, "list-workflows", true
-		case http.MethodPost:
-			return agentName, "create-workflow", true
-		case http.MethodDelete:
-			return agentName, "delete-workflows", true
-		}
-	case "/api/workflow/{agentName}/schedule":
-		if r.Method == http.MethodGet {
-			return agentName, "list-workflow-schedules", true
-		}
-	case "/api/workflow/{agentName}/{workflowName}":
-		if r.Method == http.MethodGet {
-			return agentName, "get-workflow", true
-		}
-	case "/api/workflow/{agentName}/{workflowName}/schedule":
-		switch r.Method {
-		case http.MethodGet:
-			return agentName, "list-workflow-schedules", true
-		case http.MethodPost:
-			return agentName, "create-workflow-schedule", true
-		}
-	case "/api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}":
-		switch r.Method {
-		case http.MethodDelete:
-			return agentName, "delete-workflow-schedule", true
-		case http.MethodPut:
-			return agentName, "update-workflow-schedule", true
-		}
-	case "/api/workflow/{agentName}/{workflowName}/run":
-		switch r.Method {
-		case http.MethodGet:
-			return agentName, "list-workflow-runs", true
-		case http.MethodPost:
-			return agentName, "start-workflow-run", true
-		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}":
-		if r.Method == http.MethodGet {
-			return agentName, "get-workflow-run", true
-		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/cancel":
-		if r.Method == http.MethodPost {
-			return agentName, "cancel-workflow-run", true
-		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/status":
-		if r.Method == http.MethodPatch {
-			return agentName, "set-workflowrun-status", true
-		}
-	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status":
-		if r.Method == http.MethodPatch {
-			return agentName, "set-workflowrun-status", true
-		}
-	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/batches":
-		if r.Method == http.MethodPost {
-			return agentName, "submit-steps", true
-		}
-	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/batches/{batchId}/cancel":
-		if r.Method == http.MethodPost {
-			return agentName, "cancel-steps", true
-		}
-	case "/api/agent/{agentName}/steps/{scope}/{scopeId}":
-		if r.Method == http.MethodGet {
-			return agentName, "get-steps", true
-		}
-	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/receive":
-		if r.Method == http.MethodPost {
-			return agentName, "receive-steps", true
-		}
-	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download":
-		if r.Method == http.MethodPost {
-			return agentName, "get-artifact", true
-		}
-	case "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/upload":
-		if r.Method == http.MethodPost {
-			return agentName, "put-artifact", true
-		}
+	verb, ok := agentRouteVerbs[r.Method+" "+chi.RouteContext(r.Context()).RoutePattern()]
+	if !ok {
+		return "", "", false
 	}
-
-	return "", "", false
+	return agentName, verb, true
 }
 
 func requestAuthState(ctx context.Context) (requestAuth, bool) {

@@ -1,7 +1,7 @@
 import { httpsURL } from "./https-url"
 import * as z from "zod"
 import { zSecretKey } from "@/lib/gateway/client/zod.gen"
-import { parseHost, tenantHostError } from "./hosts"
+import { parseHost, spansNonPublic, tenantHostError } from "./hosts"
 
 export const secretKeySchema = z
   .string({ error: "Secret name is required" })
@@ -184,7 +184,8 @@ export const oauthSecretFormInputSchema = z
 function parseSecretHost(value: string, ctx: z.RefinementCtx) {
   const host = parseHost(value, true)
   const message = host
-    ? tenantHostError(host)
+    ? (tenantHostError(host) ??
+      (spansNonPublic(host) ? "Must not span private or reserved addresses" : undefined))
     : "Use a hostname, *.hostname, **.hostname, IP address, or CIDR range"
   if (!host || message) {
     ctx.addIssue({ code: "custom", message })

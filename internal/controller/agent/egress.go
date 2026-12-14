@@ -83,8 +83,13 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 		EndpointSelector: ciliumapi.NewESFromLabels(
 			ciliumlabels.NewLabel(agentzv1alpha1.AgentLabel, agt.Name, ciliumlabels.LabelSourceK8s),
 		),
-		Egress:     egress,
-		EgressDeny: networkpolicy.MetadataEgressDeny(),
+		Egress: egress,
+		// A public CIDR also selects an apiserver or node outside private space.
+		EgressDeny: append(networkpolicy.MetadataEgressDeny(), ciliumapi.EgressDenyRule{
+			EgressCommonRule: ciliumapi.EgressCommonRule{ToEntities: ciliumapi.EntitySlice{
+				ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode,
+			}},
+		}),
 	}, nil
 }
 
@@ -98,7 +103,7 @@ func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host)
 		case sandboxutil.HostKindWildcard, sandboxutil.HostKindDeepWildcard:
 			fqdns = append(fqdns, ciliumapi.FQDNSelector{MatchPattern: host.Value})
 		case sandboxutil.HostKindCIDR:
-			cidrs = append(cidrs, ciliumapi.CIDRRule{Cidr: ciliumapi.CIDR(host.Value)})
+			cidrs = append(cidrs, networkpolicy.PublicCIDRRule(netip.MustParsePrefix(host.Value)))
 		}
 	}
 

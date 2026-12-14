@@ -10,6 +10,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 )
 
@@ -57,6 +58,9 @@ func ParseSecretHosts(hosts []string) ([]string, error) {
 		}
 		if _, err := SandboxHost(parsed.raw); err != nil {
 			return nil, fmt.Errorf("invalid host %q: %w", host, err)
+		}
+		if parsed.kind == hostCIDR && len(networkpolicy.PublicCIDRRule(parsed.prefix).ExceptCIDRs) > 0 {
+			return nil, fmt.Errorf("invalid host %q: must not span private or reserved addresses", host)
 		}
 		if _, ok := seen[parsed.raw]; ok {
 			continue

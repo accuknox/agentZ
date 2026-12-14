@@ -80,7 +80,7 @@ func ValidateAgentScheduleList(agtName string) []gatewayapi.FieldError {
 
 // ValidateScheduleInputs checks inputs while the caller holds the workflow mutation lock.
 func ValidateScheduleInputs(ctx context.Context, tx pgx.Tx, ns, agentName, workflowName string, inputs *gatewayapi.JSONValue) ([]gatewayapi.FieldError, error) {
-	raw, err := marshalInputsJSON(inputs)
+	raw, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +132,7 @@ func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 		FailedRunsHistoryLimit:     req.FailedRunsHistoryLimit,
 	}
 
-	inputsJSON, err := marshalInputsJSON(spec.Inputs)
+	inputsJSON, err := json.Marshal(spec.Inputs)
 	if err != nil {
 		return gatewayapi.WorkflowSchedule{}, err
 	}
@@ -278,7 +278,7 @@ func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 	current := &agentzv1alpha1.WorkflowSchedule{}
 	key := ctrlclient.ObjectKey{Name: name, Namespace: ns}
 
-	inputsJSON, err := marshalInputsJSON(req.Inputs)
+	inputsJSON, err := json.Marshal(req.Inputs)
 	if err != nil {
 		return gatewayapi.WorkflowSchedule{}, err
 	}
@@ -343,14 +343,6 @@ func scheduleViewFromCRD(schedule *agentzv1alpha1.WorkflowSchedule) (gatewayapi.
 		view.FailedRunsHistoryLimit = *schedule.Spec.FailedRunsHistoryLimit
 	}
 	return view, nil
-}
-
-func marshalInputsJSON(value *gatewayapi.JSONValue) ([]byte, error) {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return nil, fmt.Errorf("marshal inputs: %w", err)
-	}
-	return raw, nil
 }
 
 func validateScheduleRequest(agtName, wfName, name, schedule string, timeZone *string) []gatewayapi.FieldError {

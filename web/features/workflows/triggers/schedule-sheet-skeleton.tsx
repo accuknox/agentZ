@@ -20,7 +20,7 @@ export function ScheduleSheetSkeleton({
 }) {
   return (
     <Sheet open onOpenChange={onOpenChange}>
-      <SheetContent size="half">
+      <SheetContent placeholder size="half">
         <SheetHeader>
           <SheetTitle>{editing ? "Edit schedule" : "New schedule"}</SheetTitle>
           <SheetDescription asChild>

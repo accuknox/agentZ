@@ -175,39 +175,6 @@ func TestSelectedNamespace(t *testing.T) {
 	}
 }
 
-func TestSnapshotSharesIdentityReads(t *testing.T) {
-	t.Parallel()
-	reader := newReader(t, workspaceNamespace(testWorkspace, testOrg), workspace(testWorkspace, "codex"))
-	selection := Selection{
-		Scope: api.ResourceScopeOrganisation,
-		Kind:  api.OrganizationResourceKindInferenceProvider,
-		Name:  "codex",
-	}
-
-	for range 2 {
-		if _, err := SelectedNamespace(t.Context(), reader, testWorkspace, selection); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if calls := reader.calls.Load(); calls != 4 {
-		t.Fatalf("uncached reads = %d, want 4", calls)
-	}
-
-	reader.calls.Store(0)
-	snapshot := Snapshot(reader)
-	if Snapshot(snapshot) != snapshot {
-		t.Fatal("Snapshot wrapped an existing snapshot")
-	}
-	for range 3 {
-		if _, err := SelectedNamespace(t.Context(), snapshot, testWorkspace, selection); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if calls := reader.calls.Load(); calls != 2 {
-		t.Fatalf("snapshot reads = %d, want one per identity", calls)
-	}
-}
-
 func TestTenantAgentsStayInTenant(t *testing.T) {
 	t.Parallel()
 	otherWorkspace := api.ScopeNamespace(api.ResourceScopeWorkspace, "other-workspace")

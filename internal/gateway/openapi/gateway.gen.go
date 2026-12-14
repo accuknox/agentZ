@@ -14782,7 +14782,7 @@ type StepDefinition struct {
 	Script   *StepScript   `json:"script,omitempty"`
 	Subagent *StepSubagent `json:"subagent,omitempty"`
 
-	// TimeoutSeconds Running time limit. It counts only the time the step's command runs, never time spent queued for quota or starting.
+	// TimeoutSeconds Running time limit, required for a new step. It counts only the time the step's command runs, never time spent queued for quota or starting.
 	TimeoutSeconds *int `json:"timeout_seconds,omitempty"`
 }
 

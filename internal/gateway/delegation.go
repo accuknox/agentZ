@@ -892,7 +892,8 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		WorkspaceReady: row.WorkspaceReady,
 	}
 	resolve := func(selection gatewayapi.DelegationCatalog) (*delegationResources, error) {
-		return s.resolveSelection(r.Context(), grant, selection, agent, row.WorkspaceID.Valid, func(id string, resource gatewaydb.PermissionResource) (bool, error) {
+		valid := row.WorkspaceID.Valid
+		return s.resolveSelection(r.Context(), grant, selection, agent, valid, func(id string, resource gatewaydb.PermissionResource) (bool, error) {
 			switch resource {
 			case gatewaydb.PermissionResourceInferenceProvider:
 				return id != "" && slices.Contains(row.InferenceWorkspaces, id), nil

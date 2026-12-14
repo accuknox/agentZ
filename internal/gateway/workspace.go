@@ -75,17 +75,14 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list accessible workspaces: %w", err)))
 		return
 	}
-	var next string
-	if len(rows) > limit {
-		rows = rows[:limit]
-		last := rows[len(rows)-1].Workspace
-		next = encodeCursorPageToken(workspacePageCursor{Name: last.Name, ID: last.ID})
-	}
-	workspaces := make([]gatewayapi.Workspace, 0, len(rows))
-	for _, row := range rows {
+	workspace := func(row gatewaydb.GatewayListAccessibleWorkspacesRow) gatewayapi.Workspace {
 		capabilities := resourceCapabilities(effective, claims.OrganizationID, row.Workspace.ID)
-		workspaces = append(workspaces, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
+		return workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities)
 	}
+	pageCursor := func(row gatewaydb.GatewayListAccessibleWorkspacesRow) workspacePageCursor {
+		return workspacePageCursor{Name: row.Workspace.Name, ID: row.Workspace.ID}
+	}
+	workspaces, next := cursorPage(rows, limit, workspace, pageCursor)
 
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListWorkspacesResponse{
 		CanCreate:            effective.CanAdminister(organizationScope),
@@ -901,6 +898,10 @@ func (s *Service) failWorkspaceProvisioning(ctx context.Context, row gatewaydb.W
 		return gatewaydb.Workspace{}, fmt.Errorf("fail workspace provisioning: %w", err)
 	}
 	if changed == 1 {
+		attempt := gatewayapi.EventTrailField{
+			Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+			Value: strconv.FormatInt(row.ProvisioningAttempt, 10),
+		}
 		err = createWorkspaceEventTrail(ctx, q, workspaceEventTrail{
 			organizationID: row.OrganizationID,
 			workspaceID:    row.ID,
@@ -908,17 +909,11 @@ func (s *Service) failWorkspaceProvisioning(ctx context.Context, row gatewaydb.W
 			action:         "workspace.failed",
 			result:         gatewaydb.EventTrailResultFailed,
 			before: []gatewayapi.EventTrailField{
-				{
-					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-					Value: strconv.FormatInt(row.ProvisioningAttempt, 10),
-				},
+				attempt,
 				{Field: gatewayapi.EventTrailFieldState, Value: "provisioning"},
 			},
 			after: []gatewayapi.EventTrailField{
-				{
-					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-					Value: strconv.FormatInt(row.ProvisioningAttempt, 10),
-				},
+				attempt,
 				{Field: gatewayapi.EventTrailFieldState, Value: "failed"},
 			},
 		})

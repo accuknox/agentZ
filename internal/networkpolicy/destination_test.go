@@ -7,13 +7,16 @@ import (
 
 func TestCheckCIDR(t *testing.T) {
 	t.Parallel()
-	for _, raw := range []string{"203.0.113.0/24", "10.0.0.0/8", "2001:db8::/32", "100.64.0.0/11"} {
+	prefixes := []string{
+		"203.0.113.0/24", "10.0.0.0/8", "2001:db8::/32", "100.64.0.0/11", "0.0.0.0/0", "::/0", "128.0.0.0/1",
+	}
+	for _, raw := range prefixes {
 		if err := CheckCIDR(netip.MustParsePrefix(raw)); err != nil {
 			t.Errorf("CheckCIDR(%s) = %v, want nil", raw, err)
 		}
 	}
 	reserved := []string{
-		"0.0.0.0/0", "::/0", "128.0.0.0/1", "169.254.169.254/32", "169.254.0.0/16", "127.0.0.1/32",
+		"169.254.169.254/32", "169.254.0.0/16", "127.0.0.1/32", "127.0.0.0/8", "0.0.0.0/8", "224.0.0.0/4",
 		"0.0.0.0/32", "224.0.0.1/32", "255.255.255.255/32", "100.100.100.200/32", "fe80::1/128",
 		"fd00:ec2::254/128", "::1/128", "::ffff:169.254.169.254/128", "ff02::1/128", "168.63.129.16/32",
 		"192.0.0.192/32", "::a9fe:a9fe/128", "64:ff9b::a9fe:a9fe/128", "64:ff9b::/96", "64:ff9b:1::/48",
@@ -138,4 +141,14 @@ func TestMetadataEgressDeny(t *testing.T) {
 	assertJSON(t, MetadataEgressDeny(), `[{"toCIDRSet":[`+
 		`{"cidr":"169.254.0.0/16"},{"cidr":"100.100.100.200/32"},{"cidr":"168.63.129.16/32"},{"cidr":"192.0.0.192/32"},`+
 		`{"cidr":"fe80::/10"},{"cidr":"fd00:ec2::254/128"}]}]`)
+}
+
+func TestPublicCIDRRule(t *testing.T) {
+	t.Parallel()
+	assertJSON(t, PublicCIDRRule(netip.MustParsePrefix("0.0.0.0/0")), `{"cidr":"0.0.0.0/0","except":[`+
+		`"0.0.0.0/8","127.0.0.0/8","224.0.0.0/3","169.254.0.0/16","100.100.100.200/32","168.63.129.16/32",`+
+		`"192.0.0.192/32","10.0.0.0/8","100.64.0.0/10","172.16.0.0/12","192.168.0.0/16"]}`)
+	assertJSON(t, PublicCIDRRule(netip.MustParsePrefix("::/0")), `{"cidr":"::/0","except":[`+
+		`"::/96","::ffff:0.0.0.0/96","64:ff9b::/96","64:ff9b:1::/48","ff00::/8","fe80::/10","fd00:ec2::254/128","fc00::/7"]}`)
+	assertJSON(t, PublicCIDRRule(netip.MustParsePrefix("10.0.0.5/32")), `{"cidr":"10.0.0.5/32"}`)
 }

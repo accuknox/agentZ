@@ -104,12 +104,11 @@ func (s *Service) listInferencePoolItems(ctx context.Context, access resourceAcc
 	}
 	items := make([]gatewayapi.InferencePool, 0, len(pools.Items))
 	for i := range pools.Items {
-		if filter != nil {
-			if _, exists := filter[pools.Items[i].Name]; !exists {
-				continue
-			}
+		pool := &pools.Items[i]
+		if _, wanted := filter[pool.Name]; filter != nil && !wanted {
+			continue
 		}
-		items = append(items, poolToAPI(&pools.Items[i], usage[pools.Items[i].Name], access))
+		items = append(items, poolToAPI(pool, usage[pool.Name], access))
 	}
 	return items, nil
 }

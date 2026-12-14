@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gwreq"
@@ -213,7 +214,10 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		current.Status.SessionID = sessionID
 		current.Status.StartedAt = &now
 		current.Status.Message = ""
-		setActiveConditions(&current.Status, run.Generation, agentzv1alpha1.WorkflowRunReasonSessionRunning, "workflow run is executing")
+		const reason = agentzv1alpha1.WorkflowRunReasonSessionRunning
+		const message = "workflow run is executing"
+		current.Status.SetCondition(ctrlutil.Condition(run.Generation, agentzv1alpha1.WorkflowRunConditionReady, metav1.ConditionFalse, reason, message))
+		current.Status.SetCondition(ctrlutil.Condition(run.Generation, agentzv1alpha1.WorkflowRunConditionProgressing, metav1.ConditionTrue, reason, message))
 		if err := r.Status().Patch(ctx, current, patch); err != nil {
 			return err
 		}

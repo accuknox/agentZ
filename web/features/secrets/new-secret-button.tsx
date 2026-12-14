@@ -113,7 +113,7 @@ function SecretSheetSkeleton({
 }) {
   return (
     <Sheet open onOpenChange={onOpenChange}>
-      <SheetContent size="half">
+      <SheetContent placeholder size="half">
         <SheetHeader>
           <SheetTitle>{oauth ? "New OAuth secret" : "New secret"}</SheetTitle>
           <SheetDescription className={oauth ? "sr-only" : undefined}>

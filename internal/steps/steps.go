@@ -155,7 +155,7 @@ func (c Component) Resolve(run *agentzv1alpha1.StepRun, parent *agentzv1alpha1.W
 		}
 		for field, missing := range required {
 			if missing {
-				errs.fail(fmt.Sprintf("steps.%d.%s", i, field), "required unless retry_of names an earlier step")
+				errs.fail(fmt.Sprintf("steps.%d.%s", i, field), "required for a new step")
 			}
 		}
 		tmpl := kinds.GetTemplateByName(string(step.Kind))

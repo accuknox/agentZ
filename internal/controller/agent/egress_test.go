@@ -49,11 +49,32 @@ func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Fatalf("DNS names = %v, want %v", names, want)
 	}
-	metadataDenied := slices.EqualFunc(spec.EgressDeny, networkpolicy.MetadataEgressDeny(), func(a, b ciliumapi.EgressDenyRule) bool {
+	wantDeny := append(networkpolicy.MetadataEgressDeny(), ciliumapi.EgressDenyRule{
+		EgressCommonRule: ciliumapi.EgressCommonRule{ToEntities: ciliumapi.EntitySlice{
+			ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode,
+		}},
+	})
+	denied := slices.EqualFunc(spec.EgressDeny, wantDeny, func(a, b ciliumapi.EgressDenyRule) bool {
 		return a.DeepEqual(&b)
 	})
-	if !metadataDenied {
-		t.Fatalf("egress deny = %+v, want metadata denied", spec.EgressDeny)
+	if !denied {
+		t.Fatalf("egress deny = %+v, want metadata and cluster nodes denied", spec.EgressDeny)
+	}
+
+	open, err := r.buildEgressPolicySpec(agt, sandboxConfig{AllowedHosts: []string{"0.0.0.0/0"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cidrs ciliumapi.CIDRRuleSlice
+	for _, rule := range open.Egress {
+		cidrs = append(cidrs, rule.ToCIDRSet...)
+	}
+	excepted := len(cidrs) == 1
+	for _, reserved := range []ciliumapi.CIDR{"10.0.0.0/8", "169.254.0.0/16", "127.0.0.0/8"} {
+		excepted = excepted && slices.Contains(cidrs[0].ExceptCIDRs, reserved)
+	}
+	if !excepted {
+		t.Fatalf("cidr rules = %+v, want 0.0.0.0/0 except private and reserved ranges", cidrs)
 	}
 
 	metadata := sandboxConfig{AllowedHosts: []string{"169.254.169.254/32"}}

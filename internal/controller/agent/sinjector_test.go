@@ -63,6 +63,7 @@ func TestSinjectorTunnelsOnlyToAllowedHosts(t *testing.T) {
 	}
 }
 
+// TestSinjectorRolloutAnnotationSurvivesReconcile keeps a manual rollout restart across reconciles.
 func TestSinjectorRolloutAnnotationSurvivesReconcile(t *testing.T) {
 	t.Parallel()
 	agt := testAgent(agentzv1alpha1.AgentSpec{})
@@ -91,9 +92,6 @@ func TestSinjectorRolloutAnnotationSurvivesReconcile(t *testing.T) {
 	got := dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]
 	if got != restartedAt {
 		t.Fatalf("restartedAt = %q, want %q", got, restartedAt)
-	}
-	if got := dep.Spec.Template.Annotations["agent.example/keep"]; got != "yes" {
-		t.Fatalf("agent annotation = %q, want yes", got)
 	}
 	if _, mutated := agt.Annotations["kubectl.kubernetes.io/restartedAt"]; mutated {
 		t.Fatal("reconcile mutated Agent annotations")

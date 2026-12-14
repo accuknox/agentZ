@@ -227,6 +227,7 @@ func TestAgentPodsKubernetesAccepts(t *testing.T) {
 	}
 }
 
+// TestRefusedPodCreateDegradesAgent reports pods Kubernetes refuses to create.
 func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 	t.Parallel()
 	const refusal = `pods "agent-7c9f" is forbidden: no PriorityClass with name agentz-agent-free was found`

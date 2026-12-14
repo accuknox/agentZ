@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -147,26 +148,13 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName stri
 			return err
 		}
 
-		seen := make(map[string]struct{}, len(sandbox.Spec.AllowedHosts)+len(addHosts))
-		merged := make([]string, 0, len(sandbox.Spec.AllowedHosts)+len(addHosts))
-		for _, host := range sandbox.Spec.AllowedHosts {
-			if _, ok := seen[host]; ok {
-				continue
-			}
-			seen[host] = struct{}{}
-			merged = append(merged, host)
-		}
-
-		var changed bool
+		merged := slices.Clone(sandbox.Spec.AllowedHosts)
 		for _, host := range addHosts {
-			if _, ok := seen[host]; ok {
-				continue
+			if !slices.Contains(merged, host) {
+				merged = append(merged, host)
 			}
-			seen[host] = struct{}{}
-			merged = append(merged, host)
-			changed = true
 		}
-		if !changed {
+		if len(merged) == len(sandbox.Spec.AllowedHosts) {
 			return nil
 		}
 		if !authorized {
@@ -197,7 +185,7 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName stri
 }
 
 // secretAgent resolves the caller's tenant namespace and an existing Agent
-// whose secrets a request addresses, writing the error response otherwise.
+// whose secrets a request addresses.
 func (s *Service) secretAgent(ctx context.Context, agentName gatewayapi.AgentNamePath) (string, string, *apiutil.APIError) {
 	ns, err := tenantNamespace(ctx)
 	if err != nil {
@@ -580,12 +568,10 @@ func (s *Service) secretListItem(secret agentzv1alpha1.Secret, actors map[string
 			item.Provider = &secret.Spec.OAuth.Provider
 		}
 		if secret.Status.LastRefreshTime != nil {
-			value := secret.Status.LastRefreshTime.UTC()
-			item.LastRefreshTime = &value
+			item.LastRefreshTime = new(secret.Status.LastRefreshTime.UTC())
 		}
 		if secret.Status.TokenExpiryTime != nil {
-			value := secret.Status.TokenExpiryTime.UTC()
-			item.TokenExpiryTime = &value
+			item.TokenExpiryTime = new(secret.Status.TokenExpiryTime.UTC())
 		}
 		return item
 	}
@@ -691,12 +677,7 @@ func (s *Service) syncAgentEnv(ctx context.Context, agentName, userID string, ad
 			env = append(env, corev1.EnvVar{Name: item.Name, Value: value})
 		}
 
-		keys := make([]string, 0, len(addSet))
-		for key := range addSet {
-			keys = append(keys, key)
-		}
-		slices.Sort(keys)
-		for _, key := range keys {
+		for _, key := range slices.Sorted(maps.Keys(addSet)) {
 			changed = true
 			env = append(env, corev1.EnvVar{Name: key, Value: addSet[key]})
 		}

@@ -24,7 +24,7 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 z-50 bg-black/25 duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0 supports-backdrop-filter:backdrop-blur-xs dark:bg-black/60",
+        "fixed inset-0 z-50 bg-black/25 duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 supports-backdrop-filter:backdrop-blur-xs dark:bg-black/60",
         className
       )}
       {...props}
@@ -40,6 +40,11 @@ const sheetWidths = {
   full: "",
 }
 
+// Placeholder sheets stand in while a lazy sheet loads. Suspense swaps the
+// placeholder for the real sheet in one commit, so the real sheet must not
+// animate in a second time.
+let mountedPlaceholders = 0
+
 function SheetContent({
   className,
   children,
@@ -48,15 +53,26 @@ function SheetContent({
   style,
   side = "right",
   size = "default",
+  placeholder = false,
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Content> & {
   side?: "right" | "bottom" | "left"
   size?: keyof typeof sheetWidths
+  placeholder?: boolean
 }) {
   const focus = useModalFocusRestoration({ onOpenAutoFocus, onCloseAutoFocus })
+  const [replacesPlaceholder] = React.useState(() => !placeholder && mountedPlaceholders > 0)
+  React.useLayoutEffect(() => {
+    if (!placeholder) return
+    mountedPlaceholders++
+    return () => {
+      mountedPlaceholders--
+    }
+  }, [placeholder])
+  const enter = !replacesPlaceholder && "data-[state=open]:animate-in"
   return (
     <SheetPortal>
-      <SheetOverlay />
+      <SheetOverlay className={enter || undefined} />
       <SheetPrimitive.Content
         {...focus}
         data-slot="sheet-content"
@@ -64,7 +80,8 @@ function SheetContent({
         style={{ pointerEvents: "auto", ...style }}
         data-side={side}
         className={cn(
-          "fixed z-50 flex max-w-[100vw] flex-col gap-4 overscroll-contain bg-popover bg-clip-padding text-sm text-popover-foreground shadow-lg duration-200 data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=bottom]:slide-in-from-bottom-6 data-[side=bottom]:slide-out-to-bottom-6 data-[side=left]:inset-y-0 data-[side=left]:left-0 data-[side=left]:h-full data-[side=left]:border-r data-[side=left]:slide-in-from-left-6 data-[side=left]:slide-out-to-left-6 data-[side=right]:inset-y-0 data-[side=right]:right-0 data-[side=right]:h-full data-[side=right]:border-l data-[side=right]:slide-in-from-right-6 data-[side=right]:slide-out-to-right-6 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+          "fixed z-50 flex max-w-[100vw] flex-col gap-4 overscroll-contain bg-popover bg-clip-padding text-sm text-popover-foreground shadow-lg duration-200 data-[side=bottom]:inset-x-0 data-[side=bottom]:bottom-0 data-[side=bottom]:h-auto data-[side=bottom]:border-t data-[side=bottom]:slide-in-from-bottom-6 data-[side=bottom]:slide-out-to-bottom-6 data-[side=left]:inset-y-0 data-[side=left]:left-0 data-[side=left]:h-full data-[side=left]:border-r data-[side=left]:slide-in-from-left-6 data-[side=left]:slide-out-to-left-6 data-[side=right]:inset-y-0 data-[side=right]:right-0 data-[side=right]:h-full data-[side=right]:border-l data-[side=right]:slide-in-from-right-6 data-[side=right]:slide-out-to-right-6 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0",
+          enter,
           (side === "left" || side === "right") && ["w-full", sheetWidths[size]],
           className
         )}

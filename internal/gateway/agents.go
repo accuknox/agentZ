@@ -45,18 +45,12 @@ func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation
 		return access, resourceForbidden(fmt.Errorf("agent operation %q is unknown", operation))
 	}
 	auth, ok := requestAuthState(ctx)
-	if ok && auth.actorType == requestActorSystem {
-		access.userID = auth.userID
-		access.organizationID = auth.organizationID
-		access.workspaceID = auth.workspaceID
-		access.namespace = auth.tenantNamespace
-		access.authorized = true
-		return access, nil
+	system := ok && auth.actorType == requestActorSystem
+	apiKey := ok && !system && auth.apiKeyID != ""
+	if apiKey && operation != authorization.OperationUseSharedAgent {
+		return access, resourceForbidden(fmt.Errorf("agent API key does not permit operation %q", operation))
 	}
-	if ok && auth.apiKeyID != "" {
-		if operation != authorization.OperationUseSharedAgent {
-			return access, resourceForbidden(fmt.Errorf("agent API key does not permit operation %q", operation))
-		}
+	if system || apiKey {
 		access.userID = auth.userID
 		access.organizationID = auth.organizationID
 		access.workspaceID = auth.workspaceID
@@ -147,10 +141,9 @@ func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAcce
 		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	if operation == authorization.OperationCreateAgent {
-		return access.effective.Allows(scope, operation), nil
-	}
 	switch operation {
+	case authorization.OperationCreateAgent:
+		return access.effective.Allows(scope, operation), nil
 	case authorization.OperationListAgents, authorization.OperationWatchAgents:
 		return access.effective.HasAccess(scope), nil
 	}
@@ -1082,12 +1075,7 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 				return
 			}
 			if eligible {
-				apiCapability, known := agentShareAPICapability(capability)
-				if !known {
-					apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("unknown Agent Share capability %q", capability)))
-					return
-				}
-				capabilities = append(capabilities, apiCapability)
+				capabilities = append(capabilities, gatewayapi.AgentShareCapability(capability))
 			}
 		}
 		canOwn := kind == gatewayapi.AgentAccessTargetKindUser &&
@@ -1587,11 +1575,6 @@ func agentShareDBCapability(capability gatewayapi.AgentShareCapability) (gateway
 	return "", false
 }
 
-func agentShareAPICapability(capability gatewaydb.AgentShareCapability) (gatewayapi.AgentShareCapability, bool) {
-	c, ok := agentShareDBCapability(gatewayapi.AgentShareCapability(capability))
-	return gatewayapi.AgentShareCapability(c), ok
-}
-
 var (
 	errAgentShareAuthorityRevoked = errors.New("agent Share authority was revoked")
 	errAgentShareIssuedByOther    = errors.New("delegated sharers cannot replace shares issued by another user")
@@ -1822,8 +1805,8 @@ func (s *Service) agentShareResponses(ctx context.Context, access resourceAccess
 	}
 	byID := make(map[string][]gatewayapi.AgentShareCapability, len(rows))
 	for _, grant := range grants {
-		capability, ok := agentShareAPICapability(grant.Capability)
-		if !ok {
+		capability := gatewayapi.AgentShareCapability(grant.Capability)
+		if _, ok := agentShareDBCapability(capability); !ok {
 			return nil, fmt.Errorf("unknown Agent Share capability %q", grant.Capability)
 		}
 		byID[grant.ShareID] = append(byID[grant.ShareID], capability)
@@ -2018,26 +2001,17 @@ func validateCreateAgentRequest(req gatewayapi.CreateAgentRequest) (string, []ga
 	return name, fields
 }
 
-func validateAgentSandboxField(ref gatewayapi.ResourceReference) []gatewayapi.FieldError {
-	name := ref.Name
-	if name == "" {
-		return []gatewayapi.FieldError{{Field: "sandbox", Message: "required"}}
+func (s *Service) validateAgentSandbox(ctx context.Context, namespace string, ref gatewayapi.ResourceReference) ([]gatewayapi.FieldError, error) {
+	if ref.Name == "" {
+		return []gatewayapi.FieldError{{Field: "sandbox", Message: "required"}}, nil
 	}
 	var fields []gatewayapi.FieldError
-	if len(name) > 32 {
-		fields = append(fields, gatewayapi.FieldError{
-			Field:   "sandbox",
-			Message: "must be at most 32 characters",
-		})
+	if len(ref.Name) > 32 {
+		fields = append(fields, gatewayapi.FieldError{Field: "sandbox", Message: "must be at most 32 characters"})
 	}
-	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
+	if errs := validation.IsDNS1123Label(ref.Name); len(errs) > 0 {
 		fields = append(fields, gatewayapi.FieldError{Field: "sandbox", Message: "must be a valid DNS label"})
 	}
-	return fields
-}
-
-func (s *Service) validateAgentSandbox(ctx context.Context, namespace string, ref gatewayapi.ResourceReference) ([]gatewayapi.FieldError, error) {
-	fields := validateAgentSandboxField(ref)
 	if len(fields) > 0 {
 		return fields, nil
 	}

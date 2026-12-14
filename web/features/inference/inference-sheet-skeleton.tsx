@@ -36,7 +36,7 @@ export function InferenceSheetSkeleton({
   if (pool) title = editing ? "Edit Pool" : "New Pool"
   return (
     <Sheet open onOpenChange={onOpenChange}>
-      <SheetContent size="half">
+      <SheetContent placeholder size="half">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             {pool && <Layers3 className="size-4" />}

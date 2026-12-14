@@ -44,7 +44,7 @@ export function McpSheetSkeleton({
   const title = view ? "MCP connection" : "Add MCP connection"
   return (
     <Sheet open onOpenChange={onOpenChange}>
-      <SheetContent size={view ? "lg" : "half"}>
+      <SheetContent placeholder size={view ? "lg" : "half"}>
         <SheetHeader>
           <SheetTitle>{title}</SheetTitle>
           <SheetDescription className="sr-only">{title}</SheetDescription>

@@ -37,11 +37,13 @@ type fakeBao struct {
 	provisions atomic.Int32
 }
 
+// ProvisionSinjector counts provisions.
 func (b *fakeBao) ProvisionSinjector(context.Context, RuntimeConfig, SinjectorOpenBaoOptions) error {
 	b.provisions.Add(1)
 	return nil
 }
 
+// CleanupSinjector does nothing.
 func (*fakeBao) CleanupSinjector(context.Context, RuntimeConfig, SinjectorOpenBaoOptions) error {
 	return nil
 }
@@ -473,6 +475,7 @@ func TestActivityDecision(t *testing.T) {
 	}
 }
 
+// TestOnlyRunningRunsOfTheAgentKeepItAwake ignores finished runs and other Agents' runs.
 func TestOnlyRunningRunsOfTheAgentKeepItAwake(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout)
@@ -878,6 +881,8 @@ func TestRetryFailedWake(t *testing.T) {
 	}
 }
 
+// TestChatStepsKeepAgentAndProxyAwakeUntilHandoff wakes the Agent and its
+// proxy for active chat steps.
 func TestChatStepsKeepAgentAndProxyAwakeUntilHandoff(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout)

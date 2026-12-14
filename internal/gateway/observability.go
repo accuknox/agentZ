@@ -382,30 +382,19 @@ func (s *Service) GetMCPGraph(w http.ResponseWriter, r *http.Request, agentName 
 }
 
 // mcpConnectionURLsByName returns MCP connection endpoint URLs keyed by
-// resource name for the graph rows currently being rendered.
+// resource name, without listing connections for an empty graph.
 func (s *Service) mcpConnectionURLsByName(ctx context.Context, namespace string, rows []gatewaydb.GatewayGetMCPGraphRow) (map[string]string, error) {
 	if len(rows) == 0 {
-		return map[string]string{}, nil
+		return nil, nil
 	}
-
-	names := make(map[string]struct{}, len(rows))
-	for _, row := range rows {
-		names[row.McpConnectionName] = struct{}{}
-	}
-
 	conns, err := s.listMCPConnections(ctx, namespace)
 	if err != nil {
 		return nil, err
 	}
-
-	urls := make(map[string]string, len(names))
+	urls := make(map[string]string, len(conns))
 	for _, conn := range conns {
-		if _, ok := names[conn.Name]; !ok {
-			continue
-		}
 		urls[conn.Name] = conn.Spec.Endpoint.URL
 	}
-
 	return urls, nil
 }
 

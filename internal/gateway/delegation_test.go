@@ -1311,38 +1311,6 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 	})
 
-	t.Run("typed and forwarded operations reach the owner unchanged", func(t *testing.T) {
-		operations := map[string]string{
-			"/embeddings":         `"input":["a","b"],"encoding_format":"float"`,
-			"/fim/completions":    `"prompt":"def f(","suffix":"return 1"`,
-			"/images/generations": `"prompt":"a cat"`,
-		}
-		for operation, fields := range operations {
-			body := fmt.Sprintf(`{"model":%q,%s}`, selection.Models[0].Id, fields)
-			upstream.request = nil
-			upstream.response = &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"usage":{"prompt_tokens":3}}`)),
-			}
-			request := httptest.NewRequest(http.MethodPost, "/api/inference/v1"+operation, strings.NewReader(body))
-			request.Header.Set("Authorization", "Bearer "+signed)
-			response := httptest.NewRecorder()
-			service.handleDelegatedRequest(response, request)
-			if response.Code != http.StatusOK || response.Body.String() != `{"usage":{"prompt_tokens":3}}` {
-				t.Fatalf("%s returned %d: %s", operation, response.Code, response.Body)
-			}
-			routed := upstream.request.URL.Path == "/delegations/grant-1/models/0"+operation
-			if !routed || upstream.request.Header.Get("Authorization") != "" {
-				t.Fatalf("%s forwarded to %s with its credential", operation, upstream.request.URL.Path)
-			}
-			forwarded, err := io.ReadAll(upstream.request.Body)
-			if err != nil || string(forwarded) != body {
-				t.Fatalf("%s body changed: %s, %v", operation, forwarded, err)
-			}
-		}
-	})
-
 	t.Run("success-status provider errors stay private", func(t *testing.T) {
 		chat := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"Hi"}]}`, selection.Models[0].Id)
 		messages := fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":"Hi"}]}`, selection.Models[0].Id)

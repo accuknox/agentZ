@@ -135,11 +135,11 @@ func TestResolve(t *testing.T) {
 			want: []gatewayapi.FieldError{
 				{
 					Field:   "steps.0.script",
-					Message: "required unless retry_of names an earlier step",
+					Message: "required for a new step",
 				},
 				{
 					Field:   "steps.0.timeout_seconds",
-					Message: "required unless retry_of names an earlier step",
+					Message: "required for a new step",
 				},
 			},
 		},
@@ -173,7 +173,7 @@ func TestResolve(t *testing.T) {
 			want: []gatewayapi.FieldError{
 				{
 					Field:   "steps.0.subagent",
-					Message: "required unless retry_of names an earlier step",
+					Message: "required for a new step",
 				},
 			},
 		},

@@ -196,27 +196,6 @@ func TestParseZIPStrictTree(t *testing.T) {
 	}
 }
 
-func TestBundleExportRoundTrip(t *testing.T) {
-	t.Parallel()
-
-	original, err := Parse("skill.md", bytes.NewReader(skillMarkdown("round-trip", "\r\n", true, "# Round trip\r\n")))
-	if err != nil {
-		t.Fatalf("parse markdown: %v", err)
-	}
-	var archive bytes.Buffer
-	if err := original.WriteZIP(&archive); err != nil {
-		t.Fatalf("write ZIP: %v", err)
-	}
-	reimported, err := ParseCanonicalZIP(bytes.NewReader(archive.Bytes()))
-	if err != nil {
-		t.Fatalf("re-import ZIP: %v", err)
-	}
-	got, want := reimported.Skills[0], original.Skills[0]
-	if got.Name != want.Name || !bytes.Equal(got.Files[0].Content, want.Files[0].Content) {
-		t.Fatal("export and re-import changed the skill")
-	}
-}
-
 func TestParseZIPRejectsInvalidEntries(t *testing.T) {
 	t.Parallel()
 

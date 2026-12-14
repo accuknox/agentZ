@@ -9759,7 +9759,7 @@ components:
           type: integer
           minimum: 1
           maximum: 86400
-          description: Running time limit. It counts only the time the step's command runs, never time spent queued for quota or starting.
+          description: Running time limit, required for a new step. It counts only the time the step's command runs, never time spent queued for quota or starting.
 
     SubmitStepsRequest:
       type: object

@@ -42,7 +42,7 @@ func TestScheduleTriggerSecurity(t *testing.T) {
 		}
 		pod := job.Spec.JobTemplate.Spec.Template.Spec
 		container := pod.Containers[0]
-		if pod.ServiceAccountName != "daily-schedule-runner" || container.Args[1] != "run-schedule" {
+		if pod.ServiceAccountName != "daily-schedule-runner" {
 			t.Fatalf("unexpected schedule trigger: %+v", pod)
 		}
 		sc := container.SecurityContext

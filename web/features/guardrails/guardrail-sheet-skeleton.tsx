@@ -51,7 +51,7 @@ export function GuardrailSheetSkeleton({
         }
       }}
     >
-      <SheetContent size="half">
+      <SheetContent placeholder size="half">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <Skeleton className="size-4" />

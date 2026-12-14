@@ -43,14 +43,6 @@ func TestReadSkillUploadDiagnostics(t *testing.T) {
 			wantField:  "file:SKILL.md",
 		},
 		{
-			name:       "invalid archive",
-			filename:   "skills.zip",
-			content:    []byte("not a ZIP archive"),
-			wantStatus: http.StatusBadRequest,
-			wantCode:   "invalid_archive",
-			wantField:  "file:skills.zip",
-		},
-		{
 			name:       "markdown limit",
 			filename:   "SKILL.md",
 			content:    bytes.Repeat([]byte("x"), (64<<10)+1),

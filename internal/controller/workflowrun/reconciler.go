@@ -631,8 +631,3 @@ func (r *Reconciler) markPending(ctx context.Context, run *agentzv1alpha1.Workfl
 		status.SetCondition(progressing)
 	})
 }
-
-func setActiveConditions(status *agentzv1alpha1.WorkflowRunStatus, generation int64, reason, message string) {
-	status.SetCondition(ctrlutil.Condition(generation, agentzv1alpha1.WorkflowRunConditionReady, metav1.ConditionFalse, reason, message))
-	status.SetCondition(ctrlutil.Condition(generation, agentzv1alpha1.WorkflowRunConditionProgressing, metav1.ConditionTrue, reason, message))
-}

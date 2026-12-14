@@ -422,10 +422,13 @@ func listScopedWithInherited[T any](ctx context.Context, s *Service, access reso
 	if err != nil || access.workspaceID == "" {
 		return local, err
 	}
-	selected, org, err := s.inheritedSelection(ctx, access, kind)
+	selected, err := s.selectedOrganizationResourceNames(ctx, access.workspaceID, access.organizationID, kind)
 	if err != nil || len(selected) == 0 {
 		return local, err
 	}
+	org := access
+	org.workspaceID = ""
+	org.namespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.organizationID)
 	inherited, err := list(org, selected)
 	if err != nil {
 		return nil, err

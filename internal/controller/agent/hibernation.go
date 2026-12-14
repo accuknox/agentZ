@@ -325,11 +325,14 @@ func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) 
 			continue
 		}
 		statuses := pod.Status.ContainerStatuses
-		running := len(statuses) > 0 && !slices.ContainsFunc(statuses, func(c corev1.ContainerStatus) bool {
+		stage = max(stage, 1)
+		if len(statuses) == 0 {
+			continue
+		}
+		waiting := slices.ContainsFunc(statuses, func(c corev1.ContainerStatus) bool {
 			return c.State.Running == nil
 		})
-		stage = max(stage, 1)
-		if running {
+		if !waiting {
 			stage = 2
 		}
 	}

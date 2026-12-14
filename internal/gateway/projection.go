@@ -258,7 +258,8 @@ func (s *Service) reconcileGrant(ctx context.Context, grant gatewaydb.GatewayLis
 
 func (s *Service) deleteProjection(ctx context.Context, obj ctrlclient.Object) error {
 	version := obj.GetResourceVersion()
-	return ctrlclient.IgnoreNotFound(s.kube.client.Delete(ctx, obj, ctrlclient.Preconditions{ResourceVersion: &version}))
+	err := s.kube.client.Delete(ctx, obj, ctrlclient.Preconditions{ResourceVersion: &version})
+	return ctrlclient.IgnoreNotFound(err)
 }
 
 func (s *Service) deleteProjected(ctx context.Context, objects map[projectedKey]ctrlclient.Object) error {

@@ -270,15 +270,6 @@ func (s *Service) workspaceResourceSelection(ctx context.Context, workspaceID, o
 	return selected, nil
 }
 
-// inheritedSelection returns the Organisation resources of kind that the
-// Workspace in access selected, with access rescoped to the Organisation.
-func (s *Service) inheritedSelection(ctx context.Context, access resourceAccess, kind agentzv1alpha1.OrganizationResourceKind) (map[string]struct{}, resourceAccess, error) {
-	selected, err := s.selectedOrganizationResourceNames(ctx, access.workspaceID, access.organizationID, kind)
-	access.workspaceID = ""
-	access.namespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.organizationID)
-	return selected, access, err
-}
-
 func (s *Service) selectedOrganizationResourceNames(ctx context.Context, workspaceID, organizationID string, kind agentzv1alpha1.OrganizationResourceKind) (map[string]struct{}, error) {
 	selected, err := s.workspaceResourceSelection(ctx, workspaceID, organizationID)
 	if err != nil {

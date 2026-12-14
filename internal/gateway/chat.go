@@ -1053,7 +1053,8 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 		ID:     auth.claims.BrowserSessionID,
 		UserID: access.userID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expiry.After(time.Now()) {
+	expired := err == nil && !expiry.After(time.Now())
+	if errors.Is(err, pgx.ErrNoRows) || expired {
 		apiutil.WriteError(w, r, apiutil.Unauthorized("browser session has expired", nil))
 		return
 	}

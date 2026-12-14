@@ -202,7 +202,8 @@ func (s *Service) routes() http.Handler {
 				status = statusErr.StatusCode()
 			}
 			message := "request does not match the API contract. Correct the listed fields and retry"
-			apiutil.WriteError(w, r, apiutil.NewError(status, "invalid_request", message, err, openAPIRequestFields(err)...))
+			fields := openAPIRequestFields(err)
+			apiutil.WriteError(w, r, apiutil.NewError(status, "invalid_request", message, err, fields...))
 		},
 		DoNotValidateServers: true,
 	}))
@@ -327,27 +328,20 @@ func requestLog(next http.Handler) http.Handler {
 			}
 			attrs = append(attrs, slog.String("auth_reason", reason))
 		}
-		if rec.cause != nil && shouldLogRequestCause(r.Context(), rec.status) {
+		failed := rec.status >= http.StatusInternalServerError
+		rejected := rec.status >= http.StatusBadRequest
+		logCause := failed || rec.status == http.StatusOK || rejected && debug
+		if rec.cause != nil && logCause {
 			attrs = append(attrs, slog.Any("err", rec.cause))
 		}
-		if rec.status >= http.StatusInternalServerError {
+		if failed {
 			slog.LogAttrs(r.Context(), slog.LevelError, "gateway request completed", attrs...)
 			return
 		}
-		if rec.status >= http.StatusBadRequest && debug {
+		if rejected && debug {
 			slog.LogAttrs(r.Context(), slog.LevelDebug, "gateway request completed", attrs...)
 			return
 		}
 		slog.LogAttrs(r.Context(), slog.LevelInfo, "gateway request completed", attrs...)
 	})
-}
-
-func shouldLogRequestCause(ctx context.Context, status int) bool {
-	if status >= http.StatusInternalServerError || status == http.StatusOK {
-		return true
-	}
-	if status < http.StatusBadRequest {
-		return false
-	}
-	return slog.Default().Enabled(ctx, slog.LevelDebug)
 }

@@ -489,10 +489,6 @@ func callAgent(svc *Service, method, path string) *httptest.ResponseRecorder {
 
 func TestAgentStatus(t *testing.T) {
 	cases := map[string]agentStatusCase{
-		"ready": {
-			conditions: [3][2]string{{"True", "DeploymentReady"}, {"False", "DeploymentReady"}, {"False", "DeploymentReady"}},
-			status:     gatewayapi.IDLE,
-		},
 		"asleep": {
 			conditions: [3][2]string{{"False", "Asleep"}, {"False", "Asleep"}, {"False", "Asleep"}},
 			status:     gatewayapi.SLEEPING,

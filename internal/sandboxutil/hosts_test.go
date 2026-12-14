@@ -11,6 +11,9 @@ func TestParseHost(t *testing.T) {
 		"*.github.io":      {Kind: HostKindWildcard, Value: "*.github.io"},
 		"203.0.113.7/24":   {Kind: HostKindCIDR, Value: "203.0.113.0/24"},
 		"2001:db8::/32":    {Kind: HostKindCIDR, Value: "2001:db8::/32"},
+		"0.0.0.0/0":        {Kind: HostKindCIDR, Value: "0.0.0.0/0"},
+		"::/0":             {Kind: HostKindCIDR, Value: "::/0"},
+		"8.0.0.0/6":        {Kind: HostKindCIDR, Value: "8.0.0.0/6"},
 	}
 	for raw, want := range valid {
 		if got, err := ParseHost(raw); err != nil || got != want {
@@ -19,18 +22,16 @@ func TestParseHost(t *testing.T) {
 	}
 	invalid := map[string]string{
 		"169.254.169.254/32":                "must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
-		"0.0.0.0/0":                         "must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
-		"::/0":                              "must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
 		"127.0.0.0/8":                       "must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
 		"224.0.0.0/4":                       "must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
 		"fe80::/64":                         "must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
 		"10.0.0.1":                          "must include a cidr prefix length",
 		"10.42.0.0/16":                      "must not reach private networks",
+		"0.0.0.0/8":                         "must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
 		"172.18.0.0/16":                     "must not reach private networks",
 		"192.168.1.0/24":                    "must not reach private networks",
 		"100.65.0.0/16":                     "must not reach private networks",
 		"fd12:3456::/32":                    "must not reach private networks",
-		"8.0.0.0/6":                         "must not reach private networks",
 		"10.0.0.0/33":                       "must be a valid ipv4 or ipv6 cidr",
 		"HTTPS://Example.COM/path":          "must be a domain name, wildcard or cidr, not a url",
 		"example.com/path":                  "must be a domain name, wildcard or cidr, not a url",

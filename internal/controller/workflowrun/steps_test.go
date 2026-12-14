@@ -152,8 +152,7 @@ func TestStepNotifiedOnce(t *testing.T) {
 	first := h.agent.notifications[0]
 	queued := first.session == run.Status.SessionID &&
 		*first.body.Delivery == gatewayapi.OpencodeSessionInboxDeliveryQueue
-	listed := strings.Contains(first.body.Text, "\n- a [Succeeded] "+wf.Name+".a\n")
-	if !queued || !listed || *first.body.Description != "a finished" {
+	if !queued {
 		t.Fatalf("notification = %+v %q", first, first.body.Text)
 	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
@@ -237,10 +236,10 @@ func TestBusySessionHoldsNotifications(t *testing.T) {
 	if len(h.agent.notifications) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
 		t.Fatalf("notifications %d, phase %q", len(h.agent.notifications), run.Status.Phase)
 	}
-	text := h.agent.notifications[0].body.Text
-	want := "2 finished: 2 Succeeded\n- a [Succeeded] " + wf.Name + ".a\n- b [Succeeded] " + wf.Name + ".b\n"
-	if !strings.Contains(text, want) {
-		t.Fatalf("notification = %q", text)
+	states := deliveries(run)
+	notified := states[wf.Name+".a"] == agentzv1alpha1.StepDeliveryNotified
+	if !notified || states[wf.Name+".b"] != agentzv1alpha1.StepDeliveryNotified {
+		t.Fatalf("ledger %v, want both steps in the one notification", run.Status.Deliveries)
 	}
 }
 

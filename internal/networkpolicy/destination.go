@@ -62,25 +62,40 @@ var errReservedAddress = errors.New(
 	"must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
 )
 
-// CheckCIDR rejects a tenant-supplied range that reaches reserved addresses.
+// CheckCIDR rejects a tenant-supplied range that lies within reserved
+// addresses. A wider range is admitted; PublicCIDRRule carves them out of it.
 func CheckCIDR(prefix netip.Prefix) error {
-	for _, reserved := range reservedPrefixes {
-		if reserved.Overlaps(prefix) {
-			return errReservedAddress
-		}
+	if slices.ContainsFunc(reservedPrefixes, func(reserved netip.Prefix) bool { return within(prefix, reserved) }) {
+		return errReservedAddress
 	}
 	return nil
 }
 
-// CheckPublicCIDR rejects a range that reaches reserved or private addresses.
+// CheckPublicCIDR rejects a range that lies within reserved or private addresses.
 func CheckPublicCIDR(prefix netip.Prefix) error {
 	if err := CheckCIDR(prefix); err != nil {
 		return err
 	}
-	if slices.ContainsFunc(privatePrefixes, prefix.Overlaps) {
+	if slices.ContainsFunc(privatePrefixes, func(private netip.Prefix) bool { return within(prefix, private) }) {
 		return errors.New("must not reach private networks")
 	}
 	return nil
+}
+
+// PublicCIDRRule permits prefix except the reserved and private ranges inside
+// it, so 0.0.0.0/0 reaches only the public internet.
+func PublicCIDRRule(prefix netip.Prefix) ciliumapi.CIDRRule {
+	rule := ciliumapi.CIDRRule{Cidr: ciliumapi.CIDR(prefix.String())}
+	for _, except := range slices.Concat(reservedPrefixes, privatePrefixes) {
+		if except.Bits() > prefix.Bits() && within(except, prefix) {
+			rule.ExceptCIDRs = append(rule.ExceptCIDRs, ciliumapi.CIDR(except.String()))
+		}
+	}
+	return rule
+}
+
+func within(inner, outer netip.Prefix) bool {
+	return outer.Bits() <= inner.Bits() && outer.Contains(inner.Addr())
 }
 
 // CheckHost rejects a tenant-supplied host that may never be a destination:

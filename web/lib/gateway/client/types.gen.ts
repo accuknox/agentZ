@@ -1403,7 +1403,7 @@ export type StepDefinition = {
    */
   outputs?: Array<StepOutput>
   /**
-   * Running time limit. It counts only the time the step's command runs, never time spent queued for quota or starting.
+   * Running time limit, required for a new step. It counts only the time the step's command runs, never time spent queued for quota or starting.
    */
   timeout_seconds?: number
 }

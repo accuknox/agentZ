@@ -108,7 +108,12 @@ async function AgentOwnershipContent({
             />
           ),
           Source: <AccessSourceChip source="Ownership" />,
-          "Last transfer": <RelativeDateTime value={detail.owner.updated_at} />,
+          "Last transfer":
+            detail.owner.updated_at === detail.owner.created_at ? (
+              "Never"
+            ) : (
+              <RelativeDateTime value={detail.owner.updated_at} />
+            ),
         }}
       />
     </div>

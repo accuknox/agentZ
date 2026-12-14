@@ -193,3 +193,53 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 		t.Fatalf("ValidateCreate() error = %v, want approved embeddings allowed", err)
 	}
 }
+
+func TestValidatorValidateCreateRequiresImageCapableAttachmentModel(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme() error = %v", err)
+	}
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme() error = %v", err)
+	}
+	const ns = "workspace"
+	text := []agentzv1alpha1.InferenceModelModality{agentzv1alpha1.InferenceModelModalityText}
+	vision := []agentzv1alpha1.InferenceModelModality{agentzv1alpha1.InferenceModelModalityText, agentzv1alpha1.InferenceModelModalityImage}
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   ns,
+			Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: ns},
+		}},
+		&agentzv1alpha1.InferenceProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: ns},
+			Spec: agentzv1alpha1.InferenceProviderSpec{
+				Models: []agentzv1alpha1.InferenceModel{
+					{ID: "text", Modalities: agentzv1alpha1.InferenceModelModalities{Input: vision}},
+					{ID: "vision", Capabilities: agentzv1alpha1.InferenceModelCapabilities{Attachment: true}, Modalities: agentzv1alpha1.InferenceModelModalities{Input: vision}},
+					{ID: "files", Capabilities: agentzv1alpha1.InferenceModelCapabilities{Attachment: true}, Modalities: agentzv1alpha1.InferenceModelModalities{Input: text}},
+				},
+			},
+		},
+	).Build()
+	ref := func(model string) agentzv1alpha1.InferenceModelRef {
+		return agentzv1alpha1.InferenceModelRef{Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: "provider", Model: model}
+	}
+	for model, accepted := range map[string]bool{"text": false, "vision": true, "files": false} {
+		attachment := ref(model)
+		sandbox := &agentzv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: ns},
+			Spec: agentzv1alpha1.SandboxSpec{Inference: agentzv1alpha1.SandboxInference{
+				Models:          []agentzv1alpha1.InferenceModelRef{ref("text"), ref("vision"), ref("files")},
+				DefaultModel:    ref("text"),
+				AttachmentModel: &attachment,
+			}},
+		}
+		_, err := NewValidator(client).ValidateCreate(context.Background(), sandbox)
+		rejected := apierrors.IsInvalid(err) && strings.Contains(err.Error(), "spec.inference.attachmentModel: Invalid value")
+		if accepted != (err == nil) || !accepted && !rejected {
+			t.Errorf("attachment model %s: ValidateCreate() = %v, want accepted %v", model, err, accepted)
+		}
+	}
+}

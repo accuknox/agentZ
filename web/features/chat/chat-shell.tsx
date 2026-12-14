@@ -24,6 +24,7 @@ import { codingGitOptions, codingThreadOptions } from "@/lib/coding/review"
 import { toast } from "sonner"
 import { nanoid } from "nanoid"
 import { workflowRunPath } from "@/lib/workflow-routes"
+import { agentzMetadata } from "@/lib/opencode/metadata"
 import { useSessionDeletion } from "./session-deletion"
 import { threadStateOptions } from "./thread"
 
@@ -241,12 +242,9 @@ export function ChatShell({
     enabled: Boolean(activeSessionId) && agent?.status === "IDLE" && !deletion,
     select: (session) => {
       if (!session) return null
-      const workflow = session.metadata?.["agentz.dev/workflow"]
-      const run = session.metadata?.["agentz.dev/workflow-run"]
-      const workflowRun =
-        typeof workflow === "string" && workflow && typeof run === "string" && run
-          ? { workflow, run }
-          : undefined
+      const { "agentz.dev/workflow": workflow, "agentz.dev/workflow-run": run } =
+        agentzMetadata.parse(session.metadata)
+      const workflowRun = workflow && run ? { workflow, run } : undefined
       return { title: session.title, workflowRun }
     },
   })

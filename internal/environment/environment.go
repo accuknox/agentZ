@@ -119,7 +119,8 @@ type Environments struct {
 	admitting sync.Mutex
 }
 
-// New validates cfg. reader must bypass caches because it counts active builds.
+// New validates cfg. reader must bypass caches because it counts active builds
+// and reads build pods, which the manager does not cache.
 func New(ctx context.Context, c client.Client, reader client.Reader, cfg Config) (*Environments, error) {
 	var opts []name.Option
 	if cfg.Insecure {
@@ -333,7 +334,7 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 			return fmt.Sprintf("build Job %s succeeded but %s is not in the registry", jobName, image), nil
 		case batchv1.JobFailed:
 			pods := &corev1.PodList{}
-			err := e.client.List(ctx, pods, client.InNamespace(e.config.Namespace), client.MatchingLabels{batchv1.JobNameLabel: jobName})
+			err := e.reader.List(ctx, pods, client.InNamespace(e.config.Namespace), client.MatchingLabels{batchv1.JobNameLabel: jobName})
 			if err != nil {
 				return "", fmt.Errorf("list build pods of %s: %w", jobName, err)
 			}

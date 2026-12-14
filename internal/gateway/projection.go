@@ -529,7 +529,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 				ciliumlabels.NewLabel("io.kubernetes.pod.namespace", s.cfg.DelegationNamespace, ciliumlabels.LabelSourceK8s),
 			)
 		}
-		egress := networkpolicy.ExternalEgress(targets)
+		egress := networkpolicy.TenantEgress(targets)
 		egress = append(egress, networkpolicy.ServiceEgress(owner.Namespace, mcp.ExtAuthServiceName, 18084)...)
 		egress = append(egress, networkpolicy.ServiceEgress("agentgateway-system", "agentgateway", 9978)...)
 		objects = append(objects, &ciliumv2.CiliumNetworkPolicy{
@@ -538,6 +538,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			Spec: &ciliumapi.Rule{
 				EndpointSelector: networkpolicy.GatewayPods(owner.Name),
 				Egress:           egress,
+				EgressDeny:       networkpolicy.MetadataEgressDeny(),
 				Ingress:          []ciliumapi.IngressRule{networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{source}, "8080")},
 			},
 		})
@@ -865,7 +866,6 @@ func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardr
 	if err != nil {
 		return err
 	}
-	targets = append(targets, target)
 	backend := &agw.AgentgatewayBackend{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: agw.GroupVersion.String(),
@@ -913,7 +913,8 @@ func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardr
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: &ciliumapi.Rule{
 			EndpointSelector: networkpolicy.GatewayPods("delegations"),
-			Egress:           networkpolicy.ExternalEgress(targets),
+			Egress:           append(networkpolicy.TenantEgress(targets), networkpolicy.ExternalEgress([]networkpolicy.Target{target})...),
+			EgressDeny:       networkpolicy.MetadataEgressDeny(),
 		},
 	}
 	objects := []ctrlclient.Object{backend, route, policy, network}

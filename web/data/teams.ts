@@ -766,7 +766,7 @@ export const getTeamIdentity = cache(async (orgSlug: string, teamId: string) => 
   const actor = await getTeamActor(orgSlug)
   if (!actor) return
   const { teams } = await readTeams(actor.organizationId, undefined, teamId)
-  return teams[0]
+  return teams[0] ?? null
 })
 
 export const getTeamMembers = cache(async (orgSlug: string, teamId: string) => {

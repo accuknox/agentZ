@@ -63,6 +63,12 @@ const defaultFormValues: McpFormInput = {
   bearer_location_header_prefix: "Bearer",
 }
 
+const authModes = [
+  { value: "oauth", label: "OAuth" },
+  { value: "bearer", label: "Bearer token" },
+  { value: "none", label: "None" },
+] as const satisfies { value: McpFormInput["auth_mode"]; label: string }[]
+
 const serverErrorFields = [
   "name",
   "endpoint_url",
@@ -83,6 +89,11 @@ function applyServerErrors(
 
   const messages = new Map<FieldPath<McpFormInput>, string[]>()
   for (const error of state.error.errors) {
+    // Admission rejects the stored URL under the resource's field path.
+    if (error.field === "endpoint.url" || error.field === "spec.endpoint.url") {
+      messages.set("endpoint_url", [...(messages.get("endpoint_url") ?? []), error.message])
+      continue
+    }
     if (isServerErrorField(error.field)) {
       messages.set(error.field, [...(messages.get(error.field) ?? []), error.message])
       continue
@@ -132,7 +143,7 @@ export function McpSheet({
   )
   const form = useForm<McpFormInput, undefined, McpFormValues>({
     resolver: zodResolver(mcpFormSchema),
-    mode: "onBlur",
+    mode: "onSubmit",
     reValidateMode: "onChange",
     defaultValues: defaultFormValues,
   })
@@ -252,7 +263,8 @@ export function McpSheet({
   const authenticationIncomplete =
     authMode === "bearer"
       ? !form.getValues("bearer_token")?.trim()
-      : requiredConditionalFields.some((fieldName) => !form.getValues(fieldName)?.trim())
+      : authMode === "oauth" &&
+        requiredConditionalFields.some((fieldName) => !form.getValues(fieldName)?.trim())
   const submitDisabledReason =
     submitPending || isValid
       ? undefined
@@ -339,24 +351,17 @@ export function McpSheet({
                     control={form.control}
                     render={({ field }) => (
                       <ButtonGroup>
-                        <Button
-                          type="button"
-                          variant={field.value === "oauth" ? "secondary" : "ghost"}
-                          onClick={() => {
-                            field.onChange("oauth")
-                          }}
-                        >
-                          OAuth
-                        </Button>
-                        <Button
-                          type="button"
-                          variant={field.value === "bearer" ? "secondary" : "ghost"}
-                          onClick={() => {
-                            field.onChange("bearer")
-                          }}
-                        >
-                          Bearer token
-                        </Button>
+                        {authModes.map(({ value, label }) => (
+                          <Button
+                            key={value}
+                            type="button"
+                            variant={field.value === value ? "secondary" : "ghost"}
+                            aria-pressed={field.value === value}
+                            onClick={() => field.onChange(value)}
+                          >
+                            {label}
+                          </Button>
+                        ))}
                       </ButtonGroup>
                     )}
                   />
@@ -368,14 +373,16 @@ export function McpSheet({
 
                   {...endpoint}
                 />
-                <McpAuthentication
-                  authMode={authMode}
-                  oauthCallbackURL={oauthCallbackURL}
-                  oauthClientCredentialsRequired={oauthClientCredentialsRequired}
-                  oauthAdvancedRequiredFields={oauthAdvancedRequiredFields}
-                  discoveryWarningVisible={Boolean(warning)}
-                  discoveredAdditionalScopes={discoveredAdditionalScopes}
-                />
+                {authMode === "none" ? null : (
+                  <McpAuthentication
+                    authMode={authMode}
+                    oauthCallbackURL={oauthCallbackURL}
+                    oauthClientCredentialsRequired={oauthClientCredentialsRequired}
+                    oauthAdvancedRequiredFields={oauthAdvancedRequiredFields}
+                    discoveryWarningVisible={Boolean(warning)}
+                    discoveredAdditionalScopes={discoveredAdditionalScopes}
+                  />
+                )}
                 <ExtraHeaders />
               </FieldGroup>
               {submitError ? (

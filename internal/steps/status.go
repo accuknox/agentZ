@@ -116,7 +116,11 @@ func readStatus(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pen
 		})
 		requested, cancel := cancelRequested(wf)
 		confirmed := Canceled(wf)
-		starts, err := recordedStarts(wf)
+		starts, err := recordedTimes(wf, startedAnnotation)
+		if err != nil {
+			return gatewayapi.GetStepsResponse{}, err
+		}
+		finishes, err := recordedTimes(wf, finishedAnnotation)
 		if err != nil {
 			return gatewayapi.GetStepsResponse{}, err
 		}
@@ -170,6 +174,9 @@ func readStatus(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pen
 				observe(&step, node, podByNode[node.ID], position)
 				if at, ok := starts[node.ID]; ok && step.StartedAt == nil {
 					step.StartedAt = &at
+				}
+				if at, ok := finishes[node.ID]; ok && step.CompletedAt == nil && Finished(step.Status) {
+					step.CompletedAt = &at
 				}
 			}
 			if cancel && stoppedBy(step, requested) {
@@ -371,9 +378,12 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 		return exited(int(main.Terminated.ExitCode))
 	}
 	for _, output := range step.Outputs {
-		missing := agentzv1alpha1.StepOutputsDir + "/" + output.Name + " "
-		if wait.Terminated != nil && strings.Contains(wait.Terminated.Message, missing) {
+		switch saved := wait.Terminated; {
+		case saved == nil:
+		case strings.Contains(saved.Message, agentzv1alpha1.StepOutputsDir+"/"+output.Name+" "):
 			return "Did not write its declared output " + output.Name
+		case strings.Contains(saved.Message, outputKey("", output.Name)+tooLarge):
+			return "Output " + output.Name + tooLarge
 		}
 	}
 	return "Could not save its outputs"

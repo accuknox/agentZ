@@ -346,7 +346,7 @@ export function PoolSheet({
                 render={({ field, fieldState }) => (
                   <Field orientation="horizontal" data-invalid={fieldState.invalid}>
                     <div>
-                      <FieldLabel>Automatic failover</FieldLabel>
+                      <FieldLabel htmlFor="pool-automatic-failover">Automatic failover</FieldLabel>
                       <FieldDescription>
                         When the active model keeps failing, new requests move to the next model
                         until it recovers.
@@ -354,6 +354,7 @@ export function PoolSheet({
                       <FieldError errors={[fieldState.error]} />
                     </div>
                     <Switch
+                      id="pool-automatic-failover"
                       checked={field.value}
                       aria-invalid={fieldState.invalid}
                       onBlur={field.onBlur}
@@ -567,8 +568,11 @@ function SortableMember({
           name={`members.${index}.provider`}
           render={({ field, fieldState }) => (
             <Field data-invalid={fieldState.invalid}>
-              <FieldLabel>Provider {index + 1}</FieldLabel>
+              <FieldLabel htmlFor={`pool-member-${index}-provider`}>
+                Provider {index + 1}
+              </FieldLabel>
               <MemberPicker
+                id={`pool-member-${index}-provider`}
                 value={`${member.scope}:${field.value}`}
                 placeholder="Choose a provider"
                 items={providers.map((candidate) => ({
@@ -618,8 +622,9 @@ function SortableMember({
           name={`members.${index}.model`}
           render={({ field, fieldState }) => (
             <Field data-invalid={fieldState.invalid}>
-              <FieldLabel>Model</FieldLabel>
+              <FieldLabel htmlFor={`pool-member-${index}-model`}>Model</FieldLabel>
               <MemberPicker
+                id={`pool-member-${index}-model`}
                 value={field.value}
                 placeholder={provider ? "Choose a model" : "Choose a provider first"}
                 disabled={!provider}
@@ -666,6 +671,7 @@ function SortableMember({
 /* eslint-enable react-hooks/refs */
 
 function MemberPicker({
+  id,
   value,
   placeholder,
   items,
@@ -674,6 +680,7 @@ function MemberPicker({
   onBlur,
   onChange,
 }: {
+  id: string
   value: string
   placeholder: string
   items: Array<{
@@ -701,6 +708,7 @@ function MemberPicker({
     >
       <PopoverTrigger asChild>
         <Button
+          id={id}
           type="button"
           variant="outline"
           role="combobox"

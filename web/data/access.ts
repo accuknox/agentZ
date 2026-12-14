@@ -72,7 +72,7 @@ function grantSources(grant: Grant, workspaceNames: Map<string, string>, prefix:
   if (!resource || !action || grant.role === null) return []
   const role = grant.role
   return ids.flatMap((workspaceId) => {
-    const scope = workspaceId === null ? "Organisation" : workspaceNames.get(workspaceId)
+    const scope = workspaceId === null ? "Organization" : workspaceNames.get(workspaceId)
     return scope
       ? [
           {

@@ -165,9 +165,6 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	for i := range result.Executions {
-		if run := result.Executions[i].Run; run != nil {
-			result.Executions[i].RunReason = new(run.Message)
-		}
 		result.Executions[i].Transcript = nil
 		result.Executions[i].Run = nil
 	}
@@ -358,11 +355,12 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	if input.Judge == nil || row.State != "completed" {
-		apiutil.WriteError(w, r, apiutil.Conflict("Choose a judge after execution finishes", nil))
+	if row.State != "completed" {
+		apiutil.WriteError(w, r, apiutil.Conflict("Judge again after execution finishes", nil))
 		return
 	}
-	fields, err := s.validateEvaluationModels(r.Context(), access.namespace, agentName, nil, *input.Judge)
+	judge := ptr.Deref(input.Judge, result.Request.Judge)
+	fields, err := s.validateEvaluationModels(r.Context(), access.namespace, agentName, nil, judge)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("validate evaluation models", err))
 		return
@@ -388,7 +386,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "no_evidence", "No complete transcripts are available to judge", nil))
 		return
 	}
-	result.Request.Judge = *input.Judge
+	result.Request.Judge = judge
 	if input.JudgeInstructions != nil {
 		result.Request.JudgeInstructions = input.JudgeInstructions
 	}
@@ -417,9 +415,6 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	for i := range result.Executions {
-		if run := result.Executions[i].Run; run != nil {
-			result.Executions[i].RunReason = new(run.Message)
-		}
 		result.Executions[i].Transcript = nil
 		result.Executions[i].Run = nil
 	}
@@ -703,11 +698,18 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 			if execution.Model.Variant != nil {
 				model.Variant = *execution.Model.Variant
 			}
+			var agent agentzv1alpha1.Agent
+			if err := s.kube.client.Get(ctx, client.ObjectKey{Namespace: job.TenantNamespace, Name: job.AgentName}, &agent); err != nil {
+				return err
+			}
 			run = agentzv1alpha1.WorkflowRun{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      execution.RunName,
 					Namespace: job.TenantNamespace,
 					Labels:    map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: result.Id.String()},
+					OwnerReferences: []metav1.OwnerReference{
+						*metav1.NewControllerRef(&agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent")),
+					},
 				},
 				Spec: agentzv1alpha1.WorkflowRunSpec{
 					AgentName:      job.AgentName,
@@ -742,7 +744,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 			continue
 		}
 		execution.State = gatewayapi.EvaluationExecutionStateRunning
-		execution.RunStatus = new(gatewayapi.WorkflowRunStatus(run.Status.Phase))
+		execution.RunStatus = new(workflow.RunStatus(run.Status.Phase))
 		if !run.Status.Phase.Terminal() {
 			continue
 		}

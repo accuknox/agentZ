@@ -81,7 +81,7 @@ const formSchema = z.object({
     }),
     { error: "Extra headers must be a list" }
   ),
-  auth_mode: z.enum(["bearer", "oauth"], { error: "Select an authentication mode" }),
+  auth_mode: z.enum(["oauth", "bearer", "none"], { error: "Select an authentication mode" }),
   oauth_discovery_state: z
     .enum(["idle", "discovering", "success", "manual"], {
       error: "OAuth discovery state is invalid",
@@ -186,6 +186,8 @@ export const mcpFormSchema = formSchema.superRefine((value, ctx) => {
       })
     }
   }
+
+  if (value.auth_mode === "none") return
 
   if (value.auth_mode === "bearer") {
     if (!value.bearer_token) {
@@ -302,7 +304,7 @@ export type ParsedMcpForm = {
     insecure_skip_verify: boolean
     headers: Record<string, string>
   }
-  authMode: "bearer" | "oauth"
+  authMode: McpFormValues["auth_mode"]
   bearerToken?: string
   bearerLocation?: McpConnectionAuthLocation
   oauth: {

@@ -35,11 +35,31 @@ func newEnvironmentTest(t *testing.T, sandboxStatus agentzv1alpha1.SandboxStatus
 		Scope: agentzv1alpha1.ResourceScopeOrganisation,
 		Name:  "python",
 	}})
+	model := agentzv1alpha1.InferenceModelRef{
+		Scope:    agentzv1alpha1.ResourceScopeOrganisation,
+		Provider: "openai",
+		Model:    "gpt",
+	}
+	text := agentzv1alpha1.InferenceModelModalities{
+		Input:  []agentzv1alpha1.InferenceModelModality{agentzv1alpha1.InferenceModelModalityText},
+		Output: []agentzv1alpha1.InferenceModelModality{agentzv1alpha1.InferenceModelModalityText},
+	}
 	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree},
 		agt,
+		&agentzv1alpha1.InferenceProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "openai", Namespace: tenantName},
+			Spec: agentzv1alpha1.InferenceProviderSpec{
+				Kind:   agentzv1alpha1.InferenceProviderKindOpenAI,
+				Models: []agentzv1alpha1.InferenceModel{{ID: "gpt", Modalities: text}},
+			},
+		},
 		&agentzv1alpha1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: tenantName},
-			Status:     sandboxStatus,
+			Spec: agentzv1alpha1.SandboxSpec{Inference: agentzv1alpha1.SandboxInference{
+				Models:       []agentzv1alpha1.InferenceModelRef{model},
+				DefaultModel: model,
+			}},
+			Status: sandboxStatus,
 		},
 		&agentzv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: tenantName},
@@ -374,5 +394,73 @@ func TestOpencodeConfigOmitsNonChatModels(t *testing.T) {
 	}
 	if got := slices.Sorted(maps.Keys(cfg.Provider["mixed"].Models)); !slices.Equal(got, []string{"chat"}) {
 		t.Fatalf("mixed models = %v, want [chat]", got)
+	}
+}
+
+type selectModelsCase struct {
+	name       string
+	inference  agentzv1alpha1.SandboxInference
+	attachment string
+	fails      bool
+}
+
+// TestSelectModels keeps text-only defaults without an attachment model and
+// rejects a default that is not one of the Sandbox's chat models.
+func TestSelectModels(t *testing.T) {
+	t.Parallel()
+	image := []agentzv1alpha1.InferenceModelModality{
+		agentzv1alpha1.InferenceModelModalityText,
+		agentzv1alpha1.InferenceModelModalityImage,
+	}
+	providers := map[string]*opencodeProviderFile{"openai": {Models: map[string]opencodeModelFile{
+		"text":   {},
+		"vision": {Attachment: true, Modalities: opencodeModelModalitiesFile{Input: image}},
+	}}}
+	ref := func(provider, model string) agentzv1alpha1.InferenceModelRef {
+		return agentzv1alpha1.InferenceModelRef{Provider: provider, Model: model}
+	}
+	vision := ref("openai", "vision")
+	text := ref("openai", "text")
+	cases := []selectModelsCase{
+		{
+			name:      "text-only default",
+			inference: agentzv1alpha1.SandboxInference{DefaultModel: text},
+		},
+		{
+			name:       "vision default",
+			inference:  agentzv1alpha1.SandboxInference{DefaultModel: vision},
+			attachment: "openai/vision",
+		},
+		{
+			name:       "vision attachment",
+			inference:  agentzv1alpha1.SandboxInference{DefaultModel: text, AttachmentModel: &vision},
+			attachment: "openai/vision",
+		},
+		{
+			name:      "text-only attachment",
+			inference: agentzv1alpha1.SandboxInference{DefaultModel: vision, AttachmentModel: &text},
+			fails:     true,
+		},
+		{
+			name:      "default is not a chat model",
+			inference: agentzv1alpha1.SandboxInference{DefaultModel: ref("openai", "embedding")},
+			fails:     true,
+		},
+		{
+			name:      "default provider has no chat models",
+			inference: agentzv1alpha1.SandboxInference{DefaultModel: ref("embeddings", "embedding")},
+			fails:     true,
+		},
+	}
+	for _, tc := range cases {
+		cfg := sandboxConfig{Providers: providers}
+		sandbox := &agentzv1alpha1.Sandbox{Spec: agentzv1alpha1.SandboxSpec{Inference: tc.inference}}
+		err := cfg.selectModels(sandbox)
+		if (err != nil) != tc.fails {
+			t.Fatalf("%s: error = %v, want failure %v", tc.name, err, tc.fails)
+		}
+		if err == nil && cfg.AttachmentModel != tc.attachment {
+			t.Fatalf("%s: attachment model = %q, want %q", tc.name, cfg.AttachmentModel, tc.attachment)
+		}
 	}
 }

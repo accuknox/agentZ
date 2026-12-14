@@ -127,8 +127,18 @@ export function AgentOwnerForm({
               <FieldLabel htmlFor="owner-user-id" required>
                 New owner
               </FieldLabel>
-              <Select name="owner_user_id" value={owner} onValueChange={setOwner}>
-                <SelectTrigger id="owner-user-id" className="w-full" aria-required="true">
+              <Select
+                disabled={candidates.length === 0}
+                name="owner_user_id"
+                value={owner}
+                onValueChange={setOwner}
+              >
+                <SelectTrigger
+                  id="owner-user-id"
+                  className="w-full"
+                  aria-describedby={candidates.length === 0 ? "owner-user-id-empty" : undefined}
+                  aria-required="true"
+                >
                   <SelectValue placeholder="Choose a new owner" />
                 </SelectTrigger>
                 <SelectContent>
@@ -145,6 +155,12 @@ export function AgentOwnerForm({
                   </SelectGroup>
                 </SelectContent>
               </Select>
+              {candidates.length === 0 ? (
+                <FieldDescription id="owner-user-id-empty">
+                  No other user can own this Agent. Owners need the Agent Author permission or
+                  Workspace administration in this Workspace.
+                </FieldDescription>
+              ) : null}
             </Field>
           </FieldGroup>
           <div className="flex justify-end">
@@ -381,7 +397,9 @@ function AgentShareDialogForm({
             )}
             <FieldDescription>
               You may grant only capabilities already allowed by the target&apos;s Workspace
-              permissions.
+              permissions. Use shared Agent is full collaborative use: the recipient can read and
+              post in every chat on this Agent, including yours, edit its files, skills and tools,
+              run, lock and schedule its workflows, and delete schedules with their run history.
             </FieldDescription>
           </Field>
         </FieldGroup>
@@ -602,12 +620,7 @@ function AgentShareActions({
         <DropdownMenuContent align="end">
           <DropdownMenuGroup>
             {targetExists ? (
-              <DropdownMenuItem
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setEditOpen(true)
-                }}
-              >
+              <DropdownMenuItem onSelect={() => setEditOpen(true)}>
                 <Pencil />
                 Edit share
               </DropdownMenuItem>

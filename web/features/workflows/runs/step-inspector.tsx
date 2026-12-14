@@ -61,7 +61,7 @@ export function RunTime({ value, format = "LTS" }: { value?: string; format?: "L
 }
 
 /** StepLinks resolves the attempts a step refers to by id. */
-export type StepLinks = Pick<StepsView, "steps" | "supersededBy" | "batches">
+type StepLinks = Pick<StepsView, "steps" | "supersededBy" | "batches">
 
 type StepProps = {
   source: StepSource

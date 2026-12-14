@@ -12,6 +12,7 @@ import {
 } from "@/lib/gateway/client"
 import {
   runTimeoutSchema,
+  workflowInputValues,
   workflowScheduleArbitraryJSONSchema,
 } from "@/lib/validation/workflow-schedule"
 import {
@@ -127,7 +128,7 @@ export function EvaluationForm({
       if (!timeoutSeconds.success) return
       const values = inputsForm.getValues()
       const typed: Record<string, JsonValue> = {}
-      for (const [name, value] of Object.entries(values.inputs)) {
+      for (const [name, value] of Object.entries(workflowInputValues(values.inputs))) {
         if (value !== undefined && value !== "") typed[name] = value
       }
       const body = {

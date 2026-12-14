@@ -399,7 +399,7 @@ spec:
                     description: Enabled turns on OpenTelemetry trace export.
                     type: boolean
                   traceEndpoint:
-                    description: TraceEndpoint is the OTLP/gRPC trace endpoint in host:port form.
+                    description: TraceEndpoint overrides the platform's OTLP/gRPC trace endpoint, in host:port form.
                     type: string
                 type: object
               tools:

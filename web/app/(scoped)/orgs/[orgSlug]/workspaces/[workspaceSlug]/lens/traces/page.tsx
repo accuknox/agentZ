@@ -98,12 +98,7 @@ async function Content({
     return <RequestError title="Could not load traces" description="Workspace is unavailable" />
   }
   if (!workspace.workspace.capabilities.observability.read) {
-    return (
-      <RequestError
-        title="Could not load traces"
-        description="You do not have Lens access in this Workspace"
-      />
-    )
+    return <AdministrationState kind="forbidden" />
   }
 
   const resolved = resolveTracesSearchParams(searchParams)

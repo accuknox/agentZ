@@ -144,9 +144,9 @@ export function TranscriptRow({
             </Attachments>
           ) : null}
           {row.text.length > 0 ? (
-            <MessageResponse className="text-base font-normal text-message-foreground">
+            <p className="text-base leading-relaxed font-normal wrap-break-word whitespace-pre-wrap text-message-foreground">
               {row.text}
-            </MessageResponse>
+            </p>
           ) : null}
           {row.context?.length ? (
             <Collapsible className="group/context mt-2">

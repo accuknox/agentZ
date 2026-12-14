@@ -29,7 +29,6 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -63,8 +62,6 @@ func (r *Reconciler) reconcileGateway(ctx context.Context, namespace string) err
 		return ctrlutil.Delete(ctx, r.Client,
 			&agentgatewayv1alpha1.AgentgatewayPolicy{ObjectMeta: metav1.ObjectMeta{Name: tracePolicyName, Namespace: namespace}},
 			&agentgatewayv1alpha1.AgentgatewayBackend{ObjectMeta: metav1.ObjectMeta{Name: traceBackendName, Namespace: namespace}},
-			&discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: traceEndpointSliceName, Namespace: namespace}},
-			&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: traceServiceName, Namespace: namespace}},
 			&ciliumv2.CiliumNetworkPolicy{ObjectMeta: gateway},
 			&gwv1.Gateway{ObjectMeta: gateway},
 			&agentgatewayv1alpha1.AgentgatewayParameters{
@@ -403,9 +400,6 @@ func sandboxOwnerReferences(owners []agentzv1alpha1.Sandbox) []metav1.OwnerRefer
 }
 
 func (r *Reconciler) reconcileTracePolicy(ctx context.Context, namespace string, owners []agentzv1alpha1.Sandbox) error {
-	if err := r.deleteTraceEndpointResources(ctx, namespace); err != nil {
-		return err
-	}
 	if err := r.reconcileTraceBackend(ctx, namespace, traceBackendName, owners); err != nil {
 		return err
 	}
@@ -513,13 +507,6 @@ func (r *Reconciler) reconcileTraceBackend(ctx context.Context, namespace, name 
 	return nil
 }
 
-func (r *Reconciler) deleteTraceEndpointResources(ctx context.Context, namespace string) error {
-	return ctrlutil.Delete(ctx, r.Client,
-		&discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: traceEndpointSliceName, Namespace: namespace}},
-		&corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: traceServiceName, Namespace: namespace}},
-	)
-}
-
 func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespace string, owners []agentzv1alpha1.Sandbox) error {
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
@@ -566,7 +553,8 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 		policy.OwnerReferences = sandboxOwnerReferences(owners)
 		policy.Spec = gatewayNetworkPolicySpec(namespace, mcp.GatewayName, r.TraceBackend)
 		policy.Spec.Ingress = ingress
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ExternalEgress(targets)...)
+		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(targets)...)
+		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
 		slices.Sort(extAuthNamespaces)
 		for _, namespace := range slices.Compact(extAuthNamespaces) {
 			policy.Spec.Egress = append(
@@ -616,6 +604,13 @@ func (r *Reconciler) ensureAgentgatewayParameters(ctx context.Context, namespace
 		}
 		parameters.Spec.Resources = r.ProxyResources.DeepCopy()
 		parameters.Spec.Deployment = deployment
+		// A tenant backend name may resolve to loopback, which Cilium cannot
+		// see. Without the admin listener, such a backend cannot reconfigure
+		// or stop the proxy.
+		parameters.Spec.Env = slices.DeleteFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
+			return variable.Name == "ADMIN_ADDR"
+		})
+		parameters.Spec.Env = append(parameters.Spec.Env, corev1.EnvVar{Name: "ADMIN_ADDR", Value: "off"})
 		return nil
 	})
 	return err

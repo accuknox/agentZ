@@ -240,7 +240,7 @@ export default {
       }
       const { screenshot, tabId } = result
       return {
-        metadata: { title: name, tabId },
+        metadata: tabId ? { title: name, tabId } : { title: name },
         content: [
           {
             type: "text",
@@ -299,7 +299,7 @@ export default {
         action: name,
         resources: ["*"],
         save: ["*"],
-        metadata: { tabId: input.tabId },
+        ...(input.tabId ? { metadata: { tabId: input.tabId } } : {}),
       })
       return formatResult(await call(context.sessionID, input, context.signal), context, name)
     }
@@ -362,7 +362,6 @@ export default {
             tabId: true,
             timeoutMs: true,
             locator: true,
-            selector: true,
             x: true,
             y: true,
             button: true,
@@ -386,10 +385,10 @@ export default {
             action: "preview_act",
             resources: ["*"],
             save: ["*"],
-            metadata: { tabId: input.tabId, action },
+            metadata: input.tabId ? { tabId: input.tabId, action } : { action },
           })
           if (action === "upload" && input.paths?.length) {
-            const homePath = process.env.AGENTZ_HOME ?? "/home/agentz"
+            const homePath = "/home/agentz"
             const home = await realpath(homePath)
             const status = zBrowserResult.parse(
               JSON.parse(
@@ -433,7 +432,7 @@ export default {
               {
                 bytes: Buffer.from(await upload.arrayBuffer()),
                 contentType,
-                locator: input.locator ?? input.selector,
+                locator: input.locator,
               }
             )
             return { content: "Uploaded files", metadata: { title: "preview_act", tabId } }

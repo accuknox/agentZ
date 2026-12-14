@@ -2,6 +2,7 @@
 package guardrails
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -21,6 +22,7 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/scope"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -57,12 +59,19 @@ func ValidateConnection(spec api.GuardrailConnectionSpec) error {
 	switch spec.Provider {
 	case "AccuKnox", "Webhook":
 		u, err := url.Parse(spec.Endpoint)
-		valid := err == nil && u.Hostname() != "" && (u.Scheme == "http" || u.Scheme == "https")
+		// The endpoint is public and receives the connection's credentials.
+		valid := err == nil && u.Hostname() != "" && u.Scheme == "https"
 		if !valid || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return errors.New("webhook endpoint must be an HTTP or HTTPS URL without credentials, query, or fragment")
+			return errors.New("webhook endpoint must be an HTTPS URL without credentials, query, or fragment")
 		}
 		if u.Path != "" && u.Path != "/" {
 			return errors.New("webhook endpoint must use its root because AgentGateway calls /request and /response")
+		}
+		if err := networkpolicy.CheckHost(u.Hostname()); err != nil {
+			return fmt.Errorf("webhook endpoint host %w", err)
+		}
+		if networkpolicy.IsPrivateHost(u.Hostname()) {
+			return errors.New("webhook endpoint host must be public")
 		}
 	case "Bedrock":
 		if spec.Region == "" {
@@ -101,64 +110,64 @@ func validatePolicy(spec api.GuardrailPolicySpec) error {
 		}
 		ids[check.ID] = true
 		if check.Phase != "input" && check.Phase != "output" {
-			return fmt.Errorf("check %q has an invalid phase", check.ID)
+			return fmt.Errorf("check %q has an invalid phase", check.Name)
 		}
 		if check.Mode != "enforce" && check.Mode != "audit" {
-			return fmt.Errorf("check %q must select enforce or audit", check.ID)
+			return fmt.Errorf("check %q must select enforce or audit", check.Name)
 		}
 		if check.FailureMode != "closed" && check.FailureMode != "open" {
-			return fmt.Errorf("check %q must select closed or open failure handling", check.ID)
+			return fmt.Errorf("check %q must select closed or open failure handling", check.Name)
 		}
 		if check.Action != "deny" && check.Action != "mask" {
-			return fmt.Errorf("check %q must select deny or mask", check.ID)
+			return fmt.Errorf("check %q must select deny or mask", check.Name)
 		}
 		if check.Connection != nil && check.Action == "mask" {
 			return fmt.Errorf(
 				"check %q cannot override a remote provider's masking decision, so configure masking in the provider and select deny to enforce its verdict",
-				check.ID,
+				check.Name,
 			)
 		}
 		if len(check.Scopes) == 0 {
-			return fmt.Errorf("check %q needs a content scope", check.ID)
+			return fmt.Errorf("check %q needs a content scope", check.Name)
 		}
 		seen := make(map[string]bool, len(check.Scopes))
 		for _, value := range check.Scopes {
 			if seen[value] {
-				return fmt.Errorf("check %q repeats a scope", check.ID)
+				return fmt.Errorf("check %q repeats a scope", check.Name)
 			}
 			seen[value] = true
 			switch value {
 			case "instructions", "conversation", "toolResults", "toolArguments":
 			default:
-				return fmt.Errorf("check %q has an unsupported content scope", check.ID)
+				return fmt.Errorf("check %q has an unsupported content scope", check.Name)
 			}
 		}
 		if (check.Regex == nil) == (check.Connection == nil) {
-			return fmt.Errorf("check %q must select exactly one of regex or provider", check.ID)
+			return fmt.Errorf("check %q must select exactly one of regex or provider", check.Name)
 		}
 		if check.Regex != nil {
 			if len(check.Regex.Patterns)+len(check.Regex.Builtins) == 0 {
-				return fmt.Errorf("check %q needs a preset or regex pattern", check.ID)
+				return fmt.Errorf("check %q needs a preset or regex pattern", check.Name)
 			}
 			builtins := make(map[string]bool, len(check.Regex.Builtins))
 			for _, builtin := range check.Regex.Builtins {
 				switch builtin {
 				case "Email", "PhoneNumber", "Ssn", "CreditCard", "CaSin":
 				default:
-					return fmt.Errorf("check %q has an unsupported preset %q", check.ID, builtin)
+					return fmt.Errorf("check %q has an unsupported preset %q", check.Name, builtin)
 				}
 				if builtins[builtin] {
-					return fmt.Errorf("check %q repeats preset %q", check.ID, builtin)
+					return fmt.Errorf("check %q repeats preset %q", check.Name, builtin)
 				}
 				builtins[builtin] = true
 			}
 			for _, pattern := range check.Regex.Patterns {
 				parsed, err := syntax.Parse(pattern, syntax.Perl)
 				if err != nil {
-					return fmt.Errorf("check %q has an invalid regular expression: %w", check.ID, err)
+					return fmt.Errorf("check %q has an invalid regular expression: %w", check.Name, err)
 				}
-				// Blocking streamed output requires bounded context. Mask and
-				// audit verdicts do not enforce changes to streamed content.
+				// Blocking streamed output requires bounded context. Audit
+				// never blocks, and blocking a streamed mask match is best effort.
 				if check.Phase != "output" || check.Mode != "enforce" || check.Action != "deny" {
 					continue
 				}
@@ -166,7 +175,7 @@ func validatePolicy(spec api.GuardrailPolicySpec) error {
 				if !bounded || width > 256 {
 					return fmt.Errorf(
 						"check %q requires whole-output regex context, so use a bounded pattern without anchors or use audit mode",
-						check.ID,
+						check.Name,
 					)
 				}
 			}
@@ -428,6 +437,13 @@ func (b *Bundle) compile(namespace string) error {
 			continue
 		}
 		guard.Response = append(guard.Response, response)
+		if action == agw.MASK {
+			// AgentGateway cannot mask a stream, so a match it left unmasked
+			// blocks instead. A masked complete response no longer matches.
+			block := response
+			block.Regex = &agw.Regex{Matches: response.Regex.Matches, Builtins: response.Regex.Builtins, Action: new(agw.REJECT)}
+			guard.Response = append(guard.Response, block)
+		}
 	}
 	if len(guard.Request) > 8 || len(guard.Response) > 8 {
 		return errors.New("effective guardrails exceed the gateway limit of eight checks per phase")
@@ -489,7 +505,7 @@ func CompilePolicy(ctx context.Context, reader client.Reader, namespace string, 
 
 func (b *Bundle) appendPolicy(ctx context.Context, reader client.Reader, namespace string, policy *api.GuardrailPolicy, mandatory bool) error {
 	if err := validatePolicy(policy.Spec); err != nil {
-		return fmt.Errorf("policy %q: %w", policy.Name, err)
+		return fmt.Errorf("policy %q: %w", cmp.Or(policy.Spec.DisplayName, policy.Name), err)
 	}
 	for _, check := range policy.Spec.Checks {
 		resolved := ResolvedCheck{Policy: policy, Check: check, Mandatory: mandatory}

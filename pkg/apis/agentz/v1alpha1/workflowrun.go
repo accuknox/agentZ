@@ -334,13 +334,6 @@ func (s *WorkflowRunStatus) OrchestratorTokensPending(now time.Time) bool {
 	return s.SessionID != "" && now.Before(s.CompletedAt.Add(WorkflowRunTokenWindow))
 }
 
-// Ended reports whether the run is over: its phase is terminal, or it
-// completed without ever recording a phase.
-func (s *WorkflowRunStatus) Ended() bool {
-	settled := s.Phase == WorkflowRunPhaseUnknown && s.CompletedAt != nil
-	return s.Phase.Terminal() || settled
-}
-
 // SetCondition adds or updates a WorkflowRun condition.
 func (s *WorkflowRunStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
@@ -350,7 +343,7 @@ func (s *WorkflowRunStatus) SetCondition(cond metav1.Condition) {
 // as Unacked, and any other reason as Failed. A started session stays marked for
 // abort until the controller confirms it, so the cancellation survives restarts.
 func (s *WorkflowRunStatus) Fail(generation int64, reason, message string, now metav1.Time) {
-	if s.Phase.Terminal() || s.CompletedAt != nil {
+	if s.Phase.Terminal() {
 		return
 	}
 	switch reason {

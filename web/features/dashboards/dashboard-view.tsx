@@ -158,7 +158,7 @@ export function DashboardView({
             updateLocation({ agentName, dashboardName: first.name })
           }}
         >
-          <SelectTrigger className="h-8 w-48">
+          <SelectTrigger aria-label="Agent" className="h-8 w-48">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -177,7 +177,7 @@ export function DashboardView({
           value={dashboard.name}
           onValueChange={(dashboardName) => updateLocation({ dashboardName })}
         >
-          <SelectTrigger className="h-8 w-56">
+          <SelectTrigger aria-label="Dashboard" className="h-8 w-56">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

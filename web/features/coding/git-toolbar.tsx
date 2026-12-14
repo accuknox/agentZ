@@ -288,12 +288,7 @@ export function GitToolbar({
           </Tooltip>
           <DropdownMenuContent align="end">
             <DropdownMenuGroup>
-              <DropdownMenuItem
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setStashPicker(true)
-                }}
-              >
+              <DropdownMenuItem onSelect={() => setStashPicker(true)}>
                 <Archive /> Browse stashes
               </DropdownMenuItem>
               <DropdownMenuItem

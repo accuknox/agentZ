@@ -56,6 +56,9 @@ func (s *Service) resolveOAuthAccessToken(ctx context.Context, conn *agentzv1alp
 		return "", nil, true, ctx.Err()
 	case result := <-refresh:
 		if result.Err != nil {
+			if latest, err := s.readOAuthRecord(ctx, *auth.SecretRef); err == nil && oauth.TokenUsable(latest.Token, time.Now().UTC()) {
+				return latest.Token.AccessToken, auth.Location, true, nil
+			}
 			return "", nil, true, result.Err
 		}
 	}

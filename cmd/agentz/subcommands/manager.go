@@ -75,19 +75,18 @@ import (
 var ManagerCmd = newManagerCmd()
 
 type managerConfig struct {
-	metricsAddr                                      string
-	metricsCertPath, metricsCertName, metricsCertKey string
-	webhookCertPath, webhookCertName, webhookCertKey string
-	enableLeaderElection                             bool
-	probeAddr                                        string
-	secureMetrics                                    bool
-	enableHTTP2                                      bool
-	agentImage                                       string
-	browserImage                                     string
-	browserSeccompProfile                            string
-	controllerImage                                  string
-	gatewayURL                                       string
-	resourcesFile                                    string
+	metricsAddr           string
+	webhookCertPath       string
+	enableLeaderElection  bool
+	probeAddr             string
+	secureMetrics         bool
+	enableHTTP2           bool
+	agentImage            string
+	browserImage          string
+	browserSeccompProfile string
+	controllerImage       string
+	gatewayURL            string
+	resourcesFile         string
 
 	inferenceMaxBufferSize                        string
 	agentgatewayTraceMode                         string
@@ -101,7 +100,6 @@ type managerConfig struct {
 	managerOpenBaoAddr                            string
 	openBaoSecretMountPath                        string
 	openBaoK8sAuthMountPath                       string
-	sinjectorOpenBaoK8sAuthTokenPath              string
 	managerOpenBaoK8sAuthRole                     string
 	managerOpenBaoK8sAuthTokenPath                string
 	managerGatewayTokenPath                       string
@@ -111,12 +109,6 @@ type managerConfig struct {
 	gatewayServiceAccountName                     string
 	gatewayServiceAccountNamespace                string
 	sinjectorCASecretName                         string
-	sinjectorCASecretCertKey                      string
-	sinjectorCASecretKeyKey                       string
-	sinjectorCASecretBundleKey                    string
-	sinjectorCACertPath                           string
-	sinjectorCAKeyPath                            string
-	agentCABundlePath                             string
 	nixCacheEndpoint                              string
 	environmentRepository                         string
 	environmentRegistryInsecure                   bool
@@ -145,7 +137,6 @@ type managerConfig struct {
 	tenantDashboardQuotaPointsPerSeries           int32
 	tenantDashboardQuotaTimeout                   time.Duration
 	watchNamespace                                string
-	enableWebhooks                                bool
 	workflowRunOrphanRetention                    time.Duration
 	inferenceSecretStoreName                      string
 	inferenceSecretRefreshInterval                time.Duration
@@ -156,9 +147,6 @@ func newManagerCmd() *cli.Command {
 	var cfg managerConfig
 	textFlag := func(dest *string, name, value, usage string) cli.Flag {
 		return &cli.StringFlag{Name: name, Usage: usage, Value: value, Destination: dest, Config: cli.StringConfig{TrimSpace: true}}
-	}
-	hiddenFlag := func(dest *string, name, value, usage string) cli.Flag {
-		return &cli.StringFlag{Name: name, Usage: usage, Value: value, Destination: dest, Hidden: true}
 	}
 	quotaCount := func(dest *int32, name string, value int32, usage string) cli.Flag {
 		return &cli.Int32Flag{Name: "tenant-dashboard-quota-" + name, Usage: usage, Value: value, Destination: dest}
@@ -175,11 +163,6 @@ func newManagerCmd() *cli.Command {
 			&cli.BoolFlag{Name: "leader-elect", Destination: &cfg.enableLeaderElection},
 			&cli.BoolFlag{Name: "metrics-secure", Value: true, Destination: &cfg.secureMetrics},
 			&cli.StringFlag{Name: "webhook-cert-path", Destination: &cfg.webhookCertPath},
-			&cli.StringFlag{Name: "webhook-cert-name", Value: "tls.crt", Destination: &cfg.webhookCertName},
-			&cli.StringFlag{Name: "webhook-cert-key", Value: "tls.key", Destination: &cfg.webhookCertKey},
-			&cli.StringFlag{Name: "metrics-cert-path", Destination: &cfg.metricsCertPath},
-			&cli.StringFlag{Name: "metrics-cert-name", Value: "tls.crt", Destination: &cfg.metricsCertName},
-			&cli.StringFlag{Name: "metrics-cert-key", Value: "tls.key", Destination: &cfg.metricsCertKey},
 			&cli.BoolFlag{Name: "enable-http2", Destination: &cfg.enableHTTP2},
 			&cli.DurationFlag{
 				Name:        "workflowrun-orphan-retention",
@@ -191,13 +174,11 @@ func newManagerCmd() *cli.Command {
 			&cli.StringFlag{
 				Name:        "browser-seccomp-profile",
 				Usage:       "Node-local seccomp profile for Chromium user namespaces",
-				Sources:     cli.EnvVars("AGENTZ_BROWSER_SECCOMP_PROFILE"),
 				Destination: &cfg.browserSeccompProfile,
 			},
 			&cli.StringFlag{
 				Name:        "browser-image",
 				Usage:       "Browser worker image for browser-enabled Agents",
-				Sources:     cli.EnvVars("AGENTZ_BROWSER_IMAGE"),
 				Destination: &cfg.browserImage,
 			},
 			textFlag(&cfg.agentImage, "agent-image", "", "Platform base image for Agents that set no image"),
@@ -258,7 +239,6 @@ func newManagerCmd() *cli.Command {
 				Name:        "skills-s3-endpoint",
 				Usage:       "S3-compatible endpoint for immutable skill storage",
 				Destination: &cfg.skillsS3Endpoint,
-				Sources:     cli.EnvVars("AGENTZ_SKILLS_S3_ENDPOINT"),
 				Config:      cli.StringConfig{TrimSpace: true},
 			},
 			&cli.StringFlag{
@@ -266,14 +246,12 @@ func newManagerCmd() *cli.Command {
 				Usage:       "S3 region for immutable skill storage",
 				Value:       "us-east-1",
 				Destination: &cfg.skillsS3Region,
-				Sources:     cli.EnvVars("AGENTZ_SKILLS_S3_REGION"),
 				Config:      cli.StringConfig{TrimSpace: true},
 			},
 			&cli.StringFlag{
 				Name:        "skills-s3-bucket",
 				Usage:       "S3 bucket for immutable skill storage",
 				Destination: &cfg.skillsS3Bucket,
-				Sources:     cli.EnvVars("AGENTZ_SKILLS_S3_BUCKET"),
 				Config:      cli.StringConfig{TrimSpace: true},
 			},
 			textFlag(&cfg.openBaoAddr, "openbao-addr", "http://openbao.openbao.svc.cluster.local:8200", "OpenBao server address"),
@@ -286,7 +264,6 @@ func newManagerCmd() *cli.Command {
 			},
 			textFlag(&cfg.openBaoSecretMountPath, "openbao-secret-mount-path", "kv", "OpenBao KV v2 secret engine mount path"),
 			textFlag(&cfg.openBaoK8sAuthMountPath, "openbao-k8s-auth-mount-path", "kubernetes", "OpenBao Kubernetes auth mount path"),
-			textFlag(&cfg.sinjectorOpenBaoK8sAuthTokenPath, "sinjector-openbao-k8s-auth-token-path", "/var/run/secrets/kubernetes.io/serviceaccount/token", "SIP Kubernetes service account token path"),
 			textFlag(&cfg.managerOpenBaoK8sAuthRole, "manager-openbao-k8s-auth-role", "manager", "OpenBao Kubernetes auth role for controller-manager provisioning"),
 			textFlag(&cfg.managerOpenBaoK8sAuthTokenPath, "manager-openbao-k8s-auth-token-path", "/var/run/secrets/kubernetes.io/serviceaccount/token", "Kubernetes service account token path for manager OpenBao auth"),
 			textFlag(&cfg.managerGatewayTokenPath, "manager-gateway-token-path", "/var/run/secrets/agentz/gateway/token", "Projected Kubernetes service account token path for gateway auth"),
@@ -303,12 +280,6 @@ func newManagerCmd() *cli.Command {
 			textFlag(&cfg.gatewayServiceAccountName, "gateway-service-account-name", "gateway", "Gateway ServiceAccount granted access in managed namespaces"),
 			textFlag(&cfg.gatewayServiceAccountNamespace, "gateway-service-account-namespace", "agentz-system", "Namespace containing the Gateway ServiceAccount"),
 			textFlag(&cfg.sinjectorCASecretName, "sinjector-ca-secret-name", "sinjector", "Tenant-scoped cert-manager Secret containing SIP CA cert/key/bundle"),
-			hiddenFlag(&cfg.sinjectorCASecretCertKey, "sinjector-ca-secret-cert-key", "tls.crt", "Secret key holding the SIP CA certificate"),
-			hiddenFlag(&cfg.sinjectorCASecretKeyKey, "sinjector-ca-secret-key-key", "tls.key", "Secret key holding the SIP CA private key"),
-			hiddenFlag(&cfg.sinjectorCASecretBundleKey, "sinjector-ca-secret-bundle-key", "ca.crt", "Secret key holding the SIP CA bundle"),
-			hiddenFlag(&cfg.sinjectorCACertPath, "sinjector-ca-cert-path", "/etc/agentz/sinjector-ca/tls.crt", "Path to SIP CA certificate inside the sinjector container"),
-			hiddenFlag(&cfg.sinjectorCAKeyPath, "sinjector-ca-key-path", "/etc/agentz/sinjector-ca/tls.key", "Path to SIP CA private key inside the sinjector container"),
-			hiddenFlag(&cfg.agentCABundlePath, "agent-ca-bundle-path", "/etc/agentz/sinjector-ca/ca.crt", "Path to CA bundle mounted in Agent containers"),
 			textFlag(&cfg.tenantSinjectorClusterIssuerName, "tenant-sinjector-clusterissuer-name", "", "Pre-created cert-manager ClusterIssuer used for tenant sinjector CA certificates"),
 			quotaCount(&cfg.tenantDashboardQuotaDashboardsPerAgent, "dashboards-per-agent", 25, "Default maximum dashboard count per Agent"),
 			quotaCount(&cfg.tenantDashboardQuotaWidgetsPerDashboard, "widgets-per-dashboard", 24, "Default maximum widget count per dashboard"),
@@ -347,12 +318,6 @@ func newManagerCmd() *cli.Command {
 				Destination: &cfg.tenantDashboardQuotaTimeout,
 			},
 			textFlag(&cfg.watchNamespace, "watch-namespace", "", "Namespace(s) to watch and manage. Use commas for multiple."),
-			&cli.BoolFlag{
-				Name:        "enable-webhooks",
-				Usage:       "Enable admission webhooks",
-				Value:       true,
-				Destination: &cfg.enableWebhooks,
-			},
 		},
 		Action: func(ctx context.Context, c *cli.Command) error {
 			cfg.delegationNamespace = c.String("delegation-namespace")
@@ -413,19 +378,12 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	if len(cfg.webhookCertPath) > 0 {
 		setupLog.InfoContext(ctx, "initializing webhook certificate watcher using provided certificates",
 			"webhook-cert-path", cfg.webhookCertPath,
-			"webhook-cert-name", cfg.webhookCertName,
-			"webhook-cert-key", cfg.webhookCertKey,
 		)
 		webhookServerOptions.CertDir = cfg.webhookCertPath
-		webhookServerOptions.CertName = cfg.webhookCertName
-		webhookServerOptions.KeyName = cfg.webhookCertKey
 	}
 
 	webhookServer := webhook.NewServer(webhookServerOptions)
 
-	// metrics endpoint is enabled in 'deploy/kustomize/default/kustomization.yaml'.
-	// The Metrics options configure the server.
-	//
 	// More info:
 	// - https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.23.3/pkg/metrics/server
 	// - https://book.kubebuilder.io/reference/metrics.html
@@ -438,28 +396,11 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	if cfg.secureMetrics {
 		// filterProvider is used to protect the metrics endpoint with
 		// authn/authz. These configurations ensure that only authorized
-		// users and service accounts can access the metrics endpoint. The
-		// RBAC are configured in 'deploy/kustomize/rbac/kustomization.yaml'.
+		// users and service accounts can access the metrics endpoint.
 		//
 		// More info:
 		// https://pkg.go.dev/sigs.k8s.io/controller-runtime@v0.23.3/pkg/metrics/filters#WithAuthenticationAndAuthorization
 		metricsServerOptions.FilterProvider = filters.WithAuthenticationAndAuthorization
-	}
-
-	// if the certificate is not specified, controller-runtime will
-	// automatically generate self-signed certificates for the metrics
-	// server. While convenient for development and testing, this setup is
-	// not recommended for production.
-	//
-	if len(cfg.metricsCertPath) > 0 {
-		setupLog.InfoContext(ctx, "initializing metrics certificate watcher using provided certificates",
-			"metrics-cert-path", cfg.metricsCertPath,
-			"metrics-cert-name", cfg.metricsCertName,
-			"metrics-cert-key", cfg.metricsCertKey,
-		)
-		metricsServerOptions.CertDir = cfg.metricsCertPath
-		metricsServerOptions.CertName = cfg.metricsCertName
-		metricsServerOptions.KeyName = cfg.metricsCertKey
 	}
 
 	// configure manager options for namespace-scoped mode
@@ -635,26 +576,20 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		return fmt.Errorf("tenant dashboard size and timeout quotas must be positive")
 	}
 	runtimeConfig := agent.RuntimeConfig{
-		AgentDefaultImage:                cfg.agentImage,
-		BrowserImage:                     cfg.browserImage,
-		BrowserSeccompProfile:            cfg.browserSeccompProfile,
-		GatewayURL:                       cfg.gatewayURL,
-		OpenBaoAddr:                      cfg.openBaoAddr,
-		OpenBaoSecretMountPath:           cfg.openBaoSecretMountPath,
-		OpenBaoK8sAuthMountPath:          cfg.openBaoK8sAuthMountPath,
-		SinjectorOpenBaoK8sAuthTokenPath: cfg.sinjectorOpenBaoK8sAuthTokenPath,
-		GatewayTokenAudience:             cfg.managerGatewayTokenAudience,
-		SkillStore:                       skillStoreConfig,
-		ControllerImage:                  cfg.controllerImage,
-		SinjectorCASecretName:            cfg.sinjectorCASecretName,
-		SinjectorCASecretCertKey:         cfg.sinjectorCASecretCertKey,
-		SinjectorCASecretKeyKey:          cfg.sinjectorCASecretKeyKey,
-		SinjectorCASecretBundleKey:       cfg.sinjectorCASecretBundleKey,
-		SinjectorCACertPath:              cfg.sinjectorCACertPath,
-		SinjectorCAKeyPath:               cfg.sinjectorCAKeyPath,
-		AgentCABundlePath:                cfg.agentCABundlePath,
-		TenantPods:                       resourcesConfig.TenantPods,
-		Tiers:                            resourcesConfig.Tiers,
+		AgentDefaultImage:       cfg.agentImage,
+		BrowserImage:            cfg.browserImage,
+		BrowserSeccompProfile:   cfg.browserSeccompProfile,
+		GatewayURL:              cfg.gatewayURL,
+		TraceEndpoint:           traceBackend.Endpoint(),
+		OpenBaoAddr:             cfg.openBaoAddr,
+		OpenBaoSecretMountPath:  cfg.openBaoSecretMountPath,
+		OpenBaoK8sAuthMountPath: cfg.openBaoK8sAuthMountPath,
+		GatewayTokenAudience:    cfg.managerGatewayTokenAudience,
+		SkillStore:              skillStoreConfig,
+		ControllerImage:         cfg.controllerImage,
+		SinjectorCASecretName:   cfg.sinjectorCASecretName,
+		TenantPods:              resourcesConfig.TenantPods,
+		Tiers:                   resourcesConfig.Tiers,
 	}
 	var registryPullSecret client.ObjectKey
 	if cfg.environmentRegistryPullSecret != "" {
@@ -750,31 +685,29 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		ProxyResources:         resourcesConfig.TenantPods.Proxy,
 		Tiers:                  resourcesConfig.Tiers,
 	}
-	if cfg.enableWebhooks {
-		for _, register := range []func(ctrl.Manager) error{
-			sandboxwebhook.RegisterWithManager, skillwebhook.RegisterWithManager,
-			inferenceproviderwebhook.RegisterWithManager, inferencepoolwebhook.RegisterWithManager,
-			workspacewebhook.RegisterWithManager, secretwebhook.RegisterWithManager,
-		} {
-			if err := register(mgr); err != nil {
-				return fmt.Errorf("register webhook: %w", err)
-			}
+	for _, register := range []func(ctrl.Manager) error{
+		sandboxwebhook.RegisterWithManager, skillwebhook.RegisterWithManager,
+		inferenceproviderwebhook.RegisterWithManager, inferencepoolwebhook.RegisterWithManager,
+		workspacewebhook.RegisterWithManager, secretwebhook.RegisterWithManager,
+	} {
+		if err := register(mgr); err != nil {
+			return fmt.Errorf("register webhook: %w", err)
 		}
-		if err := agentwebhook.RegisterWithManager(mgr, agentwebhook.WebhookConfig{Tiers: resourcesConfig.Tiers, TenantPods: resourcesConfig.TenantPods}); err != nil {
-			return fmt.Errorf("register Agent webhook: %w", err)
-		}
-		if err := workflowschedulewebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath); err != nil {
-			return fmt.Errorf("register WorkflowSchedule webhook: %w", err)
-		}
-		if err := workflowrunwebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath); err != nil {
-			return fmt.Errorf("register WorkflowRun webhook: %w", err)
-		}
-		if err := mcpconnwebhook.RegisterWithManager(mgr, mgr.GetClient()); err != nil {
-			return fmt.Errorf("register MCPConnection webhook: %w", err)
-		}
-		if err := tenantwebhook.RegisterWithManager(mgr, tenantwebhook.WebhookConfig{DashboardQuota: defDashboardQuota, TenantPods: resourcesConfig.TenantPods}); err != nil {
-			return fmt.Errorf("register Tenant webhook: %w", err)
-		}
+	}
+	if err := agentwebhook.RegisterWithManager(mgr, agentwebhook.WebhookConfig{Tiers: resourcesConfig.Tiers, TenantPods: resourcesConfig.TenantPods}); err != nil {
+		return fmt.Errorf("register Agent webhook: %w", err)
+	}
+	if err := workflowschedulewebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath); err != nil {
+		return fmt.Errorf("register WorkflowSchedule webhook: %w", err)
+	}
+	if err := workflowrunwebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath); err != nil {
+		return fmt.Errorf("register WorkflowRun webhook: %w", err)
+	}
+	if err := mcpconnwebhook.RegisterWithManager(mgr, mgr.GetClient()); err != nil {
+		return fmt.Errorf("register MCPConnection webhook: %w", err)
+	}
+	if err := tenantwebhook.RegisterWithManager(mgr, tenantwebhook.WebhookConfig{DashboardQuota: defDashboardQuota, TenantPods: resourcesConfig.TenantPods}); err != nil {
+		return fmt.Errorf("register Tenant webhook: %w", err)
 	}
 
 	workflowScheduleReconciler := &workflowschedulecontroller.Reconciler{

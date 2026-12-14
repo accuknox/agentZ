@@ -379,7 +379,7 @@ export function SkillImportDialog({
                   control={form.control}
                   render={({ field }) => (
                     <Field>
-                      <FieldLabel>Type</FieldLabel>
+                      <FieldLabel htmlFor="skill-import-type">Type</FieldLabel>
                       <Select
                         value={field.value}
                         disabled={pending}
@@ -397,7 +397,7 @@ export function SkillImportDialog({
                           form.setValue("renames", {})
                         }}
                       >
-                        <SelectTrigger>
+                        <SelectTrigger id="skill-import-type">
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>

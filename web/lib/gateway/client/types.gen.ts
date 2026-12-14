@@ -1022,7 +1022,6 @@ export type BrowserRequest = {
   reuseExistingTab?: boolean
   open?: boolean
   locator?: string
-  selector?: string
   x?: number
   y?: number
   button?: "left" | "middle" | "right"
@@ -2293,35 +2292,9 @@ export type AgentOpencodeConfig = {
   instruction?: string
 }
 
-export type ListTracesResponse = {
-  traces: Array<Trace>
-  next_page_token: string
-}
-
 export type ListTraceSessionsResponse = {
   trace_sessions: Array<TraceSession>
   next_page_token: string
-}
-
-export type Trace = {
-  trace_id: TraceId
-  agent_name: AgentName
-  root_span_id: OptionalSpanId
-  started_at: string
-  ended_at: string
-  duration_ns: number
-  duration_ms: number
-  span_count: number
-  error_count: number
-  tool_count: number
-  model_count: number
-  input_tokens: number
-  output_tokens: number
-  cached_input_tokens: number
-  cached_write_tokens: number
-  cost_usd: number
-  status_code: string
-  updated_at: string
 }
 
 export type TraceSession = {
@@ -2590,7 +2563,7 @@ export type SecretKey = string
 export type SecretValue = string
 
 /**
- * Allowed request host. Use an exact hostname, wildcard hostname with a leading "*." or "**.", exact IPv4/IPv6 address, or IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain.
+ * Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and in-cluster destinations are rejected.
  *
  */
 export type SecretHost = string
@@ -4662,11 +4635,6 @@ export type WorkspaceSlugPath = string
 export type EventTrailEventIdPath = string
 
 /**
- * Agent name.
- */
-export type AgentNameQuery = AgentName
-
-/**
  * Optional Agent name.
  */
 export type AgentNameQueryOptional = AgentName
@@ -4747,11 +4715,6 @@ export type InferencePoolNamePath = InferencePoolName
 export type FilePathQuery = string
 
 /**
- * Sandbox name.
- */
-export type SandboxNamePath = SandboxName
-
-/**
  * Skill name.
  */
 export type SkillNamePath = SkillName
@@ -4823,20 +4786,10 @@ export type InheritedResourceSortOrderQuery = "asc" | "desc"
 export type WorkflowScheduleSortByQuery = "name" | "workflow_name" | "schedule" | "created_at"
 
 /**
- * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
+ * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Changing the sandbox requires permission to update it. Inherited Organisation sandboxes are not changed, and the response includes a warning.
  *
  */
 export type UpdateSandboxQuery = boolean
-
-/**
- * Lowercase hexadecimal OTLP trace ID.
- */
-export type TraceIdQuery = TraceId
-
-/**
- * Lowercase hexadecimal OTLP span ID.
- */
-export type SpanIdQuery = SpanId
 
 /**
  * Optional root session ID.
@@ -10118,7 +10071,7 @@ export type PutSecretData = {
   }
   query?: {
     /**
-     * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
+     * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Changing the sandbox requires permission to update it. Inherited Organisation sandboxes are not changed, and the response includes a warning.
      *
      */
     update_sandbox?: boolean
@@ -10131,6 +10084,10 @@ export type PutSecretErrors = {
    * Request validation failed.
    */
   400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
   /**
    * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
    *

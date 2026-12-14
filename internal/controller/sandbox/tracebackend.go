@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"fmt"
+	"net"
+	"strconv"
 	"strings"
 
 	"github.com/accuknox/agentz/internal/networkpolicy"
@@ -92,6 +94,14 @@ func (c TraceBackend) BackendRef(name string) *gwv1.BackendObjectReference {
 		Kind:  new(gwv1.Kind("AgentgatewayBackend")),
 		Name:  gwv1.ObjectName(name),
 	}
+}
+
+// Endpoint is the collector's OTLP/gRPC address in host:port form.
+func (c TraceBackend) Endpoint() string {
+	if c.Mode == TraceBackendModeService {
+		return net.JoinHostPort(c.ServiceName+"."+c.ServiceNamespace+".svc.cluster.local", strconv.Itoa(int(c.ServicePort)))
+	}
+	return net.JoinHostPort(c.Host, strconv.Itoa(int(c.Port)))
 }
 
 // Egress permits only the configured collector's destination and port.

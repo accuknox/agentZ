@@ -95,8 +95,8 @@ function createMcpSelectionColumns({
     {
       id: "auth_mode",
       header: () => <span className="text-foreground">Auth type</span>,
-      accessorFn: (row) => row.auth_mode.toLowerCase(),
-      cell: ({ row }) => <span className="capitalize">{row.original.auth_mode.toLowerCase()}</span>,
+      accessorFn: (row) => row.auth_mode,
+      cell: ({ row }) => row.original.auth_mode,
     },
     {
       id: "endpoint",

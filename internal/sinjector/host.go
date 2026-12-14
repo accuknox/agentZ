@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/accuknox/agentz/internal/sandboxutil"
 )
 
 const maxSecretHosts = 100
@@ -52,6 +54,9 @@ func ParseSecretHosts(hosts []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		if _, err := SandboxHost(parsed.raw); err != nil {
+			return nil, fmt.Errorf("invalid host %q: %w", host, err)
+		}
 		if _, ok := seen[parsed.raw]; ok {
 			continue
 		}
@@ -61,6 +66,15 @@ func ParseSecretHosts(hosts []string) ([]string, error) {
 
 	slices.Sort(out)
 	return out, nil
+}
+
+// SandboxHost returns the Sandbox allowed host that admits egress to a
+// canonical secret host. A secret host is valid only if a Sandbox may allow it.
+func SandboxHost(host string) (sandboxutil.Host, error) {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		host = netip.PrefixFrom(addr, addr.BitLen()).String()
+	}
+	return sandboxutil.ParseHost(host)
 }
 
 // SecretHostMatches reports whether a CONNECT destination matches any

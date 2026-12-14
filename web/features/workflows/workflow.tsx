@@ -290,7 +290,7 @@ function StepPanel({
         <Section title="Goal">{node.goal}</Section>
         <Section title="Instructions">{node.instructions}</Section>
         <Section title="Done criteria">{node.done_criteria}</Section>
-        {branches.length > 1 ? (
+        {branches.length > 1 || branches.some(branchLabel) ? (
           <Section title="Branches">
             <ul className="flex flex-col gap-2">
               {branches.map((edge) => (

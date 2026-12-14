@@ -1,0 +1,3 @@
+response.code == 401
+  ? {"type": "error", "error": {"type": "authentication_error", "message": "The inference provider rejected its configured credential. Ask an administrator to check the provider."}}
+  : null

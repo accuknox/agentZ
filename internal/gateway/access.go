@@ -60,6 +60,9 @@ type resourceAccessRequest struct {
 	operation       authorization.Operation
 	creatorFallback authorization.Operation
 	isCreator       func(context.Context, string, string) (bool, error)
+	// nested authorizes an operation a handler performs besides the one its
+	// route declares, so the route's bearer scope names another operation.
+	nested bool
 }
 
 func (s *Service) resourceActors(ctx context.Context, userIDs ...string) (map[string]gatewayapi.ResourceActor, error) {
@@ -99,7 +102,7 @@ func (a resourceAccess) failureResult() gatewaydb.EventTrailResult {
 }
 
 func (s *Service) resolveResourceAccess(ctx context.Context, req resourceAccessRequest) (resourceAccess, *apiutil.APIError) {
-	access := resourceAccess{workspaceID: req.workspaceID, operation: req.operation, eventTarget: req.eventTarget}
+	access := resourceAccess{operation: req.operation, eventTarget: req.eventTarget}
 	claims, apiErr := externalWorkspaceClaims(ctx)
 	if apiErr != nil {
 		return access, apiErr
@@ -109,13 +112,14 @@ func (s *Service) resolveResourceAccess(ctx context.Context, req resourceAccessR
 	if claims.WorkspaceID != req.workspaceID {
 		return access, resourceForbidden(errors.New("selected Workspace does not match bearer claims"))
 	}
+	access.workspaceID = req.workspaceID
 
 	expectedScope, mapped := req.operation.BearerScope()
 	if !mapped {
 		return access, resourceForbidden(fmt.Errorf("%s operation %q is unknown", req.resource, req.operation))
 	}
 	scopes, ok := ctx.Value(gatewayapi.GatewayBearerScopes).([]string)
-	if !ok || len(scopes) != 1 || scopes[0] != expectedScope {
+	if !req.nested && (!ok || len(scopes) != 1 || scopes[0] != expectedScope) {
 		return access, resourceForbidden(fmt.Errorf("%s operation mapping is missing, ambiguous, or unknown", req.resource))
 	}
 
@@ -348,10 +352,18 @@ var scopedResources = map[gatewaydb.PermissionResource]scopedResource{
 }
 
 func (s *Service) resolveScopedAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
+	req, apiErr := s.scopedAccessRequest(workspaceID, name, operation)
+	if apiErr != nil {
+		return resourceAccess{operation: operation}, apiErr
+	}
+	return s.resolveResourceAccess(ctx, req)
+}
+
+func (s *Service) scopedAccessRequest(workspaceID, name string, operation authorization.Operation) (resourceAccessRequest, *apiutil.APIError) {
 	resource, action, _ := operation.Permission()
 	spec, ok := scopedResources[resource]
 	if !ok || resource == gatewaydb.PermissionResourceInferencePool && workspaceID == "" {
-		return resourceAccess{operation: operation}, resourceForbidden(fmt.Errorf("invalid scope for %q", operation))
+		return resourceAccessRequest{}, resourceForbidden(fmt.Errorf("invalid scope for %q", operation))
 	}
 	req := resourceAccessRequest{resource: spec.name, eventTarget: spec.target, workspaceID: workspaceID, operation: operation}
 	if name != "" && (action == gatewaydb.PermissionActionModify || action == gatewaydb.PermissionActionDelete) {
@@ -361,7 +373,7 @@ func (s *Service) resolveScopedAccess(ctx context.Context, workspaceID, name str
 			return creator == user, err
 		}
 	}
-	return s.resolveResourceAccess(ctx, req)
+	return req, nil
 }
 
 func (s *Service) recordResourceEvent(ctx context.Context, access resourceAccess, id string, result gatewaydb.EventTrailResult) error {
@@ -371,6 +383,10 @@ func (s *Service) recordResourceEvent(ctx context.Context, access resourceAccess
 		action = "create_oauth_ticket"
 	case authorization.OperationReauthenticateMCPConnection:
 		action = "reauthenticate"
+	case authorization.OperationUpdateAgent:
+		action = gatewaydb.PermissionActionModify
+	case authorization.OperationDeleteAgent:
+		action = gatewaydb.PermissionActionDelete
 	}
 	return s.createResourceEventTrail(ctx, access, access.eventTarget, id, cmp.Or(access.eventAction, string(action), "unmapped"), result)
 }
@@ -425,18 +441,21 @@ func patchScopedResource[T any, P interface {
 	return updated, err
 }
 
-// rejectResource records a refused resource mutation before writing apiErr. A
-// refusal the event trail cannot record becomes an internal error, and a
-// request without bearer claims has no organisation to record it under.
 func (s *Service) rejectResource(w http.ResponseWriter, r *http.Request, access resourceAccess, id string, apiErr *apiutil.APIError) {
-	if access.organizationID != "" {
-		err := s.recordResourceEvent(r.Context(), access, id, access.failureResult())
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(apiErr.Cause, err)))
-			return
-		}
+	apiutil.WriteError(w, r, s.recordRejection(r.Context(), access, id, apiErr))
+}
+
+// recordRejection records a refused resource mutation and returns the error to
+// write. A refusal the event trail cannot record becomes an internal error, and
+// a request without bearer claims has no organisation to record it under.
+func (s *Service) recordRejection(ctx context.Context, access resourceAccess, id string, apiErr *apiutil.APIError) *apiutil.APIError {
+	if access.organizationID == "" {
+		return apiErr
 	}
-	apiutil.WriteError(w, r, apiErr)
+	if err := s.recordResourceEvent(ctx, access, id, access.failureResult()); err != nil {
+		return apiutil.RequestFailed(errors.Join(apiErr.Cause, err))
+	}
+	return apiErr
 }
 
 func (s *Service) recordUnfinishedMutation(ctx context.Context, access *resourceAccess, name string, eventRecorded *bool) {

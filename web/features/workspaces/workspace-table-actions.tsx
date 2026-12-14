@@ -17,7 +17,10 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 
-type DeleteData = { confirmation: string; fingerprint: string; name: string }
+type DeleteData = Exclude<
+  Awaited<ReturnType<typeof prepareWorkspaceDeleteAction>>,
+  { error: string }
+>
 
 /** WorkspaceTableActions provides row-scoped editing and deletion controls. */
 export function WorkspaceTableActions({
@@ -80,6 +83,7 @@ export function WorkspaceTableActions({
           action={deleteWorkspaceAction.bind(null, orgSlug, workspaceId)}
           confirmation={deleteData.confirmation}
           fingerprint={deleteData.fingerprint}
+          items={deleteData.items}
           onOpenChange={setDeleteOpen}
           open={deleteOpen}
           showTrigger={false}

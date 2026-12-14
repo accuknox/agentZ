@@ -30,7 +30,7 @@ interface DraftDatabase extends DBSchema {
   discarded: { key: [string, string]; value: true }
 }
 
-type DraftChange = { scope: string; id: string; removed: boolean }
+type DraftChange = { scope: string; id: string; removed: boolean } | { cleared: true }
 const empty: SessionDraft[] = []
 const records = new Map<string, SessionDraft>()
 // Metadata subscribers must never retain attachment Files or stale composer contents.
@@ -44,6 +44,18 @@ const writes = new Map<string, ReturnType<typeof setTimeout>>()
 const writing = new Map<string, symbol>()
 let database: ReturnType<typeof openDB<DraftDatabase>> | undefined
 let channel: BroadcastChannel | undefined
+let generation = 0
+
+function forget() {
+  generation += 1
+  for (const timer of writes.values()) clearTimeout(timer)
+  writes.clear()
+  records.clear()
+  metadata.clear()
+  persisted.clear()
+  snapshots.clear()
+  for (const listener of listeners) listener()
+}
 
 // The sidebar freezes an open draft's preview, just like the reference. Typing
 // changes the durable record without notifying React or reordering the list.
@@ -82,6 +94,10 @@ async function openDrafts(): ReturnType<typeof openDB<DraftDatabase>> {
   if (!channel) {
     channel = new BroadcastChannel("agentz-session-drafts")
     channel.onmessage = async ({ data }: MessageEvent<DraftChange>) => {
+      if ("cleared" in data) {
+        forget()
+        return
+      }
       if (!snapshots.has(data.scope)) return
       const key = JSON.stringify([data.scope, data.id])
       if (data.removed) {
@@ -139,10 +155,12 @@ export const sessionDrafts = {
     if (snapshots.has(scope)) return [...records.values()].filter((draft) => draft.scope === scope)
     const existing = pending.get(scope)
     if (existing) return existing
+    const version = generation
     const loading = (async () => {
       const db = await openDrafts()
       // Scope index avoids cloning other users' drafts and attachment Files.
       const rows = await db.getAllFromIndex("drafts", "scope", scope)
+      if (version !== generation) return []
       const tx = db.transaction("drafts", "readwrite")
       void tx.done.catch(() => {})
       for (const row of rows) {
@@ -324,6 +342,21 @@ export const sessionDrafts = {
         channel?.postMessage({ scope, id, removed: true } satisfies DraftChange)
       })
       .catch(() => toast.error("Could not remove the saved draft"))
+  },
+  async clear(): Promise<void> {
+    forget()
+    try {
+      const db = await openDrafts()
+      channel?.postMessage({ cleared: true } satisfies DraftChange)
+      const tx = db.transaction(["drafts", "discarded"], "readwrite")
+      await Promise.all([
+        tx.objectStore("drafts").clear(),
+        tx.objectStore("discarded").clear(),
+        tx.done,
+      ])
+    } catch {
+      // Storage may already be unavailable or cleared by the browser.
+    }
   },
 }
 

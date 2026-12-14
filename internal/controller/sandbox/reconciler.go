@@ -65,8 +65,6 @@ type Reconciler struct {
 }
 
 const (
-	traceServiceName                  = "mcp-otel"
-	traceEndpointSliceName            = "mcp-otel"
 	agentGatewayControlPlaneName      = "agentgateway"
 	agentGatewayControlPlaneNamespace = "agentgateway-system"
 	agentGatewayControlPlanePort      = 9978
@@ -79,8 +77,6 @@ const (
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=mcpconnections,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferenceproviders;inferencepools,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workspaces,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;httproutes;referencegrants,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=agentgateway.dev,resources=agentgatewaybackends;agentgatewayparameters;agentgatewaypolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
@@ -131,19 +127,11 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, sandbox *agentzv1alpha1.
 		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, sandbox, false, nil))
 	}
 
-	packages := DefaultPackagesForWebhook(sandbox.Spec.Packages)
-	if !slices.Equal(sandbox.Spec.Packages, packages) {
-		patch := client.MergeFrom(sandbox.DeepCopy())
-		sandbox.Spec.Packages = packages
-		if err := r.Patch(ctx, sandbox, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("default packages: %w", err)
-		}
-	}
-
 	if err := r.reconcileMCP(ctx, sandbox); err != nil {
 		return ctrl.Result{}, err
 	}
-	env, err := r.Environments.Ensure(ctx, packages)
+	// Build with the current defaults even when the spec predates them.
+	env, err := r.Environments.Ensure(ctx, DefaultPackagesForWebhook(sandbox.Spec.Packages))
 	if err != nil {
 		return ctrl.Result{}, errors.Join(fmt.Errorf("ensure environment: %w", err), r.updateStatus(ctx, sandbox, inferenceReady, nil))
 	}

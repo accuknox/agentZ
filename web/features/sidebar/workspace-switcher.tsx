@@ -85,18 +85,19 @@ export function WorkspaceSwitcher({
           >
             <PopoverTrigger asChild>
               <SidebarMenuButton
-                aria-label={scoped ? "Choose workspace or organization" : "Choose organization"}
                 onFocus={loadWorkspaceList}
                 onPointerEnter={loadWorkspaceList}
                 className="h-9 sidebar-collapsed:justify-center sidebar-collapsed:p-0!"
                 tooltip={label}
               >
-                <OrganizationAvatar
-                  className="size-7"
-                  logo={organization?.logo ?? null}
-                  name={organization?.name ?? "Organizations"}
-                />
-                <span className="grid min-w-0 flex-1 text-left text-sm leading-tight sidebar-collapsed:hidden">
+                <span aria-hidden="true" className="contents">
+                  <OrganizationAvatar
+                    className="size-7"
+                    logo={organization?.logo ?? null}
+                    name={organization?.name ?? "Organizations"}
+                  />
+                </span>
+                <span className="grid min-w-0 flex-1 text-left text-sm leading-tight sidebar-collapsed:sr-only">
                   <span className="truncate font-medium" title={label}>
                     {label}
                   </span>
@@ -106,6 +107,9 @@ export function WorkspaceSwitcher({
                       : active
                         ? organization?.name
                         : "Organization"}
+                  </span>
+                  <span className="sr-only">
+                    {scoped ? "Choose workspace or organization" : "Choose organization"}
                   </span>
                 </span>
                 <ChevronsUpDown aria-hidden="true" className="ml-auto sidebar-collapsed:hidden" />

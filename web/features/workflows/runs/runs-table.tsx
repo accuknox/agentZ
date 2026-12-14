@@ -212,12 +212,15 @@ export function RunsTable({
         id: "stages",
         header: "Stages",
         cell: ({ row }) => {
-          const { total, succeeded, skipped, failed } = row.original.stage_counts
+          const { total, succeeded, skipped, failed, unacked } = row.original.stage_counts
           if (!total) return <span className="text-muted-foreground">—</span>
           return (
             <span className="tabular-nums">
               {succeeded + skipped}/{total}
               {failed ? <span className="ml-1.5 text-destructive">{failed} failed</span> : null}
+              {unacked ? (
+                <span className="ml-1.5 text-muted-foreground">{unacked} unacked</span>
+              ) : null}
             </span>
           )
         },
@@ -395,13 +398,7 @@ function RunActions({
                   Open session
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setDeleteOpen(true)
-                }}
-              >
+              <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
                 <Trash2 />
                 Delete
               </DropdownMenuItem>

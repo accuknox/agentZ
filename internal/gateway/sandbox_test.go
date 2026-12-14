@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -52,6 +53,7 @@ type sandboxQueries struct {
 	gatewaydb.Querier
 	permissions []gatewaydb.GatewayResolvePermissionsRow
 	workspace   gatewaydb.Workspace
+	events      []gatewaydb.GatewayCreateEventTrailEventParams
 }
 
 type generatedSandboxListCase struct {
@@ -76,8 +78,9 @@ type sandboxMutationAuthorizationCase struct {
 	wantStatus int
 }
 
-// GatewayCreateEventTrailEvent accepts audit records from sandbox mutations.
-func (*sandboxQueries) GatewayCreateEventTrailEvent(context.Context, gatewaydb.GatewayCreateEventTrailEventParams) (gatewaydb.EventTrailEvent, error) {
+// GatewayCreateEventTrailEvent captures audit records from sandbox mutations.
+func (q *sandboxQueries) GatewayCreateEventTrailEvent(_ context.Context, arg gatewaydb.GatewayCreateEventTrailEventParams) (gatewaydb.EventTrailEvent, error) {
+	q.events = append(q.events, arg)
 	return gatewaydb.EventTrailEvent{}, nil
 }
 
@@ -491,7 +494,7 @@ func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 	})
 	svc := &Service{kube: kubeClients{client: client}}
 
-	warning, apiErr := svc.updateSecretSandboxHosts(context.Background(), testWorkspaceNS, agt.Name, "user-2", []string{"api.example.com"})
+	warning, apiErr := svc.updateSecretSandboxHosts(context.Background(), testWorkspaceNS, agt.Name, gatewayClaims{UserID: "user-2"}, []string{"api.example.com"})
 	if apiErr != nil {
 		t.Fatalf("updateSecretSandboxHosts() error = %v, want inherited sandbox unchanged", apiErr)
 	}
@@ -500,6 +503,98 @@ func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 	}
 	if n := sandboxWrites.Load(); n != 0 {
 		t.Fatalf("inherited sandbox was written %d times, want none", n)
+	}
+}
+
+// TestUpdateSecretSandboxHostsRequiresSandboxUpdate widens a shared Sandbox
+// only for a caller who may update that Sandbox.
+func TestUpdateSecretSandboxHostsRequiresSandboxUpdate(t *testing.T) {
+	t.Parallel()
+
+	tests := []sandboxMutationAuthorizationCase{
+		{name: "secret writer without Sandbox permission", userID: "user-2", wantStatus: http.StatusForbidden},
+		{name: "non-creator with Create", userID: "user-2", action: gatewaydb.PermissionActionCreate, wantStatus: http.StatusForbidden},
+		{name: "creator with Create", userID: testUserID, action: gatewaydb.PermissionActionCreate},
+		{name: "broad Modify", userID: "user-2", action: gatewaydb.PermissionActionModify},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			queries := &sandboxQueries{workspace: gatewaydb.Workspace{
+				ID:             testWorkspaceID,
+				OrganizationID: testOrganizationID,
+				Namespace:      testWorkspaceNS,
+				State:          gatewaydb.WorkspaceStateReady,
+			}}
+			if tt.action != "" {
+				queries.permissions = []gatewaydb.GatewayResolvePermissionsRow{{
+					Active:      true,
+					WorkspaceID: pgtype.Text{String: testWorkspaceID, Valid: true},
+					Resource:    gatewaydb.NullPermissionResource{PermissionResource: gatewaydb.PermissionResourceSandbox, Valid: true},
+					Action:      gatewaydb.NullPermissionAction{PermissionAction: tt.action, Valid: true},
+				}}
+			}
+			svc := sandboxTestService(t, queries)
+			agt := &agentzv1alpha1.Agent{
+				ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testWorkspaceNS},
+				Spec: agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
+					Scope: agentzv1alpha1.ResourceScopeWorkspace,
+					Name:  "workspace-sandbox",
+				}},
+			}
+			if err := svc.kube.client.Create(context.Background(), agt); err != nil {
+				t.Fatal(err)
+			}
+			claims := gatewayClaims{OrganizationID: testOrganizationID, WorkspaceID: testWorkspaceID, UserID: tt.userID}
+			ctx := context.WithValue(context.Background(), authContextKey{}, requestAuth{claims: &claims})
+			ctx = context.WithValue(ctx, tenantContextKey{}, tenantRequest{tenant: &agentzv1alpha1.Tenant{
+				Spec:   agentzv1alpha1.TenantSpec{OrganizationID: testOrganizationID},
+				Status: agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
+			}})
+
+			_, apiErr := svc.updateSecretSandboxHosts(ctx, testWorkspaceNS, agt.Name, claims, []string{"api.example.com"})
+			if tt.wantStatus == 0 && apiErr != nil {
+				t.Fatalf("error = %#v, want authorized", apiErr)
+			}
+			if tt.wantStatus != 0 && (apiErr == nil || apiErr.Status != tt.wantStatus) {
+				t.Fatalf("error = %#v, want status %d", apiErr, tt.wantStatus)
+			}
+			sandbox := &agentzv1alpha1.Sandbox{}
+			key := ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "workspace-sandbox"}
+			if err := svc.kube.client.Get(context.Background(), key, sandbox); err != nil {
+				t.Fatal(err)
+			}
+			if widened := slices.Contains(sandbox.Spec.AllowedHosts, "api.example.com"); widened != (tt.wantStatus == 0) {
+				t.Fatalf("sandbox hosts = %v, widened %v", sandbox.Spec.AllowedHosts, widened)
+			}
+			denied := len(queries.events) == 1 &&
+				queries.events[0].Action == "sandbox.modify" &&
+				queries.events[0].TargetID == "workspace-sandbox" &&
+				queries.events[0].Result == gatewaydb.EventTrailResultDenied
+			if denied != (tt.wantStatus != 0) {
+				t.Fatalf("events = %+v, want denial recorded %v", queries.events, tt.wantStatus != 0)
+			}
+		})
+	}
+}
+
+func TestUpdateSecretSandboxHostsRejectsMetadata(t *testing.T) {
+	t.Parallel()
+	svc := sandboxTestService(t, &sandboxQueries{})
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testWorkspaceNS},
+		Spec: agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
+			Scope: agentzv1alpha1.ResourceScopeWorkspace,
+			Name:  "workspace-sandbox",
+		}},
+	}
+	if err := svc.kube.client.Create(context.Background(), agt); err != nil {
+		t.Fatal(err)
+	}
+	_, apiErr := svc.updateSecretSandboxHosts(context.Background(), testWorkspaceNS, agt.Name, gatewayClaims{}, []string{"169.254.169.254"})
+	if apiErr == nil || apiErr.Status != http.StatusBadRequest {
+		t.Fatalf("error = %#v, want a bad request", apiErr)
 	}
 }
 
@@ -630,5 +725,23 @@ func TestSandboxPackageNames(t *testing.T) {
 				t.Errorf("%s admits %q", request, invalid)
 			}
 		}
+	}
+}
+
+func TestSandboxAllowedHostsReportsEveryInvalidEntryByName(t *testing.T) {
+	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 0.0.0.0/0 "})
+	if apiErr == nil {
+		t.Fatal("sandboxAllowedHosts() error = nil")
+	}
+	messages := make([]string, 0, len(apiErr.Fields))
+	for _, field := range apiErr.Fields {
+		messages = append(messages, field.Message)
+	}
+	want := []string{
+		"localhost: must not be localhost",
+		"0.0.0.0/0: must not reach loopback, unspecified, link-local, metadata, multicast or translated addresses",
+	}
+	if !slices.Equal(messages, want) {
+		t.Fatalf("messages = %q, want %q", messages, want)
 	}
 }

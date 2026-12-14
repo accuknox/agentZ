@@ -5,7 +5,7 @@ import {
   JoinOrganizationSkeleton,
 } from "@/features/auth/join-organization"
 
-export const metadata = { title: "Join organisation" }
+export const metadata = { title: "Join organization" }
 
 type Props = PageProps<"/join/[orgSlug]">
 

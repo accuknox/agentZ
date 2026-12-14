@@ -89,6 +89,7 @@ async function WorkspaceDelete({ orgSlug, workspaceId }: { orgSlug: string; work
         action={deleteWorkspaceAction.bind(null, orgSlug, workspaceId)}
         confirmation={impact.confirmation}
         fingerprint={impact.fingerprint}
+        items={impact.items}
         submitLabel="Delete Workspace"
         successMessage="Workspace deleted"
         title={`Delete ${impact.targetLabel}?`}

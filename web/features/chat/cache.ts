@@ -101,6 +101,7 @@ async function open() {
   if (!database) {
     database = openDB<ChatCache>("agentz-chat-previews", 3, {
       upgrade(db) {
+        for (const name of [...db.objectStoreNames]) db.deleteObjectStore(name)
         const store = db.createObjectStore("previews", { keyPath: "key" })
         store.createIndex("savedAt", "savedAt")
         store.createIndex("session", "session")

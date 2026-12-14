@@ -24,9 +24,7 @@ import (
 
 const (
 	// ProviderLabel identifies resources owned by an InferenceProvider.
-	ProviderLabel = "agentz.accuknox.com/inference-provider"
-	// ProviderKindLabel identifies the provider implementation of a resource.
-	ProviderKindLabel = "agentz.accuknox.com/inference-provider-kind"
+	ProviderLabel     = "agentz.accuknox.com/inference-provider"
 	credentialPathDir = "inference-providers"
 	// SubscriptionCredentialPathDir isolates subscription tokens from API-key
 	// credentials so extAuth can receive the narrowest possible OpenBao policy.
@@ -45,6 +43,12 @@ var chatTextContent agentgatewayv1alpha1.CELExpression
 //
 //go:embed codex_input.cel
 var codexInput agentgatewayv1alpha1.CELExpression
+
+// upstreamAuthError replaces an upstream 401 body, which can echo part of the
+// credential, with one both OpenAI and Anthropic clients parse.
+//
+//go:embed upstream_auth_error.cel
+var upstreamAuthError agentgatewayv1alpha1.CELExpression
 
 // retryableResponse excludes content denials from retries and Pool eviction.
 //
@@ -97,8 +101,7 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 		return Runtime{}, err
 	}
 	labels := map[string]string{
-		ProviderLabel:     provider.Name,
-		ProviderKindLabel: string(provider.Spec.Kind),
+		ProviderLabel: provider.Name,
 	}
 	backend := &agentgatewayv1alpha1.AgentgatewayBackend{
 		TypeMeta: metav1.TypeMeta{
@@ -118,11 +121,6 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 				Transformation: target.Policies.Transformation,
 			},
 		},
-	}
-	hasTransportPolicy := target.Policies.TLS != nil || target.Policies.Auth != nil
-	hasTransportPolicy = hasTransportPolicy || target.Policies.Transformation != nil
-	if !hasTransportPolicy {
-		backend.Spec.Policies = &agentgatewayv1alpha1.BackendFull{AI: target.Policies.AI}
 	}
 	if len(target.secretKeys) == 0 {
 		runtime := Runtime{Backend: backend, SecretKeys: []string{}}
@@ -509,6 +507,10 @@ func providerTarget(provider *agentzv1alpha1.InferenceProvider, model string) (P
 	if auth.SecretRef != nil || auth.AWS != nil || auth.Azure != nil || auth.GCP != nil {
 		target.Policies.Auth = auth
 	}
+	if target.Policies.Transformation == nil {
+		target.Policies.Transformation = &agentgatewayv1alpha1.Transformation{}
+	}
+	target.Policies.Transformation.Response = &agentgatewayv1alpha1.Transform{Body: &upstreamAuthError}
 	return target, nil
 }
 

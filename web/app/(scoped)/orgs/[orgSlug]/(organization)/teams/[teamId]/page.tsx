@@ -1,3 +1,4 @@
+import { AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { TeamFormSkeleton } from "@/features/teams/team-form-skeleton"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
@@ -37,7 +38,8 @@ async function TeamSummary({ params }: Props) {
     targetType: "team",
   })
   const data = await getTeamEditorData(orgSlug, teamId)
-  if (!data?.team) return missingRoute()
+  if (!data) return <AdministrationState kind="forbidden" />
+  if (!data.team) return missingRoute()
   return (
     <div className="flex flex-col gap-6">
       <RememberRoute />
@@ -63,6 +65,7 @@ async function DeleteTeam({
     <TeamDelete
       confirmation={impact.confirmation}
       fingerprint={impact.fingerprint}
+      items={impact.items}
       orgSlug={orgSlug}
       teamId={teamId}
       teamName={impact.targetLabel}

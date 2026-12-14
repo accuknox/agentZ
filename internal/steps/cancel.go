@@ -21,9 +21,10 @@ import (
 const (
 	cancelRequestedAnnotation = "agentz.accuknox.com/cancel-requested-at"
 	canceledAnnotation        = "agentz.accuknox.com/canceled-at"
-	// startedAnnotation maps the node IDs of a batch's deleted pods to when
-	// they started, as JSON.
-	startedAnnotation = "agentz.accuknox.com/started-at"
+	// startedAnnotation and finishedAnnotation map the node IDs of a batch's
+	// pods to when their commands started and finished, as JSON.
+	startedAnnotation  = "agentz.accuknox.com/started-at"
+	finishedAnnotation = "agentz.accuknox.com/finished-at"
 )
 
 // Cancel persists the intent to cancel a batch and stops its Workflow, so no
@@ -69,40 +70,67 @@ func Settled(wf *wfv1.Workflow) bool {
 	return Canceled(wf) || !requested && wf.Status.Phase.Completed()
 }
 
-// RecordStarts keeps on the batch when each of its steps' commands started,
-// so its steps still report their start once the pods are deleted. Repeating
-// it changes nothing.
-func RecordStarts(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, pods []corev1.Pod) error {
-	starts, err := recordedStarts(wf)
+// RecordTimes keeps on the batch when each of its steps' commands started and
+// finished, so its steps still report them once the pods are deleted.
+// Repeating it changes nothing.
+func RecordTimes(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, pods []corev1.Pod) error {
+	starts, err := recordedTimes(wf, startedAnnotation)
 	if err != nil {
 		return err
 	}
-	recorded := len(starts)
+	finishes, err := recordedTimes(wf, finishedAnnotation)
+	if err != nil {
+		return err
+	}
+	recorded := len(starts) + len(finishes)
 	for _, pod := range pods {
 		node := pod.Annotations[agentzv1alpha1.ArgoNodeIDAnnotation]
-		if _, ok := starts[node]; !ok {
-			if at := startedAt(containerState(&pod, mainContainer)); at != nil {
-				starts[node] = *at
-			}
+		main := containerState(&pod, mainContainer)
+		keep(starts, node, startedAt(main))
+		if ran := main.Terminated; ran != nil && !ran.FinishedAt.IsZero() {
+			keep(finishes, node, &ran.FinishedAt.Time)
 		}
 	}
-	if len(starts) == recorded {
+	if len(starts)+len(finishes) == recorded {
 		return nil
 	}
-	raw, _ := json.Marshal(starts)
 	patch := ctrlclient.MergeFrom(wf.DeepCopy())
-	metav1.SetMetaDataAnnotation(&wf.ObjectMeta, startedAnnotation, string(raw))
+	for annotation, times := range map[string]map[string]time.Time{startedAnnotation: starts, finishedAnnotation: finishes} {
+		raw, _ := json.Marshal(times)
+		metav1.SetMetaDataAnnotation(&wf.ObjectMeta, annotation, string(raw))
+	}
 	return c.Patch(ctx, wf, patch)
 }
 
-func recordedStarts(wf *wfv1.Workflow) (map[string]time.Time, error) {
-	starts := map[string]time.Time{}
-	if raw, ok := wf.Annotations[startedAnnotation]; ok {
-		if err := json.Unmarshal([]byte(raw), &starts); err != nil {
-			return nil, fmt.Errorf("read step starts of batch %s: %w", wf.Name, err)
+// StartsUnrecorded reports whether Argo runs a step whose start the batch
+// does not keep yet.
+func StartsUnrecorded(wf *wfv1.Workflow) bool {
+	starts, err := recordedTimes(wf, startedAnnotation)
+	if err != nil {
+		return true
+	}
+	for id, node := range wf.Status.Nodes {
+		if _, ok := starts[id]; !ok && node.Type == wfv1.NodeTypePod && node.Phase == wfv1.NodeRunning {
+			return true
 		}
 	}
-	return starts, nil
+	return false
+}
+
+func keep(times map[string]time.Time, node string, at *time.Time) {
+	if _, ok := times[node]; !ok && at != nil {
+		times[node] = *at
+	}
+}
+
+func recordedTimes(wf *wfv1.Workflow, annotation string) (map[string]time.Time, error) {
+	times := map[string]time.Time{}
+	if raw, ok := wf.Annotations[annotation]; ok {
+		if err := json.Unmarshal([]byte(raw), &times); err != nil {
+			return nil, fmt.Errorf("read step times of batch %s: %w", wf.Name, err)
+		}
+	}
+	return times, nil
 }
 
 func cancelRequested(wf *wfv1.Workflow) (time.Time, bool) {

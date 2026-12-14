@@ -136,6 +136,21 @@ func TestValidatorRejectsEnvReferences(t *testing.T) {
 	}
 }
 
+func TestValidatorRejectsPlatformEnv(t *testing.T) {
+	t.Parallel()
+	agt := quotaAgent(workspaceNS, "agent")
+	agt.Spec.Env = []corev1.EnvVar{{Name: "GITHUB_TOKEN", Value: "agentz:resolve:env:GITHUB_TOKEN"}, {Name: "PATH", Value: "x"}}
+	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	_, err := validator.ValidateCreate(t.Context(), agt)
+	var status *apierrors.StatusError
+	if !errors.As(err, &status) {
+		t.Fatalf("ValidateCreate() = %v, want an Invalid error", err)
+	}
+	if causes := status.ErrStatus.Details.Causes; len(causes) != 1 || causes[0].Field != "spec.env[1].name" {
+		t.Fatalf("causes = %v, want spec.env[1].name rejected", causes)
+	}
+}
+
 // TestValidatorRequiresLabelName keeps Agent names free of dots, so no Agent
 // can take a step worker's ServiceAccount name and its token.
 func TestValidatorRequiresLabelName(t *testing.T) {

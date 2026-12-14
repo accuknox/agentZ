@@ -129,6 +129,8 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 						Args: []string{
 							"skill",
 							"sync-immutable",
+							"--bucket-secret-dir=" + immutableSkillsSecretMount,
+							"--manifest=" + opencodeConfigDir + "/" + immutableSkillsManifestKey,
 							"--target-dir=" + claimRootMount + "/" + immutableSkillsSubPath,
 						},
 						Resources:       *r.Config.TenantPods.SkillsJob.DeepCopy(),

@@ -24,6 +24,7 @@ import (
 
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -331,7 +332,7 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 // TestPromptAttribution makes the authenticated owner the message actor and
 // keeps queue identity server-owned.
 func TestPromptAttribution(t *testing.T) {
-	forged := `{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","agentz.dev/unprocessed-steps":["forged"],"client":"tui"}}`
+	forged := `{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","agentz.dev/unprocessed-steps":["forged"],"agentz.dev/workflow-run":"forged","client":"tui"}}`
 	req := httptest.NewRequest(http.MethodPost, "/api/session/ses_test/prompt", strings.NewReader(forged))
 	auth := requestAuth{
 		actorType: requestActorAPIKey,
@@ -349,7 +350,7 @@ func TestPromptAttribution(t *testing.T) {
 		t.Fatal(err)
 	}
 	metadata := *body.Metadata
-	if _, forged := metadata[opencodeInputMetadataKey]; forged || metadata[unprocessedStepsKey] != nil || metadata["client"] != "tui" {
+	if _, forged := metadata[opencodeInputMetadataKey]; forged || metadata[unprocessedStepsKey] != nil || metadata[inputworkflow.RunMetadataKey] != nil || metadata["client"] != "tui" {
 		t.Fatalf("metadata = %v", metadata)
 	}
 	want := gatewayapi.MessageActor{

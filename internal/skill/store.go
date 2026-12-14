@@ -288,6 +288,28 @@ func (c *Client) VersionSummary(ctx context.Context, namespace, name string, ver
 	return summary, nil
 }
 
+// VersionDescription reads the description of one stored immutable skill
+// version from its SKILL.md.
+func (c *Client) VersionDescription(ctx context.Context, namespace, name string, version int64) (string, error) {
+	key := VersionPrefix(namespace, name, version) + skillFileName
+	object, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.bucket), Key: aws.String(key)})
+	if _, missing := errors.AsType[*s3types.NoSuchKey](err); missing {
+		return "", fs.ErrNotExist
+	}
+	if err != nil {
+		return "", fmt.Errorf("get immutable skill file: %w", err)
+	}
+	content, readErr := io.ReadAll(io.LimitReader(object.Body, maxSkillBytes+1))
+	if err := errors.Join(readErr, object.Body.Close()); err != nil {
+		return "", fmt.Errorf("read immutable skill file: %w", err)
+	}
+	metadata, _, err := parseSkillFile(skillFileName, content)
+	if err != nil {
+		return "", fmt.Errorf("parse immutable skill file: %w", err)
+	}
+	return metadata.Description, nil
+}
+
 // UploadVersion conditionally creates one complete immutable skill version.
 func (c *Client) UploadVersion(ctx context.Context, namespace string, tree Tree, version int64) error {
 	files := slices.Clone(tree.Files)

@@ -328,17 +328,8 @@ manager:
     # Kubernetes auth mount path in OpenBao.
     openBaoK8sAuthMountPath: kubernetes
 
-    # Token path used by sinjector workloads when authenticating to OpenBao.
-    sinjectorOpenBaoK8sAuthTokenPath: /var/run/secrets/kubernetes.io/serviceaccount/token
-
     # OpenBao Kubernetes auth role used by the manager.
     managerOpenBaoK8sAuthRole: manager
-
-    # ServiceAccount token path used by the manager for OpenBao auth.
-    managerOpenBaoK8sAuthTokenPath: /var/run/secrets/kubernetes.io/serviceaccount/token
-
-    # Projected ServiceAccount token path used by the manager for gateway auth.
-    managerGatewayTokenPath: /var/run/secrets/agentz/gateway/token
 
     # Audience bound onto the projected ServiceAccount token used for gateway
     # auth.
@@ -350,24 +341,6 @@ manager:
 
     # Secret name that stores the sinjector CA materials.
     sinjectorCASecretName: sinjector
-
-    # Secret key that stores the sinjector CA certificate.
-    sinjectorCASecretCertKey: tls.crt
-
-    # Secret key that stores the sinjector CA private key.
-    sinjectorCASecretKeyKey: tls.key
-
-    # Secret key that stores the CA bundle mounted into agents.
-    sinjectorCASecretBundleKey: ca.crt
-
-    # CA certificate path inside the sinjector container.
-    sinjectorCACertPath: /etc/agentz/sinjector-ca/tls.crt
-
-    # CA private key path inside the sinjector container.
-    sinjectorCAKeyPath: /etc/agentz/sinjector-ca/tls.key
-
-    # CA bundle path mounted into agent containers.
-    agentCABundlePath: /etc/agentz/sinjector-ca/ca.crt
 
     # Pre-created ClusterIssuer used for tenant sinjector CA certificates.
     tenantSinjectorClusterIssuerName: selfsigned
@@ -396,10 +369,6 @@ manager:
     # Namespace or comma-separated namespaces watched by the manager.
     watchNamespace: ""
 
-    # Enable admission webhooks in the manager process and render the related
-    # Helm webhook resources.
-    enableWebhooks: true
-
   # Kueue controller identity. Only it may remove Kueue's admission scheduling
   # gate from pods in Workspace namespaces.
   kueue:
@@ -407,9 +376,6 @@ manager:
     serviceAccountNamespace: kueue-system
 
   certManager:
-    # Render cert-manager resources for manager webhook TLS.
-    enabled: true
-
     # Name of the self-signed webhook Issuer before any release prefix.
     issuerName: selfsigned-issuer
 
@@ -556,17 +522,6 @@ gateway:
     # Include file and line information in logs.
     logWithSource: false
 
-    # Optional backend target override for local or special routing scenarios.
-    targetOverride: ""
-
-    # Optional filesystem service target override for local port-forwarding.
-    # Leave empty to resolve each agent's in-cluster service on port 4097.
-    filesystemTargetOverride: ""
-
-    # OTLP/gRPC endpoint exposed to agents for OpenCode trace export. Defaults
-    # to the bundled observer Service when it is enabled.
-    agentTraceEndpoint: ""
-
     # OpenBao address used by the gateway.
     openBaoAddr: http://openbao.openbao.svc.cluster.local:8200
 
@@ -578,9 +533,6 @@ gateway:
 
     # OpenBao Kubernetes auth mount path.
     openBaoK8sAuthMountPath: kubernetes
-
-    # ServiceAccount token path used for OpenBao auth.
-    openBaoK8sAuthTokenPath: /var/run/secrets/kubernetes.io/serviceaccount/token
 
     # Better Auth JWKS URL for verifying external bearer tokens. Defaults to
     # the bundled web Service when it is enabled.

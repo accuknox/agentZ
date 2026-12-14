@@ -81,8 +81,8 @@ function UserIdentity({
 
   return (
     <span className={cn("flex min-w-0 items-center gap-2", className)}>
-      <Avatar size={size}>
-        <AvatarImage alt={label} src={image ?? undefined} />
+      <Avatar aria-hidden="true" size={size}>
+        <AvatarImage alt="" src={image ?? undefined} />
         <AvatarFallback>{initialsFromLabel(label)}</AvatarFallback>
       </Avatar>
       <span className="min-w-0 leading-tight">

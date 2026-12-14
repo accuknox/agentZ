@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -514,7 +514,9 @@ func validateEndpoint(field, value string, allowPrivateEndpoint, skipTLSVerify b
 	if parsed.Scheme == "http" && !allowPrivateEndpoint {
 		issues = append(issues, Issue{Field: field, Message: "http requires private endpoint access"})
 	}
-	if parsed.Scheme == "https" && isPrivateHost(parsed.Hostname()) && !allowPrivateEndpoint {
+	if err := networkpolicy.CheckHost(parsed.Hostname()); err != nil {
+		issues = append(issues, Issue{Field: field, Message: "host " + err.Error()})
+	} else if parsed.Scheme == "https" && networkpolicy.IsPrivateHost(parsed.Hostname()) && !allowPrivateEndpoint {
 		issues = append(issues, Issue{
 			Field:   field,
 			Message: "private endpoints require private endpoint access",
@@ -524,21 +526,6 @@ func validateEndpoint(field, value string, allowPrivateEndpoint, skipTLSVerify b
 		issues = append(issues, Issue{Field: field, Message: "tls verification does not apply to http"})
 	}
 	return issues
-}
-
-func isPrivateHost(host string) bool {
-	host = strings.TrimSuffix(strings.ToLower(host), ".")
-	isLocalhost := host == "localhost" || strings.HasSuffix(host, ".localhost")
-	isLocalName := strings.HasSuffix(host, ".local") || !strings.Contains(host, ".")
-	if isLocalhost || isLocalName {
-		return true
-	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return false
-	}
-	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
-		ip.IsLinkLocalMulticast() || ip.IsUnspecified()
 }
 
 // CredentialsForCreate validates and returns the complete OpenBao record for a

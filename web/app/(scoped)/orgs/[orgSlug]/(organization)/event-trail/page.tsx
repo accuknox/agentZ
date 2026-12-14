@@ -3,7 +3,7 @@ import { RememberRoute } from "@/data/route-memory"
 import type { ListEventTrailEventsData } from "@/lib/gateway/client"
 import { eventTrailQuerySchema, listOrganizationEventTrailEvents } from "@/data/event-trail"
 import { EventTrailEvents } from "@/features/event-trail/event-trail-events"
-import { AdministrationPageHeader } from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
 import { EventTrailFilters } from "@/features/event-trail/event-trail-filters"
 
@@ -39,7 +39,7 @@ async function EventTrail({ params, searchParams }: Props) {
           message: "These event filters are invalid. Clear or change the filters to continue.",
         },
       }
-  if (!result) return null
+  if (!result) return <AdministrationState kind="forbidden" />
   if (result.error) {
     return (
       <>

@@ -44,6 +44,7 @@ export default function TeamLayout(props: Props) {
 async function Team({ params }: Pick<Props, "params">) {
   const { orgSlug, teamId } = await params
   const team = await getTeamIdentity(orgSlug, teamId)
+  if (team === undefined) return <AdministrationPageHeader title="Team" />
   if (!team) return missingRoute()
   const teams = `/orgs/${orgSlug}/teams`
   const root = `${teams}/${teamId}`

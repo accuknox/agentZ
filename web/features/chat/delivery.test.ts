@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createSubmitHandler, followUpDelivery } from "./delivery"
+import { createReadyGate, createSubmitHandler, followUpDelivery } from "./delivery"
 import type { SendMessageInput } from "./use-opencode-send"
 
 test("follow-ups use the preferred delivery only while running, and blocked turns always queue", () => {
@@ -32,13 +32,18 @@ const model = {
 }
 const message = { text: "hello", files: [], requestID: "request" }
 
-function setup({ blocked = false, live = true, fail = false } = {}) {
+function setup({ blocked = false, live = true, fail = false, newChat = false } = {}) {
   const events: string[] = []
   const sent: SendMessageInput[] = []
   const submit = createSubmitHandler(
-    { workspaceId: "workspace", agentName: "agent", coding: true, sessionId: "session" },
     {
-      selectedModel: model,
+      workspaceId: "workspace",
+      agentName: "agent",
+      coding: true,
+      sessionId: newChat ? undefined : "session",
+    },
+    {
+      selectedModel: newChat ? undefined : model,
       selectedReasoningVariant: "high",
       sendWaiting: false,
       wakeOnIntent: () => events.push("wake"),
@@ -103,4 +108,41 @@ test("attachments wake a sleeping agent without sending or clearing the draft", 
     /not ready for files/
   )
   assert.deepEqual(events, ["wake"])
+})
+
+test("a new chat sends while its agent wakes and picks the model once awake", async () => {
+  const { events, sent, submit } = setup({ live: false, newChat: true })
+  await submit(message)
+  assert.deepEqual(events, ["wake", "follow", "send", "clear"])
+  assert.equal(sent[0]?.model, undefined)
+  assert.equal(sent[0]?.sessionID, undefined)
+})
+
+test("an awake agent still needs a model to send", async () => {
+  const { events, submit } = setup({ newChat: true })
+  await assert.rejects(submit(message), /not ready/)
+  assert.deepEqual(events, [])
+})
+
+test("the ready gate holds sends until the agent is ready", async () => {
+  const gate = createReadyGate()
+  let ready: unknown
+  void gate.wait().then((value) => (ready = value))
+  gate.settle(undefined)
+  await Promise.resolve()
+  assert.equal(ready, undefined)
+  gate.settle({ model, variant: "high" })
+  await Promise.resolve()
+  assert.deepEqual(ready, { model, variant: "high" })
+  assert.deepEqual(await gate.wait(), { model, variant: "high" })
+})
+
+test("a failed wake rejects only the sends already waiting", async () => {
+  const gate = createReadyGate()
+  const waiting = gate.wait()
+  gate.fail(new Error("agent did not wake up"))
+  await assert.rejects(waiting, /did not wake up/)
+  const next = gate.wait()
+  gate.settle({ model })
+  assert.deepEqual(await next, { model })
 })

@@ -177,6 +177,33 @@ export function UserTableActions({
   )
 }
 
+function useRestoreMembership(orgSlug: string, memberId: string) {
+  const [pending, start] = useTransition()
+  const restore = () =>
+    start(async () => {
+      await restoreMembershipAction(orgSlug, memberId)
+      toast.success("User restored")
+    })
+  return [pending, restore] as const
+}
+
+export function RestoreMembershipButton({
+  memberId,
+  orgSlug,
+}: {
+  memberId: string
+  orgSlug: string
+}) {
+  const [pending, restore] = useRestoreMembership(orgSlug, memberId)
+
+  return (
+    <LoadingButton onClick={restore} pending={pending} type="button" variant="outline">
+      <ShieldPlus data-icon="inline-start" />
+      Restore Membership
+    </LoadingButton>
+  )
+}
+
 export function DisabledUserActions({
   memberId,
   name,
@@ -186,7 +213,7 @@ export function DisabledUserActions({
   name: string
   orgSlug: string
 }) {
-  const [pending, start] = useTransition()
+  const [pending, restore] = useRestoreMembership(orgSlug, memberId)
 
   return (
     <div
@@ -202,15 +229,7 @@ export function DisabledUserActions({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuGroup>
-            <DropdownMenuItem
-              disabled={pending}
-              onSelect={() =>
-                start(async () => {
-                  await restoreMembershipAction(orgSlug, memberId)
-                  toast.success("User restored")
-                })
-              }
-            >
+            <DropdownMenuItem disabled={pending} onSelect={restore}>
               {pending ? <Spinner /> : <ShieldPlus />}
               Restore
             </DropdownMenuItem>

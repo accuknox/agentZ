@@ -25,6 +25,49 @@ const input = z.object({
   ),
 })
 
+const statusQueues = new Map<string, Promise<void>>()
+
+function waitTurn(previous: Promise<void>, signal?: AbortSignal): Promise<void> {
+  if (!signal) return previous
+  if (signal.aborted) return Promise.reject(signal.reason)
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason)
+    signal.addEventListener("abort", onAbort, { once: true })
+    void previous.then(() => {
+      signal.removeEventListener("abort", onAbort)
+      resolve()
+    })
+  })
+}
+
+/**
+ * Serializes status writes per session so overlapping retries cannot let a
+ * terminal run PATCH overtake an earlier node PATCH.
+ */
+export function enqueueStatusWrite<T>(
+  key: string,
+  signal: AbortSignal | undefined,
+  task: () => Promise<T>
+): Promise<T> {
+  const previous = statusQueues.get(key) ?? Promise.resolve()
+  const run = waitTurn(previous, signal).then(() => {
+    signal?.throwIfAborted()
+    return task()
+  })
+  const settled = run.then(
+    () => undefined,
+    () => undefined
+  )
+  const tail = previous.then(() => settled)
+  statusQueues.set(key, tail)
+  void tail.finally(() => {
+    if (statusQueues.get(key) === tail) {
+      statusQueues.delete(key)
+    }
+  })
+  return run
+}
+
 export default (ctx: Plugin.Context) =>
   ({
     name: "set_workflowrun_status",
@@ -33,34 +76,39 @@ export default (ctx: Plugin.Context) =>
     input,
     options: { codemode: false },
     async execute({ mode, node_name, phase, message }, context) {
-      const run = await runRequest(ctx, context)
       if (mode === "node") {
         if (!node_name) {
           throw new Error("node_name is required when mode is node.")
         }
-        await context.progress({ title: `Mark node ${node_name} ${phase.toLowerCase()}` })
-        const result = await patchWorkflowRunNodeStatus({
-          ...run,
-          path: { ...run.path, nodeName: node_name },
-          body: { phase, message },
+        return enqueueStatusWrite(context.sessionID, context.signal, async () => {
+          const run = await runRequest(ctx, context)
+          await context.progress({ title: `Mark node ${node_name} ${phase.toLowerCase()}` })
+          const result = await patchWorkflowRunNodeStatus({
+            ...run,
+            path: { ...run.path, nodeName: node_name },
+            body: { phase, message },
+          })
+          if (result.error) {
+            throw gatewayError(`Marking node ${node_name} ${phase}`, result.error)
+          }
+          return { content: `Marked node ${node_name} ${phase.toLowerCase()}.` }
         })
-        if (result.error) {
-          throw gatewayError(`Marking node ${node_name} ${phase}`, result.error)
-        }
-        return { content: `Marked node ${node_name} ${phase.toLowerCase()}.` }
       }
 
       if (phase !== "Succeeded" && phase !== "Failed") {
         throw new Error('mode "run" only accepts phase Succeeded or Failed.')
       }
-      await context.progress({ title: `Mark run ${phase.toLowerCase()}` })
-      const result = await patchWorkflowRunStatus({
-        ...run,
-        body: { phase, message },
+      return enqueueStatusWrite(context.sessionID, context.signal, async () => {
+        const run = await runRequest(ctx, context)
+        await context.progress({ title: `Mark run ${phase.toLowerCase()}` })
+        const result = await patchWorkflowRunStatus({
+          ...run,
+          body: { phase, message },
+        })
+        if (result.error) {
+          throw gatewayError(`Marking the run ${phase}`, result.error)
+        }
+        return { content: `Marked workflow run ${run.path.runName} ${phase.toLowerCase()}.` }
       })
-      if (result.error) {
-        throw gatewayError(`Marking the run ${phase}`, result.error)
-      }
-      return { content: `Marked workflow run ${run.path.runName} ${phase.toLowerCase()}.` }
     },
   }) satisfies Info<typeof input>

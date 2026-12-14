@@ -18,6 +18,7 @@ import type { FieldError as GatewayFieldError } from "@/lib/gateway/client"
 import type { TriggerWorkflowRunActionState } from "@/features/workflows/runs/actions"
 import {
   type WorkflowInputContract,
+  workflowInputValues,
   workflowScheduleFormSchema,
 } from "@/lib/validation/workflow-schedule"
 
@@ -101,7 +102,7 @@ export function RunNowForm({
         ? values.arbitrary_json
         : JSON.stringify(
             Object.fromEntries(
-              Object.entries(values.inputs).filter(
+              Object.entries(workflowInputValues(values.inputs)).filter(
                 ([, value]) => value !== undefined && value !== ""
               )
             )

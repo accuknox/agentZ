@@ -243,7 +243,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 		"sinjector": {
 			deployment: "agent-sinjector",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1); err != nil {
+				if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil); err != nil {
 					return err
 				}
 				_, err := r.sinjectorReady(t.Context(), agt)

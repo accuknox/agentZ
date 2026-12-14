@@ -29,13 +29,6 @@ components:
       required: true
       schema:
         $ref: '#/components/schemas/AgentName'
-    AgentNameQuery:
-      description: Agent name.
-      in: query
-      name: agent_name
-      required: true
-      schema:
-        $ref: '#/components/schemas/AgentName'
     AgentNameQueryOptional:
       description: Optional Agent name.
       in: query
@@ -350,13 +343,6 @@ components:
         x-enum-varnames:
         - ResourceSortName
         - ResourceSortCreatedAt
-    SandboxNamePath:
-      description: Sandbox name.
-      in: path
-      name: name
-      required: true
-      schema:
-        $ref: '#/components/schemas/SandboxName'
     SecretSortByQuery:
       description: Secret field used to order results before pagination.
       in: query
@@ -425,13 +411,6 @@ components:
         - asc
         - desc
         type: string
-    SpanIDQuery:
-      description: Lowercase hexadecimal OTLP span ID.
-      in: query
-      name: span_id
-      required: true
-      schema:
-        $ref: '#/components/schemas/SpanID'
     StartedAfterQuery:
       description: Inclusive lower bound for trace start time.
       in: query
@@ -486,16 +465,9 @@ components:
       schema:
         format: date
         type: string
-    TraceIDQuery:
-      description: Lowercase hexadecimal OTLP trace ID.
-      in: query
-      name: trace_id
-      required: true
-      schema:
-        $ref: '#/components/schemas/TraceID'
     UpdateSandboxQuery:
       description: |
-        When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
+        When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Changing the sandbox requires permission to update it. Inherited Organisation sandboxes are not changed, and the response includes a warning.
       in: query
       name: update_sandbox
       required: false
@@ -1972,8 +1944,6 @@ components:
           type: boolean
         save:
           type: boolean
-        selector:
-          type: string
         source:
           type: string
         tabId:
@@ -7314,19 +7284,6 @@ components:
           type: array
       required:
       - trace_sessions
-      - next_page_token
-      type: object
-    ListTracesResponse:
-      additionalProperties: false
-      properties:
-        next_page_token:
-          type: string
-        traces:
-          items:
-            $ref: '#/components/schemas/Trace'
-          type: array
-      required:
-      - traces
       - next_page_token
       type: object
     ListWorkflowRunsResponse:
@@ -22382,7 +22339,7 @@ components:
       type: string
     SecretHost:
       description: |
-        Allowed request host. Use an exact hostname, wildcard hostname with a leading "*." or "**.", exact IPv4/IPv6 address, or IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain.
+        Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and in-cluster destinations are rejected.
       maxLength: 253
       minLength: 1
       type: string
@@ -23216,90 +23173,6 @@ components:
       minLength: 1
       pattern: ^[a-z][a-z0-9_]*$
       type: string
-    Trace:
-      additionalProperties: false
-      properties:
-        agent_name:
-          $ref: '#/components/schemas/AgentName'
-        cached_input_tokens:
-          format: int64
-          minimum: 0
-          type: integer
-        cached_write_tokens:
-          format: int64
-          minimum: 0
-          type: integer
-        cost_usd:
-          format: double
-          minimum: 0
-          type: number
-        duration_ms:
-          format: double
-          minimum: 0
-          type: number
-        duration_ns:
-          format: int64
-          minimum: 0
-          type: integer
-        ended_at:
-          format: date-time
-          type: string
-        error_count:
-          format: int64
-          minimum: 0
-          type: integer
-        input_tokens:
-          format: int64
-          minimum: 0
-          type: integer
-        model_count:
-          format: int64
-          minimum: 0
-          type: integer
-        output_tokens:
-          format: int64
-          minimum: 0
-          type: integer
-        root_span_id:
-          $ref: '#/components/schemas/OptionalSpanID'
-        span_count:
-          format: int64
-          minimum: 0
-          type: integer
-        started_at:
-          format: date-time
-          type: string
-        status_code:
-          type: string
-        tool_count:
-          format: int64
-          minimum: 0
-          type: integer
-        trace_id:
-          $ref: '#/components/schemas/TraceID'
-        updated_at:
-          format: date-time
-          type: string
-      required:
-      - trace_id
-      - agent_name
-      - root_span_id
-      - started_at
-      - ended_at
-      - duration_ns
-      - duration_ms
-      - span_count
-      - error_count
-      - tool_count
-      - model_count
-      - input_tokens
-      - output_tokens
-      - cached_input_tokens
-      - cached_write_tokens
-      - cost_usd
-      - status_code
-      - updated_at
-      type: object
     TraceID:
       description: Lowercase hexadecimal OTLP trace ID.
       maxLength: 32
@@ -42906,6 +42779,8 @@ paths:
           description: Secret created.
         "400":
           $ref: '#/components/responses/BadRequest'
+        "403":
+          $ref: '#/components/responses/Forbidden'
         "404":
           $ref: '#/components/responses/NotFound'
         "415":

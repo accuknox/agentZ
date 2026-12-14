@@ -47,7 +47,6 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -84,7 +83,6 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	scheme := runtime.NewScheme()
 	adders := []func(*runtime.Scheme) error{
 		corev1.AddToScheme,
-		discoveryv1.AddToScheme,
 		ciliumv2.AddToScheme,
 		gwv1.Install,
 		agentgatewayv1alpha1.Install,
@@ -245,6 +243,18 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			},
 			wantExtAuth: false,
 		},
+		{
+			name: "stored in-cluster compatible endpoint",
+			provider: agentzv1alpha1.InferenceProviderSpec{
+				Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+				OpenAICompatible: &agentzv1alpha1.CompatibleProviderConfig{
+					BaseURL:              "http://openbao.openbao.svc.cluster.local:8200",
+					AuthMode:             agentzv1alpha1.CompatibleProviderAuthModeNone,
+					AllowPrivateEndpoint: true,
+				},
+			},
+			wantExtAuth: false,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -363,6 +373,16 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			})
 			if hasExtAuth != tt.wantExtAuth {
 				t.Fatalf("inference CiliumNetworkPolicy extAuth egress = %t, want %t", hasExtAuth, tt.wantExtAuth)
+			}
+			for _, rule := range policy.Spec.Egress {
+				for _, service := range rule.ToServices {
+					if service.K8sService.Namespace == "openbao" {
+						t.Fatalf("inference CiliumNetworkPolicy opens a tenant-chosen Service: %+v", rule)
+					}
+				}
+			}
+			if !reflect.DeepEqual(policy.Spec.EgressDeny, networkpolicy.MetadataEgressDeny()) {
+				t.Fatalf("inference CiliumNetworkPolicy egress deny = %+v, want metadata denied", policy.Spec.EgressDeny)
 			}
 		})
 	}
@@ -512,7 +532,6 @@ func newEnvironmentTest(t *testing.T) *environmentTest {
 	adders := []func(*runtime.Scheme) error{
 		corev1.AddToScheme,
 		batchv1.AddToScheme,
-		discoveryv1.AddToScheme,
 		ciliumv2.AddToScheme,
 		gwv1.Install,
 		agentgatewayv1alpha1.Install,
@@ -598,7 +617,7 @@ func (e *environmentTest) sandbox(namespace string, packages ...string) *agentzv
 	}
 	sandbox := &agentzv1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: namespace},
-		Spec:       agentzv1alpha1.SandboxSpec{Packages: packages},
+		Spec:       agentzv1alpha1.SandboxSpec{Packages: DefaultPackagesForWebhook(packages)},
 	}
 	if err := e.client.Create(context.Background(), sandbox); err != nil {
 		e.t.Fatalf("create Sandbox: %v", err)
@@ -985,6 +1004,9 @@ func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 			if gotOverlay != overlay {
 				t.Fatalf("%s deployment overlay = %s, want %s", name, gotOverlay, overlay)
 			}
+			if !slices.Contains(got.Spec.Env, corev1.EnvVar{Name: "ADMIN_ADDR", Value: "off"}) {
+				t.Fatalf("%s env = %+v, want the admin listener off", name, got.Spec.Env)
+			}
 		}
 	}
 
@@ -1000,8 +1022,9 @@ func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(got.Spec.Env, delegationEnv) {
-		t.Fatalf("delegation env = %+v, want %+v", got.Spec.Env, delegationEnv)
+	wantEnv := []corev1.EnvVar{delegationEnv[0], {Name: "ADMIN_ADDR", Value: "off"}}
+	if !reflect.DeepEqual(got.Spec.Env, wantEnv) {
+		t.Fatalf("delegation env = %+v, want %+v", got.Spec.Env, wantEnv)
 	}
 }
 

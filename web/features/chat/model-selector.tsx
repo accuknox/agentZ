@@ -130,10 +130,7 @@ export function ModelSelector({
             <DropdownMenuGroup>
               <DropdownMenuItem
                 disabled={inputDisabled}
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setModelSelectorOpen(true)
-                }}
+                onSelect={() => setModelSelectorOpen(true)}
               >
                 <ProviderIcons providers={modelBrands.get(selectedModelID) ?? []} />
                 <span className="min-w-0 flex-1 truncate">{selectedModel?.name ?? "Model"}</span>

@@ -13,6 +13,7 @@ import {
   type Dialog,
   type FileChooser,
   type Locator,
+  type Request,
 } from "playwright-core"
 import { WebSocketServer, WebSocket } from "ws"
 import { z } from "zod"
@@ -32,8 +33,8 @@ import { Control } from "./control"
 import { recordingEncoderScript } from "./recording"
 
 const root = process.env.BROWSER_DATA ?? "/var/lib/browser"
-const scratch = process.env.BROWSER_TEMP ?? "/tmp/browser"
-const port = Number(process.env.BROWSER_PORT ?? "4098")
+const scratch = "/tmp/browser"
+const port = 4098
 const agentTokenPath = process.env.BROWSER_TOKEN_PATH ?? "/var/run/agentz/browser/token"
 const gatewayTokenPath =
   process.env.BROWSER_GATEWAY_TOKEN_PATH ?? "/var/run/agentz/browser/gateway-token"
@@ -228,7 +229,6 @@ function context(profile: string, session: string) {
   }
   const pending = chromium
     .launchPersistentContext(directory, {
-      executablePath: process.env.CHROMIUM_PATH,
       headless: true,
       chromiumSandbox: true,
       // The worker closes contexts before exiting so profile writes finish.
@@ -313,19 +313,17 @@ async function refreshMetadata(tab: Tab) {
   if (tab.dialog || tab.metadataPending || Date.now() - tab.metadataUpdated < 400) return
   tab.metadataPending = true
   tab.metadataUpdated = Date.now()
-  try {
-    await Promise.allSettled([
-      tab.page.title().then((title) => {
-        tab.title = title
-      }),
-      tab.cdp.send("Page.getNavigationHistory").then((history) => {
-        tab.canGoBack = history.currentIndex > 0
-        tab.canGoForward = history.currentIndex < history.entries.length - 1
-      }),
-    ])
-  } finally {
-    tab.metadataPending = false
-  }
+  // The browser process answers this without the renderer, which Chromium
+  // stops reaching while a navigation is pending.
+  await tab.cdp
+    .send("Page.getNavigationHistory")
+    .then((history) => {
+      tab.title = history.entries[history.currentIndex]?.title ?? tab.title
+      tab.canGoBack = history.currentIndex > 0
+      tab.canGoForward = history.currentIndex < history.entries.length - 1
+    })
+    .catch(() => {})
+  tab.metadataPending = false
 }
 
 function report(tab: Tab, kind: BrowserDiagnostic["kind"], text: string) {
@@ -812,7 +810,7 @@ async function operate(
     const page = selected.page
     const timeout = budget
     const deadline = Date.now() + timeout
-    const locator = target(selected, input.locator ?? input.selector)
+    const locator = target(selected, input.locator)
     if (input.operation === "snapshot" && selected.dialog)
       return result(session, caller, { tabId: selected.id })
     report(selected, "action", input.operation)
@@ -1244,6 +1242,18 @@ async function operate(
       navigation || ["click", "press", "type", "evaluate"].includes(input.operation)
     if (navigation) selected.stop = stopped
     if (mayOpenDialog) selected.page.once("dialog", opened)
+    let failure: string | undefined
+    const failed = (request: Request) => {
+      const error = request.failure()?.errorText
+      if (
+        error &&
+        error !== "net::ERR_ABORTED" &&
+        request.isNavigationRequest() &&
+        request.frame() === selected.page.mainFrame()
+      )
+        failure = `Navigation to ${new URL(request.url()).host} failed with ${error}. Its host may be unreachable or blocked by the sandbox egress policy.`
+    }
+    if (!read) selected.page.on("requestfailed", failed)
     const abort = () => {
       if (read) {
         reply.reject(operation.reason)
@@ -1261,18 +1271,32 @@ async function operate(
     try {
       // A mutation holds the queue through cancellation. A pending dialog
       // is the exception because its answer needs the queue to run.
-      return await Promise.race([run(operation), reply.promise])
+      const value = await Promise.race([run(operation), reply.promise])
+      if (failure) throw new Error(failure)
+      return value
     } catch (error) {
       if (stop.signal.aborted) return result(session, caller, { tabId: selected.id })
-      if (navigation && operation.aborted) {
-        // The navigation waiter can abort after Chromium has started loading.
+      // Chromium holds DevTools commands for a frame until its pending
+      // navigation commits, and hosts that egress policy blocks never answer.
+      // Stop the navigation so later operations on the tab can run.
+      if (
+        operation.aborted &&
+        (navigation || selected.loading) &&
+        (!read || selected.control.viewer === viewer)
+      ) {
         await selected.cdp.send("Page.stopLoading").catch(() => {})
         selected.loading = false
+        if (deadline.signal.aborted)
+          throw new Error(
+            `The page did not load within ${budget}ms, so the navigation was stopped. Its host may be unreachable or blocked by the sandbox egress policy.`
+          )
       }
+      if (failure) throw new Error(failure)
       operation.throwIfAborted()
       throw error
     } finally {
       clearTimeout(timer)
+      selected.page.off("requestfailed", failed)
       operation.removeEventListener("abort", abort)
       if (selected.stop === stopped) selected.stop = undefined
       if (mayOpenDialog) selected.page.off("dialog", opened)

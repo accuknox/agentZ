@@ -64,6 +64,7 @@ import {
   type WorkflowInputContract,
   type WorkflowInputFormValues,
   workflowInputDefaultValues,
+  workflowInputKey,
   workflowScheduleFormSchema,
   type WorkflowScheduleFormValues,
   workflowScheduleInputsSchema,
@@ -139,7 +140,8 @@ export function ScheduleSheet({
   }, [scheduleItem, workflows])
   const form = useForm<WorkflowScheduleFormValues>({
     resolver: scheduleResolver,
-    mode: "onBlur",
+    mode: "onSubmit",
+    reValidateMode: "onChange",
     values: initialValues,
   })
   const workflowName = useWatch({ control: form.control, name: "workflow_name" })
@@ -531,7 +533,7 @@ function scheduleValuesFromItem(item: WorkflowSchedule): WorkflowScheduleFormVal
   }
 }
 
-function scheduleInputValuesFromItem(item: WorkflowSchedule): WorkflowInputFormValues {
+function scheduleInputValuesFromItem(item: WorkflowSchedule) {
   return {
     inputs: workflowScheduleInputsSchema.catch({}).parse(item.inputs),
     arbitrary_json: jsonText(item.inputs),
@@ -540,10 +542,13 @@ function scheduleInputValuesFromItem(item: WorkflowSchedule): WorkflowInputFormV
 
 function mergeWorkflowInputValues(
   inputSchema: WorkflowInputContract["inputs"],
-  currentInputs: WorkflowInputFormValues["inputs"]
-) {
+  currentInputs: ReturnType<typeof scheduleInputValuesFromItem>["inputs"]
+): WorkflowInputFormValues["inputs"] {
   const defaults = workflowInputDefaultValues(inputSchema)
   return Object.fromEntries(
-    Object.keys(inputSchema).map((name) => [name, currentInputs[name] ?? defaults[name]])
+    Object.keys(inputSchema).map((name) => {
+      const key = workflowInputKey(name)
+      return [key, currentInputs[name] ?? defaults[key]]
+    })
   )
 }

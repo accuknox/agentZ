@@ -162,6 +162,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
         </SheetHeader>
         <form
           className="flex min-h-0 flex-1 flex-col"
+          onInvalidCapture={() => setValidationVisible(true)}
           onSubmit={(event) => {
             event.preventDefault()
             setError("")
@@ -171,6 +172,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
                   item.scope === check.connection?.scope && item.name === check.connection.name
               )
               return (
+                !check.name.trim() ||
                 (connection?.provider === "Bedrock" &&
                   (!check.guardrailId || !check.guardrailVersion)) ||
                 (connection?.provider === "ModelArmor" && !check.template)
@@ -182,7 +184,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
                 setEditingCheck(incomplete.id)
               })
               event.currentTarget
-                .querySelector<HTMLButtonElement>('button[aria-invalid="true"]:not(:disabled)')
+                .querySelector<HTMLElement>('[aria-invalid="true"]:not(:disabled)')
                 ?.focus()
               return
             }

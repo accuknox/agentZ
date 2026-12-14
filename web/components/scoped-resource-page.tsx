@@ -1,6 +1,7 @@
 import { Suspense, type ReactNode } from "react"
 import {
   AdministrationLoadingState,
+  AdministrationPageHeader,
   AdministrationState,
   type AdministrationPageScope,
 } from "@/components/administration"
@@ -49,15 +50,21 @@ async function ScopedResource({
   params,
   resource,
   require = "read",
+  title,
   children,
 }: Parameters<typeof ScopedResourcePage>[0]) {
+  const forbidden = (
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <AdministrationPageHeader title={title} />
+      <AdministrationState kind="forbidden" />
+    </div>
+  )
   const { orgSlug, workspaceSlug } = await params
   if (workspaceSlug) {
     const scope = await resolveWorkspace(orgSlug, workspaceSlug)
     if (scope.kind === "error")
       return <RequestError title="Could not load this workspace" error={scope.error} />
-    if (scope.kind !== "ready" || !scope.workspace.capabilities[resource][require])
-      return <AdministrationState kind="forbidden" />
+    if (scope.kind !== "ready" || !scope.workspace.capabilities[resource][require]) return forbidden
     const { organization } = scope.scope
     return children({
       basePath: `/orgs/${organization.slug}/workspaces/${scope.workspace.slug}`,
@@ -72,13 +79,13 @@ async function ScopedResource({
     })
   }
   const scope = await resolveOrganizationSlug(orgSlug)
-  if (scope.kind !== "ready") return <AdministrationState kind="forbidden" />
+  if (scope.kind !== "ready") return forbidden
   const tenant = await ensureActiveTenant(scope.organization.id)
-  if (!tenant) return <AdministrationState kind="forbidden" />
+  if (!tenant) return forbidden
   if (tenant.error)
     return <RequestError title="Could not load this organization" error={tenant.error} />
   const capabilities = tenant.data[tenantCapabilities[resource]]
-  if (!capabilities[require]) return <AdministrationState kind="forbidden" />
+  if (!capabilities[require]) return forbidden
   return children({
     basePath: `/orgs/${scope.organization.slug}`,
     capabilities,

@@ -60,6 +60,8 @@ type readinessQueries struct {
 	busy         bool
 	input        gatewaydb.ChatInput
 	pendingTitle pgtype.Text
+	deleting     bool
+	cleaned      bool
 }
 
 func (q *readinessQueries) GatewayRenameChatSession(_ context.Context, arg gatewaydb.GatewayRenameChatSessionParams) (int64, error) {
@@ -67,8 +69,18 @@ func (q *readinessQueries) GatewayRenameChatSession(_ context.Context, arg gatew
 	return 1, nil
 }
 
-func (*readinessQueries) GatewayMarkChatDeleting(context.Context, gatewaydb.GatewayMarkChatDeletingParams) (gatewaydb.GatewayMarkChatDeletingRow, error) {
+func (q *readinessQueries) GatewayMarkChatDeleting(context.Context, gatewaydb.GatewayMarkChatDeletingParams) (gatewaydb.GatewayMarkChatDeletingRow, error) {
+	q.deleting = true
 	return gatewaydb.GatewayMarkChatDeletingRow{}, nil
+}
+
+func (*readinessQueries) GatewayDeleteChatSession(context.Context, gatewaydb.GatewayDeleteChatSessionParams) error {
+	return nil
+}
+
+func (q *readinessQueries) GatewayFinishChatCleanup(context.Context, gatewaydb.GatewayFinishChatCleanupParams) error {
+	q.cleaned = true
+	return nil
 }
 
 func (q *readinessQueries) GatewaySettleChatTitle(_ context.Context, arg gatewaydb.GatewaySettleChatTitleParams) error {
@@ -108,8 +120,12 @@ func (q *readinessQueries) GatewayPendingChatCleanup(_ context.Context, cursor s
 	if cursor != "" {
 		return nil, nil
 	}
+	if q.cleaned {
+		return nil, nil
+	}
 	chat := readinessChat()
 	chat.PendingTitle = q.pendingTitle
+	chat.Deleting = q.deleting
 	row := gatewaydb.GatewayPendingChatCleanupRow{
 		ChatSession:    chat,
 		OrganizationID: testOrganizationID,
@@ -205,6 +221,7 @@ type readinessUpstream struct {
 	hits           atomic.Int32
 	prompt         atomic.Pointer[string]
 	projectRemoved atomic.Bool
+	removed        atomic.Pointer[string]
 	mu             sync.Mutex
 	titles         []string
 	// active answers GET /api/session/active with the sessions it maps.
@@ -254,6 +271,19 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 			w.WriteHeader(http.StatusNoContent)
 		})
 	}
+	mux.HandleFunc("POST /api/session/{id}/interrupt", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"data":{"interrupted":false}}`)
+	})
+	mux.HandleFunc("GET /api/session", func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, `{"data":[]}`)
+	})
+	mux.HandleFunc("DELETE /api/session/{id}", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("DELETE /entry", func(w http.ResponseWriter, r *http.Request) {
+		upstream.removed.Store(new(r.URL.Query().Get("path")))
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("DELETE /project", func(w http.ResponseWriter, _ *http.Request) {
 		upstream.projectRemoved.Store(true)
 		io.WriteString(w, "{}")
@@ -561,10 +591,12 @@ func TestRenameChat(t *testing.T) {
 	}
 }
 
-// TestDeleteChatWhileAsleep removes a chat at once without waking its Agent.
+// TestDeleteChatWhileAsleep removes a chat at once without waking its Agent,
+// and deletes its native session and attachments once the Agent is ready.
 func TestDeleteChatWhileAsleep(t *testing.T) {
 	upstream := newReadinessUpstream(t)
-	svc, _, _ := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	svc, readiness, agents := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	svc.cfg.FilesystemTargetOverride = upstream.URL
 	slept := renewedAt(t, svc)
 	router := chi.NewRouter()
 	router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
@@ -576,8 +608,25 @@ func TestDeleteChatWhileAsleep(t *testing.T) {
 	if res.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
 	}
+	ctx := readinessUserContext(t.Context())
+	if _, err := svc.repairChats(ctx, ""); err != nil {
+		t.Fatalf("repairChats() error = %v", err)
+	}
 	if upstream.hits.Load() != 0 || !renewedAt(t, svc).Equal(slept) {
 		t.Fatal("deleting a chat reached or woke a sleeping Agent")
+	}
+
+	if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.repairChats(ctx, ""); err != nil {
+		t.Fatalf("repairChats() error = %v", err)
+	}
+	if removed := upstream.removed.Load(); removed == nil || *removed != ".agentz/attachments/"+readinessSessionID {
+		t.Fatalf("Agent removed %v, want the chat's attachments", removed)
+	}
+	if !readiness.cleaned {
+		t.Fatal("chat cleanup did not finish")
 	}
 }
 

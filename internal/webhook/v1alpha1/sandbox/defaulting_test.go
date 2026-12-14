@@ -22,7 +22,7 @@ func TestDefaulterDefaultParsesAndDeduplicatesHosts(t *testing.T) {
 				" GitHub.com ",
 				"*.GitHub.com",
 				"**.GitHub.com",
-				"10.0.0.4/24",
+				"203.0.113.4/24",
 				"github.com",
 			},
 		},
@@ -36,7 +36,7 @@ func TestDefaulterDefaultParsesAndDeduplicatesHosts(t *testing.T) {
 	}
 
 	got := "[" + strings.Join(sandbox.Spec.AllowedHosts, ",") + "]"
-	want := "[github.com,*.github.com,**.github.com,10.0.0.0/24]"
+	want := "[github.com,*.github.com,**.github.com,203.0.113.0/24]"
 	if got != want {
 		t.Fatalf("AllowedHosts = %s, want %s", got, want)
 	}

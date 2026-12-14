@@ -15,6 +15,9 @@ import type { Page } from "@/data/types"
 
 type ListWorkflowSchedulesQueryResult = Page<"workflowSchedules", WorkflowSchedule>
 
+// Next run times move as slots pass and as agents edit schedules, which no
+// action here invalidates, so the client keeps them only briefly.
+
 export async function listAgentWorkflowSchedulesCachedQuery(
   agentName: ListAgentWorkflowSchedulesData["path"]["agentName"],
   workspaceId: string,
@@ -22,7 +25,7 @@ export async function listAgentWorkflowSchedulesCachedQuery(
 ): Promise<ListWorkflowSchedulesQueryResult> {
   "use cache: private"
 
-  cacheLife("minutes")
+  cacheLife("seconds")
   cacheTag(workflowsTag, `${agentWorkflowsTag(agentName)}:${workspaceId}`)
 
   return gatewayPage(
@@ -44,7 +47,7 @@ export async function listWorkflowSchedulesCachedQuery(
 ): Promise<ListWorkflowSchedulesQueryResult> {
   "use cache: private"
 
-  cacheLife("minutes")
+  cacheLife("seconds")
   cacheTag(workflowsTag, `${agentWorkflowsTag(agentName)}:${workspaceId}`)
 
   return gatewayPage(

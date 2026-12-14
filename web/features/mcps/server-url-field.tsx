@@ -64,11 +64,12 @@ export function ServerURLField({
     name: "endpoint_url",
   })
   const [serverPickerOpen, setServerPickerOpen] = React.useState(false)
-  const [highlightedResultIndex, setHighlightedResultIndex] = React.useState(0)
+  const [highlightedURL, setHighlightedURL] = React.useState<string>()
   const serverFieldRef = React.useRef<HTMLDivElement | null>(null)
   const serverInputRef = React.useRef<HTMLInputElement | null>(null)
   const serverPopoverRef = React.useRef<HTMLDivElement | null>(null)
-  const deferredEndpointURL = React.useDeferredValue((field.value ?? "").trim())
+  const typedURL = (field.value ?? "").trim()
+  const deferredEndpointURL = React.useDeferredValue(typedURL)
   const serverResults = React.useMemo(() => {
     const query = deferredEndpointURL
     const catalogResults = query
@@ -86,7 +87,7 @@ export function ServerURLField({
 
     const customURL = discoveryURLSchema.safeParse(query)
     if (customURL.success && !hasExactCatalogURL) {
-      results.push({
+      results.unshift({
         kind: "custom",
         mcpUrl: customURL.data,
       })
@@ -94,6 +95,15 @@ export function ServerURLField({
 
     return results
   }, [deferredEndpointURL])
+  const activeURL = highlightedURL ?? (typedURL || resultURL(serverResults[0]))
+  const activeResultIndex = serverResults.findIndex((result) => resultURL(result) === activeURL)
+
+  function highlightResult(index: number) {
+    const result = serverResults[index]
+    if (result) {
+      setHighlightedURL(resultURL(result))
+    }
+  }
 
   function isInServerField(target: EventTarget | null) {
     if (!(target instanceof Node)) {
@@ -107,13 +117,10 @@ export function ServerURLField({
   }
 
   function selectServer(result: McpCatalogResult) {
-    const value = result.kind === "catalog" ? result.server.mcpUrl : result.mcpUrl
-    field.onChange(value)
+    field.onChange(resultURL(result))
     setServerPickerOpen(false)
     serverInputRef.current?.focus()
   }
-
-  const highlightedResult = serverResults[highlightedResultIndex]
 
   return (
     <Field data-invalid={Boolean(endpointError)}>
@@ -137,7 +144,7 @@ export function ServerURLField({
               }}
               value={field.value ?? ""}
               onFocus={() => {
-                setHighlightedResultIndex(0)
+                setHighlightedURL(undefined)
                 setServerPickerOpen(true)
               }}
               onBlur={(event) => {
@@ -152,10 +159,8 @@ export function ServerURLField({
                 if (discoveryURLOverride && discoveryURLOverride !== event.target.value.trim()) {
                   onDiscoveryURLOverrideChangeAction(undefined)
                 }
-                if (!serverPickerOpen) {
-                  setHighlightedResultIndex(0)
-                  setServerPickerOpen(true)
-                }
+                setHighlightedURL(undefined)
+                setServerPickerOpen(true)
               }}
               onKeyDown={(event) => {
                 if (event.key === "Escape") {
@@ -165,14 +170,12 @@ export function ServerURLField({
                 } else if (event.key === "ArrowDown") {
                   event.preventDefault()
                   setServerPickerOpen(true)
-                  setHighlightedResultIndex((index) =>
-                    serverResults.length === 0 ? 0 : Math.min(index + 1, serverResults.length - 1)
-                  )
+                  highlightResult(Math.min(activeResultIndex + 1, serverResults.length - 1))
                 } else if (event.key === "ArrowUp") {
                   event.preventDefault()
-                  setHighlightedResultIndex((index) => Math.max(index - 1, 0))
+                  highlightResult(Math.max(activeResultIndex - 1, 0))
                 } else if (event.key === "Enter" && serverPickerOpen) {
-                  const result = serverResults[highlightedResultIndex]
+                  const result = serverResults[activeResultIndex]
                   if (result) {
                     event.preventDefault()
                     selectServer(result)
@@ -234,14 +237,7 @@ export function ServerURLField({
           }}
           sideOffset={8}
         >
-          <Command
-            shouldFilter={false}
-            value={
-              highlightedResult?.kind === "catalog"
-                ? highlightedResult.server.mcpUrl
-                : highlightedResult?.mcpUrl
-            }
-          >
+          <Command shouldFilter={false} value={activeURL}>
             <CommandList id="mcp-endpoint-url-suggestions">
               <CommandEmpty>
                 No known MCP servers match. You can still use the typed URL.
@@ -307,4 +303,11 @@ export function ServerURLField({
       {endpointError ? <FieldError errors={[endpointError]} id="mcp-endpoint-url-error" /> : null}
     </Field>
   )
+}
+
+function resultURL(result: McpCatalogResult | undefined) {
+  if (!result) {
+    return undefined
+  }
+  return result.kind === "catalog" ? result.server.mcpUrl : result.mcpUrl
 }

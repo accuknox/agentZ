@@ -76,7 +76,7 @@ export function useTimelineRows(
   { user, queue, pendingMessages, hasSession, isStopping, isPending }: PendingInputs
 ) {
   const sending = pendingMessages.length > 0
-  const { activity, guardrailMessageID, reverted, rows, todos } = useMemo(
+  const { activity, guardrailMessageID, reverted, rows } = useMemo(
     () =>
       projectTimeline({
         background,
@@ -254,7 +254,6 @@ export function useTimelineRows(
     activity,
     reverted,
     rows,
-    todos,
     recoveredError,
     queued: {
       items: inputs.filter((item) => !activeSteers.includes(item)),

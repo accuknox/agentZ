@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/netip"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,11 +22,11 @@ import (
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/oauth"
-	"github.com/accuknox/agentz/internal/sandboxutil"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	"github.com/accuknox/agentz/internal/sinjector"
 	secretwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/secret"
@@ -72,7 +71,7 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 
 	var warning *gatewayapi.SecretWarning
 	if params.UpdateSandbox != nil && *params.UpdateSandbox {
-		warning, apiErr = s.updateSecretSandboxHosts(r.Context(), ns, name, claims.UserID, secret.Spec.Hosts)
+		warning, apiErr = s.updateSecretSandboxHosts(r.Context(), ns, name, claims, secret.Spec.Hosts)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -109,7 +108,9 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 	})
 }
 
-func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, userID string, secretHosts []string) (*gatewayapi.SecretWarning, *apiutil.APIError) {
+// updateSecretSandboxHosts widens the Agent's Workspace Sandbox, which other
+// Agents share, so the caller needs the Sandbox update permission too.
+func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName string, claims gatewayClaims, secretHosts []string) (*gatewayapi.SecretWarning, *apiutil.APIError) {
 	agt := &agentzv1alpha1.Agent{}
 	err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: agtName}, agt)
 	if err != nil {
@@ -119,12 +120,7 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, use
 
 	addHosts := make([]string, 0, len(secretHosts))
 	for _, host := range secretHosts {
-		if addr, err := netip.ParseAddr(host); err == nil {
-			addHosts = append(addHosts, netip.PrefixFrom(addr, addr.BitLen()).String())
-			continue
-		}
-
-		parsed, err := sandboxutil.ParseHost(host)
+		parsed, err := sinjector.SandboxHost(host)
 		if err != nil {
 			return nil, invalidRequest(
 				gatewayapi.FieldError{
@@ -147,6 +143,7 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, use
 		}, nil
 	}
 
+	var authorized bool
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		sandbox := &agentzv1alpha1.Sandbox{}
 		err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: sandboxName}, sandbox)
@@ -176,11 +173,26 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, use
 		if !changed {
 			return nil
 		}
+		if !authorized {
+			req, apiErr := s.scopedAccessRequest(claims.WorkspaceID, sandboxName, authorization.OperationUpdateSandbox)
+			if apiErr != nil {
+				return apiErr
+			}
+			req.nested = true
+			if access, apiErr := s.resolveResourceAccess(ctx, req); apiErr != nil {
+				return s.recordRejection(ctx, access, sandboxName, apiErr)
+			}
+			authorized = true
+		}
 
 		sandbox.Spec.AllowedHosts = merged
-		sandbox.Spec.LastModifiedByUserID = userID
+		sandbox.Spec.LastModifiedByUserID = claims.UserID
 		return s.kube.client.Update(ctx, sandbox)
 	})
+	var denied *apiutil.APIError
+	if errors.As(err, &denied) {
+		return nil, denied
+	}
 	if err != nil {
 		return nil, mapKubeHTTPError("update sandbox", err)
 	}
@@ -420,6 +432,16 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 		Hosts:    make([]string, 0, len(req.Hosts)),
 	}
 	spec.Hosts = append(spec.Hosts, req.Hosts...)
+	// Admission stops at the first bad host; the caller gets them all at once.
+	var hostErrors []gatewayapi.FieldError
+	for _, host := range req.Hosts {
+		if _, err := sinjector.ParseSecretHosts([]string{host}); err != nil {
+			hostErrors = append(hostErrors, gatewayapi.FieldError{Field: "hosts", Message: err.Error()})
+		}
+	}
+	if len(hostErrors) > 0 {
+		return nil, nil, invalidRequest(hostErrors...)
+	}
 
 	now := time.Now().UTC()
 	secretName := "secret-" + strings.ToLower(uuid.NewString())

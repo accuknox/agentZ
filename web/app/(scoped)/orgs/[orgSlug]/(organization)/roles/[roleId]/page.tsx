@@ -1,7 +1,7 @@
 import { getRoleIdentity } from "@/data/roles"
 import { missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { AdministrationLoadingState } from "@/components/administration"
+import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
 import type { Route } from "next"
 import { redirect } from "next/navigation"
 
@@ -20,6 +20,8 @@ export default function RolePage(props: Props) {
 async function Destination({ params }: Props) {
   const { orgSlug, roleId: encodedRoleId } = await params
   const roleId = decodeURIComponent(encodedRoleId)
-  if (!(await getRoleIdentity(orgSlug, roleId))?.role) return missingRoute()
+  const data = await getRoleIdentity(orgSlug, roleId)
+  if (!data) return <AdministrationState kind="forbidden" />
+  if (!data.role) return missingRoute()
   return redirect(`/orgs/${orgSlug}/roles/${roleId}/permissions` as Route)
 }

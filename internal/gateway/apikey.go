@@ -215,6 +215,10 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 	if err != nil {
 		return fmt.Errorf("resolve api key creator permissions: %w", err)
 	}
+	// A disabled Membership can be restored, so its keys stay inert instead of revoked.
+	if !effective.Active() {
+		return errors.New("api key creator has no active Organisation Membership")
+	}
 	access := resourceAccess{
 		userID:         scope.CreatorUserID,
 		organizationID: scope.OrganizationID,

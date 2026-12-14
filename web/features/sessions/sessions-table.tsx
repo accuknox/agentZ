@@ -187,13 +187,7 @@ function RevokeSessionButton({ token }: { token: string }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            variant="destructive"
-            onSelect={(event) => {
-              event.preventDefault()
-              setOpen(true)
-            }}
-          >
+          <DropdownMenuItem variant="destructive" onSelect={() => setOpen(true)}>
             <LogOut />
             Revoke
           </DropdownMenuItem>

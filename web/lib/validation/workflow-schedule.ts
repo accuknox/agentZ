@@ -146,23 +146,25 @@ const arbitraryJSONTextSchema = z
 
 function buildWorkflowInputObjectSchema(inputSchema: WorkflowInputs) {
   return workflowScheduleInputsSchema.superRefine((values, ctx) => {
-    for (const name of Object.keys(values)) {
-      if (name in inputSchema) {
+    const keys = new Set(Object.keys(inputSchema).map(workflowInputKey))
+    for (const key of Object.keys(values)) {
+      if (keys.has(key)) {
         continue
       }
 
       ctx.addIssue({
         code: "custom",
         message: "Unrecognized input",
-        path: [name],
+        path: [key],
       })
     }
 
     for (const [name, input] of Object.entries(inputSchema)) {
+      const key = workflowInputKey(name)
       const schema = input.required
         ? buildWorkflowInputValueSchema(name, input)
         : buildWorkflowInputValueSchema(name, input).optional()
-      const result = schema.safeParse(values[name])
+      const result = schema.safeParse(values[key])
       if (result.success) {
         continue
       }
@@ -170,18 +172,35 @@ function buildWorkflowInputObjectSchema(inputSchema: WorkflowInputs) {
       for (const issue of result.error.issues) {
         ctx.addIssue({
           ...issue,
-          path: [name, ...issue.path],
+          path: [key, ...issue.path],
         })
       }
     }
   })
 }
 
+/**
+ * Keys an input in form values. React Hook Form reads a dot or quote in a
+ * field name as a path, and workflow input names may contain any character.
+ */
+export function workflowInputKey(name: string) {
+  return encodeURIComponent(name).replace(/[.']/g, (char) => `%${char.charCodeAt(0).toString(16)}`)
+}
+
+/** Names form input values as the workflow does. */
+export function workflowInputValues(values: WorkflowInputFormValues["inputs"]) {
+  return Object.fromEntries(
+    Object.entries(values).map(([key, value]) => [decodeURIComponent(key), value])
+  )
+}
+
+/** Form values for a workflow's inputs. A required boolean without a default is false, as its unchecked box shows. */
 export function workflowInputDefaultValues(inputSchema: WorkflowInputs) {
   const values: Record<string, WorkflowScheduleInputValue> = {}
 
   for (const [name, input] of Object.entries(inputSchema)) {
-    values[name] = input.default
+    const unchecked = input.type === "boolean" && input.required && !input.enum?.length
+    values[workflowInputKey(name)] = input.default ?? (unchecked ? false : undefined)
   }
 
   return values

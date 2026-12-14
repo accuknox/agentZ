@@ -55,8 +55,8 @@ export function createMcpColumns(actions: {
     {
       id: "auth_mode",
       header: "Auth type",
-      accessorFn: (row) => row.auth_mode.toLowerCase(),
-      cell: ({ row }) => <span className="capitalize">{row.original.auth_mode.toLowerCase()}</span>,
+      accessorFn: (row) => row.auth_mode,
+      cell: ({ row }) => row.original.auth_mode,
     },
     {
       id: "status",
@@ -132,9 +132,7 @@ function McpNameCell({
         <span className={whileHidden(mcpColumnLayout.status)}>
           <Status {...statuses.mcp[connection.status]} message={connection.message} />
         </span>
-        <span className="text-xs text-muted-foreground capitalize">
-          {connection.auth_mode.toLowerCase()}
-        </span>
+        <span className="text-xs text-muted-foreground">{connection.auth_mode}</span>
       </div>
     </div>
   )
@@ -179,13 +177,7 @@ function McpActions({
               View
             </DropdownMenuItem>
             {connection.can_delete ? (
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setDeleteOpen(true)
-                }}
-              >
+              <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
                 <Trash2 />
                 Delete
               </DropdownMenuItem>

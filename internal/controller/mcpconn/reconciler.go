@@ -322,7 +322,6 @@ func (r *MCPConnectionReconciler) updateStatus(ctx context.Context, update mcpCo
 		status.ObservedGeneration = current.Generation
 		status.State = update.state
 		status.AuthMode = resolveAuthMode(current.Spec.Auth)
-		status.ServiceRef = nil
 		status.AuthPolicyRef = update.authRef
 		status.ExtAuthServiceRef = nil
 		status.ExtAuthDeploymentRef = nil
@@ -421,18 +420,21 @@ func (r *MCPConnectionReconciler) deleteRuntime(ctx context.Context, conn *agent
 		return err
 	}
 
-	path := mcp.SecretPath(conn.Namespace, conn.Name)
-	if conn.Spec.Auth != nil {
-		if conn.Spec.Auth.Bearer != nil && conn.Spec.Auth.Bearer.SecretRef != nil {
-			path = conn.Spec.Auth.Bearer.SecretRef.Path
-		}
-		if conn.Spec.Auth.OAuth != nil && conn.Spec.Auth.OAuth.SecretRef != nil {
-			path = conn.Spec.Auth.OAuth.SecretRef.Path
-		}
+	auth := conn.Spec.Auth
+	var ref *agentzv1alpha1.MCPConnectionSecretRef
+	switch {
+	case auth == nil:
+	case auth.Bearer != nil:
+		ref = auth.Bearer.SecretRef
+	case auth.OAuth != nil:
+		ref = auth.OAuth.SecretRef
 	}
-	err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
+	if ref == nil {
+		return nil
+	}
+	err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, ref.Path)
 	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
-		return fmt.Errorf("delete mcp connection secret metadata %q: %w", path, err)
+		return fmt.Errorf("delete mcp connection secret metadata %q: %w", ref.Path, err)
 	}
 	return nil
 }

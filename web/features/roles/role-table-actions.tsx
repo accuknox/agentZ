@@ -50,13 +50,7 @@ export function RoleTableActions({
               </Link>
             </DropdownMenuItem>
             {!immutable ? (
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setDeleteOpen(true)
-                }}
-              >
+              <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
                 <Trash2 />
                 Delete
               </DropdownMenuItem>

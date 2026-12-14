@@ -48,8 +48,8 @@ export function WizardStepNav<TStep extends WizardStep>({
 }) {
   return (
     <ol
+      aria-label="Steps"
       className="flex w-full max-w-6xl list-none flex-col items-stretch gap-2 sm:flex-row sm:items-center sm:gap-3"
-      role="tablist"
     >
       {steps.map((step, index) => {
         const disabled = !canVisitStepAction(step, index)
@@ -72,13 +72,8 @@ export function WizardStepNav<TStep extends WizardStep>({
               className="flex min-h-0 w-full min-w-0 items-center justify-start gap-2 rounded-md p-1 text-left sm:w-auto sm:max-w-full sm:shrink-0"
               variant="plain"
               type="button"
-              role="tab"
               id={`wizard-step-${step.id}`}
-              aria-controls={`wizard-panel-${step.id}`}
               aria-current={isActive ? "step" : undefined}
-              aria-posinset={index + 1}
-              aria-selected={isActive}
-              aria-setsize={steps.length}
               disabled={disabled}
               onClick={() => onStepSelectAction(step, index)}
             >

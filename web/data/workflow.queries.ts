@@ -40,7 +40,8 @@ export async function listWorkspaceWorkflowsCachedQuery(
 ) {
   "use cache: private"
 
-  cacheLife("minutes")
+  // Next run times move as slots pass, so the client keeps them only briefly.
+  cacheLife("seconds")
   cacheTag(
     workflowsTag,
     workflowRunsTag,

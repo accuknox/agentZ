@@ -112,9 +112,6 @@ const (
 
 	// StepLabel names the step on its pod.
 	StepLabel = "agentz.accuknox.com/step"
-	// StepNodeAnnotation names the workflow node on a step pod. Node names
-	// may exceed the 63 characters a label value allows.
-	StepNodeAnnotation = "agentz.accuknox.com/node"
 	// StepRunUIDLabel binds batches and their pods to a StepRun.
 	StepRunUIDLabel = "agentz.accuknox.com/step-run-uid"
 	// AgentLabel names the Agent that owns a resource.

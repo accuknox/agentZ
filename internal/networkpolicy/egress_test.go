@@ -157,9 +157,15 @@ func TestAgentIngressConfinesAgentPorts(t *testing.T) {
 			{IngressCommonRule: ciliumapi.IngressCommonRule{FromEndpoints: peers}},
 			TCPIngress(peers, "9090"),
 		},
+		Egress: []ciliumapi.EgressRule{{EgressCommonRule: ciliumapi.EgressCommonRule{ToEndpoints: peers}}, DNSEgress()},
 	}
 
 	agent := AgentIngress(infrastructure, "agentz", "gateway")
+
+	assertJSON(t, agent.Egress, `[{"toEndpoints":[{}]}]`)
+	if len(infrastructure.Egress) != 2 {
+		t.Fatalf("infrastructure egress = %+v, want peers and DNS", infrastructure.Egress)
+	}
 
 	assertJSON(t, infrastructure.EndpointSelector,
 		`{"matchExpressions":[{"key":"k8s:`+agentzv1alpha1.AgentLabel+`","operator":"DoesNotExist"}]}`)

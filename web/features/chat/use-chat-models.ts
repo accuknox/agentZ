@@ -198,8 +198,12 @@ export function useChatModels(
 
     return models[0]
   })()
-  // A conversation loaded before its Agent slept can queue; anything else waits.
-  const sendWaiting = !live && (readiness.kind === "failed" || !loaded || !selectedModel)
+  // A conversation loaded before its Agent slept can queue, and a new chat
+  // sends once its Agent wakes. Anything else waits.
+  const sendWaiting =
+    !live &&
+    (readiness.kind === "failed" ||
+      (sessionId ? !loaded || !selectedModel : readiness.kind === "unknown"))
   const [nudge, setNudge] = useState(0)
   const wakePicked = useMutation({ ...wakeAgentMutation(), retry: 3 })
   const wakeOnIntent = () => {

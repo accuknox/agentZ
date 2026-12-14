@@ -36,7 +36,7 @@ import (
 )
 
 func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
-	access := resourceAccess{operation: operation}
+	access := resourceAccess{operation: operation, eventTarget: gatewaydb.EventTrailTargetAgent}
 	if _, ok := operation.BearerScope(); !ok {
 		return access, resourceForbidden(fmt.Errorf("agent operation %q is unknown", operation))
 	}
@@ -431,11 +431,17 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
+	capabilities, err := s.agentCapabilityProjections(r.Context(), access, name)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
 	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.Agent{
 		Appearance:       agt.Spec.Appearance,
 		Name:             row.AgentName,
 		Sandbox:          req.Sandbox,
 		Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &agt.Spec.Instruction},
+		Capabilities:     capabilities[name],
 		AutoArchiveHours: agt.Spec.AutoArchiveHours,
 		Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
 		Memory:           gatewayapi.AgentMemoryConfig{Enabled: agt.Spec.Memory.Enabled},
@@ -464,7 +470,7 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	}
 	access, apiErr := s.resolveAgentAccess(r.Context(), name, authorization.OperationUpdateAgent)
 	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, name, apiErr)
 		return
 	}
 	ns := access.namespace
@@ -524,11 +530,17 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
+	capabilities, err := s.agentCapabilityProjections(r.Context(), access, name)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		return
+	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.Agent{
 		Appearance:       updated.Spec.Appearance,
 		Name:             row.AgentName,
 		Sandbox:          resourceReferenceFromCRD(updated.Spec.SandboxRef),
 		Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &updated.Spec.Instruction},
+		Capabilities:     capabilities[name],
 		AutoArchiveHours: updated.Spec.AutoArchiveHours,
 		Browser:          gatewayapi.AgentBrowserConfig{Enabled: updated.Spec.Browser.Enabled},
 		Memory:           gatewayapi.AgentMemoryConfig{Enabled: updated.Spec.Memory.Enabled},
@@ -642,7 +654,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 	}
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationDeleteAgent)
 	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, agentName, apiErr)
 		return
 	}
 	ns := access.namespace
@@ -1995,11 +2007,12 @@ func validateCreateAgentRequest(req gatewayapi.CreateAgentRequest) (string, []ga
 	return name, fields
 }
 
-func validateAgentSandboxField(fields []gatewayapi.FieldError, ref gatewayapi.ResourceReference) []gatewayapi.FieldError {
+func validateAgentSandboxField(ref gatewayapi.ResourceReference) []gatewayapi.FieldError {
 	name := ref.Name
 	if name == "" {
-		return append(fields, gatewayapi.FieldError{Field: "sandbox", Message: "required"})
+		return []gatewayapi.FieldError{{Field: "sandbox", Message: "required"}}
 	}
+	var fields []gatewayapi.FieldError
 	if len(name) > 32 {
 		fields = append(fields, gatewayapi.FieldError{
 			Field:   "sandbox",
@@ -2013,7 +2026,7 @@ func validateAgentSandboxField(fields []gatewayapi.FieldError, ref gatewayapi.Re
 }
 
 func (s *Service) validateAgentSandbox(ctx context.Context, namespace string, ref gatewayapi.ResourceReference) ([]gatewayapi.FieldError, error) {
-	fields := validateAgentSandboxField(nil, ref)
+	fields := validateAgentSandboxField(ref)
 	if len(fields) > 0 {
 		return fields, nil
 	}
@@ -2060,10 +2073,7 @@ func (s *Service) agentFromCreateRequest(req gatewayapi.CreateAgentRequest, name
 		Spec: agentzv1alpha1.AgentSpec{
 			Appearance: req.Appearance,
 			Env:        env,
-			Telemetry: agentzv1alpha1.TelemetryConfig{
-				Enabled:       true,
-				TraceEndpoint: s.cfg.AgentTraceEndpoint,
-			},
+			Telemetry:  agentzv1alpha1.TelemetryConfig{Enabled: true},
 			SandboxRef: agentzv1alpha1.ResourceReference{
 				Scope: agentzv1alpha1.ResourceScope(req.Sandbox.Scope),
 				Name:  req.Sandbox.Name,

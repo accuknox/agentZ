@@ -41,3 +41,24 @@ func TestScheduleTriggerSecurity(t *testing.T) {
 		}
 	}
 }
+
+// An edited or resumed schedule must not start a slot that passed before it.
+func TestScheduleSkipsMissedSlots(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := batchv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := api.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	r := &Reconciler{Scheme: scheme, Client: fake.NewClientBuilder().WithScheme(scheme).Build(), ControllerImage: "controller"}
+	schedule := &api.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{Name: "daily", Namespace: "workspace", UID: "uid"}}
+	schedule.Spec.Schedule = "*/30 * * * *"
+	job, err := r.reconcileCronJob(t.Context(), schedule, api.Placement{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deadline := job.Spec.StartingDeadlineSeconds; deadline == nil || *deadline > 60 {
+		t.Fatalf("starting deadline = %v, want at most a minute", deadline)
+	}
+}

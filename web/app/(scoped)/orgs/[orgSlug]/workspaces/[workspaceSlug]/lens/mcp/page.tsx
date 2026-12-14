@@ -80,12 +80,7 @@ async function Content({
     )
   }
   if (!workspace.workspace.capabilities.observability.read) {
-    return (
-      <RequestError
-        title="Could not load MCP activity"
-        description="You do not have Lens access in this Workspace"
-      />
-    )
+    return <AdministrationState kind="forbidden" />
   }
 
   const resolved = resolveMcpSearchParams(searchParams)

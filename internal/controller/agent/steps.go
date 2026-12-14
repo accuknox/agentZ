@@ -175,9 +175,6 @@ func (r *Reconciler) stepSpec(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.Tie
 					agentzv1alpha1.StepLabel:        param(agentzv1alpha1.StepParamName),
 					agentzv1alpha1.StepKindTaintKey: string(kind),
 				},
-				Annotations: map[string]string{
-					agentzv1alpha1.StepNodeAnnotation: param(agentzv1alpha1.StepParamNode),
-				},
 			},
 			// Kueue meters each kind's pods against its flavor's pod count.
 			Tolerations: append([]corev1.Toleration{{

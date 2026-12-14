@@ -32,6 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -225,18 +226,30 @@ func GatewayTarget(name string, port *int32) []agw.LocalPolicyTargetReferenceWit
 }
 
 // CredentialProxy runs a trusted controller container with access to the
-// service account used for OpenBao authentication.
+// service account used for OpenBao authentication. Callers fail closed while
+// it is unreachable, so a stopping pod keeps serving until Services stop
+// routing to it, then drains within its 15 second shutdown.
 func CredentialProxy(account string, labels, selector map[string]string, replicas int32, placement agentzv1alpha1.Placement, container corev1.Container) appsv1.DeploymentSpec {
 	container.SecurityContext = RestrictedContainer(new(true), nil, nil)
+	container.Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{Sleep: &corev1.SleepAction{Seconds: 5}}}
+	zero := intstr.FromInt32(0)
+	one := intstr.FromInt32(1)
 	return appsv1.DeploymentSpec{
 		Replicas: &replicas,
 		Selector: &metav1.LabelSelector{MatchLabels: maps.Clone(selector)},
+		Strategy: appsv1.DeploymentStrategy{
+			Type: appsv1.RollingUpdateDeploymentStrategyType,
+			RollingUpdate: &appsv1.RollingUpdateDeployment{
+				MaxUnavailable: &zero,
+				MaxSurge:       &one,
+			},
+		},
 		Template: corev1.PodTemplateSpec{
 			ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(labels)},
 			Spec: corev1.PodSpec{
 				ServiceAccountName:            account,
 				AutomountServiceAccountToken:  new(true),
-				TerminationGracePeriodSeconds: new(int64(5)),
+				TerminationGracePeriodSeconds: new(int64(25)),
 				NodeSelector:                  placement.NodeSelector,
 				Tolerations:                   placement.Tolerations,
 				SecurityContext: &corev1.PodSecurityContext{

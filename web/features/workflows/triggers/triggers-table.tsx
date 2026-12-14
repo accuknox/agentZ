@@ -337,21 +337,11 @@ function ScheduleRowActions({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              setRunOpen(true)
-            }}
-          >
+          <DropdownMenuItem onSelect={() => setRunOpen(true)}>
             <Play />
             Run
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={(event) => {
-              event.preventDefault()
-              setEditOpen(true)
-            }}
-          >
+          <DropdownMenuItem onSelect={() => setEditOpen(true)}>
             <Pencil />
             Edit
           </DropdownMenuItem>
@@ -359,13 +349,7 @@ function ScheduleRowActions({
             {item.suspend ? <CirclePlay /> : <CirclePause />}
             {item.suspend ? "Resume" : "Pause"}
           </DropdownMenuItem>
-          <DropdownMenuItem
-            variant="destructive"
-            onSelect={(event) => {
-              event.preventDefault()
-              setDeleteOpen(true)
-            }}
-          >
+          <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
             <Trash2 />
             Delete
           </DropdownMenuItem>
@@ -395,7 +379,7 @@ function ScheduleRowActions({
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         title={`Delete ${item.name}?`}
-        description="Deleting this Workflow schedule removes it permanently. You cannot undo this action."
+        description="Deleting this Workflow schedule also deletes every run it started, including their results and history. You cannot undo this action."
         action={actions.deleteWorkflowScheduleAction.bind(null, agentName)}
         success="Schedule deleted"
         fields={{ name: item.name, workflow_name: item.workflow_name }}

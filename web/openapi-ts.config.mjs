@@ -1,7 +1,4 @@
 const reactQueryOperations = {
-  createAgentDirectory: ["mutation"],
-  createAgentFile: ["mutation"],
-  deleteAgentEntry: ["mutation"],
   getGuardrailEvent: ["query"],
   getSteps: ["query"],
   getWorkflowEvaluation: ["query"],

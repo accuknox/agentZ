@@ -145,8 +145,6 @@ kubectl apply --server-side --force-conflicts -f \
 ```
 
 ```bash
-export AGENTZ_VERSION=v0.39.0
-
 helm upgrade -i --create-namespace \
   --namespace agentgateway-system \
   --version v1.8.1 agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds

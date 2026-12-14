@@ -110,8 +110,10 @@ func TestResolvePoolContract(t *testing.T) {
 	if definition.Protocol != agentzv1alpha1.InferenceProtocolOpenAI {
 		t.Fatalf("protocol = %q, want OpenAI", definition.Protocol)
 	}
-	if definition.Contract.API != agentzv1alpha1.InferenceModelAPIChatCompletions {
-		t.Fatalf("API = %q, want ChatCompletions", definition.Contract.API)
+	// Native OpenAI speaks Responses, which AgentGateway cannot translate to
+	// Anthropic, so the Pool speaks Messages, which reaches both natively.
+	if definition.Contract.API != agentzv1alpha1.InferenceModelAPIMessages {
+		t.Fatalf("API = %q, want Messages", definition.Contract.API)
 	}
 	if len(definition.Warnings) != 1 {
 		t.Fatalf("warnings = %#v, want one mixed-protocol warning", definition.Warnings)
@@ -141,13 +143,62 @@ func TestResolvePoolContract(t *testing.T) {
 	}
 }
 
+// TestResolvePoolAPI keeps the first member's native API when every member
+// can serve it, so native OpenAI models keep Responses as they do directly.
+func TestResolvePoolAPI(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		kinds []agentzv1alpha1.InferenceProviderKind
+		want  agentzv1alpha1.InferenceModelAPI
+	}{
+		"openai": {
+			[]agentzv1alpha1.InferenceProviderKind{agentzv1alpha1.InferenceProviderKindOpenAI, agentzv1alpha1.InferenceProviderKindOpenAI},
+			agentzv1alpha1.InferenceModelAPIResponses,
+		},
+		"anthropic first": {
+			[]agentzv1alpha1.InferenceProviderKind{agentzv1alpha1.InferenceProviderKindAnthropic, agentzv1alpha1.InferenceProviderKindOpenAI},
+			agentzv1alpha1.InferenceModelAPIMessages,
+		},
+		"compatible first": {
+			[]agentzv1alpha1.InferenceProviderKind{agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAnthropic},
+			agentzv1alpha1.InferenceModelAPIChatCompletions,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			scheme := runtime.NewScheme()
+			if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			pool := &agentzv1alpha1.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"}}
+			providers := make([]*agentzv1alpha1.InferenceProvider, 0, len(tc.kinds))
+			for i, kind := range tc.kinds {
+				provider := poolProvider("p"+strconv.Itoa(i), kind)
+				providers = append(providers, provider)
+				pool.Spec.Members = append(pool.Spec.Members, agentzv1alpha1.InferencePoolMember{
+					Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: provider.Name, Model: "model",
+				})
+			}
+			definition, issues, err := ResolvePool(t.Context(), poolTestReader(t, scheme, providers...), pool)
+			if err != nil || len(issues) > 0 {
+				t.Fatalf("ResolvePool() = %v, %v", issues, err)
+			}
+			if definition.Contract.API != tc.want {
+				t.Fatalf("API = %q, want %q", definition.Contract.API, tc.want)
+			}
+		})
+	}
+}
+
 func TestResolvePoolRejectsUnsupportedAPIConversion(t *testing.T) {
 	t.Parallel()
 
-	primary := poolProvider("primary", agentzv1alpha1.InferenceProviderKindOpenAI)
-	secondary := poolProvider("secondary", agentzv1alpha1.InferenceProviderKindOpenAICodex)
+	// Codex serves only Responses, which Anthropic cannot receive.
+	primary := poolProvider("primary", agentzv1alpha1.InferenceProviderKindOpenAICodex)
 	api := agentzv1alpha1.InferenceModelAPIResponses
-	secondary.Spec.Models[0].API = &api
+	primary.Spec.Models[0].API = &api
+	secondary := poolProvider("secondary", agentzv1alpha1.InferenceProviderKindAnthropic)
 
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
@@ -176,7 +227,7 @@ func TestResolvePoolRejectsUnsupportedAPIConversion(t *testing.T) {
 		t.Fatalf("ResolvePool() error = %v", err)
 	}
 	message := "These models cannot be used together. Choose a different model combination."
-	validIssue := len(issues) == 1 && issues[0].Field == "members.1.model"
+	validIssue := len(issues) == 1 && issues[0].Field == "members.0.model"
 	if !validIssue || issues[0].Message != message {
 		t.Fatalf("ResolvePool() issues = %#v, want unsupported members issue", issues)
 	}

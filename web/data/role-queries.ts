@@ -61,7 +61,7 @@ export function roleOption({
     id,
     name,
     workspace,
-    scope: workspace === null ? "Organisation" : `Workspace · ${workspace}`,
+    scope: workspace === null ? "Organization" : `Workspace · ${workspace}`,
   }
 }
 export function exactPattern(value: string) {

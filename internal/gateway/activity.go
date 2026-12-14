@@ -58,6 +58,49 @@ func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error 
 	return nil
 }
 
+// externalWakeWait bounds how long an external client's request waits for
+// its Agent to wake.
+const externalWakeWait = 2 * time.Minute
+
+// awaitAgent holds an external OpenCode client's request until its Agent can
+// serve it. Such a client has no wake call of its own, so every request but
+// its event stream wakes the Agent; an attached client that only listens
+// lets its Agent sleep.
+func (s *Service) awaitAgent(ctx context.Context, namespace, agent string, wake bool) error {
+	ctx, cancel := context.WithTimeout(ctx, externalWakeWait)
+	defer cancel()
+	changed := make(chan struct{}, 1)
+	s.kube.resolver.agents.notify(ctx, namespace, func(agt *agentzv1alpha1.Agent) bool {
+		return agt.Name == agent
+	}, changed)
+	for {
+		agt, err := s.kube.resolver.getAgent(ctx, namespace, agent)
+		if err != nil {
+			return err
+		}
+		status, _ := agentStatus(agt)
+		if status == gatewayapi.DEGRADED {
+			return agentNotReadyError()
+		}
+		ready := status == gatewayapi.IDLE
+		if wake && (ready || status == gatewayapi.SLEEPING) {
+			err := s.wakeAgent(ctx, namespace, agent)
+			if err != nil && !agentNotReady(err) {
+				return err
+			}
+			ready = ready && err == nil
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return agentNotReadyError()
+		case <-changed:
+		}
+	}
+}
+
 // WakeAgent warms up an Agent before its user sends anything, and asks the
 // Agent controller to retry a failed wake. The Agent is read from the API
 // server because the informer may not have seen the failure being retried.
@@ -232,8 +275,8 @@ func (s *Service) GetAgentActivity(w http.ResponseWriter, r *http.Request, agent
 
 // agentInFlight reports a queued or sending prompt, or a turn the Agent
 // reports not idle. The Agent is the authority on turns: the mirror marks
-// every turn the gateway starts busy but only sees it end while someone reads
-// it. An Agent that cannot answer is an error, so its controller keeps it awake.
+// every turn the gateway starts busy but can see it end a minute late. An
+// Agent that cannot answer is an error, so its controller keeps it awake.
 func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agent string, coding bool) (bool, error) {
 	activity, err := s.db.queries.GatewayAgentActivity(ctx, gatewaydb.GatewayAgentActivityParams{
 		WorkspaceID: access.workspaceID,

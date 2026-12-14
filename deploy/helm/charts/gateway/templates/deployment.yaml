@@ -7,11 +7,6 @@
 {{- $webName := printf "%sweb" (include "gateway.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
 {{- $jwksURL = printf "http://%s.%s.svc.cluster.local:3000/api/auth/.well-known/jwks.json" $webName .Release.Namespace }}
 {{- end }}
-{{- $traceEndpoint := .Values.config.agentTraceEndpoint }}
-{{- if and $umbrella (not $traceEndpoint) }}
-{{- $observerName := printf "%sobserver" (include "gateway.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
-{{- $traceEndpoint = printf "%s.%s.svc.cluster.local:4317" $observerName .Release.Namespace }}
-{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -91,7 +86,6 @@ spec:
             - --gateway-service-account-name={{ include "gateway.serviceAccountName" . }}
             - --gateway-service-account-namespace={{ .Release.Namespace }}
             - --delegation-namespace={{ include "gateway.delegationNamespace" . }}
-            - --delegation-gateway-url=http://delegations.{{ include "gateway.delegationNamespace" . }}.svc.cluster.local:8080
             {{- end }}
             {{- if (dig "agentz" "copilotStudioEnabled" false (.Values.global | default dict)) }}
             - --copilot-studio-audience={{ required "gateway.config.copilotStudioAudience is required when Copilot Studio is enabled" .Values.config.copilotStudioAudience }}
@@ -105,12 +99,10 @@ spec:
             {{- range required "gateway.config.allowedWebOrigins requires at least one web origin" .Values.config.allowedWebOrigins }}
             - {{ printf "--allowed-web-origin=%s" . | quote }}
             {{- end }}
-            - --agent-trace-endpoint={{ required "gateway.config.agentTraceEndpoint is required for standalone installs" $traceEndpoint }}
             - --openbao-addr={{ .Values.config.openBaoAddr }}
             - --openbao-secret-mount-path={{ .Values.config.openBaoSecretMountPath }}
             - --openbao-k8s-auth-role={{ .Values.config.openBaoK8sAuthRole }}
             - --openbao-k8s-auth-mount-path={{ .Values.config.openBaoK8sAuthMountPath }}
-            - --openbao-k8s-auth-token-path={{ .Values.config.openBaoK8sAuthTokenPath }}
             - --mcp-probe-stale-after={{ .Values.config.mcpProbeStaleAfter }}
             - --skills-s3-endpoint={{ required "gateway.config.skillsS3Endpoint is required" .Values.config.skillsS3Endpoint }}
             {{- with .Values.config.skillsS3PublicEndpoint }}
@@ -120,12 +112,6 @@ spec:
             - --skills-s3-bucket={{ required "gateway.config.skillsS3Bucket is required" .Values.config.skillsS3Bucket }}
             {{- if .Values.config.logWithSource }}
             - --log-with-source
-            {{- end }}
-            {{- if .Values.config.targetOverride }}
-            - --target-override={{ .Values.config.targetOverride }}
-            {{- end }}
-            {{- if .Values.config.filesystemTargetOverride }}
-            - --filesystem-target-override={{ .Values.config.filesystemTargetOverride }}
             {{- end }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}

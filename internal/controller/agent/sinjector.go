@@ -19,6 +19,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -41,6 +42,10 @@ import (
 const sinjectorProvisionInterval = 15 * time.Minute
 
 func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, allowedHosts []string) error {
+	hosts, err := sandboxutil.ParseHostList(allowedHosts)
+	if err != nil {
+		return err
+	}
 	sipLabels := sinjectorLabels(agt)
 	sipName := sinjectorName(agt)
 	if err := r.reconcileServiceAccount(ctx, agt, sipName, sipLabels); err != nil {
@@ -64,10 +69,10 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 	if err := r.reconcileSinjectorService(ctx, agt); err != nil {
 		return err
 	}
-	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas); err != nil {
+	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas, hosts); err != nil {
 		return err
 	}
-	if err := r.reconcileSinjectorPolicy(ctx, agt, allowedHosts); err != nil {
+	if err := r.reconcileSinjectorPolicy(ctx, agt, hosts); err != nil {
 		return err
 	}
 	return nil
@@ -160,8 +165,8 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 	})
 }
 
-func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32) error {
-	if _, err := r.applyDeployment(ctx, agt, r.buildSinjectorDeployment(agt, tier, replicas)); err != nil {
+func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host) error {
+	if _, err := r.applyDeployment(ctx, agt, r.buildSinjectorDeployment(agt, tier, replicas, hosts)); err != nil {
 		return fmt.Errorf("create or patch sinjector deployment: %w", err)
 	}
 	return nil
@@ -195,11 +200,7 @@ func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1
 	})
 }
 
-func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, allowedHosts []string) error {
-	hosts, err := sandboxutil.ParseHostList(allowedHosts)
-	if err != nil {
-		return err
-	}
+func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, hosts []sandboxutil.Host) error {
 	dnsHosts := append([]sandboxutil.Host{}, hosts...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.Config.OpenBaoAddr)...)
 	egress := buildHostEgressRules(uniqueHosts(hosts), uniqueHosts(dnsHosts))
@@ -211,12 +212,23 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 			EndpointSelector: ciliumapi.NewESFromLabels(
 				networkpolicy.PodLabel(sinjectorLabel, agt.Name),
 			),
-			Ingress: []ciliumapi.IngressRule{networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{
-				networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name),
-				networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
-				networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.ChatWorkerSuffix),
-			}, "4096")},
-			Egress: egress,
+			Ingress: []ciliumapi.IngressRule{
+				networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{
+					networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name),
+					networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
+					networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.ChatWorkerSuffix),
+				}, "4096"),
+				{
+					IngressCommonRule: ciliumapi.IngressCommonRule{
+						FromEntities: ciliumapi.EntitySlice{ciliumapi.EntityHost},
+					},
+					ToPorts: ciliumapi.PortRules{{
+						Ports: []ciliumapi.PortProtocol{{Port: "4096", Protocol: ciliumapi.ProtoTCP}},
+					}},
+				},
+			},
+			Egress:     egress,
+			EgressDeny: networkpolicy.MetadataEgressDeny(),
 		}
 		return nil
 	})
@@ -243,11 +255,12 @@ func openBaoEgressRule() ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32) *appsv1.Deployment {
+func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host) *appsv1.Deployment {
 	labels := sinjectorLabels(agt)
 	baoName := openBaoSinjectorName(agt)
 
-	args := []string{
+	args := make([]string, 0, 16+2*len(hosts))
+	args = append(args,
 		"sinjector",
 		"serve",
 		"--agent-name", agt.Name,
@@ -255,9 +268,11 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 		"--openbao-secret-mount-path", r.Config.OpenBaoSecretMountPath,
 		"--openbao-k8s-auth-role", baoName,
 		"--openbao-k8s-auth-mount-path", r.Config.OpenBaoK8sAuthMountPath,
-		"--openbao-k8s-auth-token-path", r.Config.SinjectorOpenBaoK8sAuthTokenPath,
-		"--ca-cert-path", r.Config.SinjectorCACertPath,
-		"--ca-key-path", r.Config.SinjectorCAKeyPath,
+		"--ca-cert-path", sinjectorCAMountPath+"/tls.crt",
+		"--ca-key-path", sinjectorCAMountPath+"/tls.key",
+	)
+	for _, host := range hosts {
+		args = append(args, "--allowed-host", host.Value)
 	}
 
 	name := sinjectorName(agt)
@@ -266,16 +281,21 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 		Args: args, Resources: *r.Config.TenantPods.Sinjector.DeepCopy(),
 		Ports:        []corev1.ContainerPort{{Name: "http", ContainerPort: 4096, Protocol: corev1.ProtocolTCP}},
 		VolumeMounts: []corev1.VolumeMount{{Name: sinjectorCAVolume, MountPath: sinjectorCAMountPath, ReadOnly: true}},
+		ReadinessProbe: &corev1.Probe{
+			ProbeHandler:   corev1.ProbeHandler{TCPSocket: &corev1.TCPSocketAction{Port: intstr.FromInt32(4096)}},
+			PeriodSeconds:  2,
+			TimeoutSeconds: 1,
+		},
 	})
-	spec.Template.Annotations = agt.Annotations
+	spec.Template.Annotations = maps.Clone(agt.Annotations)
 	spec.Template.Spec.PriorityClassName = tier.Agents.PriorityClassName
 	spec.Template.Spec.Volumes = []corev1.Volume{{
 		Name: sinjectorCAVolume,
 		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName: r.Config.SinjectorCASecretName,
 			Items: []corev1.KeyToPath{
-				{Key: r.Config.SinjectorCASecretCertKey, Path: "tls.crt"},
-				{Key: r.Config.SinjectorCASecretKeyKey, Path: "tls.key"},
+				{Key: "tls.crt", Path: "tls.crt"},
+				{Key: "tls.key", Path: "tls.key"},
 			},
 		}},
 	}}

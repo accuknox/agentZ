@@ -18,17 +18,12 @@ import { describeMessageError } from "@/lib/opencode/errors"
 import { agentzMetadata } from "@/lib/opencode/metadata"
 import { z } from "zod"
 
-// Tool input and metadata are open JSON. Read only the native question and
-// todo contracts. Never turn raw output into transcript markup.
+// Tool input and metadata are open JSON. Read only the native question
+// contract. Never turn raw output into transcript markup.
 const questionResultSchema = z.object({
   input: z.object({ questions: z.array(z.object({ question: z.string() })) }),
   metadata: z.object({ answers: z.array(z.array(z.string())) }).optional(),
 })
-const todoSchema = z.object({
-  content: z.string(),
-  status: z.enum(["pending", "in_progress", "completed", "cancelled"]),
-})
-const todosSchema = z.object({ todos: z.array(todoSchema) })
 // run_steps names its steps in its input and reports where it submitted them,
 // and which attempts it started or reused, as soon as the gateway answers.
 const stepCallInput = z.object({ steps: z.array(z.object({ name: z.string() })) })
@@ -38,7 +33,6 @@ const stepCallMetadata = z.object({
   steps: z.array(zSubmittedStep).optional(),
 })
 
-export type Todo = z.infer<typeof todoSchema>
 type Turn = {
   root?: SessionMessageUser | SessionMessageSynthetic
   items: SessionMessageInfo[]
@@ -370,7 +364,6 @@ export function projectTimeline(input: ProjectInput): {
   guardrailMessageID?: string
   reverted: RevertedMessage[]
   rows: TimelineRow[]
-  todos: Todo[]
 } {
   const out: TimelineRow[] = []
   const textByPart = input.textByPart ?? {}
@@ -405,7 +398,6 @@ export function projectTimeline(input: ProjectInput): {
   if (input.isBusy) activeIndex = runningIndex < 0 ? visible.length - 1 : runningIndex
   const activeTurn = visible[activeIndex]
   const activity: Activity | undefined = activeTurn && { thinking: false, responding: false }
-  let todos: Todo[] = []
   for (const message of activeTurn?.items ?? []) {
     if (message.type !== "assistant" || !activity) continue
     for (const [index, part] of message.content.entries()) {
@@ -420,10 +412,6 @@ export function projectTimeline(input: ProjectInput): {
       }
       activity.responding = false
       activity.thinking = false
-      if (part.name === "todowrite") {
-        const result = todosSchema.safeParse(part.state.input)
-        if (result.success) todos = result.data.todos
-      }
       if (part.name !== "report_progress" || part.state.status === "streaming") continue
       const title = toolText.safeParse(part.state.metadata?.title)
       if (title.success && title.data) activity.text = title.data
@@ -435,19 +423,13 @@ export function projectTimeline(input: ProjectInput): {
     const root = turn.root
     const background = root && backgroundByMessage.get(root.id)
     // Step results resume the conversation live, so their turn shows while it
-    // streams and whatever it said stays when it fails.
-    if (background && !background.step_result) {
-      if (
-        !background.completed ||
-        background.outcome === "quiet" ||
-        background.outcome === "canceled"
-      )
-        return
-      if (background.outcome === "failed") {
-        if (background.error) out.push(failedDelivery(background))
-        return
-      }
-    }
+    // streams. Whatever any delivery's turn did stays visible when it fails.
+    if (
+      background &&
+      !background.step_result &&
+      (!background.completed || background.outcome === "quiet" || background.outcome === "canceled")
+    )
+      return
     // Wait for the server's classification before showing a delivery.
     // Client metadata never supplies trusted origin or completion status.
     if (root?.type === "synthetic" && !background && input.classifyBackground) return
@@ -464,10 +446,20 @@ export function projectTimeline(input: ProjectInput): {
 
     if (root?.type === "user") {
       const { attachments, text } = userMessageContent(root)
-      const { "agentz.dev/actor": actor, "agentz.dev/input-id": inputID } = agentzMetadata.parse(
-        root.metadata
-      )
-      if (text || attachments.length)
+      const {
+        "agentz.dev/actor": actor,
+        "agentz.dev/input-id": inputID,
+        "agentz.dev/workflow-run": run,
+      } = agentzMetadata.parse(root.metadata)
+      if (run)
+        out.push({
+          type: "synthetic",
+          key: `synthetic:${root.id}`,
+          messageID: root.id,
+          label: "Workflow run instructions",
+          text,
+        })
+      else if (text || attachments.length)
         out.push({
           actor,
           attachments,
@@ -562,10 +554,11 @@ export function projectTimeline(input: ProjectInput): {
     const response = out.at(-1)
     if (lastSegment && response?.type === "assistant") {
       response.isStreaming = isActive && !error && !retrying
-      if (background?.workflow_run) response.run = background.workflow_run
+      if (background?.workflow_run && background.outcome !== "failed")
+        response.run = background.workflow_run
     }
 
-    if (background?.step_result && background.outcome === "failed" && background.error)
+    if (background?.outcome === "failed" && background.error)
       out.push(failedDelivery(background, delivered))
 
     const described = error && describeMessageError(error)
@@ -598,7 +591,7 @@ export function projectTimeline(input: ProjectInput): {
     out.push(failedDelivery(background))
   }
 
-  return { activity, guardrailMessageID, reverted, rows: out, todos }
+  return { activity, guardrailMessageID, reverted, rows: out }
 }
 
 const idleStatuses = {

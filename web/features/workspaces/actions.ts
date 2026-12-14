@@ -55,6 +55,7 @@ export async function deleteWorkspaceAction(
       return {
         error: "The Workspace changed. Confirm the deletion again.",
         fingerprint: impact?.fingerprint,
+        items: impact?.items,
       }
     }
     return { error: "The Workspace no longer meets the deletion requirements." }
@@ -73,6 +74,7 @@ export async function prepareWorkspaceDeleteAction(orgSlug: string, workspaceId:
   return {
     confirmation: impact.confirmation,
     fingerprint: impact.fingerprint,
+    items: impact.items,
     name: impact.targetLabel,
   }
 }

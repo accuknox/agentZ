@@ -195,7 +195,15 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, desired *appsv1.Deployment) (*appsv1.Deployment, error) {
 	current := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace}}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		templateAnnotations := maps.Clone(current.Spec.Template.Annotations)
 		current.Spec = desired.Spec
+		if len(templateAnnotations) > 0 || len(desired.Spec.Template.Annotations) > 0 {
+			if templateAnnotations == nil {
+				templateAnnotations = map[string]string{}
+			}
+			maps.Copy(templateAnnotations, desired.Spec.Template.Annotations)
+			current.Spec.Template.Annotations = templateAnnotations
+		}
 		if current.Labels == nil {
 			current.Labels = map[string]string{}
 		}
@@ -327,6 +335,14 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 			MountPath: opencodeConfigHome,
 			ReadOnly:  true,
 		},
+	}
+	if strings.TrimSpace(agt.Spec.Instruction) != "" {
+		volumeMounts = append(volumeMounts, corev1.VolumeMount{
+			Name:      configVolume,
+			MountPath: opencodeInstructionPath,
+			SubPath:   opencodeInstructionKey,
+			ReadOnly:  true,
+		})
 	}
 	initContainers := []corev1.Container{{
 		Name:            homeInitName,
@@ -549,10 +565,6 @@ func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig)
 	env := append(
 		r.egressEnv(agt, envCfg.WorkspaceType),
 		corev1.EnvVar{
-			Name:  "AGENTZ_IMMUTABLE_SKILLS_PATH",
-			Value: opencodeImmutableSkillsPath,
-		},
-		corev1.EnvVar{
 			Name:  "OPENCODE_RESOURCE_ATTRIBUTES",
 			Value: resourceAttributes,
 		},
@@ -573,7 +585,7 @@ func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig)
 	if !agt.Spec.Telemetry.Enabled {
 		return env
 	}
-	telemetryEndpoint := strings.TrimPrefix(agt.Spec.Telemetry.TraceEndpoint, "https://")
+	telemetryEndpoint := strings.TrimPrefix(r.traceEndpoint(agt), "https://")
 	telemetryEndpoint = strings.TrimPrefix(telemetryEndpoint, "http://")
 	var telemetryURL string
 	if telemetryEndpoint != "" {
@@ -621,7 +633,7 @@ func (r *Reconciler) sinjectorCA() (corev1.Volume, corev1.VolumeMount) {
 			Secret: &corev1.SecretVolumeSource{
 				SecretName: r.Config.SinjectorCASecretName,
 				Items: []corev1.KeyToPath{{
-					Key:  r.Config.SinjectorCASecretBundleKey,
+					Key:  "ca.crt",
 					Path: "ca.crt",
 				}},
 			},
@@ -637,15 +649,16 @@ func (r *Reconciler) sinjectorCA() (corev1.Volume, corev1.VolumeMount) {
 func (r *Reconciler) egressEnv(agt *agentzv1alpha1.Agent, workspace agentzv1alpha1.WorkspaceType) []corev1.EnvVar {
 	proxy := r.proxyAddress(agt)
 	noProxy := strings.Join(r.agentNoProxyHosts(agt, workspace), ",")
+	caBundle := sinjectorCAMountPath + "/ca.crt"
 	return []corev1.EnvVar{
 		{Name: "https_proxy", Value: proxy},
 		{Name: "HTTPS_PROXY", Value: proxy},
 		{Name: "no_proxy", Value: noProxy},
 		{Name: "NO_PROXY", Value: noProxy},
-		{Name: "SSL_CERT_FILE", Value: r.Config.AgentCABundlePath},
-		{Name: "REQUESTS_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
-		{Name: "CURL_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
-		{Name: "NODE_EXTRA_CA_CERTS", Value: r.Config.AgentCABundlePath},
+		{Name: "SSL_CERT_FILE", Value: caBundle},
+		{Name: "REQUESTS_CA_BUNDLE", Value: caBundle},
+		{Name: "CURL_CA_BUNDLE", Value: caBundle},
+		{Name: "NODE_EXTRA_CA_CERTS", Value: caBundle},
 	}
 }
 

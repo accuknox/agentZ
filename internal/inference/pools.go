@@ -142,8 +142,24 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 	}
 
 	first := resolved[0]
+	api := first.API
+	if slices.ContainsFunc(resolved, func(member ResolvedPoolMember) bool { return !member.serves(api) }) {
+		// AgentGateway translates Messages to every member API.
+		api = agentzv1alpha1.InferenceModelAPIMessages
+	}
+	for i, member := range resolved {
+		if !member.serves(api) {
+			issues = append(issues, Issue{
+				Field:   fmt.Sprintf("members.%d.model", i),
+				Message: "These models cannot be used together. Choose a different model combination.",
+			})
+		}
+	}
+	if len(issues) > 0 {
+		return PoolDefinition{Members: resolved}, issues, nil
+	}
 	contract := agentzv1alpha1.InferencePoolContract{
-		API:          first.API,
+		API:          api,
 		Capabilities: first.Model.Capabilities,
 		Modalities: agentzv1alpha1.InferenceModelModalities{
 			Input:  slices.Clone(first.Model.Modalities.Input),
@@ -155,14 +171,7 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 	if first.Model.Limits.Input != nil {
 		input = *first.Model.Limits.Input
 	}
-	for i, member := range resolved[1:] {
-		if !SupportsPoolAPI(first.API, member.API) {
-			issues = append(issues, Issue{
-				Field:   fmt.Sprintf("members.%d.model", i+1),
-				Message: "These models cannot be used together. Choose a different model combination.",
-			})
-			continue
-		}
+	for _, member := range resolved[1:] {
 		contract.Capabilities.Attachment = contract.Capabilities.Attachment && member.Model.Capabilities.Attachment
 		contract.Capabilities.Reasoning = contract.Capabilities.Reasoning && member.Model.Capabilities.Reasoning
 		contract.Capabilities.Temperature = contract.Capabilities.Temperature && member.Model.Capabilities.Temperature
@@ -176,9 +185,6 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 			memberInput = *member.Model.Limits.Input
 		}
 		input = min(input, memberInput)
-	}
-	if len(issues) > 0 {
-		return PoolDefinition{Members: resolved}, issues, nil
 	}
 	contract.Limits.Input = &input
 	warnings := []agentzv1alpha1.InferencePoolWarning{}
@@ -199,13 +205,24 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 	}, nil, nil
 }
 
+// serves reports whether the member can answer Pool requests in api. The Pool
+// backend refuses operations any member does not serve.
+func (m ResolvedPoolMember) serves(api agentzv1alpha1.InferenceModelAPI) bool {
+	operation := map[agentzv1alpha1.InferenceModelAPI]Operation{
+		agentzv1alpha1.InferenceModelAPIChatCompletions: ChatCompletions,
+		agentzv1alpha1.InferenceModelAPIResponses:       Responses,
+		agentzv1alpha1.InferenceModelAPIMessages:        Messages,
+	}[api]
+	return SupportsPoolAPI(api, m.API) && slices.Contains(ProviderOperations(m.Provider.Spec), operation)
+}
+
 // ProviderAPI returns the native request format used by a provider model.
 func ProviderAPI(kind agentzv1alpha1.InferenceProviderKind, model agentzv1alpha1.InferenceModel) agentzv1alpha1.InferenceModelAPI {
 	if model.API != nil {
 		return *model.API
 	}
 	switch kind {
-	case agentzv1alpha1.InferenceProviderKindOpenAICodex:
+	case agentzv1alpha1.InferenceProviderKindOpenAI, agentzv1alpha1.InferenceProviderKindOpenAICodex:
 		return agentzv1alpha1.InferenceModelAPIResponses
 	case agentzv1alpha1.InferenceProviderKindClaudeSubscription, agentzv1alpha1.InferenceProviderKindAnthropic,
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
@@ -287,11 +304,6 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 					RestoreHealth:       &restore,
 				},
 			}
-		}
-		hasSecurity := policies.Auth != nil || policies.TLS != nil
-		hasBehavior := policies.Transformation != nil || policies.Health != nil || policies.AI != nil
-		if !hasSecurity && !hasBehavior {
-			policies = nil
 		}
 		groups = append(groups, agentgatewayv1alpha1.PriorityGroup{
 			Providers: []agentgatewayv1alpha1.NamedLLMProvider{

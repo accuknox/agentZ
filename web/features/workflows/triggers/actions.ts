@@ -19,6 +19,7 @@ import {
   type CreateWorkflowScheduleFormValues,
   workflowScheduleArbitraryJSONSchema,
   workflowScheduleFormSchema,
+  workflowInputValues,
 } from "@/lib/validation/workflow-schedule"
 import { type FormState, type WorkflowActionScope } from "@/data/types"
 
@@ -72,7 +73,7 @@ async function saveSchedule(
         inputs: workflow.arbitrary_json
           ? workflowScheduleArbitraryJSONSchema.decode(arbitrary_json)
           : Object.fromEntries(
-              Object.entries(inputs).filter(
+              Object.entries(workflowInputValues(inputs)).filter(
                 (entry): entry is [string, string | number | boolean] => entry[1] !== undefined
               )
             ),

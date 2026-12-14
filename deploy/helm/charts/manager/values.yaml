@@ -208,22 +208,13 @@ config:
   managerOpenBaoAddr: ""
   openBaoSecretMountPath: kv
   openBaoK8sAuthMountPath: kubernetes
-  sinjectorOpenBaoK8sAuthTokenPath: /var/run/secrets/kubernetes.io/serviceaccount/token
   managerOpenBaoK8sAuthRole: manager
-  managerOpenBaoK8sAuthTokenPath: /var/run/secrets/kubernetes.io/serviceaccount/token
-  managerGatewayTokenPath: /var/run/secrets/agentz/gateway/token
   managerGatewayTokenAudience: agentz-gateway
   # Identity granted namespace RBAC and network access to Agent browsers.
   # Standalone installs can set these to the gateway's ServiceAccount and namespace.
   gatewayServiceAccountName: ""
   gatewayServiceAccountNamespace: ""
   sinjectorCASecretName: sinjector
-  sinjectorCASecretCertKey: tls.crt
-  sinjectorCASecretKeyKey: tls.key
-  sinjectorCASecretBundleKey: ca.crt
-  sinjectorCACertPath: /etc/agentz/sinjector-ca/tls.crt
-  sinjectorCAKeyPath: /etc/agentz/sinjector-ca/tls.key
-  agentCABundlePath: /etc/agentz/sinjector-ca/ca.crt
   # tenantSinjectorClusterIssuerName is the ClusterIssuer for tenant CAs.
   tenantSinjectorClusterIssuerName: selfsigned
   # tiers defines the free, pro and max plans a Tenant names in spec.tier.
@@ -324,7 +315,6 @@ config:
       timeout: 5s
   # watchNamespace accepts one namespace or a comma-separated list.
   watchNamespace: ""
-  enableWebhooks: true
 
 # kueue identifies the Kueue controller. Only it may remove Kueue's admission
 # scheduling gate from pods in Workspace namespaces.
@@ -332,9 +322,8 @@ kueue:
   serviceAccountName: kueue-controller-manager
   serviceAccountNamespace: kueue-system
 
+# certManager names the resources that issue the admission webhooks' TLS certificate.
 certManager:
-  # enabled creates cert-manager resources for the admission webhooks.
-  enabled: true
   issuerName: selfsigned-issuer
   webhookCertificateName: serving-cert
   webhookSecretName: ""

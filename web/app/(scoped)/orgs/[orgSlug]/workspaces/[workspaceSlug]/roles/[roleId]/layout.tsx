@@ -49,7 +49,8 @@ async function RoleHeader({ params }: Pick<Props, "params">) {
   const { orgSlug, roleId: encodedRoleId, workspaceSlug } = await params
   const roleId = decodeURIComponent(encodedRoleId)
   const data = await getWorkspaceRoleIdentity(orgSlug, workspaceSlug, roleId)
-  if (!data?.role) return missingRoute()
+  if (!data) return <AdministrationPageHeader title="Role" />
+  if (!data.role) return missingRoute()
   const roles = `/orgs/${orgSlug}/workspaces/${workspaceSlug}/roles` as const
 
   return (

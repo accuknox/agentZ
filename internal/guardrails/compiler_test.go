@@ -1,6 +1,7 @@
 package guardrails
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -264,7 +265,7 @@ func TestCompilePolicySharesConnectionsAndRejectsTermination(t *testing.T) {
 		Spec: api.GuardrailConnectionSpec{
 			DisplayName: "Detector",
 			Provider:    "Webhook",
-			Endpoint:    "https://detector.example",
+			Endpoint:    "https://detector.example.com",
 		},
 	}
 	if err := reader.Create(t.Context(), connection); err != nil {
@@ -358,7 +359,7 @@ func TestMandatoryChecksPrecedeOptionalMutations(t *testing.T) {
 						first = bundle.Guard.Request[0].Regex
 					}
 					if phase == "output" {
-						if len(bundle.Guard.Response) != 2 {
+						if len(bundle.Guard.Response) < 2 {
 							t.Fatal("output checks were dropped")
 						}
 						first = bundle.Guard.Response[0].Regex
@@ -369,6 +370,39 @@ func TestMandatoryChecksPrecedeOptionalMutations(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestOutputMaskBlocksUnmaskedStreams follows an output mask with a block on
+// the same patterns. AgentGateway masks complete responses before the block
+// runs, but leaves streams unmasked, so a streamed match is blocked rather
+// than delivered.
+func TestOutputMaskBlocksUnmaskedStreams(t *testing.T) {
+	bundle := &Bundle{Checks: []ResolvedCheck{{Check: api.GuardrailCheck{
+		ID:     "mask",
+		Name:   "Mask",
+		Phase:  "output",
+		Mode:   "enforce",
+		Action: "mask",
+		Scopes: []string{"conversation"},
+		Regex:  &api.GuardrailRegex{Patterns: []string{"ZEBRA[0-9]{3}"}, Builtins: []string{"Email"}},
+	}}}}
+	if err := bundle.compile("namespace"); err != nil {
+		t.Fatal(err)
+	}
+	guards := bundle.Guard.Response
+	if len(guards) != 2 {
+		t.Fatalf("response guards = %d, want mask then block", len(guards))
+	}
+	mask, block := guards[0].Regex, guards[1].Regex
+	if *mask.Action != agw.MASK || *block.Action != agw.REJECT {
+		t.Fatalf("actions = %v, %v, want mask then reject", *mask.Action, *block.Action)
+	}
+	if !slices.Equal(mask.Matches, block.Matches) || !slices.Equal(mask.Builtins, block.Builtins) {
+		t.Fatalf("block patterns = %v %v, want %v %v", block.Matches, block.Builtins, mask.Matches, mask.Builtins)
+	}
+	if guards[1].CustomResponse != guards[0].CustomResponse {
+		t.Fatal("block must report the mask check")
 	}
 }
 
@@ -518,5 +552,24 @@ func TestSettingsChangesIncludeExistingOptionalAssignments(t *testing.T) {
 	err = ValidateConfiguration(t.Context(), reader, workspace, settings, assignment, nil)
 	if err == nil || !strings.Contains(err.Error(), "eight") {
 		t.Fatalf("proposed settings must include the existing assignment: %v", err)
+	}
+}
+
+func TestInvalidRegexNamesTheCheckNotItsID(t *testing.T) {
+	err := validatePolicy(api.GuardrailPolicySpec{
+		DisplayName: "Secrets",
+		Checks: []api.GuardrailCheck{{
+			ID:          "V67eR6efDA0opY_4tSbDR",
+			Name:        "Block tokens",
+			Phase:       "input",
+			Scopes:      []string{"conversation"},
+			FailureMode: "closed",
+			Mode:        "enforce",
+			Action:      "deny",
+			Regex:       &api.GuardrailRegex{Patterns: []string{"(token"}},
+		}},
+	})
+	if err == nil || !strings.HasPrefix(err.Error(), `check "Block tokens" has an invalid regular expression`) {
+		t.Fatalf("validatePolicy() = %v", err)
 	}
 }

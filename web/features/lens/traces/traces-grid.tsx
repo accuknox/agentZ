@@ -189,6 +189,7 @@ function WaterfallProgress({ trace }: { trace: TraceListItem }) {
 
   return (
     <Progress
+      aria-label="Cumulative share of listed trace time"
       value={trace.cumulativeDurationPercent}
       className="trace-waterfall-progress h-1.5 **:data-[slot=progress-indicator]:bg-foreground"
       style={style}

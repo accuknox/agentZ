@@ -10,8 +10,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -21,6 +23,7 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	internalmcp "github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	mcpconnwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/mcpconn"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -319,6 +322,9 @@ func (s *Service) probeTransport(ctx context.Context, conn *agentzv1alpha1.MCPCo
 
 	base := http.DefaultTransport.(*http.Transport).Clone()
 	base.TLSClientConfig = &tls.Config{InsecureSkipVerify: conn.Spec.Endpoint.InsecureSkipVerify}
+	// This pod may reach OpenBao, so a name that resolves inside the cluster
+	// must not turn the probe into a request to it.
+	base.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second, Control: dialPublicOnly}).DialContext
 
 	return &probeRoundTripper{
 		base:     base,
@@ -443,6 +449,17 @@ func setProbeErrorCondition(conn *agentzv1alpha1.MCPConnection, typ string, acti
 		Message:            message,
 		ObservedGeneration: conn.Generation,
 	})
+}
+
+func dialPublicOnly(_, address string, _ syscall.RawConn) error {
+	target, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return err
+	}
+	if !networkpolicy.IsPublicAddr(target.Addr()) {
+		return fmt.Errorf("mcp endpoint resolves to non-public address %s", target.Addr())
+	}
+	return nil
 }
 
 // RoundTrip adds connection credentials and records the probe response.

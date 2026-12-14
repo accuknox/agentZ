@@ -169,6 +169,12 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 		if !pool.DeletionTimestamp.IsZero() {
 			fields = append(fields, field.Forbidden(modelsPath, fmt.Sprintf("pool %q is terminating", poolID)))
 		}
+		if contract := pool.Status.Contract; contract != nil {
+			selected := agentzv1alpha1.InferenceModelRef{
+				Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: agentzv1alpha1.InferencePoolProvider, Model: poolID,
+			}
+			fields = append(fields, validateAttachmentModel(path, sandbox, selected, contract.Capabilities, contract.Modalities)...)
+		}
 	}
 
 	for ref, modelIDs := range byProvider {
@@ -212,10 +218,11 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 				fields = append(fields, field.NotFound(path.Child("models"), ref.Name+"/"+modelID))
 				continue
 			}
+			selected := agentzv1alpha1.InferenceModelRef{Scope: ref.Scope, Provider: ref.Name, Model: modelID}
 			if inference.ChatModel(model) {
+				fields = append(fields, validateAttachmentModel(path, sandbox, selected, model.Capabilities, model.Modalities)...)
 				continue
 			}
-			selected := agentzv1alpha1.InferenceModelRef{Scope: ref.Scope, Provider: ref.Name, Model: modelID}
 			if selected == sandbox.Spec.Inference.DefaultModel {
 				fields = append(fields, field.Invalid(path.Child("defaultModel"), selected, "must be a chat model"))
 			}
@@ -228,6 +235,20 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 		}
 	}
 	return fields
+}
+
+func validateAttachmentModel(
+	path *field.Path,
+	sandbox *agentzv1alpha1.Sandbox,
+	selected agentzv1alpha1.InferenceModelRef,
+	capabilities agentzv1alpha1.InferenceModelCapabilities,
+	modalities agentzv1alpha1.InferenceModelModalities,
+) field.ErrorList {
+	attachment := sandbox.Spec.Inference.AttachmentModel
+	if attachment == nil || *attachment != selected || inference.AcceptsImages(capabilities, modalities) {
+		return nil
+	}
+	return field.ErrorList{field.Invalid(path.Child("attachmentModel"), selected, "must accept image attachments")}
 }
 
 func validateAllowedHostFields(sandbox *agentzv1alpha1.Sandbox) field.ErrorList {

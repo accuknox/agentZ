@@ -188,17 +188,16 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !allowed {
-		err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
-			organizationID: claims.OrganizationID,
-			workspaceID:    id,
-			actorType:      gatewaydb.EventTrailActorUser,
-			actorID:        claims.UserID,
-			action:         "workspace.create",
-			result:         gatewaydb.EventTrailResultDenied,
-			after: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: req.Name},
-			},
-		})
+		err = recordChange(r.Context(), q, gatewaydb.GatewayCreateEventTrailEventParams{
+			OrganizationID: claims.OrganizationID,
+			ActorType:      gatewaydb.EventTrailActorUser,
+			ActorID:        pgtype.Text{String: claims.UserID, Valid: true},
+			TargetType:     gatewaydb.EventTrailTargetOrganization,
+			TargetID:       claims.OrganizationID,
+			Category:       "workspace",
+			Action:         "workspace.create",
+			Result:         gatewaydb.EventTrailResultDenied,
+		}, nil, []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: req.Name}})
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return

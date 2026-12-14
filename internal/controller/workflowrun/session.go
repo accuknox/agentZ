@@ -245,11 +245,11 @@ func sessionRequest(run *agentzv1alpha1.WorkflowRun, sandbox *agentzv1alpha1.San
 	// subagent result unless the child is an automation run (ses_aut_ prefix).
 	// A conversation receives its bound run's result through AgentZ instead.
 	id := "ses_aut_" + strings.ReplaceAll(string(run.UID), "-", "")
-	title := "workflowrun/" + run.Namespace + "/" + run.Name
+	title := "Workflow run " + run.Name
 	// The workflow and run names let the session link back to its run.
 	metadata := map[string]any{
-		"agentz.dev/workflow":     run.Spec.WorkflowName,
-		"agentz.dev/workflow-run": run.Name,
+		"agentz.dev/workflow":   run.Spec.WorkflowName,
+		workflow.RunMetadataKey: run.Name,
 	}
 	if evaluation := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation]; evaluation != "" {
 		metadata["agentz.evaluation_id"] = evaluation
@@ -410,8 +410,9 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 		return gatewayapi.SessionPromptJSONRequestBody{}, fmt.Errorf("render session prompt: %w", err)
 	}
 	return gatewayapi.SessionPromptJSONRequestBody{
-		Text: prompt.String(),
-		Id:   new(promptID(run)),
+		Text:     prompt.String(),
+		Id:       new(promptID(run)),
+		Metadata: &map[string]any{workflow.RunMetadataKey: run.Name},
 	}, nil
 }
 

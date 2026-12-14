@@ -163,12 +163,6 @@ INSERT INTO agents(tenant_namespace, agent_name)
 VALUES (@tenant_namespace, @agent_name)
 RETURNING *;
 
--- name: GatewayGetAgent :one
-SELECT *
-FROM agents
-WHERE tenant_namespace = $1
-  AND agent_name = $2;
-
 -- name: GatewayTouchAgent :one
 UPDATE agents
 SET updated_at = sqlc.arg(updated_at)
@@ -330,6 +324,12 @@ LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
 LEFT JOIN coding_projects project ON project.id = tree.project_id
 GROUP BY changed.workspace_id, project.owner_id;
 
+-- name: GatewayUnconfirmedRunningAgents :many
+-- Agents with a turn the mirror has shown running since before stale_before.
+SELECT DISTINCT s.workspace_id, s.agent_name, w.namespace
+FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
+WHERE s.status <> 'idle' AND s.updated_at < @stale_before;
+
 -- name: GatewayMarkChatSessionBusy :exec
 -- A turn the gateway starts shows in the mirror without a status reader, so
 -- GatewayAgentActivity always names its checkout.
@@ -353,7 +353,6 @@ INSERT INTO chat_session_participants(
   agent_name,
   session_id,
   user_id,
-  first_messaged_at,
   last_messaged_at
 )
 VALUES (
@@ -361,7 +360,6 @@ VALUES (
   sqlc.arg(agent_name),
   sqlc.arg(session_id),
   sqlc.arg(user_id),
-  sqlc.arg(messaged_at),
   sqlc.arg(messaged_at)
 )
 ON CONFLICT (workspace_id, agent_name, session_id, user_id) DO UPDATE SET
@@ -2345,6 +2343,7 @@ SELECT
       WHEN 'workspace' THEN target_workspaces.name
       WHEN 'organization_membership' THEN target_users.name
       WHEN 'team' THEN target_teams.name
+      WHEN 'api_key' THEN target_api_keys.name
     END,
     event_trail_events.target_id
   ) AS target_name,
@@ -2389,6 +2388,10 @@ LEFT JOIN teams AS target_teams
   ON event_trail_events.target_type = 'team'
   AND target_teams.id = event_trail_events.target_id
   AND target_teams.organization_id = event_trail_events.organization_id
+LEFT JOIN apikeys AS target_api_keys
+  ON event_trail_events.target_type = 'api_key'
+  AND target_api_keys.id = event_trail_events.target_id
+  AND target_api_keys.reference_id = event_trail_events.organization_id
 WHERE event_trail_events.organization_id = sqlc.arg(organization_id)
   AND event_trail_events.created_at >= sqlc.arg(retained_after)
   AND (
@@ -2980,7 +2983,7 @@ SELECT changed.* FROM changed CROSS JOIN notified;
 
 -- name: GatewayAgentActivity :one
 -- Busy checkouts are where a Coding Agent may run turns; the caller confirms
--- them against the Agent, since a mirrored status goes stale without a reader.
+-- them against the Agent, since a mirrored status lags the Agent.
 SELECT
   EXISTS (
     SELECT 1 FROM chat_inputs input
@@ -3796,11 +3799,10 @@ UPDATE chat_inputs SET completed_at = now(), outcome = 'failed', error = @error,
 
 -- name: GatewayEnqueueWorkflowSession :exec
 INSERT INTO chat_inputs(id,workspace_id,agent_name,session_id,organization_id,author_id,
- author_name,directory,content,delivery,origin,source_id,part_id,generation,
+ author_name,directory,content,delivery,origin,source_id,generation,
  workflow_name,workflow_run_name)
 SELECT gen_random_uuid(),s.workspace_id,s.agent_name,s.session_id,w.organization_id,u.id,
- u.name,'/home/agentz',@content,'queue','workflow_result',@run_uid,
- 'prt_' || replace(gen_random_uuid()::text,'-',''),s.generation,
+ u.name,'/home/agentz',@content,'queue','workflow_result',@run_uid,s.generation,
  @workflow_name::text,@workflow_run_name::text
 FROM chat_sessions s JOIN workspaces w ON w.id=s.workspace_id
 JOIN agent_owners o ON o.workspace_id=s.workspace_id AND o.agent_name=s.agent_name
@@ -4045,10 +4047,10 @@ WITH destination AS (
   ORDER BY i.sequence LIMIT 1
 ), created AS (
   INSERT INTO chat_inputs (id, workspace_id, agent_name, session_id, organization_id,
-    author_id, author_name, directory, content, delivery, origin, source_id, part_id, generation)
+    author_id, author_name, directory, content, delivery, origin, source_id, generation)
   SELECT @id::uuid, d.workspace_id, d.agent_name, d.session_id, @organization_id::text,
     @author_id::text, @author_name::text, '/home/agentz', '{}'::jsonb, 'queue', 'step_result',
-    (@id::uuid)::text, 'prt_' || replace(gen_random_uuid()::text, '-', ''), d.generation
+    (@id::uuid)::text, d.generation
   FROM destination d
   WHERE EXISTS (SELECT 1 FROM unclaimed) AND NOT EXISTS (SELECT 1 FROM pending)
   RETURNING id

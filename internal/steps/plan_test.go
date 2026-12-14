@@ -87,12 +87,12 @@ func TestPlanPartialReplayFreezesInputsAndRetries(t *testing.T) {
 	t.Parallel()
 	first := request(script("extract", "collect"))
 	original := finished(plannedWorkflow(t, mustPlan(t, first)[0]))
-	id := Submitted(&original).Steps[0].Id
+	id := stepID(&original, original.Spec.Templates[0].DAG.Tasks[0].Name)
 	pair := retryRequest("repair", "extract")
 	pair.Steps = append(pair.Steps, script("independent", "collect"))
 	parts := mustPlan(t, pair, original)
 	repaired := finished(plannedWorkflow(t, parts[0], original))
-	repairID := Submitted(&repaired).Steps[0].Id
+	repairID := stepID(&repaired, repaired.Spec.Templates[0].DAG.Tasks[0].Name)
 	next := retryRequest("again", "extract")
 	last := finished(plannedWorkflow(t, mustPlan(t, next, original, repaired)[0], original, repaired))
 
@@ -223,7 +223,7 @@ func TestPlanRetryOf(t *testing.T) {
 	t.Parallel()
 	req := request(script("a", "collect"))
 	first := finished(plannedWorkflow(t, mustPlan(t, req)[0]))
-	id := Submitted(&first).Steps[0].Id
+	id := stepID(&first, first.Spec.Templates[0].DAG.Tasks[0].Name)
 	redo := request(gatewayapi.StepDefinition{RetryOf: &id})
 	redo.BatchKey = "again"
 	retried := finished(plannedWorkflow(t, mustPlan(t, redo, first)[0], first))

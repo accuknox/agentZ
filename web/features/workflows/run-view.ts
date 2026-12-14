@@ -192,8 +192,8 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
   let detail = run.reason === run.status ? undefined : reasonLabels[run.reason]
   if (activity) detail = activityLabels[activity]
 
-  // A run that read the saved workflow keeps the stages it executed after an
-  // edit drops or renames them.
+  // Historical runs from before definitions were frozen carry one without
+  // nodes. They show the stages their status and steps recorded.
   const dropped = new Set([
     ...run.node_statuses.map((status) => status.name),
     ...[...state.steps.values()].flatMap((step) => step.node_name ?? []),

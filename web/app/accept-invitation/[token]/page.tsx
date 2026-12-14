@@ -13,7 +13,7 @@ import { signInURL } from "@/lib/sign-in-redirect"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 
 export const metadata: Metadata = {
-  title: "Organisation Invitation",
+  title: "Organization Invitation",
 }
 
 type Props = PageProps<"/accept-invitation/[token]">
@@ -51,13 +51,13 @@ async function AcceptInvitationContent({ params, searchParams }: Props) {
     return (
       <>
         <StateIllustration icon={MailX} badge="!" className="mt-10" />
-        <p className="mt-8 text-sm font-semibold text-muted-foreground">Organisation invitation</p>
+        <p className="mt-8 text-sm font-semibold text-muted-foreground">Organization invitation</p>
         <h1 className="mt-2 text-3xl font-semibold tracking-tight text-balance">
           {disabled ? "Your membership is disabled" : "This invitation is no longer available"}
         </h1>
         <p className="mt-4 max-w-sm leading-6 text-balance text-muted-foreground">
           {disabled
-            ? "An Organisation administrator must restore your membership before you can rejoin."
+            ? "An Organization administrator must restore your membership before you can rejoin."
             : "The link has expired, was cancelled, or has already been accepted."}
         </p>
         <Button asChild className="mt-8 h-10 w-full">
@@ -82,7 +82,7 @@ async function AcceptInvitationContent({ params, searchParams }: Props) {
           <CircleAlert aria-hidden="true" />
           <AlertDescription>
             {error === "limit"
-              ? "This Organisation has reached its Member limit."
+              ? "This Organization has reached its Member limit."
               : "This invitation could not be accepted."}
           </AlertDescription>
         </Alert>

@@ -110,3 +110,15 @@ func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
 		})
 	}
 }
+
+func TestProbeDialsOnlyPublicAddresses(t *testing.T) {
+	t.Parallel()
+	for address, public := range map[string]bool{
+		"203.0.113.7:443": true, "[2001:db8::1]:443": true, "10.43.0.12:8200": false,
+		"169.254.169.254:80": false, "127.0.0.1:443": false, "[::1]:443": false,
+	} {
+		if err := dialPublicOnly("tcp", address, nil); (err == nil) != public {
+			t.Errorf("dialPublicOnly(%s) = %v, want public %v", address, err, public)
+		}
+	}
+}

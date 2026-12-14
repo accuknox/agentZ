@@ -167,7 +167,7 @@ function AgentActions({ row }: CellContext<AdminTableFeatures, Agent, unknown>) 
           open={deleteOpen}
           onOpenChange={setDeleteOpen}
           title={`Delete ${agent.name}?`}
-          description="Deleting this Agent removes it permanently. You cannot undo this action."
+          description="Deleting this Agent permanently removes it with its chats, workflows, schedules and their run history, secrets and shares. You cannot undo this action."
           action={deleteAgentAction.bind(null, agent.name)}
           success="Agent deleted"
         />

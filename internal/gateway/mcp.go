@@ -159,32 +159,21 @@ func (s *Service) WatchMCPConnections(w http.ResponseWriter, r *http.Request, pa
 
 // CreateMCPConnection handles POST /api/mcp-connection.
 func (s *Service) CreateMCPConnection(w http.ResponseWriter, r *http.Request, params gatewayapi.CreateMCPConnectionParams) {
-	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
-	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationCreateMCPConnection)
-	if apiErr != nil {
-		if access.organizationID != "" && access.userID != "" {
-			err := s.recordResourceEvent(r.Context(), access, "unknown", access.failureResult())
-			if err != nil {
-				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	ns := access.namespace
-
 	var req gatewayapi.CreateMCPConnectionRequest
 	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
-		err := s.recordResourceEvent(r.Context(), access, "unknown", gatewaydb.EventTrailResultFailed)
-		if err != nil {
-			apiutil.RecordRequestError(w, "internal_error", err)
-		}
 		return
 	}
 
 	name := strings.TrimSpace(req.Name)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationCreateMCPConnection)
+	if apiErr != nil {
+		s.rejectResource(w, r, access, name, apiErr)
+		return
+	}
+	ns := access.namespace
+
 	fields := validateMCPConnectionName(name, "name")
 	if len(fields) > 0 {
 		s.rejectResource(w, r, access, name, invalidRequest(fields...))

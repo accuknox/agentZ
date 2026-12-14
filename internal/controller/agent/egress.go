@@ -30,7 +30,7 @@ import (
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -65,18 +65,16 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 	}
 	egressHosts := append([]sandboxutil.Host{}, hosts...)
 	dnsHosts := append([]sandboxutil.Host{}, hosts...)
-	if agt.Spec.Telemetry.Enabled {
-		endpointHosts := egressHostForEndpoint(agt.Spec.Telemetry.TraceEndpoint)
-		egressHosts = append(egressHosts, endpointHosts...)
-		dnsHosts = append(dnsHosts, dnsHostForEndpoint(agt.Spec.Telemetry.TraceEndpoint)...)
-	}
+	traceEndpoint := r.traceEndpoint(agt)
+	egressHosts = append(egressHosts, egressHostForEndpoint(traceEndpoint)...)
+	dnsHosts = append(dnsHosts, dnsHostForEndpoint(traceEndpoint)...)
 	endpointHosts := egressHostForEndpoint(r.Config.GatewayURL)
 	egressHosts = append(egressHosts, endpointHosts...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.Config.GatewayURL)...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.proxyAddress(agt))...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.MCPURL)...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.InferenceURL)...)
-	services := []string{r.Config.GatewayURL, agt.Spec.Telemetry.TraceEndpoint}
+	services := []string{r.Config.GatewayURL, traceEndpoint}
 	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
 		// The policy selects the Agent and its step pods. Both move
 		// WorkflowRun files to and from the bucket through presigned URLs.
@@ -91,19 +89,15 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 	if envCfg.MCPURL != "" {
 		egress = append(egress, serviceEgressRules(envCfg.MCPURL)...)
 	}
-	if envCfg.InferenceURL == "" {
-		egress = append(egress, gatewayEgressRule(agt.Namespace, inference.GatewayName))
-	}
-	if envCfg.InferenceURL != "" {
-		egress = append(egress, serviceEgressRules(envCfg.InferenceURL)...)
-	}
+	egress = append(egress, serviceEgressRules(envCfg.InferenceURL)...)
 	egress = append(egress, sinjectorEgressRule(agt))
 
 	return &ciliumapi.Rule{
 		EndpointSelector: ciliumapi.NewESFromLabels(
 			ciliumlabels.NewLabel(agentzv1alpha1.AgentLabel, agt.Name, ciliumlabels.LabelSourceK8s),
 		),
-		Egress: egress,
+		Egress:     egress,
+		EgressDeny: networkpolicy.MetadataEgressDeny(),
 	}, nil
 }
 
@@ -184,27 +178,6 @@ func dnsEgressRule(hosts []sandboxutil.Host) *ciliumapi.EgressRule {
 	}
 }
 
-func gatewayEgressRule(namespace, gatewayName string) ciliumapi.EgressRule {
-	return ciliumapi.EgressRule{
-		EgressCommonRule: ciliumapi.EgressCommonRule{
-			ToEndpoints: []ciliumapi.EndpointSelector{
-				ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
-					ciliumlabels.NewLabel("app.kubernetes.io/name", gatewayName, ciliumlabels.LabelSourceK8s),
-					ciliumlabels.NewLabel("app.kubernetes.io/instance", gatewayName, ciliumlabels.LabelSourceK8s),
-					ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", gatewayName, ciliumlabels.LabelSourceK8s),
-				),
-			},
-		},
-		ToPorts: []ciliumapi.PortRule{{
-			Ports: []ciliumapi.PortProtocol{{
-				Port:     "80",
-				Protocol: ciliumapi.ProtoTCP,
-			}},
-		}},
-	}
-}
-
 func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
 	return ciliumapi.EgressRule{
 		EgressCommonRule: ciliumapi.EgressCommonRule{
@@ -241,18 +214,12 @@ func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent, workspace agen
 	if workspace != agentzv1alpha1.WorkspaceTypeCoding {
 		endpoints = append(endpoints, r.Config.SkillStore.Endpoint)
 	}
+	endpoints = append(endpoints, r.traceEndpoint(agt))
 	for _, endpoint := range endpoints {
 		if host := endpointHost(endpoint); host != "" {
 			rawHosts = append(rawHosts, host)
 		}
 	}
-	if agt.Spec.Telemetry.Enabled {
-		host := endpointHost(agt.Spec.Telemetry.TraceEndpoint)
-		if host != "" {
-			rawHosts = append(rawHosts, host)
-		}
-	}
-
 	seen := make(map[string]struct{}, len(rawHosts))
 	hosts := make([]string, 0, len(rawHosts))
 	for _, host := range rawHosts {
@@ -287,11 +254,7 @@ func dnsHostForEndpoint(endpoint string) []sandboxutil.Host {
 			Value: netip.PrefixFrom(addr, bits).String(),
 		}}
 	}
-	parsed, err := sandboxutil.ParseHost(host)
-	if err != nil {
-		return []sandboxutil.Host{}
-	}
-	return []sandboxutil.Host{parsed}
+	return []sandboxutil.Host{{Kind: sandboxutil.HostKindDomain, Value: strings.ToLower(host)}}
 }
 
 func endpointHost(endpoint string) string {

@@ -15,6 +15,7 @@ import {
   PinOff,
   LockKeyhole,
   LockKeyholeOpen,
+  MoreHorizontal,
 } from "lucide-react"
 import { memo, use, type MouseEvent } from "react"
 import { toast } from "sonner"
@@ -31,6 +32,16 @@ import {
   ContextMenuSubTrigger,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { PresenceAvatars } from "@/components/interior/presence-avatars"
 import { sessionDeletion } from "@/features/chat/session-deletion"
 import {
@@ -47,6 +58,22 @@ import { SessionAgentIcon, SessionCheckout, SessionStatus } from "./session-indi
 import { useSessionActions } from "./use-session-actions"
 
 const DeleteChatDialog = dynamic(() => import("./delete-chat-dialog"), { loading: () => null })
+
+const contextMenu = {
+  Group: ContextMenuGroup,
+  Item: ContextMenuItem,
+  Sub: ContextMenuSub,
+  SubContent: ContextMenuSubContent,
+  SubTrigger: ContextMenuSubTrigger,
+}
+const dropdownMenu: typeof contextMenu = {
+  Group: DropdownMenuGroup,
+  Item: DropdownMenuItem,
+  Sub: DropdownMenuSub,
+  SubContent: DropdownMenuSubContent,
+  SubTrigger: DropdownMenuSubTrigger,
+}
+
 function SessionCardView({
   active,
   agent,
@@ -200,26 +227,148 @@ function SessionCardView({
       />
     ) : null
 
+  const menuItems = (M: typeof contextMenu) => (
+    <M.Group>
+      <M.Item
+        onSelect={() => {
+          void navigator.clipboard.writeText(session.session_id).then(
+            () => toast.success("Session ID copied"),
+            () => toast.error("Could not copy session ID")
+          )
+        }}
+      >
+        <Copy />
+        Copy session ID
+      </M.Item>
+      <M.Item
+        disabled={edit.isPending}
+        onSelect={() => edit.mutate({ pinned: !session.state.pinned })}
+      >
+        {session.state.pinned ? <PinOff /> : <Pin />}
+        {pinAction}
+      </M.Item>
+      {!coding ? (
+        <M.Item
+          disabled={edit.isPending || (session.state.locked && !session.state.is_participant)}
+          onSelect={() => edit.mutate({ locked: !session.state.locked })}
+        >
+          {session.state.locked ? <LockKeyholeOpen /> : <LockKeyhole />}
+          {session.state.locked ? "Unlock" : "Lock"}
+          {session.state.locked && !session.state.is_participant ? (
+            <span className="ml-auto text-xs text-muted-foreground">Participants only</span>
+          ) : null}
+        </M.Item>
+      ) : null}
+      <M.Item
+        disabled={edit.isPending}
+        onSelect={() => {
+          renameCancelledRef.current = false
+          renameRequestedRef.current = true
+          setTitle(session.title)
+        }}
+      >
+        <Pencil />
+        Rename
+      </M.Item>
+      <M.Item
+        disabled={edit.isPending || (!session.archived && shelvingDisabled)}
+        onSelect={() => edit.mutate({ shelf: session.archived ? "active" : "archived" })}
+      >
+        {session.archived ? <ArchiveRestore /> : <Archive />}
+        {session.archived ? "Unarchive" : "Archive"}
+        {!session.archived && shelvingDisabled ? (
+          <span className="ml-auto text-xs text-muted-foreground">{shelvingHint}</span>
+        ) : null}
+      </M.Item>
+      {snoozed ? (
+        <M.Item disabled={edit.isPending} onSelect={() => edit.mutate({ shelf: "active" })}>
+          <AlarmClockOff />
+          Wake now
+        </M.Item>
+      ) : !session.archived ? (
+        <M.Sub>
+          <M.SubTrigger disabled={edit.isPending || shelvingDisabled}>
+            <AlarmClock />
+            Snooze
+            {shelvingDisabled ? (
+              <span className="ml-auto text-xs text-muted-foreground">{shelvingHint}</span>
+            ) : null}
+          </M.SubTrigger>
+          <M.SubContent>
+            <M.Group>
+              {snoozeTimes.map((choice) => (
+                <M.Item
+                  key={choice.label}
+                  onSelect={() =>
+                    edit.mutate({ shelf: "snoozed", snoozed_until: choice.at.toISOString() })
+                  }
+                >
+                  {choice.label} (
+                  {choice.at.toLocaleTimeString(undefined, {
+                    hour: "numeric",
+                    minute: "2-digit",
+                  })}
+                  )
+                </M.Item>
+              ))}
+            </M.Group>
+          </M.SubContent>
+        </M.Sub>
+      ) : null}
+      <M.Item
+        variant="destructive"
+        disabled={session.state.locked}
+        title={session.state.locked ? "Unlock this chat before deleting it" : undefined}
+        onSelect={() => setConfirmingDelete(true)}
+      >
+        <Trash2 />
+        Delete chat
+      </M.Item>
+    </M.Group>
+  )
+  const refreshSnoozeTimes = (open: boolean) => {
+    if (!open) return
+    const now = new Date()
+    const evening = new Date(now)
+    evening.setHours(18, 0, 0, 0)
+    const tomorrow = new Date(now)
+    tomorrow.setDate(tomorrow.getDate() + 1)
+    tomorrow.setHours(9, 0, 0, 0)
+    setSnoozeTimes(
+      [
+        { label: "In 1 hour", at: new Date(now.getTime() + 3600000) },
+        { label: "In 3 hours", at: new Date(now.getTime() + 10800000) },
+        { label: "This evening", at: evening },
+        { label: "Tomorrow", at: tomorrow },
+      ].filter((choice) => choice.at > now)
+    )
+  }
+  const startRenameAfterClose = (event: Event) => {
+    if (!renameRequestedRef.current) return
+    event.preventDefault()
+    renameRequestedRef.current = false
+    setRenaming(true)
+  }
+  const actions = (
+    <DropdownMenu onOpenChange={refreshSnoozeTimes}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          aria-label={`Actions for ${shownTitle}`}
+          className="pointer-events-auto relative z-10 hidden group-focus-within/session:inline-flex group-hover/session:inline-flex data-[state=open]:inline-flex [@media(hover:none)]:inline-flex"
+          size="icon-xs"
+          variant="ghost"
+        >
+          <MoreHorizontal />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" onCloseAutoFocus={startRenameAfterClose}>
+        {menuItems(dropdownMenu)}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
   return (
-    <ContextMenu
-      onOpenChange={(open) => {
-        if (!open) return
-        const now = new Date()
-        const evening = new Date(now)
-        evening.setHours(18, 0, 0, 0)
-        const tomorrow = new Date(now)
-        tomorrow.setDate(tomorrow.getDate() + 1)
-        tomorrow.setHours(9, 0, 0, 0)
-        setSnoozeTimes(
-          [
-            { label: "In 1 hour", at: new Date(now.getTime() + 3600000) },
-            { label: "In 3 hours", at: new Date(now.getTime() + 10800000) },
-            { label: "This evening", at: evening },
-            { label: "Tomorrow", at: tomorrow },
-          ].filter((choice) => choice.at > now)
-        )
-      }}
-    >
+    <ContextMenu onOpenChange={refreshSnoozeTimes}>
       <ContextMenuTrigger asChild>
         <li
           className={cn(
@@ -300,6 +449,7 @@ function SessionCardView({
               >
                 {session.archived ? <ArchiveRestore /> : <AlarmClockOff />}
               </Button>
+              {actions}
             </div>
           ) : (
             <div
@@ -332,6 +482,7 @@ function SessionCardView({
                   {indicators}
                 </h3>
                 {avatars}
+                {actions}
               </div>
               {coding ? (
                 <SessionCheckout session={session} workspaceId={workspaceId} userId={userId} />
@@ -340,114 +491,8 @@ function SessionCardView({
           )}
         </li>
       </ContextMenuTrigger>
-      <ContextMenuContent
-        onCloseAutoFocus={(event) => {
-          if (!renameRequestedRef.current) return
-          event.preventDefault()
-          renameRequestedRef.current = false
-          setRenaming(true)
-        }}
-      >
-        <ContextMenuGroup>
-          <ContextMenuItem
-            onSelect={() => {
-              void navigator.clipboard.writeText(session.session_id).then(
-                () => toast.success("Session ID copied"),
-                () => toast.error("Could not copy session ID")
-              )
-            }}
-          >
-            <Copy />
-            Copy session ID
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={edit.isPending}
-            onSelect={() => edit.mutate({ pinned: !session.state.pinned })}
-          >
-            {session.state.pinned ? <PinOff /> : <Pin />}
-            {pinAction}
-          </ContextMenuItem>
-          {!coding ? (
-            <ContextMenuItem
-              disabled={edit.isPending || (session.state.locked && !session.state.is_participant)}
-              onSelect={() => edit.mutate({ locked: !session.state.locked })}
-            >
-              {session.state.locked ? <LockKeyholeOpen /> : <LockKeyhole />}
-              {session.state.locked ? "Unlock" : "Lock"}
-              {session.state.locked && !session.state.is_participant ? (
-                <span className="ml-auto text-xs text-muted-foreground">Participants only</span>
-              ) : null}
-            </ContextMenuItem>
-          ) : null}
-          <ContextMenuItem
-            disabled={edit.isPending}
-            onSelect={() => {
-              renameCancelledRef.current = false
-              renameRequestedRef.current = true
-              setTitle(session.title)
-            }}
-          >
-            <Pencil />
-            Rename
-          </ContextMenuItem>
-          <ContextMenuItem
-            disabled={edit.isPending || (!session.archived && shelvingDisabled)}
-            onSelect={() => edit.mutate({ shelf: session.archived ? "active" : "archived" })}
-          >
-            {session.archived ? <ArchiveRestore /> : <Archive />}
-            {session.archived ? "Unarchive" : "Archive"}
-            {!session.archived && shelvingDisabled ? (
-              <span className="ml-auto text-xs text-muted-foreground">{shelvingHint}</span>
-            ) : null}
-          </ContextMenuItem>
-          {snoozed ? (
-            <ContextMenuItem
-              disabled={edit.isPending}
-              onSelect={() => edit.mutate({ shelf: "active" })}
-            >
-              <AlarmClockOff />
-              Wake now
-            </ContextMenuItem>
-          ) : !session.archived ? (
-            <ContextMenuSub>
-              <ContextMenuSubTrigger disabled={edit.isPending || shelvingDisabled}>
-                <AlarmClock />
-                Snooze
-                {shelvingDisabled ? (
-                  <span className="ml-auto text-xs text-muted-foreground">{shelvingHint}</span>
-                ) : null}
-              </ContextMenuSubTrigger>
-              <ContextMenuSubContent>
-                <ContextMenuGroup>
-                  {snoozeTimes.map((choice) => (
-                    <ContextMenuItem
-                      key={choice.label}
-                      onSelect={() =>
-                        edit.mutate({ shelf: "snoozed", snoozed_until: choice.at.toISOString() })
-                      }
-                    >
-                      {choice.label} (
-                      {choice.at.toLocaleTimeString(undefined, {
-                        hour: "numeric",
-                        minute: "2-digit",
-                      })}
-                      )
-                    </ContextMenuItem>
-                  ))}
-                </ContextMenuGroup>
-              </ContextMenuSubContent>
-            </ContextMenuSub>
-          ) : null}
-          <ContextMenuItem
-            variant="destructive"
-            disabled={session.state.locked}
-            title={session.state.locked ? "Unlock this chat before deleting it" : undefined}
-            onSelect={() => setConfirmingDelete(true)}
-          >
-            <Trash2 />
-            Delete chat
-          </ContextMenuItem>
-        </ContextMenuGroup>
+      <ContextMenuContent onCloseAutoFocus={startRenameAfterClose}>
+        {menuItems(contextMenu)}
       </ContextMenuContent>
       {confirmingDelete && (
         <DeleteChatDialog

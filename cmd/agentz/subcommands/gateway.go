@@ -123,12 +123,6 @@ var gatewayServeCmd = &cli.Command{
 			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
-			Name:     "agent-trace-endpoint",
-			Usage:    "OTLP/gRPC trace endpoint for gateway-created Agents",
-			Required: true,
-			Config:   cli.StringConfig{TrimSpace: true},
-		},
-		&cli.StringFlag{
 			Name:     "openbao-addr",
 			Usage:    "OpenBao server address (e.g. http://openbao:8200)",
 			Required: true,
@@ -214,7 +208,6 @@ var gatewayServeCmd = &cli.Command{
 			FilesystemTargetOverride:       c.String("filesystem-target-override"),
 			InferenceTargetOverride:        c.String("inference-target-override"),
 			BrowserTargetOverride:          c.String("browser-target-override"),
-			AgentTraceEndpoint:             c.String("agent-trace-endpoint"),
 			OpenBaoAddr:                    c.String("openbao-addr"),
 			OpenBaoSecretMountPath:         c.String("openbao-secret-mount-path"),
 			OpenBaoK8sAuthRole:             c.String("openbao-k8s-auth-role"),

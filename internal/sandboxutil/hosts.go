@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"k8s.io/apimachinery/pkg/util/validation"
+
+	"github.com/accuknox/agentz/internal/networkpolicy"
 )
 
 // HostKind identifies a canonical sandbox host entry.
@@ -41,10 +43,16 @@ func ParseHost(raw string) (Host, error) {
 		return Host{}, errEmptyHost
 	}
 
-	if strings.Contains(value, "/") {
+	if addr, _, found := strings.Cut(value, "/"); found {
+		if _, err := netip.ParseAddr(addr); err != nil {
+			return Host{}, errors.New("must be a domain name, wildcard or cidr, not a url")
+		}
 		prefix, err := netip.ParsePrefix(value)
 		if err != nil {
 			return Host{}, errors.New("must be a valid ipv4 or ipv6 cidr")
+		}
+		if err := networkpolicy.CheckPublicCIDR(prefix); err != nil {
+			return Host{}, err
 		}
 		return Host{Kind: HostKindCIDR, Value: prefix.Masked().String()}, nil
 	}
@@ -55,13 +63,13 @@ func ParseHost(raw string) (Host, error) {
 
 	value = strings.ToLower(value)
 	if after, ok := strings.CutPrefix(value, "**."); ok {
-		if err := validateDomain(after); err != nil {
+		if err := validateWildcard(after); err != nil {
 			return Host{}, err
 		}
 		return Host{Kind: HostKindDeepWildcard, Value: "**." + after}, nil
 	}
 	if after, ok := strings.CutPrefix(value, "*."); ok {
-		if err := validateDomain(after); err != nil {
+		if err := validateWildcard(after); err != nil {
 			return Host{}, err
 		}
 		return Host{Kind: HostKindWildcard, Value: "*." + after}, nil
@@ -75,12 +83,24 @@ func ParseHost(raw string) (Host, error) {
 	return Host{Kind: HostKindDomain, Value: value}, nil
 }
 
-func validateDomain(value string) error {
-	errs := validation.IsDNS1123Subdomain(value)
-	if len(errs) == 0 {
-		return nil
+func validateWildcard(suffix string) error {
+	if networkpolicy.IsPublicSuffix(suffix) {
+		return errors.New("wildcards must not cover a public suffix")
 	}
-	return errors.New("must be a valid dns domain")
+	return validateDomain(suffix)
+}
+
+func validateDomain(value string) error {
+	if len(validation.IsDNS1123Subdomain(value)) > 0 {
+		return errors.New("must be a valid dns domain")
+	}
+	if err := networkpolicy.CheckHost(value); err != nil {
+		return err
+	}
+	if networkpolicy.IsPrivateHost(value) {
+		return errors.New("must be a public domain name under an icann top-level domain")
+	}
+	return nil
 }
 
 // ParseHostList validates canonical host entries and groups them by kind.

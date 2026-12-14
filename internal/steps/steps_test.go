@@ -1321,7 +1321,7 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(wf).Build()
 	for range 2 {
-		if err := RecordStarts(t.Context(), c, wf, pods); err != nil {
+		if err := RecordTimes(t.Context(), c, wf, pods); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1495,6 +1495,19 @@ func TestStatusFailures(t *testing.T) {
 				completed("main"),
 				terminated("wait", "Error", 64, "/agentz/outputs/report no such file or directory; ")),
 			want: "Did not write its declared output report",
+		},
+		{
+			name:    "output too large",
+			phase:   wfv1.NodeError,
+			message: "wait: Error (exit code 64)",
+			exit:    "0",
+			host:    "node-1",
+			pod: pod("",
+				completed("artifact-plugin-agentz"),
+				completed("main"),
+				terminated("wait", "Error", 64, `failed to save outputs: save steps-x/a/outputs/report: gateway answered 413 Request Entity Too Large: {"code":"too_large","message":"`+
+					TooLarge("steps-x/a/outputs/report", 5<<30+1)+`"}`)),
+			want: "Output report is over the 5 GiB limit of a step file",
 		},
 		{
 			name:    "outputs not saved",

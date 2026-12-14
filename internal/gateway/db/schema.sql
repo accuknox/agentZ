@@ -85,12 +85,13 @@ ON chat_sessions(
 CREATE INDEX chat_sessions_title_trgm_idx
 ON chat_sessions USING GIN(title gin_trgm_ops);
 
+CREATE INDEX chat_sessions_running_idx ON chat_sessions(updated_at) WHERE status <> 'idle';
+
 CREATE TABLE chat_session_participants (
   workspace_id TEXT NOT NULL,
   agent_name TEXT NOT NULL,
   session_id TEXT NOT NULL,
   user_id TEXT NOT NULL,
-  first_messaged_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
   last_messaged_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
   CONSTRAINT chat_session_participants_workspace_id_agent_name_session_id_user_id_pk
     PRIMARY KEY(workspace_id, agent_name, session_id, user_id),
@@ -219,16 +220,14 @@ CREATE TYPE chat_background_outcome AS ENUM ('quiet', 'update', 'failed', 'cance
 ALTER TABLE chat_inputs
   ADD COLUMN origin chat_input_origin NOT NULL DEFAULT 'user',
   ADD COLUMN source_id TEXT,
-  ADD COLUMN part_id TEXT,
   ADD COLUMN generation BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN completed_at TIMESTAMPTZ,
   ADD COLUMN outcome chat_background_outcome,
   ADD COLUMN workflow_name TEXT,
   ADD COLUMN workflow_run_name TEXT,
   ADD CONSTRAINT chat_inputs_background_ck CHECK (
-    (origin = 'user' AND source_id IS NULL AND part_id IS NULL
-      AND completed_at IS NULL AND outcome IS NULL)
-    OR (origin <> 'user' AND source_id IS NOT NULL AND part_id IS NOT NULL)
+    (origin = 'user' AND source_id IS NULL AND completed_at IS NULL AND outcome IS NULL)
+    OR (origin <> 'user' AND source_id IS NOT NULL)
   ),
   ADD CONSTRAINT chat_inputs_completion_ck CHECK (
     (completed_at IS NULL) = (outcome IS NULL)

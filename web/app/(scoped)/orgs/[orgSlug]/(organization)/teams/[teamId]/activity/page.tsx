@@ -1,3 +1,4 @@
+import { AdministrationState } from "@/components/administration"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { getTeamIdentity, getTeamActivity } from "@/data/teams"
@@ -21,6 +22,7 @@ async function TeamActivity({ params }: Props) {
     getTeamIdentity(orgSlug, teamId),
     getTeamActivity(orgSlug, teamId),
   ])
+  if (team === undefined) return <AdministrationState kind="forbidden" />
   if (!team || !activity) return missingRoute()
 
   return (

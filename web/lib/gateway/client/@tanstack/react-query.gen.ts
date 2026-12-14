@@ -4,9 +4,6 @@ import { queryOptions, type UseMutationOptions } from "@tanstack/react-query"
 
 import { client } from "../client.gen"
 import {
-  createAgentDirectory,
-  createAgentFile,
-  deleteAgentEntry,
   getGuardrailEvent,
   getSteps,
   getWorkflowEvaluation,
@@ -27,15 +24,6 @@ import {
   writeAgentFile,
 } from "../sdk.gen"
 import type {
-  CreateAgentDirectoryData,
-  CreateAgentDirectoryError,
-  CreateAgentDirectoryResponse,
-  CreateAgentFileData,
-  CreateAgentFileError,
-  CreateAgentFileResponse,
-  DeleteAgentEntryData,
-  DeleteAgentEntryError,
-  DeleteAgentEntryResponse,
   GetGuardrailEventData,
   GetGuardrailEventError,
   GetGuardrailEventResponse,
@@ -179,33 +167,6 @@ export const readAgentFileOptions = (options: Options<ReadAgentFileData>) =>
   })
 
 /**
- * Create an empty file in the agent workspace.
- */
-export const createAgentFileMutation = (
-  options?: Partial<Options<CreateAgentFileData>>
-): UseMutationOptions<
-  CreateAgentFileResponse,
-  CreateAgentFileError,
-  Options<CreateAgentFileData>
-> => {
-  const mutationOptions: UseMutationOptions<
-    CreateAgentFileResponse,
-    CreateAgentFileError,
-    Options<CreateAgentFileData>
-  > = {
-    mutationFn: async (fnOptions) => {
-      const { data } = await createAgentFile({
-        ...options,
-        ...fnOptions,
-        throwOnError: true,
-      })
-      return data
-    },
-  }
-  return mutationOptions
-}
-
-/**
  * Atomically write a text file in the agent workspace.
  */
 export const writeAgentFileMutation = (
@@ -304,33 +265,6 @@ export const wakeAgentMutation = (
 }
 
 /**
- * Create a directory in the agent workspace.
- */
-export const createAgentDirectoryMutation = (
-  options?: Partial<Options<CreateAgentDirectoryData>>
-): UseMutationOptions<
-  CreateAgentDirectoryResponse,
-  CreateAgentDirectoryError,
-  Options<CreateAgentDirectoryData>
-> => {
-  const mutationOptions: UseMutationOptions<
-    CreateAgentDirectoryResponse,
-    CreateAgentDirectoryError,
-    Options<CreateAgentDirectoryData>
-  > = {
-    mutationFn: async (fnOptions) => {
-      const { data } = await createAgentDirectory({
-        ...options,
-        ...fnOptions,
-        throwOnError: true,
-      })
-      return data
-    },
-  }
-  return mutationOptions
-}
-
-/**
  * Rename an entry in the agent workspace.
  */
 export const renameAgentEntryMutation = (
@@ -347,33 +281,6 @@ export const renameAgentEntryMutation = (
   > = {
     mutationFn: async (fnOptions) => {
       const { data } = await renameAgentEntry({
-        ...options,
-        ...fnOptions,
-        throwOnError: true,
-      })
-      return data
-    },
-  }
-  return mutationOptions
-}
-
-/**
- * Recursively delete an entry from the agent workspace.
- */
-export const deleteAgentEntryMutation = (
-  options?: Partial<Options<DeleteAgentEntryData>>
-): UseMutationOptions<
-  DeleteAgentEntryResponse,
-  DeleteAgentEntryError,
-  Options<DeleteAgentEntryData>
-> => {
-  const mutationOptions: UseMutationOptions<
-    DeleteAgentEntryResponse,
-    DeleteAgentEntryError,
-    Options<DeleteAgentEntryData>
-  > = {
-    mutationFn: async (fnOptions) => {
-      const { data } = await deleteAgentEntry({
         ...options,
         ...fnOptions,
         throwOnError: true,

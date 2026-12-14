@@ -265,29 +265,34 @@ func (r *Reconciler) resolvePool(ctx context.Context, agt *agentzv1alpha1.Agent,
 }
 
 func (cfg *sandboxConfig) selectModels(sandbox *agentzv1alpha1.Sandbox) error {
-	cfg.Model = sandbox.Spec.Inference.DefaultModel.Provider + "/" + sandbox.Spec.Inference.DefaultModel.Model
-	if sandbox.Spec.Inference.SmallModel != nil {
-		cfg.SmallModel = sandbox.Spec.Inference.SmallModel.Provider + "/" + sandbox.Spec.Inference.SmallModel.Model
+	lookup := func(ref agentzv1alpha1.InferenceModelRef) (opencodeModelFile, bool) {
+		provider := cfg.Providers[ref.Provider]
+		if provider == nil {
+			return opencodeModelFile{}, false
+		}
+		model, ok := provider.Models[ref.Model]
+		return model, ok
 	}
-	attachmentModel := sandbox.Spec.Inference.AttachmentModel
+	spec := sandbox.Spec.Inference
+	cfg.Model = spec.DefaultModel.Provider + "/" + spec.DefaultModel.Model
+	if _, ok := lookup(spec.DefaultModel); !ok {
+		return fmt.Errorf("default model %q is not one of the Sandbox's chat models", cfg.Model)
+	}
+	if spec.SmallModel != nil {
+		cfg.SmallModel = spec.SmallModel.Provider + "/" + spec.SmallModel.Model
+	}
+	attachmentModel := spec.AttachmentModel
 	if attachmentModel == nil {
-		attachmentModel = &sandbox.Spec.Inference.DefaultModel
+		attachmentModel = &spec.DefaultModel
 	}
-	var capable bool
-	provider := cfg.Providers[attachmentModel.Provider]
-	if provider != nil {
-		model, ok := provider.Models[attachmentModel.Model]
-		imageInput := slices.Contains(model.Modalities.Input, agentzv1alpha1.InferenceModelModalityImage)
-		capable = ok && model.Attachment && imageInput
-	}
+	model, _ := lookup(*attachmentModel)
+	capable := model.Attachment && slices.Contains(model.Modalities.Input, agentzv1alpha1.InferenceModelModalityImage)
 	if capable {
 		cfg.AttachmentModel = attachmentModel.Provider + "/" + attachmentModel.Model
+		return nil
 	}
-	if sandbox.Spec.Inference.AttachmentModel != nil && !capable {
-		return fmt.Errorf(
-			"attachment model %q does not support image input",
-			attachmentModel.Provider+"/"+attachmentModel.Model,
-		)
+	if spec.AttachmentModel != nil {
+		return fmt.Errorf("attachment model %q does not support image input", attachmentModel.Provider+"/"+attachmentModel.Model)
 	}
 	return nil
 }

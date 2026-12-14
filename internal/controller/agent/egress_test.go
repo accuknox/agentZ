@@ -1,0 +1,57 @@
+package agent
+
+import (
+	"slices"
+	"testing"
+
+	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// TestAgentDNSAdmitsOnlyItsNames resolves the platform services and sandbox
+// hosts an Agent uses and nothing else, and never reaches metadata.
+func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
+	t.Parallel()
+	agt := &agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1"}}
+	r := &Reconciler{Config: RuntimeConfig{GatewayURL: "http://gateway.agentz-system.svc.cluster.local:8090"}}
+	spec, err := r.buildEgressPolicySpec(agt, sandboxConfig{
+		WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding,
+		AllowedHosts:  []string{"api.example.com", "*.github.com", "203.0.113.0/24"},
+		InferenceURL:  "http://inference.ws-1.svc.cluster.local",
+		MCPURL:        "http://mcp.ws-1.svc.cluster.local/mcp",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, rule := range spec.Egress {
+		for _, port := range rule.ToPorts {
+			if port.Rules == nil {
+				continue
+			}
+			for _, dns := range port.Rules.DNS {
+				names = append(names, dns.MatchName+dns.MatchPattern)
+			}
+		}
+	}
+	slices.Sort(names)
+	want := []string{
+		"*.github.com", "api.example.com", "gateway.agentz-system.svc.cluster.local",
+		"helper-sinjector.ws-1.svc.cluster.local", "inference.ws-1.svc.cluster.local", "mcp.ws-1.svc.cluster.local",
+	}
+	if !slices.Equal(names, want) {
+		t.Fatalf("DNS names = %v, want %v", names, want)
+	}
+	if !slices.EqualFunc(spec.EgressDeny, networkpolicy.MetadataEgressDeny(), func(a, b ciliumapi.EgressDenyRule) bool {
+		return a.DeepEqual(&b)
+	}) {
+		t.Fatalf("egress deny = %+v, want metadata denied", spec.EgressDeny)
+	}
+
+	if _, err := r.buildEgressPolicySpec(agt, sandboxConfig{AllowedHosts: []string{"169.254.169.254/32"}}); err == nil {
+		t.Fatal("a metadata CIDR produced an egress policy")
+	}
+}

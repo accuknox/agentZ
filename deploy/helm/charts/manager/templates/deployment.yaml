@@ -1,9 +1,6 @@
 {{- if .Values.enabled }}
 {{- $secretName := required "global.secretName is required" .Values.global.secretName }}
 {{- $controlPlane := .Values.global.controlPlane | default dict }}
-{{- if and .Values.config.enableWebhooks (not .Values.certManager.enabled) }}
-{{- fail "manager.config.enableWebhooks requires manager.certManager.enabled=true" }}
-{{- end }}
 {{- $umbrella := dig "agentz" "umbrella" false (.Values.global | default dict) }}
 {{- $gatewayURL := .Values.config.gatewayURL }}
 {{- if and $umbrella (not $gatewayURL) }}
@@ -109,27 +106,18 @@ spec:
             - --openbao-addr={{ .Values.config.openBaoAddr }}
             - --openbao-secret-mount-path={{ .Values.config.openBaoSecretMountPath }}
             - --openbao-k8s-auth-mount-path={{ .Values.config.openBaoK8sAuthMountPath }}
-            - --sinjector-openbao-k8s-auth-token-path={{ .Values.config.sinjectorOpenBaoK8sAuthTokenPath }}
             - --manager-openbao-k8s-auth-role={{ .Values.config.managerOpenBaoK8sAuthRole }}
-            - --manager-openbao-k8s-auth-token-path={{ .Values.config.managerOpenBaoK8sAuthTokenPath }}
             {{- if $delegationNamespace }}
             - --delegation-namespace={{ $delegationNamespace }}
             {{- end }}
             - --inference-secret-store-name={{ include "manager.inferenceSecretStoreName" . }}
             - --inference-secret-refresh-interval={{ required "manager.inference.externalSecrets.refreshInterval is required" .Values.inference.externalSecrets.refreshInterval }}
-            - --manager-gateway-token-path={{ .Values.config.managerGatewayTokenPath }}
             - --manager-gateway-token-audience={{ .Values.config.managerGatewayTokenAudience }}
             - --manager-service-account-name={{ include "manager.serviceAccountName" . }}
             - --manager-service-account-namespace={{ .Release.Namespace }}
             - --gateway-service-account-name={{ include "manager.gatewayServiceAccountName" . }}
             - --gateway-service-account-namespace={{ default .Release.Namespace .Values.config.gatewayServiceAccountNamespace }}
             - --sinjector-ca-secret-name={{ .Values.config.sinjectorCASecretName }}
-            - --sinjector-ca-secret-cert-key={{ .Values.config.sinjectorCASecretCertKey }}
-            - --sinjector-ca-secret-key-key={{ .Values.config.sinjectorCASecretKeyKey }}
-            - --sinjector-ca-secret-bundle-key={{ .Values.config.sinjectorCASecretBundleKey }}
-            - --sinjector-ca-cert-path={{ .Values.config.sinjectorCACertPath }}
-            - --sinjector-ca-key-path={{ .Values.config.sinjectorCAKeyPath }}
-            - --agent-ca-bundle-path={{ .Values.config.agentCABundlePath }}
             - --nix-cache-endpoint={{ required "manager.config.nixCacheEndpoint is required" .Values.config.nixCacheEndpoint }}
             - --environment-repository={{ required "manager.environments.registry.repository is required" .Values.environments.registry.repository }}
             - --environment-registry-insecure={{ .Values.environments.registry.insecure }}
@@ -176,10 +164,7 @@ spec:
             {{- if .Values.config.watchNamespace }}
             - --watch-namespace={{ .Values.config.watchNamespace }}
             {{- end }}
-            - --enable-webhooks={{ .Values.config.enableWebhooks }}
-            {{- if .Values.config.enableWebhooks }}
             - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
-            {{- end }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}
@@ -194,7 +179,6 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName }}
                   key: AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY
-          {{- if .Values.config.enableWebhooks }}
           ports:
             - containerPort: {{ .Values.service.webhook.targetPort }}
               name: webhook-server
@@ -206,7 +190,6 @@ spec:
             preStop:
               sleep:
                 seconds: 5
-          {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -230,11 +213,9 @@ spec:
             - mountPath: /var/run/secrets/agentz/gateway
               name: gateway-token
               readOnly: true
-          {{- if .Values.config.enableWebhooks }}
             - mountPath: /tmp/k8s-webhook-server/serving-certs
               name: webhook-certs
               readOnly: true
-          {{- end }}
       volumes:
         - name: resources
           configMap:
@@ -246,11 +227,9 @@ spec:
                   path: token
                   audience: {{ .Values.config.managerGatewayTokenAudience }}
                   expirationSeconds: 3600
-      {{- if .Values.config.enableWebhooks }}
         - name: webhook-certs
           secret:
             secretName: {{ include "manager.webhookSecretName" . }}
-      {{- end }}
       {{- with .Values.nodeSelector | default $controlPlane.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

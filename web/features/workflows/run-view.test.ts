@@ -488,9 +488,9 @@ test("the run's tokens add up every sub-agent attempt, plus the orchestrator's o
   })
 })
 
-test("a stage the run executed keeps its steps after the workflow drops or renames it", () => {
+test("a historical run without a recorded definition shows the stages it recorded", () => {
   const view = projectRun(
-    workflow,
+    { ...workflow, title: "Historical run (definition unavailable)", nodes: [] },
     createRunState(
       {
         ...run,
@@ -509,12 +509,10 @@ test("a stage the run executed keeps its steps after the workflow drops or renam
 
   assert.deepEqual(outline(view), [
     { stage: "collect", batches: [] },
-    { stage: "summarize", batches: [] },
-    { stage: "report", batches: [] },
     { stage: "gather", batches: [{ batch: "b1", number: 1, steps: ["fetch"] }] },
     { stage: "sort", batches: [{ batch: "b1", number: 1, steps: ["rank"] }] },
   ])
-  assert.equal(view.stages[3]?.status?.phase, "Succeeded")
+  assert.equal(view.stages[1]?.status?.phase, "Succeeded")
   assert.equal(view.counts.Succeeded, 2)
 })
 

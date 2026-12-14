@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"golang.org/x/net/http/httpguts"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -31,6 +32,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -81,6 +83,10 @@ func (v *Validator) ValidateCreate(_ context.Context, conn *agentzv1alpha1.MCPCo
 
 // ValidateUpdate validates MCPConnection updates.
 func (v *Validator) ValidateUpdate(_ context.Context, oldConn, newConn *agentzv1alpha1.MCPConnection) (admission.Warnings, error) {
+	// Finalizer cleanup must remain possible after validation rules change.
+	if apiequality.Semantic.DeepEqual(oldConn.Spec, newConn.Spec) {
+		return nil, nil
+	}
 	if err := Validate(newConn); err != nil {
 		return nil, err
 	}
@@ -147,8 +153,13 @@ func validateEndpoint(endpoint agentzv1alpha1.MCPConnectionEndpoint, path *field
 		if _, ok := reservedAuthHeaders[canonicalName]; ok {
 			fields = append(fields, field.Invalid(headerPath, name, fmt.Sprintf("header %q is reserved", canonicalName)))
 		}
+		if !httpguts.ValidHeaderFieldName(name) {
+			fields = append(fields, field.Invalid(headerPath, name, "header name must be a valid http token"))
+		}
 		if strings.TrimSpace(value) == "" {
 			fields = append(fields, field.Invalid(headerPath, value, "header value must not be empty"))
+		} else if !httpguts.ValidHeaderFieldValue(value) {
+			fields = append(fields, field.Invalid(headerPath, value, "header value must not contain control characters"))
 		}
 	}
 
@@ -224,10 +235,11 @@ func validateSecretRef(namespace, name string, ref *agentzv1alpha1.MCPConnection
 		message := "key must not contain leading or trailing whitespace"
 		fields = append(fields, field.Invalid(path.Child("key"), ref.Key, message))
 	}
-	suffix, hasRevision := strings.CutPrefix(ref.Path, wantPath+"/")
-	_, revisionErr := uuid.Parse(suffix)
-	if ref.Path != "" && ref.Path != wantPath && (!hasRevision || revisionErr != nil) {
-		fields = append(fields, field.Invalid(path.Child("path"), ref.Path, fmt.Sprintf("must be %q", wantPath)))
+	revision, hasRevision := strings.CutPrefix(ref.Path, wantPath+"/")
+	_, revisionErr := uuid.Parse(revision)
+	if ref.Path != "" && (!hasRevision || revisionErr != nil) {
+		message := fmt.Sprintf("must be %q followed by a revision UUID", wantPath+"/")
+		fields = append(fields, field.Invalid(path.Child("path"), ref.Path, message))
 	}
 	if ref.Key != "" && ref.Key != mcp.SecretRecordKey {
 		message := fmt.Sprintf("must be %q", mcp.SecretRecordKey)
@@ -298,6 +310,13 @@ func validateOptionalHTTPSURL(raw string, path *field.Path) field.ErrorList {
 	}
 	if parsed.User != nil {
 		fields = append(fields, field.Invalid(path, raw, "must not include credentials"))
+	}
+	if host := parsed.Hostname(); host != "" {
+		if err := networkpolicy.CheckHost(host); err != nil {
+			fields = append(fields, field.Invalid(path, raw, "host "+err.Error()))
+		} else if networkpolicy.IsPrivateHost(host) {
+			fields = append(fields, field.Invalid(path, raw, "host must be public"))
+		}
 	}
 
 	return fields

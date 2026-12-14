@@ -65,7 +65,6 @@ type Config struct {
 	InferenceTargetOverride        string
 	FilesystemTargetOverride       string
 	BrowserTargetOverride          string
-	AgentTraceEndpoint             string
 	OpenBaoAddr                    string
 	OpenBaoSecretMountPath         string
 	OpenBaoK8sAuthRole             string
@@ -188,9 +187,6 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	if strings.TrimSpace(cfg.InternalK8sTokenAudience) == "" {
 		return fmt.Errorf("internal k8s token audience is required")
-	}
-	if strings.TrimSpace(cfg.AgentTraceEndpoint) == "" {
-		return fmt.Errorf("agent trace endpoint is required")
 	}
 	if strings.TrimSpace(cfg.OpenBaoAddr) == "" {
 		return fmt.Errorf("openbao addr is required")
@@ -348,6 +344,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		svc.runDashboardRetention,
 		svc.runChatInputs,
 		svc.runChatCleanup,
+		svc.runChatStatuses,
 		svc.runStepDelivery,
 		svc.runCoding,
 		svc.runCleanupJobs,

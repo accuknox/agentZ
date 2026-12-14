@@ -76,31 +76,11 @@ export type NixPackage = z.infer<typeof nixPackageSchema>
 export type SearchNixPackagesResponse =
   { packages: NixPackage[]; error: undefined } | { packages: undefined; error: GatewayError }
 
-function getSearchConfig(): SearchConfig {
-  const missing = searchConfigEnvKeys.filter((key) => {
-    const value = process.env[key]
-    return value == null || value.trim() === ""
-  })
-
-  if (missing.length > 0) {
-    throw new Error(`Missing required Elasticsearch env vars: ${missing.join(", ")}`)
-  }
-
-  const esUrl = process.env.NIXOS_SEARCH_ES_URL
-  const esUsername = process.env.NIXOS_SEARCH_ES_USERNAME
-  const esPassword = process.env.NIXOS_SEARCH_ES_PASSWORD
-  const schemaVersion = process.env.NIXOS_SEARCH_ES_SCHEMA_VERSION
-  const branch = process.env.NIXOS_SEARCH_ES_BRANCH
-
-  if (
-    esUrl == null ||
-    esUsername == null ||
-    esPassword == null ||
-    schemaVersion == null ||
-    branch == null
-  ) {
-    throw new Error("Elasticsearch env configuration disappeared during lookup")
-  }
+function getSearchConfig(): SearchConfig | undefined {
+  const [esUrl, esUsername, esPassword, schemaVersion, branch] = searchConfigEnvKeys.map((key) =>
+    process.env[key]?.trim()
+  )
+  if (!esUrl || !esUsername || !esPassword || !schemaVersion || !branch) return undefined
 
   // Upstream nixos-search rotates concrete indices and moves the stable
   // `latest-*` alias to the fresh index, so callers must always query alias.
@@ -210,6 +190,11 @@ export async function searchNixPackages(
   signal: AbortSignal
 ): Promise<SearchNixPackagesResponse> {
   const searchConfig = getSearchConfig()
+  if (!searchConfig)
+    return {
+      packages: undefined,
+      error: { code: "PACKAGE_SEARCH_UNCONFIGURED", message: "Package search is not configured." },
+    }
   const body = buildSearchBody(query, 0, 30)
   const auth = Buffer.from(`${searchConfig.esUsername}:${searchConfig.esPassword}`).toString(
     "base64"

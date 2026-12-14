@@ -1,6 +1,5 @@
 "use client"
 
-import { TaskSteps } from "@/components/interior/task-steps"
 import { LoadingButton } from "@/components/interior/loading-button"
 import {
   CheckIcon,
@@ -23,7 +22,6 @@ import type {
   PermissionRequest,
   SessionFormReplyInput,
 } from "@opencode/client"
-import type { Todo } from "@/features/transcript/timeline"
 import { useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { sessionInfoQueryOptions } from "./use-opencode-chat"
@@ -548,40 +546,6 @@ export function RevertDock({
           ))}
         </div>
       ) : null}
-    </div>
-  )
-}
-
-export function TodoDock({ todos }: { todos: Todo[] }) {
-  const [open, setOpen] = useState(false)
-  if (todos.length === 0) return null
-
-  const done = todos.filter((todo) => todo.status === "completed").length
-  const inProgress = todos.find(
-    (todo) => todo.status === "in_progress" || todo.status === "pending"
-  )
-  const preview = inProgress ? inProgress.content : todos[0]?.content
-
-  return (
-    <div className="mx-auto w-full px-4 pb-1 @xl/chat:w-4/5 @xl/chat:px-0">
-      <button
-        className="flex w-full items-center gap-2 rounded-md border border-border bg-muted/30 px-3 py-2 text-left transition-colors hover:bg-muted/60"
-        onClick={() => setOpen((value) => !value)}
-        type="button"
-      >
-        {open ? (
-          <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        ) : (
-          <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
-        )}
-        <span className="shrink-0 text-sm font-medium text-foreground">
-          {done}/{todos.length}
-        </span>
-        {preview && !open ? (
-          <span className="ml-1 min-w-0 truncate text-sm text-muted-foreground">{preview}</span>
-        ) : null}
-      </button>
-      {open ? <TaskSteps todos={todos} /> : null}
     </div>
   )
 }

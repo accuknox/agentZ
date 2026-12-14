@@ -66,13 +66,9 @@ export function readSelectionHistory(value: string | undefined): SelectionHistor
   if (!value || value.length + selectionCookie.length > 3500) return []
   try {
     const entries: unknown = JSON.parse(decodeURIComponent(value))
-    // Entries for retired pages are dropped without discarding the rest of the history.
-    return Array.isArray(entries)
-      ? entries.flatMap((entry) => {
-          const parsed = parseEntry(entry)
-          return parsed ? [parsed] : []
-        })
-      : []
+    if (!Array.isArray(entries)) return []
+    const history = entries.map(parseEntry)
+    return history.every((entry) => entry !== undefined) ? history : []
   } catch {
     return []
   }

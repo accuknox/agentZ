@@ -1,5 +1,5 @@
 import { getImageProps } from "next/image"
-import { ChatMessage, MessageResponse } from "@/components/ai-elements/message"
+import { ChatMessage } from "@/components/ai-elements/message"
 import { Shimmer } from "@/components/ai-elements/shimmer"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
@@ -203,7 +203,11 @@ export function TimelineRowView({
           {file.filename}
         </div>
       ))}
-      {row.text.length > 0 ? <MessageResponse>{row.text}</MessageResponse> : null}
+      {row.text.length > 0 ? (
+        <p className="text-base leading-relaxed wrap-break-word whitespace-pre-wrap text-foreground/80">
+          {row.text}
+        </p>
+      ) : null}
     </ChatMessage>
   )
 }

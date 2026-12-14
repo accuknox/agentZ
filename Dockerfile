@@ -16,9 +16,7 @@ COPY . .
 
 # Build
 # GOARCH has no default value, so the binary is built for the platform of the host that runs the command.
-# For example, make docker-build on an Apple Silicon Mac sets the docker BUILDPLATFORM arg to linux/arm64.
-# On an Intel Mac it is linux/amd64. Leaving GOARCH empty keeps the container and its binary on the same
-# platform.
+# Leaving GOARCH empty keeps the container and its binary on the same platform.
 RUN --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o agentz ./cmd/agentz
 

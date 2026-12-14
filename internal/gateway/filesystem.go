@@ -18,6 +18,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +38,7 @@ import (
 const (
 	filesystemPort           = 4097
 	filesystemProxyBodyLimit = 8 << 20
+	attachmentsDirectory     = ".agentz/attachments"
 )
 
 // CreateAgentDirectory handles POST /api/agent/{agentName}/fs/directory.
@@ -152,7 +154,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		}
 		for _, name := range paths {
 			directory := strings.TrimPrefix(path.Clean(name), "/home/agentz/")
-			if attachment, ok := strings.CutPrefix(directory, ".agentz/attachments/"); ok {
+			if attachment, ok := strings.CutPrefix(directory, attachmentsDirectory+"/"); ok {
 				// Attachments live outside Git checkouts and inherit session ownership.
 				sessionID, _, _ := strings.Cut(attachment, "/")
 				_, err := s.resolveCodingSession(r.Context(), access, agentName, sessionID)
@@ -230,6 +232,33 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		},
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// deleteChatAttachments removes the files uploaded to a chat from its Agent.
+func (s *Service) deleteChatAttachments(ctx context.Context, namespace, agent, sessionID string) error {
+	resolved, err := s.kube.resolver.resolveAgent(ctx, namespace, agent)
+	if err != nil {
+		return err
+	}
+	target, err := s.filesystemTarget(resolved)
+	if err != nil {
+		return err
+	}
+	endpoint := target.JoinPath("entry")
+	endpoint.RawQuery = url.Values{"path": {path.Join(attachmentsDirectory, sessionID)}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint.String(), nil)
+	if err != nil {
+		return err
+	}
+	resp, err := s.agents.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("delete chat attachments: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
+		return fmt.Errorf("delete chat attachments: %s", resp.Status)
+	}
+	return nil
 }
 
 func (s *Service) filesystemTarget(resolved *resolvedAgent) (*url.URL, error) {

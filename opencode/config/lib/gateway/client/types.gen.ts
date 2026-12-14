@@ -92,7 +92,6 @@ export type BrowserRequest = {
   reuseExistingTab?: boolean
   open?: boolean
   locator?: string
-  selector?: string
   x?: number
   y?: number
   button?: "left" | "middle" | "right"
@@ -265,11 +264,6 @@ export type InferenceProviderName = string
 export type InferencePoolName = string
 
 /**
- * Sandbox resource name.
- */
-export type SandboxName = string
-
-/**
  * Immutable Skill resource name.
  */
 export type SkillName = string
@@ -278,16 +272,6 @@ export type SkillName = string
  * MCPConnection resource name.
  */
 export type McpConnectionName = string
-
-/**
- * Lowercase hexadecimal OTLP trace ID.
- */
-export type TraceId = string
-
-/**
- * Lowercase hexadecimal OTLP span ID.
- */
-export type SpanId = string
 
 export type ObservabilityAction = "Allowed" | "Blocked"
 
@@ -1059,11 +1043,6 @@ export type WorkspaceSlugPath = string
 export type EventTrailEventIdPath = string
 
 /**
- * Agent name.
- */
-export type AgentNameQuery = AgentName
-
-/**
  * Optional Agent name.
  */
 export type AgentNameQueryOptional = AgentName
@@ -1144,11 +1123,6 @@ export type InferencePoolNamePath = InferencePoolName
 export type FilePathQuery = string
 
 /**
- * Sandbox name.
- */
-export type SandboxNamePath = SandboxName
-
-/**
  * Skill name.
  */
 export type SkillNamePath = SkillName
@@ -1220,20 +1194,10 @@ export type InheritedResourceSortOrderQuery = "asc" | "desc"
 export type WorkflowScheduleSortByQuery = "name" | "workflow_name" | "schedule" | "created_at"
 
 /**
- * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
+ * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Changing the sandbox requires permission to update it. Inherited Organisation sandboxes are not changed, and the response includes a warning.
  *
  */
 export type UpdateSandboxQuery = boolean
-
-/**
- * Lowercase hexadecimal OTLP trace ID.
- */
-export type TraceIdQuery = TraceId
-
-/**
- * Lowercase hexadecimal OTLP span ID.
- */
-export type SpanIdQuery = SpanId
 
 /**
  * Optional root session ID.

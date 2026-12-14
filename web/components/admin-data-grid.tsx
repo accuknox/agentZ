@@ -19,8 +19,8 @@ import {
 } from "@tanstack/react-table"
 import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react"
 import Link from "next/link"
-import { Fragment, useLayoutEffect, useRef, useState, type ReactNode } from "react"
-import { RoutedTableRow } from "@/components/routed-table-row"
+import { Fragment, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { RoutedTableRow, rowClickBlocked } from "@/components/routed-table-row"
 import { TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { cn } from "@/lib/utils"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -141,6 +141,7 @@ export function AdminDataGrid<T extends RowData>({
 }: AdminDataGridProps<T>) {
   "use no memo"
 
+  const rowIdPrefix = useId()
   const viewportRef = useRef<HTMLDivElement>(null)
   const tableRef = useRef<HTMLTableElement>(null)
   const [overflowing, setOverflowing] = useState(false)
@@ -172,40 +173,56 @@ export function AdminDataGrid<T extends RowData>({
     if (!columnLayout) throw new Error(`AdminDataGrid column "${columnId}" has no layout`)
     return columnLayout
   }
-  const cell = (row: Row<AdminTableFeatures, T>, link?: { href: Route; label: string }) => {
+  const cell = (
+    row: Row<AdminTableFeatures, T>,
+    open?: { href: Route } | { activate: () => void }
+  ) => {
     const cells = row.getVisibleCells()
     const primary = cells.find((item) => !declaredLayout(item.column.id).hiddenBelow)
+    const label = rowAriaLabel?.(row.original)
+    const contentId = `${rowIdPrefix}-${row.id}`
+    const overlay = {
+      "aria-label": label,
+      "aria-labelledby": label ? undefined : contentId,
+      className:
+        "absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset",
+    }
     return cells.map((item) => {
       const columnLayout = declaredLayout(item.column.id)
       const content = flexRender(item.column.columnDef.cell, item.getContext())
       const cellProps = columnCellProps(columnLayout)
-      const primaryLink = item === primary ? link : undefined
+      const primaryOpen = item === primary ? open : undefined
 
       return (
         <TableCell
           key={item.id}
-          className={cn(cellProps.className, primaryLink && "relative")}
+          className={cn(cellProps.className, primaryOpen && "relative")}
           style={cellProps.style}
         >
-          {primaryLink ? (
-            // Sits beneath the content so cell controls stay usable; the row handles content clicks.
-            <Link
-              aria-label={primaryLink.label}
-              className="absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-              href={primaryLink.href}
-            />
+          {/* Sits beneath the content so cell controls stay usable; the row handles content clicks. */}
+          {primaryOpen && "href" in primaryOpen ? (
+            <Link {...overlay} href={primaryOpen.href} />
+          ) : null}
+          {primaryOpen && "activate" in primaryOpen ? (
+            <button {...overlay} onClick={primaryOpen.activate} type="button" />
           ) : null}
           {columnLayout.width === undefined ? (
             // A minmax(0, 1fr) track has no min-content width, so the column can shrink to minWidth.
             <div
-              className={cn("grid grid-cols-1", primaryLink && "relative")}
+              className={cn("grid grid-cols-1", primaryOpen && "relative")}
               style={{ maxWidth: columnLayout.contentMaxWidth }}
             >
-              <div className="overflow-x-clip text-ellipsis">{content}</div>
+              <div
+                className="overflow-x-clip text-ellipsis"
+                id={primaryOpen ? contentId : undefined}
+              >
+                {content}
+              </div>
             </div>
           ) : (
             <div
-              className={cn("min-w-0", primaryLink && "relative")}
+              className={cn("min-w-0", primaryOpen && "relative")}
+              id={primaryOpen ? contentId : undefined}
               style={{ maxWidth: columnLayout.contentMaxWidth }}
             >
               {content}
@@ -326,35 +343,33 @@ export function AdminDataGrid<T extends RowData>({
                   : table.getRowModel().rows.map((row) => {
                       const href = rowHref?.(row.original)
                       const canActivate = onRowActivate && (rowCanActivate?.(row.original) ?? true)
-                      const ariaLabel = rowAriaLabel?.(row.original) ?? `Open row ${row.id}`
                       const renderedRow = href ? (
                         <RoutedTableRow
                           className="group"
                           data-state={row.getIsSelected() && "selected"}
                           href={href}
                         >
-                          {cell(row, { href, label: ariaLabel })}
+                          {cell(row, { href })}
                         </RoutedTableRow>
                       ) : (
                         <TableRow
-                          aria-label={canActivate ? ariaLabel : undefined}
-                          className={cn(
-                            "group",
-                            canActivate &&
-                              "cursor-pointer focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-                          )}
+                          className={cn("group", canActivate && "cursor-pointer")}
                           data-state={row.getIsSelected() && "selected"}
-                          onClick={canActivate ? () => onRowActivate(row.original) : undefined}
-                          onKeyDown={(event) => {
-                            if (!canActivate || event.target !== event.currentTarget) return
-                            if (event.key !== "Enter" && event.key !== " ") return
-                            event.preventDefault()
-                            onRowActivate(row.original)
-                          }}
-                          role={canActivate ? "button" : undefined}
-                          tabIndex={canActivate ? 0 : undefined}
+                          onClick={
+                            canActivate
+                              ? (event) => {
+                                  if (rowClickBlocked(event.target, event.currentTarget)) return
+                                  onRowActivate(row.original)
+                                }
+                              : undefined
+                          }
                         >
-                          {cell(row)}
+                          {cell(
+                            row,
+                            canActivate
+                              ? { activate: () => onRowActivate(row.original) }
+                              : undefined
+                          )}
                         </TableRow>
                       )
                       const subRow = renderSubRow?.(row.original)

@@ -182,7 +182,7 @@ func activeScheduledRun(ctx context.Context, reader client.Reader, schedule *age
 		if run.Name == next.Name {
 			return "", nil
 		}
-		if !run.Status.Ended() {
+		if !run.Status.Phase.Terminal() {
 			previous = run.Name
 		}
 	}
@@ -204,7 +204,7 @@ func waitForRun(ctx context.Context, k8sClient client.Client, key types.Namespac
 		if err != nil {
 			return nil, fmt.Errorf("get workflow run: %w", err)
 		}
-		if run.Status.Ended() {
+		if run.Status.Phase.Terminal() {
 			return run, nil
 		}
 

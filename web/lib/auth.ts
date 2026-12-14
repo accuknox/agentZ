@@ -277,7 +277,7 @@ function buildAuthOptions() {
           after: async (user) => {
             const organization = await getAuth().api.createOrganization({
               body: {
-                name: `${user.name}'s Organisation`,
+                name: `${user.name}'s Organization`,
                 slug: `org-${randomUUID()}`,
                 userId: user.id,
               },
@@ -312,9 +312,12 @@ function buildAuthOptions() {
       window: 60,
       max: 100,
       customRules: {
+        // Every open tab polls its own session, and offices share one IP. A
+        // session read guesses nothing, so it needs no per-IP limit.
+        "/get-session": false,
         "/device/code": { window: 60, max: 30 },
         "/sign-in/social": { window: 60, max: 5 },
-        "/callback/:id": { window: 60, max: 10 },
+        "/callback/*": { window: 60, max: 10 },
       },
     },
     hooks: {
@@ -564,7 +567,7 @@ function buildAuthOptions() {
             if (organization.slug !== undefined || organization.metadata !== undefined) {
               throw APIError.from("FORBIDDEN", {
                 code: "GOVERNED_ORGANIZATION_MUTATION_REQUIRED",
-                message: "Only governed Organisation profile fields can be updated.",
+                message: "Only governed Organization profile fields can be updated.",
               })
             }
           },
@@ -872,7 +875,7 @@ async function createSocialAdmissionMembership(
       return { kind: "limit" as const, slug: organization.slug }
     }
 
-    await createOrganizationMembership({
+    const { memberId } = await createOrganizationMembership({
       db: tx,
       organizationId: organization.id,
       userId: user.id,
@@ -889,7 +892,7 @@ async function createSocialAdmissionMembership(
       id: `event-trail-${randomUUID()}`,
       organizationId: organization.id,
       result: "succeeded",
-      targetId: user.id,
+      targetId: memberId,
       targetType: "organization_membership",
     })
     return { kind: "accepted" as const, slug: organization.slug }

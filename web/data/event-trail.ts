@@ -96,7 +96,7 @@ export async function listOrganizationEventTrailEvents(
   body: ListEventTrailEventsData["body"]
 ) {
   const scope = await resolveOrganizationSlug(orgSlug)
-  if (scope.kind !== "ready") {
+  if (scope.kind !== "ready" || !scope.organization.superadmin) {
     return
   }
 

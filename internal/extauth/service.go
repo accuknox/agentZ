@@ -87,8 +87,6 @@ type Config struct {
 	OpenBaoK8sAuthRole      string
 	OpenBaoK8sAuthMountPath string
 	OpenBaoK8sAuthTokenPath string
-	MCPProbeInterval        time.Duration
-	MCPProbeTimeout         time.Duration
 	DelegationEnabled       bool
 }
 
@@ -108,12 +106,6 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	if strings.TrimSpace(cfg.OpenBaoK8sAuthRole) == "" {
 		return fmt.Errorf("openbao k8s auth role is required")
-	}
-	if cfg.MCPProbeInterval <= 0 {
-		return fmt.Errorf("mcp probe interval must be greater than zero")
-	}
-	if cfg.MCPProbeTimeout <= 0 {
-		return fmt.Errorf("mcp probe timeout must be greater than zero")
 	}
 
 	addr := strings.TrimSpace(cfg.Addr)
@@ -205,8 +197,8 @@ func Serve(ctx context.Context, cfg Config) error {
 
 	svc := &Service{
 		namespace:     namespace,
-		probeInterval: cfg.MCPProbeInterval,
-		probeTimeout:  cfg.MCPProbeTimeout,
+		probeInterval: DefaultMCPProbeInterval,
+		probeTimeout:  DefaultMCPProbeTimeout,
 		kube:          kubeClient,
 		liveReader:    direct,
 		kv:            baoClient.KVv2(cfg.OpenBaoSecretMountPath),
@@ -338,6 +330,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	// Stop sibling listeners before waiting for Serve calls to finish.
 	<-serverCtx.Done()
 	cancel()
+	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 	svc.probeQueue.ShutDown()
 	if delegatedServer != nil {
 		delegatedServer.Stop()
@@ -412,18 +405,21 @@ func (s *Service) mcpCredentials(ctx context.Context, connection *agentzv1alpha1
 	}, nil
 }
 
+// clientCredentialHeaders are agent-supplied placeholders that must not reach
+// an upstream, where they would compete with the injected credential.
+var clientCredentialHeaders = []string{
+	"authorization",
+	"cookie",
+	"api-key",
+	"x-api-key",
+	"x-goog-api-key",
+	"openai-organization",
+	"openai-project",
+	"chatgpt-account-id",
+}
+
 func (s *Service) inferenceCredentials(ctx context.Context, provider *agentzv1alpha1.InferenceProvider) (*authv3.OkHttpResponse, error) {
-	response := &authv3.OkHttpResponse{
-		HeadersToRemove: []string{
-			"authorization",
-			"cookie",
-			"api-key",
-			"x-api-key",
-			"openai-organization",
-			"openai-project",
-			"chatgpt-account-id",
-		},
-	}
+	response := &authv3.OkHttpResponse{HeadersToRemove: slices.Clone(clientCredentialHeaders)}
 	if !provider.Spec.Kind.IsSubscription() {
 		return response, nil
 	}
@@ -903,7 +899,7 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		if err == nil {
 			injection, err = s.inferenceCredentials(ctx, provider)
 			if err == nil {
-				injection.HeadersToRemove = append(injection.HeadersToRemove, inference.DelegatedTargetHeader, "x-goog-api-key")
+				injection.HeadersToRemove = append(injection.HeadersToRemove, inference.DelegatedTargetHeader)
 			}
 		}
 		// agentgateway pins the upstream model in bodies only.

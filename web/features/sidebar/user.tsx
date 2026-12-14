@@ -13,6 +13,7 @@ import {
 import { useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { chatCache } from "@/features/chat/cache"
+import { sessionDrafts } from "@/features/chat/drafts"
 import { authClient } from "@/lib/auth-client"
 import { Avatar, AvatarFallback, AvatarImage, initialsFromLabel } from "@/components/ui/avatar"
 import {
@@ -81,7 +82,7 @@ export function NavUser({
       fetchOptions: {
         onSuccess: async () => {
           await queryClient.cancelQueries()
-          await chatCache.clear()
+          await Promise.all([chatCache.clear(), sessionDrafts.clear()])
           // Clearing the live query cache restarts mounted watches with the revoked session.
           window.location.replace("/signin")
         },
@@ -97,8 +98,8 @@ export function NavUser({
       <SidebarMenuItem>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <SidebarMenuButton aria-label={`Open user menu for ${user.name}`} size="lg">
-              <Avatar className="size-8 rounded-lg">
+            <SidebarMenuButton size="lg">
+              <Avatar aria-hidden="true" className="size-8 rounded-lg">
                 <AvatarImage src={user.image ?? undefined} alt={user.name} />
                 <AvatarFallback className="rounded-lg bg-transparent">{initials}</AvatarFallback>
               </Avatar>

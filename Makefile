@@ -44,7 +44,6 @@ DELEGATION_GATEWAY_IMAGE_TAG ?=
 GATEWAY_FLAGS ?=
 
 KUBECTL ?= kubectl
-KUSTOMIZE ?= kustomize
 HELM ?= helm
 # Use the same locked generator packages as the Nix development shell.
 NIX ?= nix
@@ -165,7 +164,6 @@ run-gateway:
 		--external-jwt-audience=$(GATEWAY_JWT_AUDIENCE) \
 		--internal-k8s-token-audience=$(GATEWAY_JWT_AUDIENCE) \
 		--allowed-web-origin=$(BETTER_AUTH_URL) \
-		--agent-trace-endpoint=$(DEV_HOST_IP):4317 \
 		--openbao-addr=http://localhost:8200 \
 		--openbao-secret-mount-path=kv \
 		--openbao-k8s-auth-role=gateway \
@@ -265,15 +263,6 @@ install-browser-seccomp:
 		--show-only templates/browser.yaml | $(KUBECTL) -n "$(K8S_NAMESPACE)" apply -f -
 	$(KUBECTL) -n "$(K8S_NAMESPACE)" rollout status daemonset/agentz-dev-manager-browser-seccomp --timeout=120s
 
-# Set K8S_NAMESPACE to the Kustomize manager namespace. Restart an existing
-# manager Deployment after updating the ConfigMap.
-.PHONY: configure-kustomize-browser
-configure-kustomize-browser: install-browser-seccomp
-	$(KUBECTL) -n "$(K8S_NAMESPACE)" create configmap agentz-browser \
-		--from-literal=AGENTZ_BROWSER_IMAGE="$(BROWSER_IMAGE)" \
-		--from-literal=AGENTZ_BROWSER_SECCOMP_PROFILE="$(BROWSER_BUNDLED_SECCOMP_PROFILE)" \
-		--dry-run=client -o yaml | $(KUBECTL) -n "$(K8S_NAMESPACE)" apply -f -
-
 .PHONY: run-observer
 run-observer:
 	go run ./cmd/agentz observer serve --postgres-dsn "$(POSTGRES_DSN)" \
@@ -291,33 +280,10 @@ run-extauth:
 		--openbao-k8s-auth-role=$(EXTAUTH_OPENBAO_K8S_AUTH_ROLE) \
 		--openbao-k8s-auth-token-path=$(OPENBAO_TOKEN_PATH)
 
-.PHONY: build-installer
-build-installer: generate
-	mkdir -p dist
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	cp -R deploy "$$tmp/deploy"; \
-	cd "$$tmp/deploy/kustomize/manager"; \
-	$(KUSTOMIZE) edit set image controller=$(IMAGE); \
-	$(KUSTOMIZE) build "$$tmp/deploy/kustomize/default" > "$(CURDIR)/dist/install.yaml"
-
 .PHONY: install
 install: generate
-	$(KUSTOMIZE) build deploy/kustomize/crd | $(KUBECTL) apply -f -
+	$(KUBECTL) apply -f deploy/kustomize/crd/bases
 
 .PHONY: uninstall
 uninstall:
-	$(KUSTOMIZE) build deploy/kustomize/crd | $(KUBECTL) delete --ignore-not-found=$(IGNORE_NOT_FOUND) -f -
-
-.PHONY: deploy
-deploy: generate
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	cp -R deploy "$$tmp/deploy"; \
-	cd "$$tmp/deploy/kustomize/manager"; \
-	$(KUSTOMIZE) edit set image controller=$(IMAGE); \
-	$(KUSTOMIZE) build "$$tmp/deploy/kustomize/default" | $(KUBECTL) apply -f -
-
-.PHONY: undeploy
-undeploy:
-	$(KUSTOMIZE) build deploy/kustomize/default | $(KUBECTL) delete --ignore-not-found=$(IGNORE_NOT_FOUND) -f -
+	$(KUBECTL) delete --ignore-not-found=$(IGNORE_NOT_FOUND) -f deploy/kustomize/crd/bases

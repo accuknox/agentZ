@@ -125,8 +125,11 @@ export function ConnectionFields({
       {isCompatibleKind && (
         <>
           <Field>
-            <FieldLabel required>Base URL</FieldLabel>
+            <FieldLabel htmlFor="provider-base-url" required>
+              Base URL
+            </FieldLabel>
             <Input
+              id="provider-base-url"
               type="url"
               placeholder={baseURLTemplate ?? "https://api.example.com"}
               autoComplete="off"
@@ -239,9 +242,12 @@ function ServiceAccountJsonField({
 
   return (
     <Field data-invalid={fieldState.invalid}>
-      <FieldLabel required={required}>Service account JSON</FieldLabel>
+      <FieldLabel htmlFor="provider-service-account-json" required={required}>
+        Service account JSON
+      </FieldLabel>
       <div className="space-y-2">
         <Textarea
+          id="provider-service-account-json"
           {...field}
           value={field.value ?? ""}
           className="min-h-36 font-mono text-xs"
@@ -288,9 +294,12 @@ function ChoiceField({
 }) {
   const form = useFormContext<InferenceProviderWriteDiscriminatorWritable>()
   const formState = useFormState({ control: form.control, name })
+  const id = React.useId()
   return (
     <Field>
-      <FieldLabel required>{label}</FieldLabel>
+      <FieldLabel htmlFor={id} required>
+        {label}
+      </FieldLabel>
       <Controller
         control={form.control}
         name={name}
@@ -304,6 +313,7 @@ function ChoiceField({
             }}
           >
             <SelectTrigger
+              id={id}
               className="w-full"
               aria-invalid={fieldState.invalid}
               aria-required="true"

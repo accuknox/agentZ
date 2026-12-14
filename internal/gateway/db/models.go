@@ -974,7 +974,6 @@ type ChatInput struct {
 	UpdatedAt       time.Time                 `json:"updated_at"`
 	Origin          ChatInputOrigin           `json:"origin"`
 	SourceID        pgtype.Text               `json:"source_id"`
-	PartID          pgtype.Text               `json:"part_id"`
 	Generation      int64                     `json:"generation"`
 	CompletedAt     pgtype.Timestamptz        `json:"completed_at"`
 	Outcome         NullChatBackgroundOutcome `json:"outcome"`

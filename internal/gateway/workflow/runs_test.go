@@ -495,3 +495,20 @@ func TestReportedRunShowsItsReport(t *testing.T) {
 		t.Fatalf("message = %q, want the agent's report", got)
 	}
 }
+
+// TestRunDefinitionNamesItsRun identifies a frozen graph by its run, including
+// a historical run whose graph was never recorded.
+func TestRunDefinitionNamesItsRun(t *testing.T) {
+	run := &agentzv1alpha1.WorkflowRun{Spec: agentzv1alpha1.WorkflowRunSpec{
+		AgentName:    "release-lead",
+		WorkflowName: "release-gate",
+		Definition:   apiextensionsv1.JSON{Raw: []byte(`{"title":"Historical run (definition unavailable)","nodes":[],"edges":[]}`)},
+	}}
+	definition, err := RunDefinition(run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if definition.AgentName != "release-lead" || definition.WorkflowName != "release-gate" {
+		t.Fatalf("definition names %q/%q", definition.AgentName, definition.WorkflowName)
+	}
+}

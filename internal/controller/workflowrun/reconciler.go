@@ -213,7 +213,7 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, run *agentzv1alpha1.Work
 }
 
 func (r *Reconciler) reconcileStatus(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
-	if run.Status.Ended() {
+	if run.Status.Phase.Terminal() {
 		err := r.syncTerminalStatus(ctx, run)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("sync terminal workflow run status: %w", err)

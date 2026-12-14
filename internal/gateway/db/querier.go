@@ -16,7 +16,7 @@ type Querier interface {
 	GatewayAddAgentShareGrant(ctx context.Context, arg GatewayAddAgentShareGrantParams) (int64, error)
 	GatewayAdoptCodingWorktree(ctx context.Context, arg GatewayAdoptCodingWorktreeParams) (CodingWorktree, error)
 	// Busy checkouts are where a Coding Agent may run turns; the caller confirms
-	// them against the Agent, since a mirrored status goes stale without a reader.
+	// them against the Agent, since a mirrored status lags the Agent.
 	GatewayAgentActivity(ctx context.Context, arg GatewayAgentActivityParams) (GatewayAgentActivityRow, error)
 	GatewayAgentExists(ctx context.Context, arg GatewayAgentExistsParams) (bool, error)
 	GatewayAgentNamespaces(ctx context.Context) ([]string, error)
@@ -84,7 +84,6 @@ type Querier interface {
 	GatewayFinishChatCleanup(ctx context.Context, arg GatewayFinishChatCleanupParams) error
 	GatewayGetAPIKeyByHash(ctx context.Context, arg GatewayGetAPIKeyByHashParams) (GatewayGetAPIKeyByHashRow, error)
 	GatewayGetAPIKeyScopeByKey(ctx context.Context, arg GatewayGetAPIKeyScopeByKeyParams) (GatewayGetAPIKeyScopeByKeyRow, error)
-	GatewayGetAgent(ctx context.Context, arg GatewayGetAgentParams) (Agent, error)
 	GatewayGetAgentOwner(ctx context.Context, arg GatewayGetAgentOwnerParams) (AgentOwner, error)
 	GatewayGetAgentShare(ctx context.Context, arg GatewayGetAgentShareParams) (AgentShare, error)
 	GatewayGetAppMCPGraph(ctx context.Context, arg GatewayGetAppMCPGraphParams) ([]GatewayGetAppMCPGraphRow, error)
@@ -254,6 +253,8 @@ type Querier interface {
 	GatewayTransferAgentOwner(ctx context.Context, arg GatewayTransferAgentOwnerParams) (AgentOwner, error)
 	GatewayTransitionWorkspaceProvisioning(ctx context.Context, arg GatewayTransitionWorkspaceProvisioningParams) (int64, error)
 	GatewayTryLockResource(ctx context.Context, identity string) (bool, error)
+	// Agents with a turn the mirror has shown running since before stale_before.
+	GatewayUnconfirmedRunningAgents(ctx context.Context, staleBefore pgtype.Timestamptz) ([]GatewayUnconfirmedRunningAgentsRow, error)
 	GatewayUnlockResource(ctx context.Context, arg GatewayUnlockResourceParams) (bool, error)
 	GatewayUnlockResources(ctx context.Context) error
 	// A lost admission reuses its original message ID and cutoff. Only the next

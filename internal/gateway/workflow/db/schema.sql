@@ -194,7 +194,10 @@ CREATE TABLE workflow_run_evaluations (
   lease_token TEXT NOT NULL DEFAULT '',
   lease_until TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  FOREIGN KEY(tenant_namespace, agent_name)
+    REFERENCES agents(tenant_namespace, agent_name)
+    ON DELETE CASCADE
 );
 CREATE INDEX workflow_run_evaluations_scope ON workflow_run_evaluations
   (tenant_namespace, agent_name, workflow_name, created_at DESC);

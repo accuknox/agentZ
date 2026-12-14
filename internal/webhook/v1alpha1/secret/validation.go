@@ -59,6 +59,10 @@ func (v *Validator) ValidateCreate(_ context.Context, secret *agentzv1alpha1.Sec
 
 // ValidateUpdate validates Secret updates.
 func (v *Validator) ValidateUpdate(_ context.Context, oldSecret, newSecret *agentzv1alpha1.Secret) (admission.Warnings, error) {
+	// Finalizer cleanup must remain possible after validation rules change.
+	if apiequality.Semantic.DeepEqual(oldSecret.Spec, newSecret.Spec) {
+		return nil, nil
+	}
 	if err := Validate(newSecret); err != nil {
 		return nil, err
 	}
@@ -108,6 +112,9 @@ func validateSpec(spec agentzv1alpha1.SecretSpec, path *field.Path) field.ErrorL
 	}
 	if key != "" && !secretKeyPattern.MatchString(key) {
 		fields = append(fields, field.Invalid(path.Child("key"), spec.Key, "must be a valid environment variable name"))
+	}
+	if agentzv1alpha1.IsPlatformEnvName(key) {
+		fields = append(fields, field.Invalid(path.Child("key"), spec.Key, "is reserved by the platform"))
 	}
 
 	hosts, err := sinjector.ParseSecretHosts(spec.Hosts)

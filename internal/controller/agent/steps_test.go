@@ -55,7 +55,7 @@ func TestStepTemplates(t *testing.T) {
 	}
 	envCfg := sandboxConfig{
 		Model:  "pool/fast",
-		MCPURL: "http://gateway/mcp",
+		MCPURL: "http://mcp." + tenantName + ".svc.cluster.local/mcp/agents/" + tenantName + "/agent/sandboxes/sandbox",
 		Providers: map[string]*opencodeProviderFile{
 			"pool":   {Models: map[string]opencodeModelFile{"fast": {}, "deep": {}}},
 			"openai": {Models: map[string]opencodeModelFile{"gpt": {}}},
@@ -237,6 +237,7 @@ func TestBucketEgress(t *testing.T) {
 		}
 		return false
 	}
+	inferenceURL := "http://inference." + tenantName + ".svc.cluster.local"
 	cases := []bucketEgressCase{
 		{
 			endpoint: "http://rustfs-svc.rustfs.svc.cluster.local:9000",
@@ -250,13 +251,22 @@ func TestBucketEgress(t *testing.T) {
 			SkillStore: skill.Config{Endpoint: tc.endpoint},
 		}
 		r := &Reconciler{Config: config}
-		general, err := r.buildEgressPolicySpec(agt, sandboxConfig{WorkspaceType: agentzv1alpha1.WorkspaceTypeGeneral})
+		general, err := r.buildEgressPolicySpec(agt, sandboxConfig{
+			WorkspaceType: agentzv1alpha1.WorkspaceTypeGeneral,
+			InferenceURL:  inferenceURL,
+		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		coding, err := r.buildEgressPolicySpec(agt, sandboxConfig{WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding})
+		coding, err := r.buildEgressPolicySpec(agt, sandboxConfig{
+			WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding,
+			InferenceURL:  inferenceURL,
+		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if !reaches(general, "inference."+tenantName, "") || !reaches(coding, "inference."+tenantName, "") {
+			t.Fatalf("%s: the Agent cannot reach its inference gateway", tc.endpoint)
 		}
 		generalReaches, codingReaches := reaches(general, tc.service, tc.fqdn), reaches(coding, tc.service, tc.fqdn)
 		if !generalReaches || codingReaches {
@@ -277,7 +287,7 @@ func TestStepWorkerIdentities(t *testing.T) {
 	agt := testAgent(agentzv1alpha1.AgentSpec{})
 	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
 	envCfg := sandboxConfig{
-		MCPURL: "http://gateway/mcp",
+		MCPURL: "http://mcp." + tenantName + ".svc.cluster.local/mcp/agents/" + tenantName + "/agent/sandboxes/sandbox",
 		MCPRefs: []agentzv1alpha1.MCPConnectionRef{{
 			ResourceReference: agentzv1alpha1.ResourceReference{Name: "github"},
 			Tools:             []agentzv1alpha1.SandboxMCPTool{{Name: "create_issue", RequireConsent: true}},
@@ -320,6 +330,58 @@ func TestStepWorkerIdentities(t *testing.T) {
 	for _, action := range []string{"gateway_github_create_issue", "gateway_create_issue"} {
 		if got := effect(saved.Permissions, action, "*"); got != gatewayapi.Allow {
 			t.Fatalf("saved worker %s = %s, want allow without a consent prompt", action, got)
+		}
+	}
+}
+
+// TestTraceEndpoint sends an Agent's traces to the platform collector unless
+// it names its own, and opens egress only to where it exports.
+func TestTraceEndpoint(t *testing.T) {
+	t.Parallel()
+	r := &Reconciler{Config: RuntimeConfig{TraceEndpoint: "observer.agentz-system.svc.cluster.local:4317"}}
+	cases := []struct {
+		telemetry agentzv1alpha1.TelemetryConfig
+		endpoint  string
+		service   string
+	}{
+		{
+			telemetry: agentzv1alpha1.TelemetryConfig{Enabled: true},
+			endpoint:  "http://observer.agentz-system.svc.cluster.local:4317",
+			service:   "observer.agentz-system",
+		},
+		{
+			telemetry: agentzv1alpha1.TelemetryConfig{Enabled: true, TraceEndpoint: "otel.ops.svc.cluster.local:4317"},
+			endpoint:  "http://otel.ops.svc.cluster.local:4317",
+			service:   "otel.ops",
+		},
+		{telemetry: agentzv1alpha1.TelemetryConfig{TraceEndpoint: "otel.ops.svc.cluster.local:4317"}},
+	}
+	for _, tc := range cases {
+		agt := &agentzv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1"},
+			Spec:       agentzv1alpha1.AgentSpec{Telemetry: tc.telemetry},
+		}
+		var endpoint string
+		for _, env := range r.runtimeEnv(agt, sandboxConfig{}) {
+			if env.Name == "OPENCODE_OTLP_ENDPOINT" {
+				endpoint = env.Value
+			}
+		}
+		rule, err := r.buildEgressPolicySpec(agt, sandboxConfig{WorkspaceType: agentzv1alpha1.WorkspaceTypeCoding})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var services []string
+		for _, egress := range rule.Egress {
+			for _, s := range egress.ToServices {
+				if s.K8sService != nil {
+					services = append(services, s.K8sService.ServiceName+"."+s.K8sService.Namespace)
+				}
+			}
+		}
+		exported := slices.ContainsFunc(services, func(s string) bool { return s == "observer.agentz-system" || s == "otel.ops" })
+		if endpoint != tc.endpoint || exported != (tc.service != "") || (tc.service != "" && !slices.Contains(services, tc.service)) {
+			t.Fatalf("%+v: endpoint %q, services %v", tc.telemetry, endpoint, services)
 		}
 	}
 }

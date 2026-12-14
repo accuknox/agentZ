@@ -123,11 +123,6 @@ describe("bounded browser storage", () => {
     }
   })
 
-  test("drops entries for retired pages without losing the rest", () => {
-    const saved = [[scope, "workflows/graphs", { agent_name: "a" }], ...history]
-    assert.deepEqual(readSelectionHistory(encodeURIComponent(JSON.stringify(saved))), history)
-  })
-
   test("evicts oldest history using encoded bytes, retaining the newest fitting entry", () => {
     const large: SelectionHistory = Array.from({ length: 100 }, (_, index) => [
       scope,

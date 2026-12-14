@@ -110,7 +110,7 @@ spec:
                           path:
                             description: |-
                               Path is the OpenBao secret data path. MCP connections use
-                              <tenant>/mcp-connections/<connection-name>[/<revision>].
+                              <tenant>/mcp-connections/<connection-name>/<revision>.
                             type: string
                         required:
                         - key
@@ -186,7 +186,7 @@ spec:
                           path:
                             description: |-
                               Path is the OpenBao secret data path. MCP connections use
-                              <tenant>/mcp-connections/<connection-name>[/<revision>].
+                              <tenant>/mcp-connections/<connection-name>/<revision>.
                             type: string
                         required:
                         - key
@@ -361,21 +361,6 @@ spec:
                 items:
                   type: string
                 type: array
-              serviceRef:
-                description: |-
-                  ServiceRef identifies the managed Service that fronts the upstream
-                  connection runtime.
-                properties:
-                  name:
-                    description: Name is the resource name.
-                    type: string
-                  namespace:
-                    description: Namespace is the namespace containing the managed resource.
-                    type: string
-                required:
-                - name
-                - namespace
-                type: object
               state:
                 description: State is the high-level runtime state of the connection.
                 enum:

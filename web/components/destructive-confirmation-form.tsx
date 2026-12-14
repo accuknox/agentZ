@@ -21,13 +21,14 @@ export function DestructiveConfirmationForm({
   confirmation,
   fingerprint,
   icon: Icon,
+  items,
   kind,
   onCancel,
   submitLabel,
   successMessage,
 }: Pick<
   DestructiveConfirmationProps,
-  "action" | "confirmation" | "fingerprint" | "submitLabel" | "successMessage"
+  "action" | "confirmation" | "fingerprint" | "items" | "submitLabel" | "successMessage"
 > & {
   icon: LucideIcon
   kind: "delete" | "disable"
@@ -57,6 +58,7 @@ export function DestructiveConfirmationForm({
     }
     return result
   }, {})
+  const impact = Object.entries(Object.groupBy(state.items ?? items, ({ group }) => group))
 
   return (
     <form
@@ -77,6 +79,25 @@ export function DestructiveConfirmationForm({
           </AlertTitle>
           <AlertDescription>{state.error}</AlertDescription>
         </Alert>
+      ) : null}
+      {impact.length ? (
+        <div className="max-h-72 space-y-3 overflow-y-auto rounded-md border p-3 text-sm">
+          {impact.map(([group, groupItems = []]) => (
+            <section key={group} aria-label={group}>
+              <h3 className="text-xs font-medium text-muted-foreground">
+                {group} · {groupItems.length}
+              </h3>
+              <ul className="mt-1 space-y-1.5">
+                {groupItems.map((item) => (
+                  <li key={item.id}>
+                    <p className="font-medium">{item.label}</p>
+                    <p className="text-xs text-muted-foreground">{item.detail}</p>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
       ) : null}
       <FieldGroup>
         <Controller

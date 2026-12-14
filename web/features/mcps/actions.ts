@@ -57,7 +57,7 @@ export async function submitScopedMcpFormAction(
   action: import("@/lib/validation/mcp").McpFormInput
 ): Promise<McpFormState> {
   if (!(await activateOrganization(scope.organizationId))) {
-    return { error: { code: "FORBIDDEN", message: "Organisation access is unavailable." } }
+    return { error: { code: "FORBIDDEN", message: "Organization access is unavailable." } }
   }
   const parsed = mcpFormSchema.safeParse(action)
   if (!parsed.success)
@@ -65,14 +65,15 @@ export async function submitScopedMcpFormAction(
   const form = parseMcpForm(parsed.data)
   if (form.authMode === "oauth")
     return startOAuth({ kind: "create", form, workspaceId: scope.workspaceId })
-  const token = form.bearerToken
-  if (!token) return { error: { code: "INVALID_FORM", message: "Token is required" } }
+  const token = form.authMode === "bearer" ? form.bearerToken : undefined
+  if (form.authMode === "bearer" && !token)
+    return { error: { code: "INVALID_FORM", message: "Token is required" } }
   const result = await createMcpConnection({
     body: {
       name: form.name,
       endpoint: form.endpoint,
-      auth: { bearer: { location: form.bearerLocation ?? defaultMcpAuthLocation } },
-      credentials: { bearer: { token } },
+      auth: token ? { bearer: { location: form.bearerLocation ?? defaultMcpAuthLocation } } : {},
+      credentials: token ? { bearer: { token } } : {},
     },
     ...serverCall(scope.workspaceId),
   })
@@ -89,7 +90,7 @@ export async function deleteScopedMcpFormAction(
   _formData: FormData
 ): Promise<FormState> {
   if (!(await activateOrganization(scope.organizationId))) {
-    return { error: { code: "FORBIDDEN", message: "Organisation access is unavailable." } }
+    return { error: { code: "FORBIDDEN", message: "Organization access is unavailable." } }
   }
   const { error } = await gatewayAction(
     scope,

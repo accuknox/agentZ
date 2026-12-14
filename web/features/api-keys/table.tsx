@@ -218,13 +218,7 @@ function DeleteAPIKeyButton({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
             <DropdownMenuGroup>
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setOpen(true)
-                }}
-              >
+              <DropdownMenuItem variant="destructive" onSelect={() => setOpen(true)}>
                 <Trash2 />
                 Revoke
               </DropdownMenuItem>

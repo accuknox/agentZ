@@ -620,3 +620,43 @@ func BenchmarkGuardrailInterventions(b *testing.B) {
 		})
 	}
 }
+
+// TestSessionlessMCPGatewayCall records MCP tool calls whose protocol revision
+// has no sessions, as OpenCode's, so MCP activity reaches the Lens.
+func TestSessionlessMCPGatewayCall(t *testing.T) {
+	t.Parallel()
+	attributes := map[string]string{
+		attrAgentZAgentName:       "agent",
+		attrAgentZTenantNamespace: "workspace",
+		attrMCPMethodName:         "tools/call",
+		attrMCPConnectionName:     "context7",
+		attrMCPToolName:           "resolve-library-id",
+	}
+	span := &tracepb.Span{TraceId: bytes.Repeat([]byte{1}, 16), SpanId: bytes.Repeat([]byte{2}, 8), Name: "POST /mcp"}
+	for key, value := range attributes {
+		span.Attributes = append(span.Attributes, &commonpb.KeyValue{
+			Key:   key,
+			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value}},
+		})
+	}
+	request := func(service string) *tracev1.ExportTraceServiceRequest {
+		return &tracev1.ExportTraceServiceRequest{ResourceSpans: []*tracepb.ResourceSpans{{
+			Resource: &resourcepb.Resource{Attributes: []*commonpb.KeyValue{{
+				Key:   "service.name",
+				Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: service}},
+			}}},
+			ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}},
+		}}}
+	}
+	events, rejected := traceEventsFromOTLPRequest(request("agentz-mcp-gateway"), true)
+	if rejected != 0 || len(events) != 1 || events[0].trace == nil {
+		t.Fatalf("MCP gateway span rejected: events=%d rejected=%d", len(events), rejected)
+	}
+	call := events[0].trace.mcpToolCall
+	if call == nil || call.McpConnectionName != "context7" || call.ToolName != "resolve-library-id" || call.AgentName != "agent" {
+		t.Fatalf("MCP invocation = %#v", call)
+	}
+	if _, rejected := traceEventsFromOTLPRequest(request("opencode"), false); rejected != 1 {
+		t.Fatal("agent span without a session was accepted")
+	}
+}

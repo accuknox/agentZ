@@ -46,6 +46,11 @@ const (
 	scheduleRunnerRoleSuffix = "-schedule-runner"
 )
 
+// startingDeadlineSeconds makes a schedule start its slots on time or skip
+// them. Without it the CronJob controller starts the latest slot missed since
+// its last run as soon as the schedule is edited or resumed.
+const startingDeadlineSeconds = 60
+
 func scheduleRunnerName(schedule *agentzv1alpha1.WorkflowSchedule) string {
 	return schedule.Name + scheduleRunnerRoleSuffix
 }
@@ -144,6 +149,7 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 		}
 		cronJob.Spec.Suspend = &schedule.Spec.Suspend
 		cronJob.Spec.ConcurrencyPolicy = batchv1.ForbidConcurrent
+		cronJob.Spec.StartingDeadlineSeconds = new(int64(startingDeadlineSeconds))
 		cronJob.Spec.SuccessfulJobsHistoryLimit = new(int32(1))
 		cronJob.Spec.FailedJobsHistoryLimit = new(int32(1))
 		cronJob.Spec.JobTemplate.Labels = scheduleLabels(schedule)

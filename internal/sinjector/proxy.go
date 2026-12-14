@@ -2,6 +2,7 @@ package sinjector
 
 import (
 	"crypto/tls"
+	"net"
 	"net/http"
 )
 
@@ -13,6 +14,8 @@ type proxy struct {
 	certCache *certStore
 	resolver  secretResolver
 	transport http.RoundTripper
+	allowed   destinations
+	dialer    *net.Dialer
 }
 
 // ServeHTTP implements http.Handler. Only CONNECT is accepted. Everything else

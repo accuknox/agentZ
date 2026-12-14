@@ -73,12 +73,10 @@ var sinjectorServeCmd = &cli.Command{
 			Required: true,
 			Config:   cli.StringConfig{TrimSpace: true},
 		},
-		&cli.DurationFlag{
-			Name:  "secret-probe-interval",
-			Usage: "Interval between Secret runtime status probe cycles",
-			Value: sinjector.DefaultSecretProbeInterval,
+		&cli.StringSliceFlag{
+			Name:  "allowed-host",
+			Usage: "Sandbox host the proxy may tunnel to (repeatable)",
 		},
-		&cli.BoolFlag{Name: "verbose", Usage: "Enable verbose proxy logging"},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
 		return sinjector.Serve(ctx, sinjector.Config{
@@ -91,8 +89,7 @@ var sinjectorServeCmd = &cli.Command{
 			AgentName:               c.String("agent-name"),
 			CACertPath:              c.String("ca-cert-path"),
 			CAKeyPath:               c.String("ca-key-path"),
-			SecretProbeInterval:     c.Duration("secret-probe-interval"),
-			Verbose:                 c.Bool("verbose"),
+			AllowedHosts:            c.StringSlice("allowed-host"),
 		})
 	},
 }

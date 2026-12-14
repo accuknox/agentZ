@@ -339,17 +339,22 @@ func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 func sandboxAllowedHosts(entries []string) ([]string, *apiutil.APIError) {
 	hosts := make([]string, 0, len(entries))
 	seen := make(map[string]struct{}, len(entries))
-	for i, entry := range entries {
+	var fields []gatewayapi.FieldError
+	for _, entry := range entries {
 		host, err := sandboxutil.ParseHost(entry)
 		if err != nil {
-			message := fmt.Sprintf("allowedHosts[%d]: %v", i, err)
-			return nil, invalidRequest(gatewayapi.FieldError{Field: "allowed_hosts", Message: message})
+			message := fmt.Sprintf("%s: %v", strings.TrimSpace(entry), err)
+			fields = append(fields, gatewayapi.FieldError{Field: "allowed_hosts", Message: message})
+			continue
 		}
 		if _, ok := seen[host.Value]; ok {
 			continue
 		}
 		seen[host.Value] = struct{}{}
 		hosts = append(hosts, host.Value)
+	}
+	if len(fields) > 0 {
+		return nil, invalidRequest(fields...)
 	}
 	return hosts, nil
 }

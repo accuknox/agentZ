@@ -53,7 +53,7 @@ async function OrganizationProvisioning({ params }: { params: Promise<{ orgSlug:
     <>
       <RememberRoute />
       <meta httpEquiv="refresh" content="2" />
-      <Shimmer className="mt-10">We are provisioning this Organisation.</Shimmer>
+      <Shimmer className="mt-10">We are provisioning this Organization.</Shimmer>
     </>
   )
 }

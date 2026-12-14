@@ -337,6 +337,7 @@ export function OrganizationForm({ organization }: { organization: OrganizationS
               {!sourceURL && photoError ? <FieldError errors={[{ message: photoError }]} /> : null}
               <input
                 accept="image/jpeg,image/png,image/webp"
+                aria-label="Organization photo"
                 className="sr-only"
                 disabled={busy}
                 onChange={(event) => {
@@ -344,6 +345,7 @@ export function OrganizationForm({ organization }: { organization: OrganizationS
                   event.currentTarget.value = ""
                 }}
                 ref={fileInput}
+                tabIndex={-1}
                 type="file"
               />
             </div>

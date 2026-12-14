@@ -78,12 +78,7 @@ async function WorkspaceTelemetry({
     )
   }
   if (!workspace.workspace.capabilities.observability.read) {
-    return (
-      <RequestError
-        title="Could not load runtime telemetry"
-        description="You do not have Lens access in this Workspace"
-      />
-    )
+    return <AdministrationState kind="forbidden" />
   }
 
   const search = telemetrySearchParamsSchema.parse(await searchParams)

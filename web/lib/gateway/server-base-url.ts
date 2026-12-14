@@ -1,4 +1,5 @@
 import "server-only"
+import { getEnv } from "@/lib/env"
 import { gatewayBaseURL } from "@/lib/gateway/base-url"
 
 /**
@@ -18,35 +19,13 @@ export function serverGatewayBaseURL(): string {
     return internalGatewayBaseURL.origin
   }
 
-  const rawGatewayBaseURL = process.env.GATEWAY_BASE_URL?.trim()
-  if (rawGatewayBaseURL) {
-    const serverGatewayBaseURL = new URL(rawGatewayBaseURL)
-    if (serverGatewayBaseURL.protocol !== "http:" && serverGatewayBaseURL.protocol !== "https:") {
-      throw new Error("GATEWAY_BASE_URL must use http or https")
-    }
-
-    return serverGatewayBaseURL.origin
-  }
-
   return gatewayBaseURL()
 }
 
 /**
  * serverWebBaseURL returns the public web origin used for server-side callback
- * URLs (e.g. MCP OAuth redirects). BETTER_AUTH_URL is the web app's own public
- * URL. In prod the gateway and web app share the same origin. In dev they're
- * on different ports.
+ * URLs (e.g. MCP OAuth redirects).
  */
 export function serverWebBaseURL(): string {
-  const rawWebURL = process.env.BETTER_AUTH_URL?.trim()
-  if (rawWebURL) {
-    const webURL = new URL(rawWebURL)
-    if (webURL.protocol !== "http:" && webURL.protocol !== "https:") {
-      throw new Error("BETTER_AUTH_URL must use http or https")
-    }
-
-    return webURL.origin
-  }
-
-  return gatewayBaseURL()
+  return new URL(getEnv().BETTER_AUTH_URL).origin
 }

@@ -2,6 +2,7 @@ package workflowrun
 
 import (
 	"testing"
+	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -311,5 +312,84 @@ func TestInadmissibleStepFails(t *testing.T) {
 				t.Fatalf("a step waiting for quota was failed: %s", pod.Status.Message)
 			}
 		}
+	}
+}
+
+// TestDeletedPodKeepsItsStepTimes keeps when a step's command ran once its
+// pod is gone, whether someone deleted the running pod or cancellation did.
+func TestDeletedPodKeepsItsStepTimes(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	key := h.gatedBatch("fetch", "a")
+	ctx := t.Context()
+	started := metav1.Date(2026, 12, 13, 17, 56, 14, 0, time.UTC)
+	finished := metav1.Date(2026, 12, 13, 17, 56, 18, 0, time.UTC)
+	pod := h.pods()[0]
+	pod.Annotations = map[string]string{agentzv1alpha1.ArgoNodeIDAnnotation: "node-a"}
+	if err := h.r.Update(ctx, &pod); err != nil {
+		t.Fatal(err)
+	}
+	main := func(state corev1.ContainerState) {
+		t.Helper()
+		pod.Status = corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{{Name: "main", State: state}}}
+		if err := h.r.Status().Update(ctx, &pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	node := func(phase wfv1.NodePhase) *wfv1.Workflow {
+		t.Helper()
+		wf := &wfv1.Workflow{}
+		if err := h.r.Get(ctx, key, wf); err != nil {
+			t.Fatal(err)
+		}
+		wf.Status.Nodes = wfv1.Nodes{"node-a": {ID: "node-a", Name: wf.Name + ".a", Type: wfv1.NodeTypePod, Phase: phase}}
+		if err := h.r.Update(ctx, wf); err != nil {
+			t.Fatal(err)
+		}
+		return wf
+	}
+	step := func(wf *wfv1.Workflow) gatewayapi.RunStep {
+		t.Helper()
+		status, err := steps.Status([]wfv1.Workflow{*wf}, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return status.Steps[0]
+	}
+
+	main(corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}})
+	node(wfv1.NodeRunning)
+	h.reconcileBatch(key)
+	if err := h.r.Delete(ctx, &pod); err != nil {
+		t.Fatal(err)
+	}
+	if got := step(node(wfv1.NodeError)); got.StartedAt == nil || !got.StartedAt.Equal(started.Time) {
+		t.Fatalf("deleted pod's step started at %v, want %v", got.StartedAt, started)
+	}
+
+	key = h.gatedBatch("cancel", "a")
+	pod = h.pods()[0]
+	pod.Annotations = map[string]string{agentzv1alpha1.ArgoNodeIDAnnotation: "node-a"}
+	// A deleted pod stays until its containers stop.
+	pod.Finalizers = []string{"test/terminating"}
+	if err := h.r.Update(ctx, &pod); err != nil {
+		t.Fatal(err)
+	}
+	main(corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}})
+	node(wfv1.NodeRunning)
+	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
+	if err := h.r.Status().Update(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcileBatch(key)
+	if err := h.r.Get(ctx, client.ObjectKeyFromObject(&pod), &pod); err != nil || pod.DeletionTimestamp == nil {
+		t.Fatalf("cancellation did not delete the pod: %v", err)
+	}
+	main(corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 143, StartedAt: started, FinishedAt: finished}})
+	h.reconcileBatch(key)
+	got := step(node(wfv1.NodeFailed))
+	if got.CompletedAt == nil || !got.CompletedAt.Equal(finished.Time) {
+		t.Fatalf("canceled step completed at %v, want %v", got.CompletedAt, finished)
 	}
 }

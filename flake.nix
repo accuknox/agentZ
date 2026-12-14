@@ -79,7 +79,7 @@
             };
             subPackages = [ "cmd/agentz" ];
             ldflags = [ "-s" "-w" ];
-            vendorHash = "sha256-pS/Q+mqUBhA33go202AwWHqyBo3tLMNcM9xyfJbJJgo=";
+            vendorHash = "sha256-ulfOdpOk7rez5lazZLonzqZoBNCW34nX7VlbMCqwwTw=";
           };
           nodeModules = pkgs.stdenvNoCC.mkDerivation {
             pname = "opencode-config-node_modules";
@@ -133,8 +133,6 @@
             cp -R ${./opencode/skills}/. "$out/skills/"
             cp ${./opencode/config/bun.lock} "$out/bun.lock"
             cp ${./opencode/config/package.json} "$out/package.json"
-            cp ${./opencode/config/openapi-ts.config.mjs} "$out/openapi-ts.config.mjs"
-            cp ${./opencode/config/tsconfig.json} "$out/tsconfig.json"
 
             # OpenCode v2 loads /etc/opencode as managed configuration above
             # every other source and discovers its plugins/ entries itself.
@@ -283,9 +281,7 @@
                 ];
               };
             };
-            opencodePluginOtel = otel;
-            opencodeConfigDir = cfg;
-            inherit opencodeAgentRuntime builderRuntime;
+            inherit builderRuntime;
             # Agents mount an environment image at /nix, so the base image holds
             # no store paths. It holds only the agentz identity and links into the runtime.
             agentImage = pkgs.dockerTools.buildLayeredImage {
@@ -390,8 +386,6 @@
               python3
               nodejs
               package-version-server
-              kubebuilder
-              kustomize
               yq-go
               kind
               yamllint

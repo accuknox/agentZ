@@ -9,12 +9,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -545,5 +548,132 @@ func TestOnlyUndeliveredAgentRequestsAreSafeToRetry(t *testing.T) {
 		if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), code) {
 			t.Errorf("%s returned %d %s, want 502 %s", op, res.Code, res.Body, code)
 		}
+	}
+}
+
+// statusQueries mirrors one turn and records what the mirror syncs it to.
+type statusQueries struct {
+	*readinessQueries
+}
+
+func (q *statusQueries) GatewayUnconfirmedRunningAgents(context.Context, pgtype.Timestamptz) ([]gatewaydb.GatewayUnconfirmedRunningAgentsRow, error) {
+	if !q.busy {
+		return nil, nil
+	}
+	return []gatewaydb.GatewayUnconfirmedRunningAgentsRow{{
+		WorkspaceID: testWorkspaceID,
+		AgentName:   readinessAgentName,
+		Namespace:   testWorkspaceNS,
+	}}, nil
+}
+
+func (q *statusQueries) GatewaySyncAgentChatSessionStatuses(_ context.Context, arg gatewaydb.GatewaySyncAgentChatSessionStatusesParams) error {
+	q.busy = slices.Contains(arg.BusySessionIds, readinessSessionID)
+	return nil
+}
+
+// TestUnwatchedTurnSettles settles a turn the mirror shows running without a
+// reader: from the Agent while it is awake, and idle once it sleeps.
+func TestUnwatchedTurnSettles(t *testing.T) {
+	cases := map[string]struct {
+		agent  *agentzv1alpha1.Agent
+		active string
+		busy   bool
+		dialed bool
+	}{
+		"running turn": {
+			agent:  readinessAgent(agentzv1alpha1.ConditionTypeReady),
+			active: `{"ses_test":{"type":"running"}}`,
+			busy:   true,
+			dialed: true,
+		},
+		"finished turn": {
+			agent:  readinessAgent(agentzv1alpha1.ConditionTypeReady),
+			active: "{}",
+			dialed: true,
+		},
+		"sleeping Agent": {
+			agent: hibernatingAgent(agentzv1alpha1.ReasonAsleep),
+		},
+		"waking Agent": {
+			agent: hibernatingAgent(agentzv1alpha1.ReasonWaking),
+			busy:  true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			upstream := newReadinessUpstream(t)
+			if tc.active != "" {
+				upstream.setActive(tc.active)
+			}
+			svc, readiness, _ := readinessService(t, upstream, tc.agent)
+			readiness.busy = true
+			svc.db.queries = &statusQueries{readinessQueries: readiness}
+			ctx := context.WithValue(t.Context(), gatewayLockKey{}, gatewaydb.New(readinessLocks{}))
+			if err := svc.confirmChatStatuses(ctx); err != nil {
+				t.Fatalf("confirmChatStatuses() error = %v", err)
+			}
+			if readiness.busy != tc.busy {
+				t.Fatalf("busy = %t, want %t", readiness.busy, tc.busy)
+			}
+			if (upstream.hits.Load() != 0) != tc.dialed {
+				t.Fatalf("dialed the Agent = %t, want %t", !tc.dialed, tc.dialed)
+			}
+		})
+	}
+}
+
+// externalCall sends a request through the OpenCode proxy as an OpenCode API key.
+func externalCall(ctx context.Context, svc *Service, path string) *httptest.ResponseRecorder {
+	router := chi.NewRouter()
+	router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
+	ctx = readinessUserContext(ctx)
+	auth, _ := requestAuthState(ctx)
+	auth.actorType = requestActorAPIKey
+	auth.authority = svc.streams.authority.Load()
+	req := httptest.NewRequestWithContext(context.WithValue(ctx, authContextKey{}, auth), http.MethodGet,
+		opencodePrefix+"/"+readinessAgentName+path, nil)
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, req)
+	return res
+}
+
+// TestExternalClientWakesAgent holds an OpenCode client's read of a sleeping
+// Agent until the Agent has woken for it. The client's event stream alone
+// leaves the Agent asleep.
+func TestExternalClientWakesAgent(t *testing.T) {
+	upstream := newReadinessUpstream(t)
+	svc, _, agents := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	markAsleep(t, svc, true)
+
+	listen, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	if res := externalCall(listen, svc, "/api/event"); res.Code != http.StatusConflict {
+		t.Fatalf("event stream status = %d, want %d: %s", res.Code, http.StatusConflict, res.Body)
+	}
+	if woken(t, svc) {
+		t.Fatal("an event stream woke the Agent")
+	}
+
+	done := make(chan *httptest.ResponseRecorder)
+	go func() { done <- externalCall(t.Context(), svc, "/api/info") }()
+	for !woken(t, svc) {
+		select {
+		case res := <-done:
+			t.Fatalf("read returned %d before the Agent woke: %s", res.Code, res.Body)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if upstream.hits.Load() != 0 {
+		t.Fatal("the read reached the Agent before it was ready")
+	}
+	markAsleep(t, svc, false)
+	ready := readinessAgent(agentzv1alpha1.ConditionTypeReady)
+	if err := agents.Update(ready); err != nil {
+		t.Fatal(err)
+	}
+	svc.kube.resolver.agents.publish(ready, false)
+	if res := <-done; res.Code != http.StatusOK || upstream.hits.Load() == 0 {
+		t.Fatalf("read status = %d after the Agent woke, want it served: %s", res.Code, res.Body)
 	}
 }

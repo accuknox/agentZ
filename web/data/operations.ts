@@ -19,7 +19,7 @@ export type DestructiveTarget =
   | { operation: "access_revoke"; targetId: string; targetType: "workspace_access" }
   | { operation: "workspace_delete"; targetId: string; targetType: "workspace" }
 
-type DestructiveImpactItem = {
+export type DestructiveImpactItem = {
   id: string
   detail: string
   group:
@@ -149,7 +149,6 @@ async function findWorkspaceAccessLosses(
       and(
         eq(schema.memberRoleAssignments.organizationId, organizationId),
         inArray(schema.members.userId, userIds),
-        isNull(schema.members.disabledAt),
         excluded.roleId ? ne(schema.memberRoleAssignments.roleId, excluded.roleId) : undefined,
         excluded.teamId
           ? or(
@@ -373,7 +372,6 @@ export async function analyzeTeamDeletionEffects(
             eq(schema.members.organizationId, organizationId),
             eq(schema.teamRoles.organizationId, organizationId),
             eq(schema.roleScopes.systemRole, "workspace_admin"),
-            isNull(schema.members.disabledAt),
             isNull(schema.workspaces.deletedAt)
           )
         )
@@ -403,7 +401,6 @@ export async function analyzeTeamDeletionEffects(
             eq(schema.members.organizationId, organizationId),
             eq(schema.teamRoles.organizationId, organizationId),
             eq(schema.permissionGrants.organizationId, organizationId),
-            isNull(schema.members.disabledAt),
             isNull(schema.workspaces.deletedAt)
           )
         )
@@ -442,8 +439,7 @@ export async function analyzeRoleReductionEffects(
       .where(
         and(
           eq(schema.memberRoles.organizationId, organizationId),
-          eq(schema.memberRoles.roleId, roleId),
-          isNull(schema.members.disabledAt)
+          eq(schema.memberRoles.roleId, roleId)
         )
       )
       .orderBy(asc(schema.users.name), asc(schema.users.email)),
@@ -461,8 +457,7 @@ export async function analyzeRoleReductionEffects(
       .where(
         and(
           eq(schema.teamRoles.organizationId, organizationId),
-          eq(schema.teamRoles.roleId, roleId),
-          isNull(schema.members.disabledAt)
+          eq(schema.teamRoles.roleId, roleId)
         )
       )
       .orderBy(asc(schema.users.name), asc(schema.users.email)),
@@ -639,6 +634,7 @@ export async function analyzeDestructiveImpact(
           .orderBy(asc(schema.workspaces.name), asc(schema.agentOwners.agentName)),
         db
           .selectDistinct({
+            creatorUserId: schema.apiKeyScopes.creatorUserId,
             id: schema.apiKeyScopes.apiKeyId,
             name: schema.apikeys.name,
             workspaceId: schema.workspaces.id,
@@ -727,77 +723,111 @@ export async function analyzeDestructiveImpact(
         slug: workspace.workspaceSlug,
       })
     }
-    items.push(
-      ...affectedWorkspaces.values().map<DestructiveImpactItem>((workspace) => ({
-        detail: "All effective Membership access in this Workspace is removed.",
-        group: "Access loss" as const,
-        href: { pathname: `/orgs/${orgSlug}/workspaces/${workspace.slug}` },
-        id: `workspace:${workspace.id}`,
-        label: workspace.name,
-        severity: "critical" as const,
-      })),
-      ...roles.map<DestructiveImpactItem>((role) => ({
-        detail: `${role.workspace ?? "Organisation"} scope. The direct Role assignment is removed from the effective permission union.`,
-        group: "Access loss" as const,
-        href: {
-          pathname: role.workspaceSlug
-            ? `/orgs/${orgSlug}/workspaces/${role.workspaceSlug}/roles/${role.id}`
-            : `/orgs/${orgSlug}/roles/${role.id}`,
-        },
-        id: `role:${role.id}`,
-        label: role.name,
-        severity: "critical" as const,
-      })),
-      ...teams.map<DestructiveImpactItem>((team) => ({
-        detail: "Team-derived Roles and Agent Shares stop contributing access.",
-        group: "Access loss" as const,
-        href: { pathname: `/orgs/${orgSlug}/teams/${team.id}` },
-        id: `team:${team.id}`,
-        label: team.name,
-        severity: "critical" as const,
-      })),
-      ...shares.map<DestructiveImpactItem>((share) => ({
-        detail: `Direct Agent Share in ${share.workspace} is revoked.`,
-        group: "Access loss" as const,
-        id: `share:${share.id}`,
-        label: share.name,
-        severity: "critical" as const,
-      })),
-      ...agents.map<DestructiveImpactItem>((agent) => ({
-        detail: `${agent.workspace}; Kubernetes and secret resources are queued for cleanup.`,
-        group: "Owned Agents" as const,
-        href: {
-          pathname: `/orgs/${orgSlug}/workspaces/${agent.workspaceSlug}/agents/${encodeURIComponent(agent.name)}/ownership`,
-        },
-        id: `agent:${agent.workspaceSlug}:${agent.name}`,
-        label: agent.name,
-        severity: "critical" as const,
-      })),
-      ...agents.map<DestructiveImpactItem>((agent) => ({
-        detail:
-          "Workflow schedules and runs, mutable Skills, secrets, shares, sessions, and telemetry are removed with the Agent.",
-        group: "Consumers" as const,
-        id: `agent-resources:${agent.workspaceSlug}:${agent.name}`,
-        label: `${agent.name} bound resources`,
-        severity: "warning" as const,
-      })),
-      ...keys.map<DestructiveImpactItem>((key) => ({
-        detail: `${key.workspace}; the credential is revoked in the same transaction as access removal.`,
-        group: "API keys" as const,
-        href: { pathname: "/settings/api-keys" },
-        id: `key:${key.id}`,
-        label: key.name ?? "Unnamed API key",
-        severity: "critical" as const,
-      }))
-    )
-    if (agents.length) {
-      items.push({
-        detail: "Missing objects are treated as complete. Temporary failures are retried durably.",
-        group: "External cleanup",
-        id: "external:member-agents",
-        label: "Kubernetes and OpenBao Agent resources",
-        severity: "warning",
-      })
+    if (target.operation === "membership_disable") {
+      items.push(
+        ...affectedWorkspaces.values().map<DestructiveImpactItem>((workspace) => ({
+          detail: "Membership access in this Workspace is suspended until it is restored.",
+          group: "Access loss" as const,
+          href: { pathname: `/orgs/${orgSlug}/workspaces/${workspace.slug}` },
+          id: `workspace:${workspace.id}`,
+          label: workspace.name,
+          severity: "critical" as const,
+        })),
+        ...agents.map<DestructiveImpactItem>((agent) => ({
+          detail: `${agent.workspace}; kept with its sessions and data. Others with access can still use it.`,
+          group: "Owned Agents" as const,
+          href: {
+            pathname: `/orgs/${orgSlug}/workspaces/${agent.workspaceSlug}/agents/${encodeURIComponent(agent.name)}/ownership`,
+          },
+          id: `agent:${agent.workspaceSlug}:${agent.name}`,
+          label: agent.name,
+          severity: "info" as const,
+        })),
+        ...keys
+          .filter((key) => key.creatorUserId === member.userId)
+          .map<DestructiveImpactItem>((key) => ({
+            detail: `${key.workspace}; stops working until the Membership is restored.`,
+            group: "API keys" as const,
+            href: { pathname: "/settings/api-keys" },
+            id: `key:${key.id}`,
+            label: key.name ?? "Unnamed API key",
+            severity: "warning" as const,
+          }))
+      )
+    } else {
+      items.push(
+        ...affectedWorkspaces.values().map<DestructiveImpactItem>((workspace) => ({
+          detail: "All effective Membership access in this Workspace is removed.",
+          group: "Access loss" as const,
+          href: { pathname: `/orgs/${orgSlug}/workspaces/${workspace.slug}` },
+          id: `workspace:${workspace.id}`,
+          label: workspace.name,
+          severity: "critical" as const,
+        })),
+        ...roles.map<DestructiveImpactItem>((role) => ({
+          detail: `${role.workspace ?? "Organization"} scope. The direct Role assignment is removed from the effective permission union.`,
+          group: "Access loss" as const,
+          href: {
+            pathname: role.workspaceSlug
+              ? `/orgs/${orgSlug}/workspaces/${role.workspaceSlug}/roles/${role.id}`
+              : `/orgs/${orgSlug}/roles/${role.id}`,
+          },
+          id: `role:${role.id}`,
+          label: role.name,
+          severity: "critical" as const,
+        })),
+        ...teams.map<DestructiveImpactItem>((team) => ({
+          detail: "Team-derived Roles and Agent Shares stop contributing access.",
+          group: "Access loss" as const,
+          href: { pathname: `/orgs/${orgSlug}/teams/${team.id}` },
+          id: `team:${team.id}`,
+          label: team.name,
+          severity: "critical" as const,
+        })),
+        ...shares.map<DestructiveImpactItem>((share) => ({
+          detail: `Direct Agent Share in ${share.workspace} is revoked.`,
+          group: "Access loss" as const,
+          id: `share:${share.id}`,
+          label: share.name,
+          severity: "critical" as const,
+        })),
+        ...agents.map<DestructiveImpactItem>((agent) => ({
+          detail: `${agent.workspace}; Kubernetes and secret resources are queued for cleanup.`,
+          group: "Owned Agents" as const,
+          href: {
+            pathname: `/orgs/${orgSlug}/workspaces/${agent.workspaceSlug}/agents/${encodeURIComponent(agent.name)}/ownership`,
+          },
+          id: `agent:${agent.workspaceSlug}:${agent.name}`,
+          label: agent.name,
+          severity: "critical" as const,
+        })),
+        ...agents.map<DestructiveImpactItem>((agent) => ({
+          detail:
+            "Workflow schedules and runs, mutable Skills, secrets, shares, sessions, and telemetry are removed with the Agent.",
+          group: "Consumers" as const,
+          id: `agent-resources:${agent.workspaceSlug}:${agent.name}`,
+          label: `${agent.name} bound resources`,
+          severity: "warning" as const,
+        })),
+        ...keys.map<DestructiveImpactItem>((key) => ({
+          detail: `${key.workspace}; the credential is revoked in the same transaction as access removal.`,
+          group: "API keys" as const,
+          href: { pathname: "/settings/api-keys" },
+          id: `key:${key.id}`,
+          label: key.name ?? "Unnamed API key",
+          severity: "critical" as const,
+        }))
+      )
+      if (agents.length) {
+        items.push({
+          detail:
+            "Missing objects are treated as complete. Temporary failures are retried durably.",
+          group: "External cleanup",
+          id: "external:member-agents",
+          label: "Kubernetes and OpenBao Agent resources",
+          severity: "warning",
+        })
+      }
     }
   } else if (target.operation === "team_delete") {
     const effects = await analyzeTeamDeletionEffects(db, organizationId, target.targetId)
@@ -821,7 +851,7 @@ export async function analyzeDestructiveImpact(
         severity: "critical" as const,
       })),
       ...effects.roles.map<DestructiveImpactItem>((role) => ({
-        detail: `${role.workspace ?? "Organisation"} Team Role assignment is detached.`,
+        detail: `${role.workspace ?? "Organization"} Team Role assignment is detached.`,
         group: "Access loss" as const,
         href: {
           pathname: role.workspaceSlug
@@ -961,7 +991,7 @@ export async function analyzeDestructiveImpact(
         severity: "critical" as const,
       })),
       ...grants.map<DestructiveImpactItem>((grant) => ({
-        detail: grant.workspace ?? "Organisation",
+        detail: grant.workspace ?? "Organization",
         group: "Consumers" as const,
         id: `grant:${grant.workspace ?? "org"}:${grant.resource}:${grant.action}`,
         label: `${grant.resource}.${grant.action}`,
@@ -1121,7 +1151,7 @@ export async function analyzeDestructiveImpact(
       ...roles.map<DestructiveImpactItem>((role) => ({
         detail: role.workspaceId
           ? "The Workspace Role and every assignment are deleted."
-          : "Every grant from this Organisation Role into the Workspace is deleted.",
+          : "Every grant from this Organization Role into the Workspace is deleted.",
         group: "Roles" as const,
         href: {
           pathname: role.workspaceId
@@ -1172,7 +1202,7 @@ export async function analyzeDestructiveImpact(
         severity: "critical" as const,
       })),
       ...consumers.map<DestructiveImpactItem>((consumer) => ({
-        detail: "The Workspace selection of this Organisation resource is removed.",
+        detail: "The Workspace selection of this Organization resource is removed.",
         group: "Consumers" as const,
         href: {
           pathname: `/orgs/${orgSlug}/workspaces/manage/${workspace.slug}/inherited`,

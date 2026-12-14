@@ -89,7 +89,9 @@ export function ProviderIdentity({
           <FieldError errors={[formState.errors.display_name]} id="provider-display-name-error" />
         </Field>
         <Field data-invalid={Boolean(formState.errors.catalog_provider)}>
-          <FieldLabel required>Provider</FieldLabel>
+          <FieldLabel htmlFor="provider-catalog-provider" required>
+            Provider
+          </FieldLabel>
           <Controller
             control={form.control}
             name="catalog_provider"
@@ -97,6 +99,7 @@ export function ProviderIdentity({
               <Popover open={providerPickerOpen} onOpenChange={setProviderPickerOpen}>
                 <PopoverTrigger asChild>
                   <Button
+                    id="provider-catalog-provider"
                     type="button"
                     variant="outline"
                     role="combobox"

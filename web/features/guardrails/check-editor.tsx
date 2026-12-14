@@ -26,7 +26,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
 import { Textarea } from "@/components/ui/textarea"
@@ -90,6 +90,7 @@ export function CheckEditor(props: CheckEditorProps) {
   const { setNodeRef, setActivatorNodeRef, transform, transition, attributes, listeners } =
     useSortable({ id: check.id, disabled: disabled || !reorderable })
   const [advanced, setAdvanced] = useState(false)
+  const nameMissing = validationVisible && !check.name.trim()
   const connection = connections.find(
     (item) => item.name === check.connection?.name && item.scope === check.connection.scope
   )
@@ -238,11 +239,12 @@ export function CheckEditor(props: CheckEditorProps) {
         </summary>
         <div className="pt-1 pb-4 motion-safe:group-open/check:animate-in motion-safe:group-open/check:duration-150 motion-safe:group-open/check:fade-in motion-safe:group-open/check:slide-in-from-top-1">
           <FieldGroup>
-            <Field>
+            <Field data-invalid={nameMissing}>
               <FieldLabel htmlFor={`${id}-name`} required>
                 Check name
               </FieldLabel>
               <Input
+                aria-invalid={nameMissing}
                 disabled={disabled}
                 id={`${id}-name`}
                 maxLength={128}
@@ -251,6 +253,7 @@ export function CheckEditor(props: CheckEditorProps) {
                 required
                 value={check.name}
               />
+              {nameMissing ? <FieldError>Enter a check name</FieldError> : null}
             </Field>
             <FieldGroup>
               {connections.length > 0 || check.connection ? (

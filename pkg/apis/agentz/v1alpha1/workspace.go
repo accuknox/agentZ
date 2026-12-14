@@ -68,7 +68,7 @@ const (
 )
 
 // WorkspaceState summarizes the Workspace infrastructure lifecycle.
-// +kubebuilder:validation:Enum=Provisioning;Ready;Failed;Deleting
+// +kubebuilder:validation:Enum=Provisioning;Ready;Failed
 type WorkspaceState string
 
 const (
@@ -78,8 +78,6 @@ const (
 	WorkspaceStateReady WorkspaceState = "Ready"
 	// WorkspaceStateFailed means Workspace infrastructure provisioning failed.
 	WorkspaceStateFailed WorkspaceState = "Failed"
-	// WorkspaceStateDeleting means Workspace infrastructure is being removed.
-	WorkspaceStateDeleting WorkspaceState = "Deleting"
 )
 
 // WorkspaceType determines which capabilities a Workspace provides.

@@ -141,6 +141,7 @@ export async function deleteTeamAction(
       return {
         error: "The Team changed. Confirm the deletion again.",
         fingerprint: impact?.fingerprint,
+        items: impact?.items,
       }
     }
     if (result.error === "final-superadmin") {
@@ -168,6 +169,7 @@ export async function prepareTeamDeleteAction(orgSlug: string, teamId: string) {
   return {
     confirmation: impact.confirmation,
     fingerprint: impact.fingerprint,
+    items: impact.items,
     name: impact.targetLabel,
   }
 }

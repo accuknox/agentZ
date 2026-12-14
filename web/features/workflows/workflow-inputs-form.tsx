@@ -33,6 +33,7 @@ import { Textarea } from "@/components/ui/textarea"
 import {
   buildWorkflowInputFormSchema,
   workflowInputDefaultValues,
+  workflowInputKey,
   type WorkflowInputContract,
   type WorkflowInputFormValues,
 } from "@/lib/validation/workflow-schedule"
@@ -88,7 +89,7 @@ export function setWorkflowInputErrors(
       continue
     }
     if (isInput && Object.hasOwn(contract.inputs, name)) {
-      setError(`inputs.${name}`, { type: "server", message: error.message })
+      setError(`inputs.${workflowInputKey(name)}`, { type: "server", message: error.message })
       continue
     }
     rest.push(error)
@@ -181,7 +182,7 @@ function WorkflowInputField({
   const id = `input-${name}`
   return (
     <Controller
-      name={`inputs.${name}`}
+      name={`inputs.${workflowInputKey(name)}`}
       control={control}
       render={({ field, fieldState }) => (
         <Field data-invalid={fieldState.invalid}>

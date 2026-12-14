@@ -8,7 +8,7 @@ import { z } from "zod"
 
 const maxFileBytes = 8 * 1024 * 1024
 const maxOutputChars = 50 * 1024
-const root = process.env.AGENTZ_HOME ?? "/home/agentz"
+const root = "/home/agentz"
 const visualModel = process.env.AGENTZ_ATTACHMENT_MODEL
 
 const imageMediaTypes = new Map([

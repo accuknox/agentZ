@@ -138,12 +138,14 @@ func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns, runName, us
 	})
 }
 
-// RunDefinition returns the frozen workflow a run executes.
+// RunDefinition returns the frozen workflow a run executes, identified by its run.
 func RunDefinition(run *agentzv1alpha1.WorkflowRun) (gatewayapi.Workflow, error) {
 	var definition gatewayapi.Workflow
 	if err := json.Unmarshal(run.Spec.Definition.Raw, &definition); err != nil {
 		return gatewayapi.Workflow{}, fmt.Errorf("decode frozen workflow: %w", err)
 	}
+	definition.AgentName = run.Spec.AgentName
+	definition.WorkflowName = run.Spec.WorkflowName
 	return definition, nil
 }
 
@@ -262,8 +264,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 
 	name := runName(wfName, rand.Text())
 	if key != "" {
-		sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%d\n%s", agtName, key, timeoutSeconds, inputs))
-		name = runName(wfName, base32.StdEncoding.EncodeToString(sum[:]))
+		name = keyedRunName(agtName, wfName, inputs, timeoutSeconds, key)
 	}
 
 	run := &agentzv1alpha1.WorkflowRun{
@@ -295,14 +296,32 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 	if key == "" || !apierrors.IsAlreadyExists(err) {
 		return summary, err
 	}
-	existing := &agentzv1alpha1.WorkflowRun{}
-	if err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), existing); err != nil {
-		return gatewayapi.WorkflowRunSummary{}, err
+	existing, lookupErr := KeyedRun(ctx, k8sClient, ns, agtName, wfName, inputs, timeoutSeconds, key)
+	if lookupErr != nil || existing == nil {
+		return gatewayapi.WorkflowRunSummary{}, cmp.Or(lookupErr, err)
 	}
-	if existing.Spec.AgentName != agtName || existing.Spec.WorkflowName != wfName {
-		return gatewayapi.WorkflowRunSummary{}, err
+	return *existing, nil
+}
+
+// KeyedRun returns the run an earlier start with the same key, inputs and
+// timeout created, or nil. A retry gets that run even after its workflow
+// changed, because the run already froze what it executes.
+func KeyedRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, key string) (*gatewayapi.WorkflowRunSummary, error) {
+	run := &agentzv1alpha1.WorkflowRun{}
+	err := k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: keyedRunName(agtName, wfName, inputs, timeoutSeconds, key)}, run)
+	if apierrors.IsNotFound(err) || err == nil && (run.Spec.AgentName != agtName || run.Spec.WorkflowName != wfName) {
+		return nil, nil
 	}
-	return RunSummary(existing), nil
+	if err != nil {
+		return nil, err
+	}
+	summary := RunSummary(run)
+	return &summary, nil
+}
+
+func keyedRunName(agtName, wfName string, inputs []byte, timeoutSeconds int32, key string) string {
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%d\n%s", agtName, key, timeoutSeconds, inputs))
+	return runName(wfName, base32.StdEncoding.EncodeToString(sum[:]))
 }
 
 // ListWebhookTriggers lists distinct webhook trigger rows for one agent.
@@ -491,7 +510,7 @@ func RunSummary(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSummary {
 		TriggerType:    workflowRunTriggerType(run),
 		StageCounts:    stageCounts(run),
 		TimeoutSeconds: run.Spec.TimeoutSeconds,
-		Status:         workflowRunStatus(run.Status.Phase),
+		Status:         RunStatus(run.Status.Phase),
 		Reason:         workflowRunReason(run),
 		Message:        workflowRunMessage(run),
 		CreatedAt:      run.CreationTimestamp.Time,
@@ -573,7 +592,8 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 	return detail
 }
 
-func workflowRunStatus(phase agentzv1alpha1.WorkflowRunPhase) gatewayapi.WorkflowRunStatus {
+// RunStatus reports a run the controller has not seen yet as Pending.
+func RunStatus(phase agentzv1alpha1.WorkflowRunPhase) gatewayapi.WorkflowRunStatus {
 	if phase == agentzv1alpha1.WorkflowRunPhaseUnknown {
 		return gatewayapi.WorkflowRunStatusPending
 	}

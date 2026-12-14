@@ -815,7 +815,7 @@ async function previewRole(
       ? scope.workspace.name
       : grant.workspaceId
         ? "Workspace grant removed"
-        : "Organisation grant removed",
+        : "Organization grant removed",
   }))
 
   if (!scope.workspace && removed.length) {
@@ -1260,7 +1260,7 @@ async function readRoleUsers(scope: RoleManagement, roleId: string) {
     )
   const editor = await loadRoleEditor(scope, roleId)
   if (!editor.role) {
-    return
+    return null
   }
   const users = await getDB()
     .select({
@@ -1589,7 +1589,5 @@ export async function getWorkspaceRoleUsers(
   const scope = await resolveRoleManagement(orgSlug, workspaceSlug)
   if (!scope?.workspace) return
   const editor = await readRoleUsers(scope, roleId)
-  return editor
-    ? { ...editor, superadmin: scope.superadmin, workspace: scope.workspace }
-    : undefined
+  return editor && { ...editor, superadmin: scope.superadmin, workspace: scope.workspace }
 }

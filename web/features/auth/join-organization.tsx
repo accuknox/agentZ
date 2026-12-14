@@ -32,14 +32,14 @@ export async function JoinOrganizationContent({
       errorMessage = "This sign-in attempt expired. Start again."
       break
     case "unable_to_get_user_info":
-      errorMessage = "This account is not eligible to join this Organisation."
+      errorMessage = "This account is not eligible to join this Organization."
       break
     case "membership_limit":
-      errorMessage = "This Organisation has reached its Member limit."
+      errorMessage = "This Organization has reached its Member limit."
       break
     case "membership_disabled":
       errorMessage =
-        "Your Membership is disabled. Contact an Organisation administrator before joining."
+        "Your Membership is disabled. Contact an Organization administrator before joining."
       break
     case "provider_unavailable":
     case "oauth_provider_not_found":
@@ -62,7 +62,7 @@ export async function JoinOrganizationContent({
           name={org.name}
         />
       </StateIllustration>
-      <p className="mt-8 text-sm font-semibold text-primary">Organisation invitation</p>
+      <p className="mt-8 text-sm font-semibold text-primary">Organization invitation</p>
       <h1 className="mt-2 text-3xl font-semibold tracking-tight text-balance">Join {org.name}</h1>
       <p className="mt-4 max-w-sm leading-6 text-balance text-muted-foreground">
         Choose an account to verify your eligibility. We grant access only after the check succeeds.
@@ -104,7 +104,7 @@ export async function JoinOrganizationContent({
         <div className="mt-8 w-full rounded-xl border px-4 py-4 text-sm">
           <p className="font-medium">Social sign up is not available</p>
           <p className="mt-1 text-muted-foreground">
-            Ask an Organisation administrator for another way to join.
+            Ask an Organization administrator for another way to join.
           </p>
         </div>
       )}

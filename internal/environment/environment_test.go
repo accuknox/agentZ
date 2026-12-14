@@ -235,3 +235,48 @@ func TestSweep(t *testing.T) {
 		t.Errorf("build Jobs = %v, want %v", names, want)
 	}
 }
+
+// TestBuildFailure reports the build pod's termination message, which only
+// the uncached reader sees, rather than the Job's backoff condition.
+func TestBuildFailure(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Name: "env-bad-amd64", Namespace: "agentz-system"},
+		Status: batchv1.JobStatus{Conditions: []batchv1.JobCondition{{
+			Type:    batchv1.JobFailed,
+			Status:  corev1.ConditionTrue,
+			Message: "Job has reached the specified backoff limit",
+		}}},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "env-bad-amd64-x",
+			Namespace: "agentz-system",
+			Labels:    map[string]string{batchv1.JobNameLabel: job.Name},
+		},
+		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+			State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+				Message: "unknown nix packages: thispackagedoesnotexist123\n",
+			}},
+		}}},
+	}
+	cached := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job).Build()
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(job, pod).Build()
+	e, err := New(t.Context(), cached, reader, Config{
+		Namespace:        "agentz-system",
+		Repository:       "registry.example.com/agentz/environments",
+		NixCacheEndpoint: "https://cache.nixos.org",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failure, err := e.ensureBuild(t.Context(), job.Name, "amd64", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "unknown nix packages: thispackagedoesnotexist123"; failure != want {
+		t.Fatalf("ensureBuild() failure = %q, want %q", failure, want)
+	}
+}

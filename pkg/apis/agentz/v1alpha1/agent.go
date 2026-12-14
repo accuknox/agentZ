@@ -232,7 +232,7 @@ type TelemetryConfig struct {
 	// +optional
 	Enabled bool `json:"enabled,omitempty"`
 
-	// TraceEndpoint is the OTLP/gRPC trace endpoint in host:port form.
+	// TraceEndpoint overrides the platform's OTLP/gRPC trace endpoint, in host:port form.
 	// +optional
 	TraceEndpoint string `json:"traceEndpoint,omitempty"`
 }

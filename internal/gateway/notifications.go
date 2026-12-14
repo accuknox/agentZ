@@ -475,6 +475,9 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 	if err := deleteChatSession(ctx, client, root.AgentName, root.SessionID); err != nil {
 		return err
 	}
+	if err := s.deleteChatAttachments(ctx, access.namespace, root.AgentName, root.SessionID); err != nil {
+		return err
+	}
 	err = s.db.queries.GatewayDeleteChatSession(ctx, gatewaydb.GatewayDeleteChatSessionParams{
 		WorkspaceID:     root.WorkspaceID,
 		AgentName:       root.AgentName,

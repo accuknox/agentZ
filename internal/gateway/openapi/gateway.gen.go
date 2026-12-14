@@ -4281,7 +4281,6 @@ type BrowserRequest struct {
 	ReturnByValue    *bool                      `json:"returnByValue,omitempty"`
 	ReuseExistingTab *bool                      `json:"reuseExistingTab,omitempty"`
 	Save             *bool                      `json:"save,omitempty"`
-	Selector         *string                    `json:"selector,omitempty"`
 	Source           *string                    `json:"source,omitempty"`
 	TabId            *string                    `json:"tabId,omitempty"`
 	Target           *string                    `json:"target,omitempty"`
@@ -6521,12 +6520,6 @@ type ListSpansResponse struct {
 type ListTraceSessionsResponse struct {
 	NextPageToken string         `json:"next_page_token"`
 	TraceSessions []TraceSession `json:"trace_sessions"`
-}
-
-// ListTracesResponse defines model for ListTracesResponse.
-type ListTracesResponse struct {
-	NextPageToken string  `json:"next_page_token"`
-	Traces        []Trace `json:"traces"`
 }
 
 // ListWorkflowRunsResponse defines model for ListWorkflowRunsResponse.
@@ -14547,7 +14540,7 @@ type SandboxInferenceModelRef struct {
 // SandboxName Sandbox resource name.
 type SandboxName = string
 
-// SecretHost Allowed request host. Use an exact hostname, wildcard hostname with a leading "*." or "**.", exact IPv4/IPv6 address, or IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain.
+// SecretHost Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and in-cluster destinations are rejected.
 type SecretHost = string
 
 // SecretKey Secret key name. Must be a valid environment variable name.
@@ -14928,32 +14921,6 @@ type ToolLanguage = agentzv1alpha1.ToolLanguage
 
 // ToolName defines model for ToolName.
 type ToolName = string
-
-// Trace defines model for Trace.
-type Trace struct {
-	AgentName         AgentName `json:"agent_name"`
-	CachedInputTokens int64     `json:"cached_input_tokens"`
-	CachedWriteTokens int64     `json:"cached_write_tokens"`
-	CostUsd           float64   `json:"cost_usd"`
-	DurationMs        float64   `json:"duration_ms"`
-	DurationNs        int64     `json:"duration_ns"`
-	EndedAt           time.Time `json:"ended_at"`
-	ErrorCount        int64     `json:"error_count"`
-	InputTokens       int64     `json:"input_tokens"`
-	ModelCount        int64     `json:"model_count"`
-	OutputTokens      int64     `json:"output_tokens"`
-
-	// RootSpanId Lowercase hexadecimal OTLP span ID, or empty for root spans.
-	RootSpanId OptionalSpanID `json:"root_span_id"`
-	SpanCount  int64          `json:"span_count"`
-	StartedAt  time.Time      `json:"started_at"`
-	StatusCode string         `json:"status_code"`
-	ToolCount  int64          `json:"tool_count"`
-
-	// TraceId Lowercase hexadecimal OTLP trace ID.
-	TraceId   TraceID   `json:"trace_id"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
 
 // TraceID Lowercase hexadecimal OTLP trace ID.
 type TraceID = string
@@ -15603,9 +15570,6 @@ type AgentNameFilterQuery = []AgentName
 // AgentNamePath defines model for AgentNamePath.
 type AgentNamePath = AgentName
 
-// AgentNameQuery defines model for AgentNameQuery.
-type AgentNameQuery = AgentName
-
 // AgentNameQueryOptional defines model for AgentNameQueryOptional.
 type AgentNameQueryOptional = AgentName
 
@@ -15711,9 +15675,6 @@ type ResourceScopeQuery = ResourceScope
 // ResourceSortByQuery defines model for ResourceSortByQuery.
 type ResourceSortByQuery string
 
-// SandboxNamePath Sandbox resource name.
-type SandboxNamePath = SandboxName
-
 // SecretSortByQuery defines model for SecretSortByQuery.
 type SecretSortByQuery string
 
@@ -15731,9 +15692,6 @@ type SkillSummarySortByQuery string
 
 // SortOrderQuery defines model for SortOrderQuery.
 type SortOrderQuery string
-
-// SpanIDQuery Lowercase hexadecimal OTLP span ID.
-type SpanIDQuery = SpanID
 
 // StartedAfterQuery defines model for StartedAfterQuery.
 type StartedAfterQuery = time.Time
@@ -15755,9 +15713,6 @@ type StepScopeID = string
 
 // ToDateQuery defines model for ToDateQuery.
 type ToDateQuery = openapi_types.Date
-
-// TraceIDQuery Lowercase hexadecimal OTLP trace ID.
-type TraceIDQuery = TraceID
 
 // UpdateSandboxQuery defines model for UpdateSandboxQuery.
 type UpdateSandboxQuery = bool
@@ -17295,7 +17250,7 @@ type ListSecretsParamsSortOrder string
 
 // PutSecretParams defines parameters for PutSecret.
 type PutSecretParams struct {
-	// UpdateSandbox When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
+	// UpdateSandbox When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Changing the sandbox requires permission to update it. Inherited Organisation sandboxes are not changed, and the response includes a warning.
 	UpdateSandbox *UpdateSandboxQuery `form:"update_sandbox,omitempty" json:"update_sandbox,omitempty"`
 }
 

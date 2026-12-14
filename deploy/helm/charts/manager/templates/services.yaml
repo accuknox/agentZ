@@ -18,7 +18,6 @@ spec:
   selector:
     {{- include "manager.selectorLabels" . | nindent 4 }}
 {{- end }}
-{{- if .Values.config.enableWebhooks }}
 ---
 apiVersion: v1
 kind: Service
@@ -35,5 +34,4 @@ spec:
       protocol: TCP
   selector:
     {{- include "manager.selectorLabels" . | nindent 4 }}
-{{- end }}
 {{- end }}

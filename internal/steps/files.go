@@ -49,6 +49,15 @@ const (
 	templatePrefix = "step-"
 )
 
+// tooLarge ends the gateway's refusal to store an oversized file. A failed
+// step finds it in its wait container's message to name the output.
+const tooLarge = " is over the 5 GiB limit of a step file"
+
+// TooLarge explains why the gateway refuses to store size bytes at key.
+func TooLarge(key string, size int64) string {
+	return fmt.Sprintf("%s%s: %d bytes", key, tooLarge, size)
+}
+
 // RunPrefix is the bucket prefix holding every file of one WorkflowRun.
 // Run UIDs never repeat, so a run recreated under an old name never sees
 // the old run's files.

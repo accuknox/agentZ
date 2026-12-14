@@ -342,7 +342,10 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 		strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrSessionID)),
 		strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrMCPSessionID)),
 	)
-	if sessionID == "" {
+	// MCP from revision 2026-07-28 has no sessions, so its gateway spans
+	// identify only the Agent.
+	mcpGateway := resourceAttrs["service.name"].GetStringValue() == "agentz-mcp-gateway"
+	if sessionID == "" && !mcpGateway {
 		return traceSpanEvent{}, errTraceSessionIDMissing
 	}
 

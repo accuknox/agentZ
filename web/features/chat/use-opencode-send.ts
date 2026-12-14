@@ -20,6 +20,7 @@ import { useRef, useState } from "react"
 import { toast } from "sonner"
 import { v4 as uuidv4 } from "uuid"
 import { uploadChatAttachments } from "./attachments"
+import type { AgentReady } from "./delivery"
 import { sessionDrafts, type SessionDraft } from "./drafts"
 import { updateSessionInfo, useSessionRemoved } from "./use-opencode-chat"
 
@@ -32,7 +33,7 @@ export type CreateSession = (input: {
 export type SendMessageInput = PromptInputMessage & {
   draft?: Pick<SessionDraft, "scope" | "id">
   agent?: SessionInfo["agent"]
-  model: ProviderModelItem
+  model?: ProviderModelItem
   sessionID?: string
   variant?: string
   delivery: ChatInputRequest["delivery"]
@@ -78,7 +79,8 @@ export function useOpencodeSend(
   workspaceId: string,
   sessionID: string | undefined,
   onSessionCreated: ((sessionID: string) => void) | undefined,
-  createSession: CreateSession | undefined
+  createSession: CreateSession | undefined,
+  agentReady: () => Promise<AgentReady>
 ) {
   const queryClient = useQueryClient()
   const [pendingSessionID, setPendingSessionID] = useState<string>()
@@ -153,13 +155,16 @@ export function useOpencodeSend(
         const preparedKey = ["chatPreparedInput", workspaceId, agentName, requestID] as const
         let request = queryClient.getQueriesData<PreparedInput>({ queryKey: preparedKey })[0]?.[1]
         let id = request?.sessionID ?? input.sessionID ?? createdSession.current
+        const ready = id && input.model ? input : await agentReady()
+        const { model, variant } = input.model ? input : ready
+        if (!model) throw new Error("No model is available")
         if (!id) {
           let session: SessionInfo
           setCreationStarted(true)
           if (createSession) {
             session = await createSession({
               text: input.text,
-              model: input.model,
+              model,
               onProgress: (progress) =>
                 setPending((current) =>
                   current.map((item) => (item.id === requestID ? { ...item, progress } : item))
@@ -170,9 +175,9 @@ export function useOpencodeSend(
             session = await client.session
               .create({
                 model: {
-                  id: input.model.modelID,
-                  providerID: input.model.providerID,
-                  variant: input.variant,
+                  id: model.modelID,
+                  providerID: model.providerID,
+                  variant,
                 },
               })
               .catch((error) => {
@@ -200,8 +205,8 @@ export function useOpencodeSend(
                 text: input.text.trim(),
                 attachments,
                 agent: input.agent,
-                variant: input.variant,
-                model: { modelID: input.model.modelID, providerID: input.model.providerID },
+                variant,
+                model: { modelID: model.modelID, providerID: model.providerID },
               },
             },
           }

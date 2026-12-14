@@ -93,14 +93,13 @@ export function AllowedHostsStep({
   const hostFieldInvalid = Boolean(allowedHostsError) || Boolean(draftError)
   const generalError =
     state.error &&
-    (!state.error.errors?.length ||
-      state.error.errors.some((error) => error.field !== "allowedHosts"))
+    (!state.error.errors?.length || state.error.errors.some((error) => !isHostField(error.field)))
       ? state.error
       : undefined
 
   React.useEffect(() => {
     const messages = state.error?.errors
-      ?.filter((error) => error.field === "allowedHosts")
+      ?.filter((error) => isHostField(error.field))
       .map((error) => error.message)
     if (!messages?.length) return
     setError("allowedHosts", {
@@ -109,6 +108,11 @@ export function AllowedHostsStep({
       types: { server: messages },
     })
   }, [setError, state.error])
+
+  const hostRejected = (host: string) =>
+    Object.values(allowedHostsError?.types ?? {})
+      .flat()
+      .some((message) => typeof message === "string" && message.startsWith(`${host}: `))
 
   function setAllowedHostsState(nextHosts: string[], nextDraft: string) {
     form.setValue("allowedHosts", nextHosts, {
@@ -166,8 +170,8 @@ export function AllowedHostsStep({
       <FieldSet>
         <FieldLegend>Allowed hosts</FieldLegend>
         <FieldDescription>
-          Add an exact domain or IP address, or an IPv4 or IPv6 CIDR range. `*.` matches one
-          subdomain label; `**.` matches any depth.
+          Add an exact domain, or an IPv4 or IPv6 CIDR range such as 203.0.113.7/32. `*.` matches
+          one subdomain label; `**.` matches any depth.
         </FieldDescription>
         <FieldGroup>
           <Field data-invalid={hostFieldInvalid}>
@@ -205,13 +209,15 @@ export function AllowedHostsStep({
           </Field>
           {hosts.length > 0 ? (
             <div className="flex flex-wrap gap-2">
-              {hosts.map((host) => (
+              {hosts.map((host, index) => (
                 <Button
                   key={host}
                   type="button"
                   variant="outline"
                   size="sm"
                   className="max-w-full"
+                  aria-label={`Remove ${host}`}
+                  aria-invalid={Boolean(allowedHostsError?.[index]) || hostRejected(host)}
                   onClick={() =>
                     setAllowedHostsState(
                       hosts.filter((item) => item !== host),
@@ -228,7 +234,13 @@ export function AllowedHostsStep({
           {draftError ? <FieldError errors={[{ message: draftError }]} /> : null}
           {allowedHostsError ? (
             <FieldError
-              errors={[allowedHostsError, ...hosts.map((_, index) => allowedHostsError[index])]}
+              errors={[
+                allowedHostsError,
+                ...hosts.map((host, index) => {
+                  const message = allowedHostsError[index]?.message
+                  return message ? { message: `${host}: ${message}` } : undefined
+                }),
+              ]}
             />
           ) : null}
         </FieldGroup>
@@ -262,4 +274,8 @@ export function AllowedHostsStep({
       </StepActions>
     </form>
   )
+}
+
+function isHostField(field: string) {
+  return field === "allowed_hosts" || field.startsWith("allowedHosts")
 }

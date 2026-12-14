@@ -69,6 +69,7 @@ async function TeamMembers({ params }: Props) {
     getTeamIdentity(orgSlug, teamId),
     getTeamMembers(orgSlug, teamId),
   ])
+  if (team === undefined) return <AdministrationState kind="forbidden" />
   if (!team || !members) return missingRoute()
 
   return (

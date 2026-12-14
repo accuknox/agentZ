@@ -351,21 +351,6 @@ test("a reverted steering message does not move the active response", () => {
   assert.deepEqual(reverted, [{ id: steer.id, text: "Feel free to use slang" }])
 })
 
-test("the latest todo list of the active turn is shown while it runs", () => {
-  const todos = [
-    { content: "Read code", status: "completed" },
-    { content: "Write roast", status: "in_progress" },
-  ]
-  const write = tool("call-todo", "todowrite", {
-    status: "completed",
-    input: { todos },
-    content: [{ type: "text", text: "Todos updated" }],
-    metadata: { todos },
-  })
-  assert.deepEqual(project([user, { ...assistant, content: [write] }], true).todos, todos)
-  assert.deepEqual(project([user, { ...assistant, content: [write] }], false).todos, [])
-})
-
 const workflowResult: SessionMessageSynthetic = {
   id: "msg_10",
   type: "synthetic",
@@ -392,7 +377,7 @@ test("workflow deliveries classify as quiet, update, failed or canceled", () => 
   assert.deepEqual(delivery("quiet"), [])
   assert.deepEqual(delivery("canceled"), [])
   assert.deepEqual(delivery("update"), ["assistant"])
-  assert.deepEqual(delivery("failed", "boom"), ["failed-delivery"])
+  assert.deepEqual(delivery("failed", "boom"), ["assistant", "failed-delivery"])
 })
 
 const triageRun = { workflow_name: "triage", name: "triage-x7k2p" }
@@ -460,7 +445,10 @@ test("a failed delivery shows the run it was reporting", () => {
       run: triageRun,
     },
   ]
-  assert.deepEqual(failed([workflowResult, workflowReply]), expected)
+  const [reply, ...rest] = failed([workflowResult, workflowReply])
+  assert.ok(reply?.type === "assistant")
+  assert.equal(reply.run, undefined)
+  assert.deepEqual(rest, expected)
   assert.deepEqual(failed([]), expected)
 })
 
@@ -775,4 +763,22 @@ test("guardrail feedback names the policy and content for buffered and streamed 
     assert.equal(buffered.body, "Remove personal data and retry.")
     assert.equal(buffered.label, `${content} blocked by policy named "quickies \\"PII\\""`)
   }
+})
+
+test("a workflow run's start reads as its instructions, not a person's message", () => {
+  const start: SessionMessageUser = {
+    id: "msg_01",
+    type: "user",
+    text: "Execute the workflow…\n\nFrozen workflow JSON:\n\n{}",
+    metadata: { "agentz.dev/workflow-run": "triage-x7k2p" },
+    time: { created: 1 },
+  }
+  const [row] = project([start, { ...assistant, time: { created: 2, completed: 3 } }]).rows
+  assert.deepEqual(row, {
+    type: "synthetic",
+    key: "synthetic:msg_01",
+    messageID: "msg_01",
+    label: "Workflow run instructions",
+    text: start.text,
+  })
 })

@@ -83,7 +83,6 @@ export const zBrowserRequest = z.object({
   reuseExistingTab: z.boolean().optional(),
   open: z.boolean().optional(),
   locator: z.string().optional(),
-  selector: z.string().optional(),
   x: z.number().optional(),
   y: z.number().optional(),
   button: z.enum(["left", "middle", "right"]).optional(),
@@ -284,15 +283,6 @@ export const zInferencePoolName = z
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
 /**
- * Sandbox resource name.
- */
-export const zSandboxName = z
-  .string()
-  .min(1)
-  .max(32)
-  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-
-/**
  * Immutable Skill resource name.
  */
 export const zSkillName = z
@@ -309,22 +299,6 @@ export const zMcpConnectionName = z
   .min(1)
   .max(32)
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-
-/**
- * Lowercase hexadecimal OTLP trace ID.
- */
-export const zTraceId = z
-  .string()
-  .length(32)
-  .regex(/^[0-9a-f]{32}$/)
-
-/**
- * Lowercase hexadecimal OTLP span ID.
- */
-export const zSpanId = z
-  .string()
-  .length(16)
-  .regex(/^[0-9a-f]{16}$/)
 
 export const zObservabilityAction = z.enum(["Allowed", "Blocked"])
 
@@ -1115,11 +1089,6 @@ export const zWorkspaceSlugPath = z.string().min(1).max(128)
 export const zEventTrailEventIdPath = z.string().min(1)
 
 /**
- * Agent name.
- */
-export const zAgentNameQuery = zAgentName
-
-/**
  * Optional Agent name.
  */
 export const zAgentNameQueryOptional = zAgentName
@@ -1198,11 +1167,6 @@ export const zInferencePoolNamePath = zInferencePoolName
  * Path relative to the agent workspace root.
  */
 export const zFilePathQuery = z.string().min(1).max(4096)
-
-/**
- * Sandbox name.
- */
-export const zSandboxNamePath = zSandboxName
 
 /**
  * Skill name.
@@ -1286,20 +1250,10 @@ export const zWorkflowScheduleSortByQuery = z.enum([
 ])
 
 /**
- * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
+ * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Changing the sandbox requires permission to update it. Inherited Organisation sandboxes are not changed, and the response includes a warning.
  *
  */
 export const zUpdateSandboxQuery = z.boolean().default(false)
-
-/**
- * Lowercase hexadecimal OTLP trace ID.
- */
-export const zTraceIdQuery = zTraceId
-
-/**
- * Lowercase hexadecimal OTLP span ID.
- */
-export const zSpanIdQuery = zSpanId
 
 /**
  * Optional root session ID.

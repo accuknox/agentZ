@@ -158,7 +158,20 @@ export function RoleEditor({ data }: { data: RoleEditorData | WorkspaceRoleEdito
   const direct = useWatch({ control: form.control, name: "grants" })
   const setDirect = (update: (values: RoleGrantInput[]) => RoleGrantInput[]) =>
     form.setValue("grants", update(form.getValues("grants")), { shouldDirty: true })
-  const [activeScope, setActiveScope] = useState(workspace?.id ?? "organisation")
+  const scopes = workspace
+    ? [{ id: workspace.id, label: workspace.name, detail: "Workspace" }]
+    : [
+        { id: "organisation", label: data.organization.name, detail: "Organization" },
+        ...data.workspaces.map((item) => ({
+          id: item.id,
+          label: item.name,
+          detail: "Workspace",
+        })),
+      ]
+  const grantedScopes = new Set(direct.map((grant) => grant.workspaceId ?? "organisation"))
+  const [activeScope, setActiveScope] = useState(
+    () => scopes.find((scope) => grantedScopes.has(scope.id))?.id ?? workspace?.id ?? "organisation"
+  )
   const [dismissedPreview, setDismissedPreview] = useState<RoleFormState["preview"]>()
   const selected = useMemo(
     () =>
@@ -194,16 +207,6 @@ export function RoleEditor({ data }: { data: RoleEditorData | WorkspaceRoleEdito
   const impactOpen = Boolean(
     role && previewValid && state.preview && state.preview !== dismissedPreview
   )
-  const scopes = workspace
-    ? [{ id: workspace.id, label: workspace.name, detail: "Workspace" }]
-    : [
-        { id: "organisation", label: data.organization.name, detail: "Organization" },
-        ...data.workspaces.map((item) => ({
-          id: item.id,
-          label: item.name,
-          detail: "Workspace",
-        })),
-      ]
   const directKeys = new Set(direct.map(key))
   const baselineKeys = new Set(baseline.map(key))
   const changes = [
@@ -324,6 +327,7 @@ export function RoleEditor({ data }: { data: RoleEditorData | WorkspaceRoleEdito
                       <SelectItem key={scope.id} value={scope.id}>
                         {scope.id === "organisation" ? <Building2 /> : <PanelsTopLeft />}
                         {scope.label} · {scope.detail}
+                        {grantedScopes.has(scope.id) ? " · Has permissions" : ""}
                         {dirtyScopes.has(scope.id) ? " · Unsaved changes" : ""}
                       </SelectItem>
                     ))}
@@ -336,9 +340,9 @@ export function RoleEditor({ data }: { data: RoleEditorData | WorkspaceRoleEdito
         {!workspace && role?.systemRole === "superadmin" ? (
           <Alert variant="warning">
             <TriangleAlert aria-hidden="true" />
-            <AlertTitle>Full Organisation authorization bypass</AlertTitle>
+            <AlertTitle>Full Organization authorization bypass</AlertTitle>
             <AlertDescription>
-              Superadmin grants every current and future Organisation and Workspace capability.
+              Superadmin grants every current and future Organization and Workspace capability.
             </AlertDescription>
           </Alert>
         ) : null}
@@ -372,12 +376,16 @@ export function RoleEditor({ data }: { data: RoleEditorData | WorkspaceRoleEdito
               <CardAction>
                 <Popover>
                   <PopoverTrigger asChild>
-                    <Button type="button" variant="outline">
+                    <Button id="role-add-permissions" type="button" variant="outline">
                       <Plus data-icon="inline-start" />
                       Add permissions
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent align="end" className="w-80 p-0 sm:w-96">
+                  <PopoverContent
+                    align="end"
+                    aria-labelledby="role-add-permissions"
+                    className="w-80 p-0 sm:w-96"
+                  >
                     <Command>
                       <CommandInput placeholder="Search permissions…" />
                       <CommandList>

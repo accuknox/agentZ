@@ -13,6 +13,7 @@ import {
   startOAuthSecretFormAction,
 } from "@/features/secrets/actions"
 import { listSecretsCachedQuery } from "@/data/secret.queries"
+import { listAgentsCachedQuery } from "@/data/agent.queries"
 import { resolveWorkspace } from "@/data/workspaces"
 import { SecretsFilters, SecretsFiltersSkeleton } from "@/features/secrets/secrets-filters"
 import { NewSecretButton } from "@/features/secrets/new-secret-button"
@@ -105,11 +106,20 @@ async function loadSecrets({
   const readableAgents = state.agents
   const firstReadableAgent = readableAgents[0]
   if (!firstReadableAgent) {
+    const allAgents = await listAgentsCachedQuery(undefined, workspace.workspace.id)
     return {
       body: (
         <div className="mt-6">
           <RememberPageSelection {...state} />
-          <AdministrationState kind="forbidden" />
+          {!allAgents.error && allAgents.agents.length === 0 ? (
+            <AdministrationState
+              kind="empty"
+              title="No agents available"
+              description="Secrets belong to an agent. Create an agent first."
+            />
+          ) : (
+            <AdministrationState kind="forbidden" />
+          )}
         </div>
       ),
     }

@@ -44,8 +44,8 @@ func TestActiveScheduledRun(t *testing.T) {
 	}
 }
 
-// TestWaitForRun returns once the run ends, including when it settles without
-// a phase, and gives up on a deleted run instead of waiting forever.
+// TestWaitForRun returns once the run ends and gives up on a deleted run
+// instead of waiting forever.
 func TestWaitForRun(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
@@ -56,13 +56,13 @@ func TestWaitForRun(t *testing.T) {
 		Name:      "nightly",
 		Namespace: "workspace",
 	}}
-	settled := ScheduledRun(schedule, "nightly-settled")
-	settled.Status.CompletedAt = new(metav1.Now())
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(settled).Build()
+	ended := ScheduledRun(schedule, "nightly-ended")
+	ended.Status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ended).Build()
 
-	got, err := waitForRun(t.Context(), c, client.ObjectKeyFromObject(settled))
-	if err != nil || got.Name != settled.Name {
-		t.Fatalf("settled run = %v, %v", got, err)
+	got, err := waitForRun(t.Context(), c, client.ObjectKeyFromObject(ended))
+	if err != nil || got.Name != ended.Name {
+		t.Fatalf("ended run = %v, %v", got, err)
 	}
 	_, err = waitForRun(t.Context(), c, client.ObjectKey{Namespace: "workspace", Name: "nightly-deleted"})
 	if !errors.Is(err, ErrRunUnsuccessful) {

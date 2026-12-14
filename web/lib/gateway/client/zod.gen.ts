@@ -1036,7 +1036,6 @@ export const zBrowserRequest = z.object({
   reuseExistingTab: z.boolean().optional(),
   open: z.boolean().optional(),
   locator: z.string().optional(),
-  selector: z.string().optional(),
   x: z.number().optional(),
   y: z.number().optional(),
   button: z.enum(["left", "middle", "right"]).optional(),
@@ -2118,50 +2117,6 @@ export const zUpdateAgentRequest = z.object({
   opencode: zAgentOpencodeConfig.optional(),
 })
 
-export const zTrace = z.object({
-  trace_id: zTraceId,
-  agent_name: zAgentName,
-  root_span_id: zOptionalSpanId,
-  started_at: z.iso.datetime({ offset: true }),
-  ended_at: z.iso.datetime({ offset: true }),
-  duration_ns: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  duration_ms: z.number().gte(0),
-  span_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  error_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  tool_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  model_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  input_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  output_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cached_input_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cached_write_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cost_usd: z.number().gte(0),
-  status_code: z.string(),
-  updated_at: z.iso.datetime({ offset: true }),
-})
-
-export const zListTracesResponse = z.object({
-  traces: z.array(zTrace),
-  next_page_token: z.string(),
-})
-
 export const zTraceSession = z.object({
   trace_id: zTraceId,
   session_id: z.string(),
@@ -2710,7 +2665,7 @@ export const zSecretKey = z
 export const zSecretValue = z.string().max(49152)
 
 /**
- * Allowed request host. Use an exact hostname, wildcard hostname with a leading "*." or "**.", exact IPv4/IPv6 address, or IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain.
+ * Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and in-cluster destinations are rejected.
  *
  */
 export const zSecretHost = z.string().min(1).max(253)
@@ -4997,11 +4952,6 @@ export const zWorkspaceSlugPath = z.string().min(1).max(128)
 export const zEventTrailEventIdPath = z.string().min(1)
 
 /**
- * Agent name.
- */
-export const zAgentNameQuery = zAgentName
-
-/**
  * Optional Agent name.
  */
 export const zAgentNameQueryOptional = zAgentName
@@ -5080,11 +5030,6 @@ export const zInferencePoolNamePath = zInferencePoolName
  * Path relative to the agent workspace root.
  */
 export const zFilePathQuery = z.string().min(1).max(4096)
-
-/**
- * Sandbox name.
- */
-export const zSandboxNamePath = zSandboxName
 
 /**
  * Skill name.
@@ -5168,20 +5113,10 @@ export const zWorkflowScheduleSortByQuery = z.enum([
 ])
 
 /**
- * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
+ * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Changing the sandbox requires permission to update it. Inherited Organisation sandboxes are not changed, and the response includes a warning.
  *
  */
 export const zUpdateSandboxQuery = z.boolean().default(false)
-
-/**
- * Lowercase hexadecimal OTLP trace ID.
- */
-export const zTraceIdQuery = zTraceId
-
-/**
- * Lowercase hexadecimal OTLP span ID.
- */
-export const zSpanIdQuery = zSpanId
 
 /**
  * Optional root session ID.

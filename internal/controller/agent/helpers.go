@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -49,7 +50,6 @@ const (
 	opencodeInstructionKey      = "instruction.md"
 	opencodePhilosophyPath      = opencodeConfigDir + "/" + opencodePhilosophyKey
 	opencodeUnslopPath          = opencodeConfigDir + "/" + opencodeUnslopKey
-	opencodeInstructionPath     = opencodeConfigDir + "/" + opencodeInstructionKey
 	agentClaimVolume            = "agent-claim"
 	claimRootMount              = "/pvc"
 	homeSubPath                 = "home"
@@ -77,6 +77,12 @@ const (
 	filesystemTempVolume        = "filesystem-tmp"
 	filesystemPort              = int32(4097)
 )
+
+// opencodeInstructionPath is a subPath mount of the config volume. OpenCode
+// remembers each session's instruction files by resolved path, and a ConfigMap
+// volume's files resolve into a directory named for each pod's mount, so every
+// restart would tell resumed sessions their instructions changed.
+const opencodeInstructionPath = "/etc/agentz/instructions/" + opencodeInstructionKey
 
 // OpenCode reads its service config, which holds the server password, from
 // $XDG_CONFIG_HOME/opencode. The environment provides /etc/opencode read-only,
@@ -111,28 +117,31 @@ func podCreateFailure(dep *appsv1.Deployment) error {
 
 // RuntimeConfig configures controller-side launch defaults.
 type RuntimeConfig struct {
-	BrowserImage                     string
-	BrowserSeccompProfile            string
-	AgentDefaultImage                string
-	GatewayURL                       string
-	OpenBaoAddr                      string
-	OpenBaoSecretMountPath           string
-	ControllerImage                  string
-	SinjectorCASecretName            string
-	SinjectorCASecretCertKey         string
-	SinjectorCASecretKeyKey          string
-	SinjectorCASecretBundleKey       string
-	SinjectorCACertPath              string
-	SinjectorCAKeyPath               string
-	AgentCABundlePath                string
-	OpenBaoK8sAuthMountPath          string
-	SinjectorOpenBaoK8sAuthTokenPath string
-	GatewayTokenAudience             string
-	SkillStore                       skill.Config
-	TenantPods                       resources.TenantPods
-	Tiers                            resources.Tiers
+	BrowserImage          string
+	BrowserSeccompProfile string
+	AgentDefaultImage     string
+	GatewayURL            string
+	// TraceEndpoint receives the traces of Agents that set no endpoint of their own.
+	TraceEndpoint           string
+	OpenBaoAddr             string
+	OpenBaoSecretMountPath  string
+	ControllerImage         string
+	SinjectorCASecretName   string
+	OpenBaoK8sAuthMountPath string
+	GatewayTokenAudience    string
+	SkillStore              skill.Config
+	TenantPods              resources.TenantPods
+	Tiers                   resources.Tiers
 	// ImagePullSecrets reference the Workspace's registry pull Secret copy.
 	ImagePullSecrets []corev1.LocalObjectReference
+}
+
+// traceEndpoint is where the Agent exports traces, or empty when it exports none.
+func (r *Reconciler) traceEndpoint(agt *agentzv1alpha1.Agent) string {
+	if !agt.Spec.Telemetry.Enabled {
+		return ""
+	}
+	return cmp.Or(agt.Spec.Telemetry.TraceEndpoint, r.Config.TraceEndpoint)
 }
 
 const (

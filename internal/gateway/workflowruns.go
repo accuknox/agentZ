@@ -180,6 +180,18 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("marshal workflow run inputs: %w", err)))
 		return
 	}
+	timeoutSeconds := ptr.Deref(timeout, defaultRunTimeoutSeconds)
+	if key != "" {
+		existing, err := workflow.KeyedRun(r.Context(), s.kube.client, ns, agentName, workflowName, rawInputs, timeoutSeconds, key)
+		if err != nil {
+			apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))
+			return
+		}
+		if existing != nil {
+			apiutil.WriteJSON(w, http.StatusAccepted, existing)
+			return
+		}
+	}
 
 	fields, err := workflow.ValidateRunInputs(r.Context(), s.db.pool, ns, agentName, workflowName, rawInputs)
 	if err != nil {
@@ -201,7 +213,6 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 	defer release()
-	timeoutSeconds := ptr.Deref(timeout, defaultRunTimeoutSeconds)
 	resp, err := workflow.CreateDirectRun(r.Context(), s.kube.client, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key, delivery)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))

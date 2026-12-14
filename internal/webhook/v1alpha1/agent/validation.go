@@ -143,6 +143,10 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 			path := specPath.Child("env").Index(i).Child("valueFrom")
 			allErrs = append(allErrs, field.Forbidden(path, "env values must be literal"))
 		}
+		if agentzv1alpha1.IsPlatformEnvName(item.Name) {
+			path := specPath.Child("env").Index(i).Child("name")
+			allErrs = append(allErrs, field.Invalid(path, item.Name, "is reserved by the platform"))
+		}
 	}
 
 	namePath := field.NewPath("metadata", "name")

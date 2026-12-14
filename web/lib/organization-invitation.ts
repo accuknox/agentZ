@@ -23,7 +23,7 @@ type MembershipInput = {
   userId: string
 }
 
-export async function createOrganizationMembership(input: MembershipInput): Promise<Date> {
+export async function createOrganizationMembership(input: MembershipInput) {
   const now = dayjs().toDate()
   const memberId = generateId()
   await input.db.insert(schema.members).values({
@@ -58,7 +58,7 @@ export async function createOrganizationMembership(input: MembershipInput): Prom
     .update(schema.sessions)
     .set({ activeOrganizationId: input.organizationId })
     .where(eq(schema.sessions.token, input.sessionToken))
-  return now
+  return { memberId, now }
 }
 
 export function organizationInvitation() {
@@ -180,7 +180,7 @@ export function organizationInvitation() {
               return { kind: "unavailable" as const }
             }
 
-            const now = await createOrganizationMembership({
+            const { memberId, now } = await createOrganizationMembership({
               db: tx,
               organizationId: organization.id,
               userId: session.user.id,
@@ -201,7 +201,7 @@ export function organizationInvitation() {
               id: `event-trail-${generateId()}`,
               organizationId: organization.id,
               result: "succeeded",
-              targetId: invitation.id,
+              targetId: memberId,
               targetType: "organization_membership",
             })
 

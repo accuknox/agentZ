@@ -16,7 +16,7 @@ import {
 import { ask } from "../lib/permission"
 
 const maxFileBytes = 8 * 1024 * 1024
-const agentHome = process.env.AGENTZ_HOME ?? "/home/agentz"
+const agentHome = "/home/agentz"
 
 const inlineRecords = zPublishDashboardDataRequest.shape.records.describe(
   "Publish 1-100 small records inline when they are already in context."

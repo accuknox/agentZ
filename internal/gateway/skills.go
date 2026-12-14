@@ -235,7 +235,7 @@ func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName 
 		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
 	}
-	_, err := s.storage.skills.VersionSummary(r.Context(), ns, skillName, req.Version)
+	description, err := s.storage.skills.VersionDescription(r.Context(), ns, skillName, req.Version)
 	if errors.Is(err, fs.ErrNotExist) {
 		apiutil.WriteError(w, r, apiutil.NotFound("immutable skill version not found", err))
 		return
@@ -250,9 +250,7 @@ func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName 
 		current.Spec.Version = req.Version
 		current.Spec.StoragePath = storagePath
 		current.Spec.LastModifiedByUserID = access.userID
-		if req.Description != nil {
-			current.Spec.Description = *req.Description
-		}
+		current.Spec.Description = ptr.Deref(req.Description, description)
 	})
 	if err != nil {
 		s.rejectResource(w, r, access, skillName, mapKubeHTTPError("update skill", err))

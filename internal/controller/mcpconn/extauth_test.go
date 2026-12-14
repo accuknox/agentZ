@@ -50,13 +50,15 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 		rbacv1.AddToScheme,
 		gwv1.Install,
 		agentzv1alpha1.AddToScheme,
+		ciliumv2.AddToScheme,
 	}
 	for _, add := range adders {
 		if err := add(scheme); err != nil {
 			t.Fatalf("add scheme: %v", err)
 		}
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, allowed, foreign).Build()
+	policy := &ciliumv2.CiliumNetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: mcp.ExtAuthServiceName, Namespace: ns.Name}}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ns, allowed, foreign, policy).Build()
 	r := &ExtAuthRuntimeReconciler{Client: c}
 	access, err := r.workspaceAccess(t.Context(), ns)
 	if err != nil {
@@ -121,6 +123,9 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 		if err := c.Get(t.Context(), guardrailKey, object); !apierrors.IsNotFound(err) {
 			t.Fatalf("disabled runtime retained guardrail access %T: %v", object, err)
 		}
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(policy), &ciliumv2.CiliumNetworkPolicy{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("disabled runtime retained its egress policy: %v", err)
 	}
 }
 
@@ -381,5 +386,64 @@ func TestPruneAuthPoliciesRespectsConnectionScope(t *testing.T) {
 	}
 	if err := r.Get(t.Context(), key, &agw.AgentgatewayPolicy{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("owner cleanup left stale policy: %v", err)
+	}
+}
+
+func TestReconcileExtAuthDeploymentAvailabilityAndRollout(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &ExtAuthRuntimeReconciler{
+		Client:                  c,
+		ControllerImage:         "agentz:test",
+		OpenBaoAddr:             "http://openbao.openbao.svc.cluster.local:8200",
+		OpenBaoSecretMountPath:  "kv",
+		OpenBaoK8sAuthMountPath: "kubernetes",
+	}
+	scope := extAuthScope{
+		namespace: "org-a",
+		labels: map[string]string{
+			"app.kubernetes.io/name":       extAuthLabelName,
+			"app.kubernetes.io/managed-by": "agentz-extauth-controller",
+		},
+	}
+	if err := r.reconcileExtAuthDeployment(t.Context(), scope); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKey{Namespace: scope.namespace, Name: mcp.ExtAuthServiceName}
+	dep := &appsv1.Deployment{}
+	if err := c.Get(t.Context(), key, dep); err != nil {
+		t.Fatal(err)
+	}
+	if dep.Spec.Replicas == nil || *dep.Spec.Replicas != extAuthReplicas {
+		t.Fatalf("replicas = %v, want %d", dep.Spec.Replicas, extAuthReplicas)
+	}
+	if dep.Spec.Strategy.RollingUpdate == nil || dep.Spec.Strategy.RollingUpdate.MaxUnavailable.IntVal != 0 {
+		t.Fatalf("strategy = %+v, want maxUnavailable 0", dep.Spec.Strategy)
+	}
+	probe := dep.Spec.Template.Spec.Containers[0].ReadinessProbe
+	if probe == nil || probe.GRPC == nil || probe.GRPC.Port != mcp.ExtAuthPort {
+		t.Fatalf("readiness probe = %+v, want gRPC on %d", probe, mcp.ExtAuthPort)
+	}
+	if dep.Spec.Template.Spec.Affinity == nil || dep.Spec.Template.Spec.Affinity.PodAntiAffinity == nil {
+		t.Fatal("missing pod anti-affinity on extauth deployment")
+	}
+
+	const restartedAt = "2026-12-14T06:10:26Z"
+	dep.Spec.Template.Annotations = map[string]string{"kubectl.kubernetes.io/restartedAt": restartedAt}
+	if err := c.Update(t.Context(), dep); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reconcileExtAuthDeployment(t.Context(), scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), key, dep); err != nil {
+		t.Fatal(err)
+	}
+	if got := dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]; got != restartedAt {
+		t.Fatalf("restartedAt = %q, want %q", got, restartedAt)
 	}
 }

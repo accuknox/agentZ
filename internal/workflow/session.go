@@ -16,6 +16,11 @@ func MessageID(at time.Time, suffix string) string {
 	return fmt.Sprintf("msg_%012x%s", (at.UnixMilli()<<12)&0xffffffffffff, suffix)
 }
 
+// RunMetadataKey names the workflow run a session executes, and marks the
+// message that starts it. Only AgentZ marks messages with it, so the gateway
+// drops it from callers' messages.
+const RunMetadataKey = "agentz.dev/workflow-run"
+
 // ErrSessionNotFound reports an OpenCode session that no longer exists.
 var ErrSessionNotFound = errors.New("session not found")
 

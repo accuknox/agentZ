@@ -35,6 +35,10 @@ func (c *readBufferedConn) Read(p []byte) (int, error) {
 // or raw passthrough.
 func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if !p.allowed.permits(r.Host) {
+		http.Error(w, "destination is not allowed by the sandbox", http.StatusForbidden)
+		return
+	}
 
 	hijacker, ok := w.(http.Hijacker)
 	if !ok {
@@ -54,7 +58,7 @@ func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		host += ":443"
 	}
 
-	upstream, err := net.Dial("tcp", host)
+	upstream, err := p.dialer.DialContext(ctx, "tcp", host)
 	if err != nil {
 		slog.ErrorContext(ctx, "dial upstream failed", slog.Any("err", err))
 		_, _ = client.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))

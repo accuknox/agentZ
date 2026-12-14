@@ -1,15 +1,18 @@
 import { deleteTeamAction } from "@/features/teams/actions"
 import { DestructiveConfirmationDialog } from "@/components/destructive-confirmation-dialog"
+import type { DestructiveImpactItem } from "@/data/operations"
 
 export function TeamDelete({
   confirmation,
   fingerprint,
+  items,
   orgSlug,
   teamId,
   teamName,
 }: {
   confirmation: string
   fingerprint: string
+  items: DestructiveImpactItem[]
   orgSlug: string
   teamId: string
   teamName: string
@@ -21,6 +24,7 @@ export function TeamDelete({
         action={deleteTeamAction.bind(null, orgSlug, teamId)}
         confirmation={confirmation}
         fingerprint={fingerprint}
+        items={items}
         submitLabel="Delete Team"
         successMessage="Team deleted"
         title={`Delete ${teamName}?`}

@@ -3166,6 +3166,8 @@ paths:
                 $ref: '#/components/schemas/PutSecretsResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -6170,14 +6172,6 @@ components:
         type: string
         minLength: 1
 
-    AgentNameQuery:
-      name: agent_name
-      in: query
-      required: true
-      description: Agent name.
-      schema:
-        $ref: '#/components/schemas/AgentName'
-
     AgentNameQueryOptional:
       name: agent_name
       in: query
@@ -6327,14 +6321,6 @@ components:
         type: string
         minLength: 1
         maxLength: 4096
-
-    SandboxNamePath:
-      name: name
-      in: path
-      required: true
-      description: Sandbox name.
-      schema:
-        $ref: '#/components/schemas/SandboxName'
 
     SkillNamePath:
       name: skillName
@@ -6505,27 +6491,12 @@ components:
       required: false
       description: >
         When true, append compatible secret hosts that are missing from the
-        agent sandbox allowed host list before creating the secret. Inherited
-        Organisation sandboxes are not changed, and the response includes a warning.
+        agent sandbox allowed host list before creating the secret. Changing the
+        sandbox requires permission to update it. Inherited Organisation
+        sandboxes are not changed, and the response includes a warning.
       schema:
         type: boolean
         default: false
-
-    TraceIDQuery:
-      name: trace_id
-      in: query
-      required: true
-      description: Lowercase hexadecimal OTLP trace ID.
-      schema:
-        $ref: '#/components/schemas/TraceID'
-
-    SpanIDQuery:
-      name: span_id
-      in: query
-      required: true
-      description: Lowercase hexadecimal OTLP span ID.
-      schema:
-        $ref: '#/components/schemas/SpanID'
 
     SessionIDQuery:
       name: session_id
@@ -8979,8 +8950,6 @@ components:
         open:
           type: boolean
         locator:
-          type: string
-        selector:
           type: string
         x:
           type: number
@@ -11682,18 +11651,6 @@ components:
           maxLength: 32000
           description: Additional Markdown instructions. Omit to preserve saved instructions, or send an empty string to clear them. Limited to 32000 Unicode characters.
 
-    ListTracesResponse:
-      type: object
-      additionalProperties: false
-      properties:
-        traces:
-          type: array
-          items:
-            $ref: '#/components/schemas/Trace'
-        next_page_token:
-          type: string
-      required: [traces, next_page_token]
-
     ListTraceSessionsResponse:
       type: object
       additionalProperties: false
@@ -11705,91 +11662,6 @@ components:
         next_page_token:
           type: string
       required: [trace_sessions, next_page_token]
-
-    Trace:
-      type: object
-      additionalProperties: false
-      properties:
-        trace_id:
-          $ref: '#/components/schemas/TraceID'
-        agent_name:
-          $ref: '#/components/schemas/AgentName'
-        root_span_id:
-          $ref: '#/components/schemas/OptionalSpanID'
-        started_at:
-          type: string
-          format: date-time
-        ended_at:
-          type: string
-          format: date-time
-        duration_ns:
-          type: integer
-          format: int64
-          minimum: 0
-        duration_ms:
-          type: number
-          format: double
-          minimum: 0
-        span_count:
-          type: integer
-          format: int64
-          minimum: 0
-        error_count:
-          type: integer
-          format: int64
-          minimum: 0
-        tool_count:
-          type: integer
-          format: int64
-          minimum: 0
-        model_count:
-          type: integer
-          format: int64
-          minimum: 0
-        input_tokens:
-          type: integer
-          format: int64
-          minimum: 0
-        output_tokens:
-          type: integer
-          format: int64
-          minimum: 0
-        cached_input_tokens:
-          type: integer
-          format: int64
-          minimum: 0
-        cached_write_tokens:
-          type: integer
-          format: int64
-          minimum: 0
-        cost_usd:
-          type: number
-          format: double
-          minimum: 0
-        status_code:
-          type: string
-        updated_at:
-          type: string
-          format: date-time
-      required:
-      - trace_id
-      - agent_name
-      - root_span_id
-      - started_at
-      - ended_at
-      - duration_ns
-      - duration_ms
-      - span_count
-      - error_count
-      - tool_count
-      - model_count
-      - input_tokens
-      - output_tokens
-      - cached_input_tokens
-      - cached_write_tokens
-      - cost_usd
-      - status_code
-      - updated_at
 
     TraceSession:
       type: object
@@ -12514,10 +12386,11 @@ components:
       minLength: 1
       maxLength: 253
       description: >
-        Allowed request host. Use an exact hostname, wildcard hostname with a
-        leading "*." or "**.", exact IPv4/IPv6 address, or IPv4/IPv6 CIDR
-        range. "*." matches exactly a subdomain label, while "**." matches
-        any subdomain depth. Wildcards do not match the apex domain.
+        Allowed request host. Use an exact public hostname, wildcard hostname
+        with a leading "*." or "**.", exact public IPv4/IPv6 address, or public
+        IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while
+        "**." matches any subdomain depth. Wildcards do not match the apex
+        domain. Private, reserved and in-cluster destinations are rejected.
 
     SecretType:
       type: string

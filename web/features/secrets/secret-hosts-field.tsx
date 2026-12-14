@@ -85,7 +85,7 @@ export function SecretHostsField({
             setDraftError(undefined)
             tags.inputProps.onPaste(event)
           }}
-          placeholder="api.example.com, *.example.com, **.example.com, 10.0.0.0/24"
+          placeholder="api.example.com, *.example.com, **.example.com, 203.0.113.0/24"
           className="font-mono"
           aria-invalid={invalid || Boolean(draftError)}
           aria-required="true"

@@ -3,6 +3,7 @@
 import type { Route } from "next"
 import dynamic from "next/dynamic"
 import { useLayoutEffect, useState } from "react"
+import type { DestructiveImpactItem } from "@/data/operations"
 import { ShieldOffIcon, Trash2Icon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -29,6 +30,7 @@ export type DestructiveConfirmationProps = {
   ) => Promise<DestructiveConfirmationState>
   confirmation: string
   fingerprint: string
+  items: DestructiveImpactItem[]
   kind?: "delete" | "disable"
   onOpenChange?: (open: boolean) => void
   open?: boolean
@@ -89,4 +91,5 @@ type DestructiveConfirmationState = {
   error?: string
   fingerprint?: string
   href?: Route
+  items?: DestructiveImpactItem[]
 }

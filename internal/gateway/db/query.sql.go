@@ -120,7 +120,7 @@ type GatewayAgentActivityRow struct {
 }
 
 // Busy checkouts are where a Coding Agent may run turns; the caller confirms
-// them against the Agent, since a mirrored status goes stale without a reader.
+// them against the Agent, since a mirrored status lags the Agent.
 func (q *Queries) GatewayAgentActivity(ctx context.Context, arg GatewayAgentActivityParams) (GatewayAgentActivityRow, error) {
 	row := q.db.QueryRow(ctx, gatewayAgentActivity, arg.WorkspaceID, arg.AgentName)
 	var i GatewayAgentActivityRow
@@ -712,7 +712,7 @@ const gatewayCompleteBackgroundInput = `-- name: GatewayCompleteBackgroundInput 
 UPDATE chat_inputs SET completed_at = now(), outcome = $1, content = '{}'::jsonb,
   revision = revision + 1, updated_at = now()
  WHERE chat_inputs.id = $2 AND origin <> 'user' AND completed_at IS NULL
- RETURNING chat_inputs.id, chat_inputs.sequence, chat_inputs.workspace_id, chat_inputs.agent_name, chat_inputs.session_id, chat_inputs.organization_id, chat_inputs.author_id, chat_inputs.author_name, chat_inputs.directory, chat_inputs.resume, chat_inputs.content, chat_inputs.delivery, chat_inputs.state, chat_inputs.revision, chat_inputs.message_id, chat_inputs.error, chat_inputs.created_at, chat_inputs.updated_at, chat_inputs.origin, chat_inputs.source_id, chat_inputs.part_id, chat_inputs.generation, chat_inputs.completed_at, chat_inputs.outcome, chat_inputs.workflow_name, chat_inputs.workflow_run_name, chat_inputs.stopped
+ RETURNING chat_inputs.id, chat_inputs.sequence, chat_inputs.workspace_id, chat_inputs.agent_name, chat_inputs.session_id, chat_inputs.organization_id, chat_inputs.author_id, chat_inputs.author_name, chat_inputs.directory, chat_inputs.resume, chat_inputs.content, chat_inputs.delivery, chat_inputs.state, chat_inputs.revision, chat_inputs.message_id, chat_inputs.error, chat_inputs.created_at, chat_inputs.updated_at, chat_inputs.origin, chat_inputs.source_id, chat_inputs.generation, chat_inputs.completed_at, chat_inputs.outcome, chat_inputs.workflow_name, chat_inputs.workflow_run_name, chat_inputs.stopped
 `
 
 type GatewayCompleteBackgroundInputParams struct {
@@ -744,7 +744,6 @@ func (q *Queries) GatewayCompleteBackgroundInput(ctx context.Context, arg Gatewa
 		&i.UpdatedAt,
 		&i.Origin,
 		&i.SourceID,
-		&i.PartID,
 		&i.Generation,
 		&i.CompletedAt,
 		&i.Outcome,
@@ -1119,7 +1118,7 @@ WHERE chat_inputs.workspace_id = EXCLUDED.workspace_id
   AND chat_inputs.author_id = EXCLUDED.author_id
   AND chat_inputs.content = EXCLUDED.content
   AND chat_inputs.delivery = EXCLUDED.delivery
-RETURNING id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped
+RETURNING id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped
 `
 
 type GatewayCreateChatInputParams struct {
@@ -1170,7 +1169,6 @@ func (q *Queries) GatewayCreateChatInput(ctx context.Context, arg GatewayCreateC
 		&i.UpdatedAt,
 		&i.Origin,
 		&i.SourceID,
-		&i.PartID,
 		&i.Generation,
 		&i.CompletedAt,
 		&i.Outcome,
@@ -1925,10 +1923,10 @@ WITH destination AS (
   ORDER BY i.sequence LIMIT 1
 ), created AS (
   INSERT INTO chat_inputs (id, workspace_id, agent_name, session_id, organization_id,
-    author_id, author_name, directory, content, delivery, origin, source_id, part_id, generation)
+    author_id, author_name, directory, content, delivery, origin, source_id, generation)
   SELECT $8::uuid, d.workspace_id, d.agent_name, d.session_id, $9::text,
     $7::text, $10::text, '/home/agentz', '{}'::jsonb, 'queue', 'step_result',
-    ($8::uuid)::text, 'prt_' || replace(gen_random_uuid()::text, '-', ''), d.generation
+    ($8::uuid)::text, d.generation
   FROM destination d
   WHERE EXISTS (SELECT 1 FROM unclaimed) AND NOT EXISTS (SELECT 1 FROM pending)
   RETURNING id
@@ -1989,11 +1987,10 @@ func (q *Queries) GatewayEnqueueStepResults(ctx context.Context, arg GatewayEnqu
 
 const gatewayEnqueueWorkflowSession = `-- name: GatewayEnqueueWorkflowSession :exec
 INSERT INTO chat_inputs(id,workspace_id,agent_name,session_id,organization_id,author_id,
- author_name,directory,content,delivery,origin,source_id,part_id,generation,
+ author_name,directory,content,delivery,origin,source_id,generation,
  workflow_name,workflow_run_name)
 SELECT gen_random_uuid(),s.workspace_id,s.agent_name,s.session_id,w.organization_id,u.id,
- u.name,'/home/agentz',$1,'queue','workflow_result',$2,
- 'prt_' || replace(gen_random_uuid()::text,'-',''),s.generation,
+ u.name,'/home/agentz',$1,'queue','workflow_result',$2,s.generation,
  $3::text,$4::text
 FROM chat_sessions s JOIN workspaces w ON w.id=s.workspace_id
 JOIN agent_owners o ON o.workspace_id=s.workspace_id AND o.agent_name=s.agent_name
@@ -2120,7 +2117,7 @@ func (q *Queries) GatewayExpireChatSessions(ctx context.Context, arg GatewayExpi
 const gatewayFailBackgroundInput = `-- name: GatewayFailBackgroundInput :one
 UPDATE chat_inputs SET completed_at = now(), outcome = 'failed', error = $1,
   state = 'failed', revision = revision + 1, updated_at = now()
- WHERE chat_inputs.id = $2 AND origin <> 'user' AND completed_at IS NULL RETURNING chat_inputs.id, chat_inputs.sequence, chat_inputs.workspace_id, chat_inputs.agent_name, chat_inputs.session_id, chat_inputs.organization_id, chat_inputs.author_id, chat_inputs.author_name, chat_inputs.directory, chat_inputs.resume, chat_inputs.content, chat_inputs.delivery, chat_inputs.state, chat_inputs.revision, chat_inputs.message_id, chat_inputs.error, chat_inputs.created_at, chat_inputs.updated_at, chat_inputs.origin, chat_inputs.source_id, chat_inputs.part_id, chat_inputs.generation, chat_inputs.completed_at, chat_inputs.outcome, chat_inputs.workflow_name, chat_inputs.workflow_run_name, chat_inputs.stopped
+ WHERE chat_inputs.id = $2 AND origin <> 'user' AND completed_at IS NULL RETURNING chat_inputs.id, chat_inputs.sequence, chat_inputs.workspace_id, chat_inputs.agent_name, chat_inputs.session_id, chat_inputs.organization_id, chat_inputs.author_id, chat_inputs.author_name, chat_inputs.directory, chat_inputs.resume, chat_inputs.content, chat_inputs.delivery, chat_inputs.state, chat_inputs.revision, chat_inputs.message_id, chat_inputs.error, chat_inputs.created_at, chat_inputs.updated_at, chat_inputs.origin, chat_inputs.source_id, chat_inputs.generation, chat_inputs.completed_at, chat_inputs.outcome, chat_inputs.workflow_name, chat_inputs.workflow_run_name, chat_inputs.stopped
 `
 
 type GatewayFailBackgroundInputParams struct {
@@ -2152,7 +2149,6 @@ func (q *Queries) GatewayFailBackgroundInput(ctx context.Context, arg GatewayFai
 		&i.UpdatedAt,
 		&i.Origin,
 		&i.SourceID,
-		&i.PartID,
 		&i.Generation,
 		&i.CompletedAt,
 		&i.Outcome,
@@ -2400,30 +2396,6 @@ func (q *Queries) GatewayGetAPIKeyScopeByKey(ctx context.Context, arg GatewayGet
 		&i.RevokedAt,
 		&i.RevokedReason,
 		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const gatewayGetAgent = `-- name: GatewayGetAgent :one
-SELECT tenant_namespace, agent_name, created_at, updated_at
-FROM agents
-WHERE tenant_namespace = $1
-  AND agent_name = $2
-`
-
-type GatewayGetAgentParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
-}
-
-func (q *Queries) GatewayGetAgent(ctx context.Context, arg GatewayGetAgentParams) (Agent, error) {
-	row := q.db.QueryRow(ctx, gatewayGetAgent, arg.TenantNamespace, arg.AgentName)
-	var i Agent
-	err := row.Scan(
-		&i.TenantNamespace,
-		&i.AgentName,
-		&i.CreatedAt,
-		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -2833,7 +2805,7 @@ func (q *Queries) GatewayGetBrowserSessionExpiry(ctx context.Context, arg Gatewa
 }
 
 const gatewayGetChatInput = `-- name: GatewayGetChatInput :one
-SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs WHERE id = $1 AND workspace_id = $2
+SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs WHERE id = $1 AND workspace_id = $2
   AND agent_name = $3 AND session_id = $4
 `
 
@@ -2873,7 +2845,6 @@ func (q *Queries) GatewayGetChatInput(ctx context.Context, arg GatewayGetChatInp
 		&i.UpdatedAt,
 		&i.Origin,
 		&i.SourceID,
-		&i.PartID,
 		&i.Generation,
 		&i.CompletedAt,
 		&i.Outcome,
@@ -3967,7 +3938,7 @@ func (q *Queries) GatewayGetWorkspaceChatPreference(ctx context.Context, arg Gat
 }
 
 const gatewayHeadChatInput = `-- name: GatewayHeadChatInput :one
-SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
+SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
 WHERE workspace_id = $1 AND agent_name = $2 AND session_id = $3
   AND state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL)
 ORDER BY CASE
@@ -4009,7 +3980,6 @@ func (q *Queries) GatewayHeadChatInput(ctx context.Context, arg GatewayHeadChatI
 		&i.UpdatedAt,
 		&i.Origin,
 		&i.SourceID,
-		&i.PartID,
 		&i.Generation,
 		&i.CompletedAt,
 		&i.Outcome,
@@ -5178,7 +5148,7 @@ func (q *Queries) GatewayListAppTraces(ctx context.Context, arg GatewayListAppTr
 }
 
 const gatewayListChatBackground = `-- name: GatewayListChatBackground :many
-SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
+SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
 WHERE workspace_id = $1 AND agent_name = $2 AND session_id = $3
   AND origin <> 'user' ORDER BY sequence
 `
@@ -5219,7 +5189,6 @@ func (q *Queries) GatewayListChatBackground(ctx context.Context, arg GatewayList
 			&i.UpdatedAt,
 			&i.Origin,
 			&i.SourceID,
-			&i.PartID,
 			&i.Generation,
 			&i.CompletedAt,
 			&i.Outcome,
@@ -5238,7 +5207,7 @@ func (q *Queries) GatewayListChatBackground(ctx context.Context, arg GatewayList
 }
 
 const gatewayListChatInputs = `-- name: GatewayListChatInputs :many
-SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
+SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
 WHERE workspace_id = $1 AND agent_name = $2 AND session_id = $3
   AND origin = 'user' AND state NOT IN ('delivered', 'removed')
   AND (author_id = $4 OR state <> 'recovered')
@@ -5287,7 +5256,6 @@ func (q *Queries) GatewayListChatInputs(ctx context.Context, arg GatewayListChat
 			&i.UpdatedAt,
 			&i.Origin,
 			&i.SourceID,
-			&i.PartID,
 			&i.Generation,
 			&i.CompletedAt,
 			&i.Outcome,
@@ -6219,6 +6187,7 @@ SELECT
       WHEN 'workspace' THEN target_workspaces.name
       WHEN 'organization_membership' THEN target_users.name
       WHEN 'team' THEN target_teams.name
+      WHEN 'api_key' THEN target_api_keys.name
     END,
     event_trail_events.target_id
   ) AS target_name,
@@ -6263,6 +6232,10 @@ LEFT JOIN teams AS target_teams
   ON event_trail_events.target_type = 'team'
   AND target_teams.id = event_trail_events.target_id
   AND target_teams.organization_id = event_trail_events.organization_id
+LEFT JOIN apikeys AS target_api_keys
+  ON event_trail_events.target_type = 'api_key'
+  AND target_api_keys.id = event_trail_events.target_id
+  AND target_api_keys.reference_id = event_trail_events.organization_id
 WHERE event_trail_events.organization_id = $1
   AND event_trail_events.created_at >= $2
   AND (
@@ -8629,7 +8602,7 @@ func (q *Queries) GatewayPendingChatCleanup(ctx context.Context, afterKey string
 }
 
 const gatewayPendingChatInputs = `-- name: GatewayPendingChatInputs :many
-SELECT DISTINCT ON ((workspace_id || '/' || agent_name || '/' || session_id)) id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
+SELECT DISTINCT ON ((workspace_id || '/' || agent_name || '/' || session_id)) id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
 WHERE (state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL)
  OR (origin <> 'user' AND state='delivered' AND completed_at IS NULL))
  AND (workspace_id || '/' || agent_name || '/' || session_id) > $1::text
@@ -8674,7 +8647,6 @@ func (q *Queries) GatewayPendingChatInputs(ctx context.Context, afterKey string)
 			&i.UpdatedAt,
 			&i.Origin,
 			&i.SourceID,
-			&i.PartID,
 			&i.Generation,
 			&i.CompletedAt,
 			&i.Outcome,
@@ -10037,7 +10009,7 @@ func (q *Queries) GatewayStepDestination(ctx context.Context, arg GatewayStepDes
 }
 
 const gatewayStepInput = `-- name: GatewayStepInput :one
-SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs i
+SELECT id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs i
 WHERE i.id = $1 AND i.workspace_id = $2 AND i.agent_name = $3
   AND i.session_id = $4 AND i.origin IN ('user', 'step_result')
   AND i.message_id <> '' AND i.state IN ('sending', 'delivered') AND NOT i.stopped
@@ -10087,7 +10059,6 @@ func (q *Queries) GatewayStepInput(ctx context.Context, arg GatewayStepInputPara
 		&i.UpdatedAt,
 		&i.Origin,
 		&i.SourceID,
-		&i.PartID,
 		&i.Generation,
 		&i.CompletedAt,
 		&i.Outcome,
@@ -10342,7 +10313,6 @@ INSERT INTO chat_session_participants(
   agent_name,
   session_id,
   user_id,
-  first_messaged_at,
   last_messaged_at
 )
 VALUES (
@@ -10350,7 +10320,6 @@ VALUES (
   $2,
   $3,
   $4,
-  $5,
   $5
 )
 ON CONFLICT (workspace_id, agent_name, session_id, user_id) DO UPDATE SET
@@ -10576,6 +10545,39 @@ func (q *Queries) GatewayTryLockResource(ctx context.Context, identity string) (
 	return column_1, err
 }
 
+const gatewayUnconfirmedRunningAgents = `-- name: GatewayUnconfirmedRunningAgents :many
+SELECT DISTINCT s.workspace_id, s.agent_name, w.namespace
+FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
+WHERE s.status <> 'idle' AND s.updated_at < $1
+`
+
+type GatewayUnconfirmedRunningAgentsRow struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+	Namespace   string `json:"namespace"`
+}
+
+// Agents with a turn the mirror has shown running since before stale_before.
+func (q *Queries) GatewayUnconfirmedRunningAgents(ctx context.Context, staleBefore pgtype.Timestamptz) ([]GatewayUnconfirmedRunningAgentsRow, error) {
+	rows, err := q.db.Query(ctx, gatewayUnconfirmedRunningAgents, staleBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GatewayUnconfirmedRunningAgentsRow{}
+	for rows.Next() {
+		var i GatewayUnconfirmedRunningAgentsRow
+		if err := rows.Scan(&i.WorkspaceID, &i.AgentName, &i.Namespace); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const gatewayUnlockResource = `-- name: GatewayUnlockResource :one
 SELECT (CASE WHEN $1::boolean
   THEN pg_advisory_unlock_shared(hashtextextended($2::text, 0))
@@ -10649,7 +10651,7 @@ WITH changed AS (
 UPDATE chat_inputs SET state = $1, error = $2,
   content = $3, delivery = $4,
   message_id = $5, resume = $6, revision = revision + 1, updated_at = now()
-WHERE chat_inputs.id = $7 AND chat_inputs.revision = $8 RETURNING id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, part_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped
+WHERE chat_inputs.id = $7 AND chat_inputs.revision = $8 RETURNING id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped
 ), busy AS (
   UPDATE chat_sessions s SET status = 'busy', updated_at = now()
   FROM changed c WHERE c.state = 'sending' AND s.status = 'idle'
@@ -10661,7 +10663,7 @@ WHERE chat_inputs.id = $7 AND chat_inputs.revision = $8 RETURNING id, sequence, 
   LEFT JOIN coding_worktrees tree ON tree.id = t.worktree_id
   LEFT JOIN coding_projects p ON p.id = tree.project_id
 )
-SELECT changed.id, changed.sequence, changed.workspace_id, changed.agent_name, changed.session_id, changed.organization_id, changed.author_id, changed.author_name, changed.directory, changed.resume, changed.content, changed.delivery, changed.state, changed.revision, changed.message_id, changed.error, changed.created_at, changed.updated_at, changed.origin, changed.source_id, changed.part_id, changed.generation, changed.completed_at, changed.outcome, changed.workflow_name, changed.workflow_run_name, changed.stopped FROM changed CROSS JOIN notified
+SELECT changed.id, changed.sequence, changed.workspace_id, changed.agent_name, changed.session_id, changed.organization_id, changed.author_id, changed.author_name, changed.directory, changed.resume, changed.content, changed.delivery, changed.state, changed.revision, changed.message_id, changed.error, changed.created_at, changed.updated_at, changed.origin, changed.source_id, changed.generation, changed.completed_at, changed.outcome, changed.workflow_name, changed.workflow_run_name, changed.stopped FROM changed CROSS JOIN notified
 `
 
 type GatewayUpdateChatInputParams struct {
@@ -10696,7 +10698,6 @@ type GatewayUpdateChatInputRow struct {
 	UpdatedAt       time.Time                 `json:"updated_at"`
 	Origin          ChatInputOrigin           `json:"origin"`
 	SourceID        pgtype.Text               `json:"source_id"`
-	PartID          pgtype.Text               `json:"part_id"`
 	Generation      int64                     `json:"generation"`
 	CompletedAt     pgtype.Timestamptz        `json:"completed_at"`
 	Outcome         NullChatBackgroundOutcome `json:"outcome"`
@@ -10738,7 +10739,6 @@ func (q *Queries) GatewayUpdateChatInput(ctx context.Context, arg GatewayUpdateC
 		&i.UpdatedAt,
 		&i.Origin,
 		&i.SourceID,
-		&i.PartID,
 		&i.Generation,
 		&i.CompletedAt,
 		&i.Outcome,

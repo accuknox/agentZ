@@ -108,11 +108,13 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 				slog.LevelError,
 			), attrs
 		}
+		// Backend auth runs after extAuth, so it still injects the member's
+		// credential.
 		return allowDecision(injectedRequest{
-			headersToRemove: []string{
+			headersToRemove: append([]string{
 				inference.SandboxHeader,
 				inference.SandboxNamespaceHeader,
-			},
+			}, clientCredentialHeaders...),
 		}), attrs
 	}
 	record, refreshed, err := inference.ResolveSubscription(ctx, s.http, s.kv, provider)

@@ -143,49 +143,46 @@ export function RunDetail({
         files={<RunFiles source={files} view={view} />}
       />
       <div className="flex min-h-0 flex-1">
-        <div className={cn("flex min-w-0 flex-1 flex-col", covered && "hidden")}>
-          <Tabs
-            value={graph ? "graph" : "steps"}
-            onValueChange={(value) =>
-              navigate((params) =>
-                value === "graph" ? params.set("view", value) : params.delete("view")
-              )
-            }
-            className="shrink-0 gap-0 border-b px-2 md:px-4"
-          >
+        <Tabs
+          value={graph ? "graph" : "steps"}
+          onValueChange={(value) =>
+            navigate((params) =>
+              value === "graph" ? params.set("view", value) : params.delete("view")
+            )
+          }
+          className={cn("min-w-0 flex-1 gap-0", covered && "hidden")}
+        >
+          <div className="shrink-0 border-b px-2 md:px-4">
             <TabsList variant="line" className="h-9">
               <TabsTrigger value="steps">Steps</TabsTrigger>
               <TabsTrigger value="graph">Graph</TabsTrigger>
             </TabsList>
-          </Tabs>
-          {graph ? (
-            <div className="min-h-0 flex-1">
-              <RunGraph
-                view={view}
-                edges={workflow.edges}
-                entering={entering}
-                selectedStage={stage?.node.name}
-                selectedStep={step?.id}
-                onSelectStage={selectStage}
-                onSelectStep={selectStep}
-              />
-            </div>
-          ) : (
-            <div className="min-h-0 flex-1 overflow-y-auto">
-              <StageSpine
-                stages={view.stages}
-                timeoutSeconds={run.timeout_seconds}
-                selectedStage={stage?.node.name}
-                selectedStep={step?.id}
-                supersededBy={view.supersededBy}
-                entering={entering}
-                changed={changed}
-                onSelectStage={selectStage}
-                onSelectStep={selectStep}
-              />
-            </div>
-          )}
-        </div>
+          </div>
+          <TabsContent value="graph" className="min-h-0 text-base">
+            <RunGraph
+              view={view}
+              edges={workflow.edges}
+              entering={entering}
+              selectedStage={stage?.node.name}
+              selectedStep={step?.id}
+              onSelectStage={selectStage}
+              onSelectStep={selectStep}
+            />
+          </TabsContent>
+          <TabsContent value="steps" className="min-h-0 overflow-y-auto text-base">
+            <StageSpine
+              stages={view.stages}
+              timeoutSeconds={run.timeout_seconds}
+              selectedStage={stage?.node.name}
+              selectedStep={step?.id}
+              supersededBy={view.supersededBy}
+              entering={entering}
+              changed={changed}
+              onSelectStage={selectStage}
+              onSelectStep={selectStep}
+            />
+          </TabsContent>
+        </Tabs>
         <Inspector
           mobile={mobile}
           expanded={covered}
@@ -323,6 +320,7 @@ function RunHeader({
             <ValueFlash value={stagesIn("Succeeded") + stagesIn("Skipped")} />/{stages.length}
             <Tally count={stagesIn("Failed")} label="failed" className="text-destructive" />
             <Tally count={stagesIn("Skipped")} label="skipped" />
+            <Tally count={stagesIn("Unacked")} label="unacked" />
           </dd>
         </div>
         {steps ? (

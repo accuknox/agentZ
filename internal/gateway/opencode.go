@@ -36,6 +36,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -134,6 +135,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	scopeAuth.workspaceID = access.workspaceID
 	scopeAuth.tenantNamespace = access.namespace
 	r = r.WithContext(context.WithValue(r.Context(), authContextKey{}, scopeAuth))
+	if scopeAuth.actorType == requestActorAPIKey {
+		if err := s.awaitAgent(r.Context(), access.namespace, agentName, route.ID != "event.subscribe"); err != nil {
+			apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
+			return
+		}
+	}
 	switch r.Method {
 	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
 		if r.ContentLength > opencodeProxyBodyLimitBytes {
@@ -603,6 +610,68 @@ func (s *Service) refreshOpenCodeStatus(ctx context.Context, target *url.URL, wo
 	return s.syncOpenCodeStatuses(ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, target))
 }
 
+// runningConfirmAfter is how long the mirror shows a turn running before the
+// gateway asks its Agent, in case no reader saw the turn end.
+const runningConfirmAfter = time.Minute
+
+// runChatStatuses settles the turns that the mirror shows running and no
+// reader has confirmed, such as prompts sent over the API or interrupted by
+// sleep.
+func (s *Service) runChatStatuses(ctx context.Context) {
+	ticker := time.NewTicker(runningConfirmAfter)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if err := s.confirmChatStatuses(ctx); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "confirm chat statuses", "error", err)
+		}
+	}
+}
+
+func (s *Service) confirmChatStatuses(ctx context.Context) error {
+	staleBefore := pgtype.Timestamptz{Time: time.Now().Add(-runningConfirmAfter), Valid: true}
+	agents, err := s.db.queries.GatewayUnconfirmedRunningAgents(ctx, staleBefore)
+	if err != nil {
+		return err
+	}
+	for _, agent := range agents {
+		err := s.confirmAgentStatuses(ctx, agent)
+		if err != nil && !agentNotReady(err) && !errors.Is(err, errAgentNotFound) {
+			slog.ErrorContext(ctx, "confirm agent chat statuses", "agent", agent.AgentName, "error", err)
+		}
+	}
+	return nil
+}
+
+// confirmAgentStatuses syncs the mirror with the turns the Agent runs. A
+// sleeping Agent runs none.
+func (s *Service) confirmAgentStatuses(ctx context.Context, agent gatewaydb.GatewayUnconfirmedRunningAgentsRow) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	agt, err := s.kube.resolver.getAgent(ctx, agent.Namespace, agent.AgentName)
+	if err != nil {
+		return err
+	}
+	if status, _ := agentStatus(agt); status != gatewayapi.SLEEPING {
+		target, err := s.openCodeTarget(ctx, agent.Namespace, agent.AgentName)
+		if err != nil {
+			return err
+		}
+		return s.refreshOpenCodeStatus(ctx, target, agent.WorkspaceID, agent.AgentName)
+	}
+	identity := "session-status/" + agent.WorkspaceID + "/" + agent.AgentName
+	_, release, err := lockGatewayResource(ctx, s.db.control, identity, false)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return s.syncOpenCodeStatuses(ctx, nil, agent.WorkspaceID, agent.AgentName, pgtype.Text{})
+}
+
 // codingDirectory is the caller's checkout relative to the agent home, or
 // invalid outside Coding workspaces.
 func codingDirectory(ctx context.Context, target *url.URL) pgtype.Text {
@@ -711,6 +780,7 @@ func attributeMessage(metadata *map[string]any, auth requestAuth, inputID string
 	}
 	delete(out, opencodeInputMetadataKey)
 	delete(out, unprocessedStepsKey)
+	delete(out, inputworkflow.RunMetadataKey)
 	if inputID != "" {
 		out[opencodeInputMetadataKey] = inputID
 	}

@@ -30,6 +30,7 @@ import {
 } from "@/data/members"
 import { getDestructiveImpact } from "@/data/operations"
 import { AccessDetailView } from "./access-detail-view"
+import { RestoreMembershipButton } from "./member-actions"
 import { ActivityTable } from "@/features/event-trail/event-trail-event"
 
 type Tab = "summary" | "access" | "agents" | "keys" | "activity"
@@ -155,10 +156,15 @@ async function MembershipActions({ data, orgSlug }: TabProps) {
       <div>
         <h2 className="text-lg font-medium">Membership actions</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Revoke access temporarily or remove this Membership permanently.
+          {data.member.disabledAt
+            ? "Restore access or remove this Membership permanently."
+            : "Revoke access temporarily or remove this Membership permanently."}
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
+        {data.member.disabledAt && removeImpact ? (
+          <RestoreMembershipButton memberId={data.member.id} orgSlug={orgSlug} />
+        ) : null}
         {disableImpact ? (
           <DestructiveConfirmationDialog
             action={removeMembershipAction.bind(
@@ -169,6 +175,7 @@ async function MembershipActions({ data, orgSlug }: TabProps) {
             )}
             confirmation={disableImpact.confirmation}
             fingerprint={disableImpact.fingerprint}
+            items={disableImpact.items}
             kind="disable"
             submitLabel="Disable Membership"
             successMessage="User disabled"
@@ -180,6 +187,7 @@ async function MembershipActions({ data, orgSlug }: TabProps) {
             action={removeMembershipAction.bind(null, orgSlug, data.member.id, "membership_remove")}
             confirmation={removeImpact.confirmation}
             fingerprint={removeImpact.fingerprint}
+            items={removeImpact.items}
             submitLabel="Remove Membership"
             successMessage="User removed"
             title={`Remove ${removeImpact.targetLabel}?`}

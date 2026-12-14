@@ -200,7 +200,8 @@ func TestEvaluationParallelRuns(t *testing.T) {
 			if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 				t.Fatal(err)
 			}
-			k8s := fake.NewClientBuilder().WithScheme(scheme).Build()
+			agent := &agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Namespace: "test", Name: "agent", UID: "agent-uid"}}
+			k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agent).Build()
 			service := &Service{kube: kubeClients{client: k8s}}
 			job := workflowdb.WorkflowRunEvaluation{
 				TenantNamespace: "test",
@@ -236,6 +237,10 @@ func TestEvaluationParallelRuns(t *testing.T) {
 				for _, run := range runs.Items {
 					if run.Spec.TimeoutSeconds != 37 || len(run.Spec.Definition.Raw) == 0 || run.Spec.Model == nil {
 						t.Fatalf("run settings not preserved: %+v", run.Spec)
+					}
+					// Deleting the Agent by any route must collect its evaluation runs.
+					if !metav1.IsControlledBy(&run, agent) {
+						t.Fatalf("run %s is not controlled by its Agent: %+v", run.Name, run.OwnerReferences)
 					}
 				}
 				// Recover a claim whose Kubernetes writes succeeded before its database save.

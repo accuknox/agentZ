@@ -481,7 +481,8 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 		policy.OwnerReferences = sandboxOwnerReferences(owners)
 		policy.Spec = gatewayNetworkPolicySpec(namespace, inference.GatewayName, r.TraceBackend)
 		policy.Spec.Ingress = ingress
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ExternalEgress(egressTargets)...)
+		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(egressTargets)...)
+		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
 		for _, namespace := range extAuthNamespaces {
 			policy.Spec.Egress = append(
 				policy.Spec.Egress,

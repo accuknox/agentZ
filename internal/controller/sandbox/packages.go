@@ -36,8 +36,6 @@ var DefaultPackages = []string{
 }
 
 // DefaultPackagesForWebhook adds required packages and removes duplicate names.
-// Admission and reconciliation share this list so existing Sandboxes receive
-// newly required packages even before their specs are updated.
 func DefaultPackagesForWebhook(names []string) []string {
 	pkgs := make([]string, 0, len(names)+len(DefaultPackages))
 	for _, name := range names {

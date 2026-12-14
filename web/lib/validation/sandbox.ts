@@ -8,7 +8,7 @@ import {
   zSandboxInference,
   zSkillName,
 } from "@/lib/gateway/client/zod.gen"
-import { parseHost } from "./hosts"
+import { parseHost, tenantHostError } from "./hosts"
 
 const sandboxPackageSchema = z.string({ error: "Package name must be text" }).trim()
 const mcpToolConsentSchema = z.boolean({ error: "Tool consent setting must be true or false" })
@@ -45,11 +45,11 @@ const sandboxNameInputSchema = z
 
 function parseSandboxHost(value: string, ctx: z.RefinementCtx) {
   const host = parseHost(value, false)
-  if (!host) {
-    ctx.addIssue({
-      code: "custom",
-      message: "Use a hostname, *.hostname, **.hostname, or CIDR range",
-    })
+  const message = host
+    ? tenantHostError(host)
+    : "Use a hostname, *.hostname, **.hostname, or CIDR range"
+  if (!host || message) {
+    ctx.addIssue({ code: "custom", message })
     return z.NEVER
   }
   return host

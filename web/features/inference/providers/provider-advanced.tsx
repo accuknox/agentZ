@@ -43,10 +43,14 @@ export function TextField({
 } & Omit<React.ComponentProps<typeof Input>, "name" | "form">) {
   const form = useFormContext<InferenceProviderWriteDiscriminatorWritable>()
   const { invalid, error } = form.getFieldState(name, useFormState({ control: form.control, name }))
+  const id = React.useId()
   return (
     <Field>
-      <FieldLabel required={required}>{label}</FieldLabel>
+      <FieldLabel htmlFor={id} required={required}>
+        {label}
+      </FieldLabel>
       <Input
+        id={id}
         type={secret ? "password" : undefined}
         autoComplete={secret ? "new-password" : "off"}
         spellCheck={false}

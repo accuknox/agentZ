@@ -998,6 +998,31 @@ export async function removeMembership(
       if (activeSuperadmins === 1) return { error: "final-superadmin" as const }
     }
 
+    if (operation === "membership_disable") {
+      await tx
+        .update(schema.members)
+        .set({ disabledAt: dayjs().toDate() })
+        .where(
+          and(
+            eq(schema.members.id, member.id),
+            eq(schema.members.organizationId, actor.organization.id)
+          )
+        )
+      await tx.insert(schema.eventTrailEvents).values({
+        action: "membership.disable",
+        actorId: actor.userId,
+        actorType: "user",
+        after: [{ field: "state", value: "disabled" }],
+        category: "membership",
+        id: `event-trail-${randomUUID()}`,
+        organizationId: actor.organization.id,
+        result: "succeeded",
+        targetId: member.id,
+        targetType: "organization_membership",
+      })
+      return { organizationId: actor.organization.id, userId: member.userId }
+    }
+
     const teams = await tx
       .select({ id: schema.teams.id, name: schema.teams.name })
       .from(schema.teamMembers)
@@ -1067,10 +1092,7 @@ export async function removeMembership(
           .update(schema.apiKeyScopes)
           .set({
             revokedAt: now,
-            revokedReason:
-              operation === "membership_remove"
-                ? "Organisation Membership removed or an owned Agent target deleted."
-                : "Organisation Membership disabled or an owned Agent target deleted.",
+            revokedReason: "Organization Membership removed or an owned Agent target deleted.",
           })
           .where(
             and(
@@ -1115,41 +1137,28 @@ export async function removeMembership(
         )
       )
 
-    if (operation === "membership_remove") {
-      if (teams.length) {
-        await tx.delete(schema.teamMembers).where(
-          and(
-            eq(schema.teamMembers.userId, member.userId),
-            inArray(
-              schema.teamMembers.teamId,
-              teams.map((team) => team.id)
-            )
+    if (teams.length) {
+      await tx.delete(schema.teamMembers).where(
+        and(
+          eq(schema.teamMembers.userId, member.userId),
+          inArray(
+            schema.teamMembers.teamId,
+            teams.map((team) => team.id)
           )
         )
-      }
-      await tx
-        .delete(schema.members)
-        .where(
-          and(
-            eq(schema.members.id, member.id),
-            eq(schema.members.organizationId, actor.organization.id)
-          )
-        )
-    } else {
-      await tx
-        .update(schema.members)
-        .set({ disabledAt: now })
-        .where(
-          and(
-            eq(schema.members.id, member.id),
-            eq(schema.members.organizationId, actor.organization.id)
-          )
-        )
+      )
     }
+    await tx
+      .delete(schema.members)
+      .where(
+        and(
+          eq(schema.members.id, member.id),
+          eq(schema.members.organizationId, actor.organization.id)
+        )
+      )
 
-    const cleanupId = `cleanup-${randomUUID()}`
     await tx.insert(schema.cleanupJobs).values({
-      id: cleanupId,
+      id: `cleanup-${randomUUID()}`,
       operation,
       organizationId: actor.organization.id,
       payload: {
@@ -1168,11 +1177,11 @@ export async function removeMembership(
       targetType: "organization_membership",
     })
     await tx.insert(schema.eventTrailEvents).values({
-      action: operation === "membership_remove" ? "membership.remove" : "membership.disable",
+      action: "membership.remove",
       actorId: actor.userId,
       actorType: "user",
       after: [
-        { field: "state", value: operation === "membership_remove" ? "removed" : "disabled" },
+        { field: "state", value: "removed" },
         { field: "role", value: `${revokedKeys.length} API keys revoked` },
         { field: "name", value: `${ownedAgents.length} owned Agents queued` },
       ],
@@ -1183,7 +1192,7 @@ export async function removeMembership(
       targetId: member.id,
       targetType: "organization_membership",
     })
-    return { cleanupId, organizationId: actor.organization.id, userId: member.userId }
+    return { organizationId: actor.organization.id, userId: member.userId }
   })
 }
 

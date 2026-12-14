@@ -30,6 +30,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/in
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { NixPackage, SearchNixPackagesResponse } from "@/data/nixpkgs"
+import { zSandbox } from "@/lib/gateway/client/zod.gen"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { defaultSandboxPackageSet } from "./defaults"
 import { cn } from "@/lib/utils"
@@ -39,6 +40,7 @@ const pageSize = 8
 const searchDelayMs = 150
 const packageSearchStaleMs = 5 * 60 * 1000
 const emptyPackages: NixPackage[] = []
+const packageName = zSandbox.shape.packages.element
 
 type PackageFilter = "all" | "installed" | "not-installed" | "selected"
 
@@ -274,7 +276,10 @@ export function PackageSearch({
   const installedSet = React.useMemo(() => new Set(installed), [installed])
   const selectedSet = React.useMemo(() => new Set(selected), [selected])
 
-  const { data, isFetching } = useQuery(nixPackagesQueryOptions(debounced))
+  const { data, isError, isFetching } = useQuery(nixPackagesQueryOptions(debounced))
+  const searchError = data?.error?.message ?? (isError ? "Package search failed." : undefined)
+  const exactPackage =
+    searchError && packageName.safeParse(debounced).success ? debounced : undefined
 
   const packages = data?.packages ?? emptyPackages
   const packageByAttrName = React.useMemo(
@@ -301,19 +306,19 @@ export function PackageSearch({
           pkg: packageByAttrName.get(attrName),
         }))
       case "all":
+        if (exactPackage) return [{ attrName: exactPackage }]
         return packages.map((pkg) => ({
           attrName: pkg.package_attr_name,
           pkg,
         }))
     }
-  }, [filter, installed, installedSet, packageByAttrName, packages, selected])
+  }, [exactPackage, filter, installed, installedSet, packageByAttrName, packages, selected])
   const searchDependent = filter === "all"
   const pageCount = Math.max(1, Math.ceil(rows.length / pageSize))
   const currentPage = Math.min(page, pageCount - 1)
   const pagedRows = rows.slice(currentPage * pageSize, (currentPage + 1) * pageSize)
   const pageStart = rows.length === 0 ? 0 : currentPage * pageSize + 1
   const pageEnd = Math.min(rows.length, (currentPage + 1) * pageSize)
-  const hasError = data?.error != null
 
   const togglePackage = (attrName: string) => {
     if (defaultSandboxPackageSet.has(attrName)) {
@@ -411,10 +416,13 @@ export function PackageSearch({
           Searching…
         </div>
       ) : null}
-      {searchDependent && hasError ? (
-        <Alert variant="destructive">
+      {searchDependent && searchError ? (
+        <Alert>
           <CircleAlert aria-hidden="true" />
-          <AlertDescription>{data?.error?.message ?? "Search failed"}</AlertDescription>
+          <AlertDescription>
+            {searchError} You can still add a package by its exact nixpkgs attribute name, such as
+            python3Packages.requests. The sandbox build checks that it exists.
+          </AlertDescription>
         </Alert>
       ) : null}
       {searchDependent && !isFetching && debounced.length < minQueryLength ? (
@@ -426,7 +434,7 @@ export function PackageSearch({
       !isFetching &&
       debounced.length >= minQueryLength &&
       rows.length === 0 &&
-      !hasError ? (
+      !searchError ? (
         <div className="rounded border py-10 text-center text-sm text-muted-foreground">
           No packages found.
         </div>

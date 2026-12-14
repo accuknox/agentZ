@@ -345,32 +345,16 @@ function PoolActions({
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
           <DropdownMenuGroup>
-            <DropdownMenuItem
-              onSelect={(event) => {
-                event.preventDefault()
-                view()
-              }}
-            >
+            <DropdownMenuItem onSelect={() => view()}>
               <Eye /> View
             </DropdownMenuItem>
             {pool.can_modify ? (
-              <DropdownMenuItem
-                onSelect={(event) => {
-                  event.preventDefault()
-                  edit()
-                }}
-              >
+              <DropdownMenuItem onSelect={() => edit()}>
                 <Pencil /> Edit
               </DropdownMenuItem>
             ) : null}
             {pool.can_delete ? (
-              <DropdownMenuItem
-                variant="destructive"
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setDeleteOpen(true)
-                }}
-              >
+              <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
                 <Trash2 /> Delete
               </DropdownMenuItem>
             ) : null}

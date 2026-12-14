@@ -39,9 +39,10 @@ import (
 )
 
 const (
-	extAuthConditionType = mcp.ConditionExtAuthReady
-	extAuthLabelName     = "agentz-extauth"
-	extAuthTokenPath     = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	extAuthConditionType       = mcp.ConditionExtAuthReady
+	extAuthLabelName           = "agentz-extauth"
+	extAuthTokenPath           = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+	extAuthReplicas      int32 = 2
 )
 
 //go:embed policies/extauth.hcl
@@ -306,14 +307,34 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 		args = append(args, "--delegation-enabled")
 	}
 	return r.apply(ctx, deployment, labels, ownerRefs, func() {
-		deployment.Spec = ctrlutil.CredentialProxy(mcp.ExtAuthServiceName, labels, labels, 1, scope.placement, corev1.Container{
+		templateAnnotations := maps.Clone(deployment.Spec.Template.Annotations)
+		deployment.Spec = ctrlutil.CredentialProxy(mcp.ExtAuthServiceName, labels, labels, extAuthReplicas, scope.placement, corev1.Container{
 			Name: "extauth", Image: r.ControllerImage, ImagePullPolicy: corev1.PullIfNotPresent,
 			Args: args, Resources: *r.Resources.DeepCopy(),
 			Ports: []corev1.ContainerPort{
 				{Name: "grpc", ContainerPort: mcp.ExtAuthPort, Protocol: corev1.ProtocolTCP},
 				{Name: "mcp", ContainerPort: mcp.ExtAuthMCPPort, Protocol: corev1.ProtocolTCP},
 			},
+			ReadinessProbe: &corev1.Probe{
+				ProbeHandler:   corev1.ProbeHandler{GRPC: &corev1.GRPCAction{Port: mcp.ExtAuthPort}},
+				PeriodSeconds:  2,
+				TimeoutSeconds: 1,
+			},
 		})
+		if len(templateAnnotations) > 0 {
+			deployment.Spec.Template.Annotations = templateAnnotations
+		}
+		deployment.Spec.Template.Spec.Affinity = &corev1.Affinity{
+			PodAntiAffinity: &corev1.PodAntiAffinity{
+				PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
+					Weight: 100,
+					PodAffinityTerm: corev1.PodAffinityTerm{
+						LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"app.kubernetes.io/name": extAuthLabelName}},
+						TopologyKey:   corev1.LabelHostname,
+					},
+				}},
+			},
+		}
 		if r.DelegationNamespace != "" {
 			spec := &deployment.Spec.Template.Spec
 			spec.Containers[0].Ports = append(spec.Containers[0].Ports, corev1.ContainerPort{
@@ -385,7 +406,8 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 				networkpolicy.NamespacedGateway(ns, mcp.GatewayName), networkpolicy.NamespacedGateway(ns, inference.GatewayName),
 			}, "18084"))
 		}
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ExternalEgress(targets)...)
+		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(targets)...)
+		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
 		parts := strings.Split(openBao.Host, ".")
 		if len(parts) >= 4 && parts[2] == "svc" {
 			policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ServiceEgress(parts[1], parts[0], openBao.Port)...)
@@ -429,6 +451,14 @@ func extAuthPolicySpec(ns string, workspaces []workspaceAccess) *ciliumapi.Rule 
 		Ingress: []ciliumapi.IngressRule{
 			networkpolicy.TCPIngress(mcpGateways, "18081", "18082"),
 			networkpolicy.TCPIngress(inferenceGateways, "18081"),
+			{
+				IngressCommonRule: ciliumapi.IngressCommonRule{
+					FromEntities: ciliumapi.EntitySlice{ciliumapi.EntityHost},
+				},
+				ToPorts: ciliumapi.PortRules{{
+					Ports: []ciliumapi.PortProtocol{{Port: "18081", Protocol: ciliumapi.ProtoTCP}},
+				}},
+			},
 		},
 		Egress: []ciliumapi.EgressRule{
 			networkpolicy.NamespaceEgress(),
@@ -499,6 +529,7 @@ func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns 
 	err := ctrlutil.Delete(ctx, r.Client,
 		&appsv1.Deployment{ObjectMeta: runtimeMeta},
 		&corev1.Service{ObjectMeta: runtimeMeta},
+		&ciliumv2.CiliumNetworkPolicy{ObjectMeta: runtimeMeta},
 		&rbacv1.RoleBinding{ObjectMeta: runtimeMeta},
 		&rbacv1.Role{ObjectMeta: runtimeMeta},
 	)

@@ -112,17 +112,22 @@ func ServiceEgress(namespace, name string, port int32, morePorts ...int32) []cil
 	return []ciliumapi.EgressRule{service, dns}
 }
 
-// ExternalEgress permits only the supplied FQDN or IP destinations and their ports.
+// ExternalEgress permits only the supplied operator-configured FQDN, IP or
+// in-cluster Service destinations and their ports. Use TenantEgress for
+// destinations a tenant chose.
 func ExternalEgress(targets []Target) []ciliumapi.EgressRule {
 	slices.SortFunc(targets, func(a, b Target) int {
 		return cmp.Or(strings.Compare(a.Host, b.Host), cmp.Compare(a.Port, b.Port))
 	})
-	targets = slices.Compact(targets)
+	return externalEgress(slices.Compact(targets), true)
+}
+
+func externalEgress(targets []Target, services bool) []ciliumapi.EgressRule {
 	rules := make([]ciliumapi.EgressRule, 0, len(targets)+1)
 	dns := ciliumapi.PortRulesDNS{}
 	for _, target := range targets {
 		service := strings.TrimSuffix(target.Host, ".")
-		if prefix, ok := strings.CutSuffix(service, ".svc.cluster.local"); ok {
+		if prefix, ok := strings.CutSuffix(service, ".svc.cluster.local"); ok && services {
 			name, namespace, found := strings.Cut(prefix, ".")
 			if found && name != "" && namespace != "" && !strings.Contains(namespace, ".") {
 				rules = append(rules, ServiceEgress(namespace, name, target.Port)...)
@@ -281,11 +286,17 @@ func AgentPods(namespace, agent, serviceAccount string) ciliumapi.EndpointSelect
 // AgentIngress separates Agent runtime ingress from broad infrastructure grants.
 // It excludes Agent endpoints from infrastructure and returns their runtime rule.
 // The browser control port is reachable only by the configured gateway identity.
+// The rule grants no DNS: each Agent's egress policy admits only the names its
+// pods resolve.
 func AgentIngress(infrastructure *ciliumapi.Rule, gatewayNamespace, gatewayAccount string) *ciliumapi.Rule {
 	const agentLabel = "k8s.agentz.accuknox.com/agent"
 	agent := infrastructure.DeepCopy()
 	infrastructure.EndpointSelector.AddMatchExpression(agentLabel, slimv1.LabelSelectorOpDoesNotExist, nil)
 	agent.EndpointSelector.AddMatchExpression(agentLabel, slimv1.LabelSelectorOpExists, nil)
+	dns := DNSEgress()
+	agent.Egress = slices.DeleteFunc(agent.Egress, func(rule ciliumapi.EgressRule) bool {
+		return rule.DeepEqual(&dns)
+	})
 	for i := range agent.Ingress {
 		if len(agent.Ingress[i].ToPorts) != 0 {
 			continue

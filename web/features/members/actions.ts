@@ -172,13 +172,16 @@ export async function removeMembershipAction(
       return {
         error: "The Membership changed. Review and confirm this action again.",
         fingerprint: impact?.fingerprint,
+        items: impact?.items,
       }
     }
     if (result.error === "final-superadmin") {
       return { error: "The final active Superadmin cannot be disabled or removed." }
     }
     if (result.error === "final-team-member") {
-      return { error: "Repair the affected Team membership before continuing." }
+      return {
+        error: `Add another active Member to ${result.teams.join(", ")} before removing this Membership.`,
+      }
     }
     if (result.error === "self-removal") {
       return { error: "Administrators cannot remove their own Membership." }

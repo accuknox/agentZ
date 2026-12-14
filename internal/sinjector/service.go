@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -54,8 +55,7 @@ type Config struct {
 	AgentName               string
 	CACertPath              string
 	CAKeyPath               string
-	SecretProbeInterval     time.Duration
-	Verbose                 bool
+	AllowedHosts            []string
 }
 
 type resolver struct {
@@ -82,8 +82,9 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err := validate(cfg); err != nil {
 		return err
 	}
-	if cfg.SecretProbeInterval <= 0 {
-		cfg.SecretProbeInterval = DefaultSecretProbeInterval
+	allowed, err := parseDestinations(cfg.AllowedHosts)
+	if err != nil {
+		return err
 	}
 
 	baoClient, err := baoclient.NewClient(
@@ -138,7 +139,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		k8sClient:     k8sClient,
 		secrets:       secrets,
 		probeQueue:    workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{Name: probeQueueName}),
-		probeInterval: cfg.SecretProbeInterval,
+		probeInterval: DefaultSecretProbeInterval,
 		probeTimes:    map[string]time.Time{},
 	}
 	_, err = secretInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
@@ -191,11 +192,14 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("sync secret cache")
 	}
 
+	dialer := allowed.dialer()
 	p := &proxy{
 		ca:        &ca,
 		certCache: newCertStore(1024),
 		resolver:  res,
-		transport: newProxyTransport(),
+		transport: newProxyTransport(dialer),
+		allowed:   allowed,
+		dialer:    dialer,
 	}
 
 	srv := &http.Server{
@@ -264,8 +268,9 @@ func validate(cfg Config) error {
 }
 
 // newProxyTransport builds the upstream transport used after request rewriting.
-func newProxyTransport() http.RoundTripper {
+func newProxyTransport(dialer *net.Dialer) http.RoundTripper {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = dialer.DialContext
 	tr.Proxy = nil
 	tr.DisableCompression = true
 	tr.ForceAttemptHTTP2 = true

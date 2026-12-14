@@ -76,6 +76,12 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 			return ctrl.Result{}, err
 		}
 		if !ended {
+			// Anyone may delete a running step's pod, and its start with it.
+			if steps.StartsUnrecorded(wf) {
+				if _, err := r.recordTimes(ctx, wf); err != nil {
+					return ctrl.Result{}, err
+				}
+			}
 			return ctrl.Result{RequeueAfter: admissionPoll}, r.failInadmissible(ctx, wf)
 		}
 		if err := steps.Cancel(ctx, r.Client, wf); err != nil {
@@ -83,13 +89,9 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		}
 	}
 
-	pods := &corev1.PodList{}
-	err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name})
+	pods, err := r.recordTimes(ctx, wf)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
-	}
-	if err := steps.RecordStarts(ctx, r.Client, wf, pods.Items); err != nil {
-		return ctrl.Result{}, fmt.Errorf("record step starts of batch %s: %w", wf.Name, err)
+		return ctrl.Result{}, err
 	}
 	for i := range pods.Items {
 		if pods.Items[i].DeletionTimestamp != nil {
@@ -108,6 +110,20 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		return ctrl.Result{RequeueAfter: cleanupPoll}, nil
 	}
 	return ctrl.Result{}, steps.ConfirmCanceled(ctx, r.Client, wf)
+}
+
+// recordTimes keeps on the batch when the commands of its pods started and
+// finished, and returns those pods.
+func (r *BatchReconciler) recordTimes(ctx context.Context, wf *wfv1.Workflow) (*corev1.PodList, error) {
+	pods := &corev1.PodList{}
+	err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name})
+	if err != nil {
+		return nil, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
+	}
+	if err := steps.RecordTimes(ctx, r.Client, wf, pods.Items); err != nil {
+		return nil, fmt.Errorf("record step times of batch %s: %w", wf.Name, err)
+	}
+	return pods, nil
 }
 
 func (r *BatchReconciler) runEnded(ctx context.Context, wf *wfv1.Workflow) (bool, error) {

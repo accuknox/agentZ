@@ -293,24 +293,13 @@ function ProviderActions({
           <DropdownMenuContent align="end">
             <DropdownMenuGroup>
               {provider.can_modify ? (
-                <DropdownMenuItem
-                  onSelect={(event) => {
-                    event.preventDefault()
-                    onEditAction(provider)
-                  }}
-                >
+                <DropdownMenuItem onSelect={() => onEditAction(provider)}>
                   <Pencil />
                   Edit
                 </DropdownMenuItem>
               ) : null}
               {provider.can_delete ? (
-                <DropdownMenuItem
-                  variant="destructive"
-                  onSelect={(event) => {
-                    event.preventDefault()
-                    setDeleteOpen(true)
-                  }}
-                >
+                <DropdownMenuItem variant="destructive" onSelect={() => setDeleteOpen(true)}>
                   <Trash2 />
                   Delete
                 </DropdownMenuItem>

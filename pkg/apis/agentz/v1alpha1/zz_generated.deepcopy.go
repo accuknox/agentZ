@@ -1486,11 +1486,6 @@ func (in *MCPConnectionStatus) DeepCopyInto(out *MCPConnectionStatus) {
 		in, out := &in.LastProbeTime, &out.LastProbeTime
 		*out = (*in).DeepCopy()
 	}
-	if in.ServiceRef != nil {
-		in, out := &in.ServiceRef, &out.ServiceRef
-		*out = new(MCPConnectionManagedResourceRef)
-		**out = **in
-	}
 	if in.AuthPolicyRef != nil {
 		in, out := &in.AuthPolicyRef, &out.AuthPolicyRef
 		*out = new(MCPConnectionManagedResourceRef)

@@ -163,10 +163,7 @@ function SandboxActions({
               <DropdownMenuItem
                 variant="destructive"
                 disabled={referenced}
-                onSelect={(event) => {
-                  event.preventDefault()
-                  setOpen(true)
-                }}
+                onSelect={() => setOpen(true)}
               >
                 <Trash2 />
                 Delete

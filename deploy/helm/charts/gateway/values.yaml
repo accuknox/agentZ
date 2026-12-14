@@ -124,18 +124,10 @@ config:
   # allowedWebOrigins lists the browser origins that may call the gateway.
   # Wildcards are rejected.
   allowedWebOrigins: []
-  targetOverride: ""
-  # filesystemTargetOverride can point to a local port-forward. Leave empty
-  # to use each agent's Kubernetes Service on port 4097.
-  filesystemTargetOverride: ""
-  # agentTraceEndpoint is the OTLP/gRPC destination exposed to agents.
-  # Umbrella installs default to the bundled observer Service.
-  agentTraceEndpoint: ""
   openBaoAddr: http://openbao.openbao.svc.cluster.local:8200
   openBaoSecretMountPath: kv
   openBaoK8sAuthRole: gateway
   openBaoK8sAuthMountPath: kubernetes
-  openBaoK8sAuthTokenPath: /var/run/secrets/kubernetes.io/serviceaccount/token
   # mcpProbeStaleAfter is the age at which MCP probe results become stale.
   mcpProbeStaleAfter: 5m
   # Provider resource application. Configure v2 access tokens and the idtyp claim in Entra.

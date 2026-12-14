@@ -19,10 +19,16 @@ const agentNameInputSchema = z
   .pipe(zAgentName)
   .refine((name) => name !== "mcp-connection", "Agent name is reserved")
 
+const autoArchiveHoursMessage = "Enter whole hours from 0 to 8760 (one year)"
+
 export const createAgentSimpleFormSchema = z.object({
   name: agentNameInputSchema,
   appearance: zAgentAppearance,
-  autoArchiveHours: zAgent.shape.auto_archive_hours,
+  autoArchiveHours: z
+    .int({ error: autoArchiveHoursMessage })
+    .min(0, autoArchiveHoursMessage)
+    .max(8760, autoArchiveHoursMessage)
+    .pipe(zAgent.shape.auto_archive_hours),
   sandboxScope: zResourceScope,
   sandboxName: sandboxNameSchema,
   skills: z.array(zResourceReference.extend({ name: zSkillName })),

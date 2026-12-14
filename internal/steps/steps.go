@@ -520,16 +520,6 @@ func sandboxModel(tmpl *wfv1.Template, requested *string) (string, error) {
 	return model, nil
 }
 
-// Submitted lists the ids of a batch's steps.
-func Submitted(wf *wfv1.Workflow) gatewayapi.SubmitStepsResponse {
-	tasks := wf.Spec.Templates[0].DAG.Tasks
-	steps := make([]gatewayapi.SubmittedStep, len(tasks))
-	for i, task := range tasks {
-		steps[i] = gatewayapi.SubmittedStep{Id: stepID(wf, task.Name), Name: task.Name, BatchId: wf.Name}
-	}
-	return gatewayapi.SubmitStepsResponse{Steps: steps}
-}
-
 // stepID equals the Argo node name of the step's task.
 func stepID(wf *wfv1.Workflow, task string) string {
 	return wf.Name + "." + task

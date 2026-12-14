@@ -1,3 +1,4 @@
+import { AdministrationState } from "@/components/administration"
 import { RoleEditorSkeleton } from "@/features/roles/role-skeletons"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
@@ -20,9 +21,8 @@ async function RolePermissions({ params }: Props) {
   const { orgSlug, roleId: encodedRoleId } = await params
   const roleId = decodeURIComponent(encodedRoleId)
   const data = await getRoleEditorData(orgSlug, roleId)
-  if (!data?.role) {
-    return missingRoute()
-  }
+  if (data === undefined) return <AdministrationState kind="forbidden" />
+  if (!data?.role) return missingRoute()
 
   return (
     <>

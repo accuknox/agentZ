@@ -33,15 +33,12 @@ export function WizardShell<TStep extends WizardStep>({
       </div>
       <Separator className="my-6" />
       <WizardPanel direction={direction} stepKey={currentStepId}>
-        <div
-          id={`wizard-panel-${currentStepId}`}
-          role="tabpanel"
+        <section
           aria-labelledby={`wizard-step-${currentStepId}`}
-          tabIndex={0}
           className="min-h-0 w-full min-w-0"
         >
           {children}
-        </div>
+        </section>
       </WizardPanel>
     </div>
   )

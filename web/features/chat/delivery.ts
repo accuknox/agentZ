@@ -1,6 +1,8 @@
+import type { AgentReadiness } from "@/components/agent-readiness"
 import { type PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import type { ProviderModelItem } from "@/data/types"
 import { type ChatInput } from "@/lib/gateway/client"
+import { useEffect } from "react"
 import { toast } from "sonner"
 import type { ChatIdentity } from "./chat-context"
 import { sessionDrafts } from "./drafts"
@@ -14,6 +16,52 @@ export function followUpDelivery(running: boolean, canSteer: boolean, preference
     defaultDelivery: preference,
     alternateDelivery: preference === "steer" ? "queue" : "steer",
   } as const
+}
+
+export type AgentReady = { model?: ProviderModelItem; variant?: string }
+
+// A new chat's session is created by its Agent, so its first send waits for
+// the Agent to wake and read its models.
+export function createReadyGate() {
+  let ready: AgentReady | undefined
+  const waiters = new Set<PromiseWithResolvers<AgentReady>>()
+  return {
+    wait(): Promise<AgentReady> {
+      if (ready) return Promise.resolve(ready)
+      const waiter = Promise.withResolvers<AgentReady>()
+      waiters.add(waiter)
+      return waiter.promise
+    },
+    settle(next: AgentReady | undefined) {
+      ready = next
+      if (!next) return
+      for (const waiter of waiters) waiter.resolve(next)
+      waiters.clear()
+    },
+    fail(error: Error) {
+      for (const waiter of waiters) waiter.reject(error)
+      waiters.clear()
+    },
+  }
+}
+
+export function useReadyGate(
+  gate: ReturnType<typeof createReadyGate>,
+  agentName: string,
+  readiness: AgentReadiness["kind"],
+  ready: AgentReady | undefined
+) {
+  const open = ready !== undefined
+  const model = ready?.model
+  const variant = ready?.variant
+  useEffect(() => gate.settle(open ? { model, variant } : undefined), [gate, open, model, variant])
+  // A send starts while the Agent is asleep only after requesting its wake,
+  // so falling back asleep means that wake failed.
+  useEffect(() => {
+    if (readiness === "asleep" || readiness === "failed")
+      gate.fail(new Error(`${agentName} did not wake up`))
+  }, [agentName, gate, readiness])
+  useEffect(() => () => gate.fail(new Error("Chat closed before sending")), [gate])
 }
 
 type Selection = {
@@ -50,7 +98,7 @@ export function createSubmitHandler(
   { sendMessage, followSubmission, clearRecoveredInput }: SubmissionActions
 ) {
   return async (message: PromptInputMessage, delivery: ChatInput["delivery"] = "steer") => {
-    if (unavailable || sendWaiting || !selectedModel || (blocked && delivery === "steer"))
+    if (unavailable || sendWaiting || (live && !selectedModel) || (blocked && delivery === "steer"))
       throw new Error("Chat is not ready to send")
     if (loading || modeMissing) {
       const error = new Error(
@@ -69,6 +117,7 @@ export function createSubmitHandler(
       toast(`Files can be sent once ${agentName} is awake`)
       throw new Error("Agent is not ready for files")
     }
+    if (!live) wakeOnIntent()
 
     if (delivery === "steer") followSubmission()
     const localDraft =
@@ -89,9 +138,10 @@ export function createSubmitHandler(
     })
 
     if (clearRecoveredInput) await clearRecoveredInput()
-    pushRecent({
-      modelID: selectedModel.modelID,
-      providerID: selectedModel.providerID,
-    })
+    if (selectedModel)
+      pushRecent({
+        modelID: selectedModel.modelID,
+        providerID: selectedModel.providerID,
+      })
   }
 }

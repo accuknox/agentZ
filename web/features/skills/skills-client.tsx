@@ -474,7 +474,10 @@ function Skills({
                 if (value === "mutable" || value === "immutable") chooseType(value)
               }}
             >
-              <SelectTrigger className="h-8 w-full min-w-0 rounded-md sm:w-40">
+              <SelectTrigger
+                aria-label="Skill type"
+                className="h-8 w-full min-w-0 rounded-md sm:w-40"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -497,7 +500,10 @@ function Skills({
           ) : null}
           {showAgentFilter ? (
             <Select value={agentName} onValueChange={chooseAgent}>
-              <SelectTrigger className="h-8 w-full min-w-0 rounded-md sm:w-64 sm:min-w-52">
+              <SelectTrigger
+                aria-label="Agent"
+                className="h-8 w-full min-w-0 rounded-md sm:w-64 sm:min-w-52"
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

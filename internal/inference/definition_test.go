@@ -180,8 +180,43 @@ func TestValidateProvider(t *testing.T) {
 			name: "endpoint port outside valid range",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
-				spec.OpenAICompatible.BaseURL = "http://127.0.0.1:65536/v1"
+				spec.OpenAICompatible.BaseURL = "http://10.0.0.8:65536/v1"
 				spec.OpenAICompatible.AllowPrivateEndpoint = true
+				return spec
+			}(),
+		},
+		{
+			name: "private endpoint on a private network",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
+				spec.OpenAICompatible.BaseURL = "https://llm.corp.internal/v1"
+				spec.OpenAICompatible.AllowPrivateEndpoint = true
+				return spec
+			}(),
+			valid: true,
+		},
+		{
+			name: "private endpoint without explicit exception",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
+				spec.OpenAICompatible.BaseURL = "https://192.168.1.20/v1"
+				return spec
+			}(),
+		},
+		{
+			name: "public base url override",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+				spec.OpenAI.BaseURL = "https://proxy.example.com/v1"
+				return spec
+			}(),
+			valid: true,
+		},
+		{
+			name: "reserved base url override",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+				spec.OpenAI.BaseURL = "https://kubernetes.default.svc/v1"
 				return spec
 			}(),
 		},
@@ -206,6 +241,30 @@ func TestValidateProvider(t *testing.T) {
 				t.Fatal("ValidateProvider() unexpectedly succeeded")
 			}
 		})
+	}
+}
+
+func TestPrivateEndpointNeverReachesPlatformOrMetadata(t *testing.T) {
+	t.Parallel()
+	for _, baseURL := range []string{
+		"http://openbao.openbao.svc.cluster.local:8200",
+		"http://169.254.169.254/v1",
+		"http://agentz-rw.cnpg-system.svc.cluster.local:5432",
+		"https://kubernetes.default.svc.cluster.local",
+		"https://kubernetes.default.svc",
+		"http://release-lead.ws-04ce.svc.cluster.local:4096",
+		"http://inference:8080",
+		"http://[fe80::1]/v1",
+		"http://[fd00:ec2::254]/v1",
+		"http://localhost:11434/v1",
+		"http://0.0.0.0:8080/v1",
+	} {
+		spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
+		spec.OpenAICompatible.BaseURL = baseURL
+		spec.OpenAICompatible.AllowPrivateEndpoint = true
+		if issues := ValidateProvider(spec); len(issues) == 0 {
+			t.Errorf("ValidateProvider(%s) unexpectedly succeeded", baseURL)
+		}
 	}
 }
 
@@ -395,13 +454,13 @@ func providerSpec(providerKind agentzv1alpha1.InferenceProviderKind) agentzv1alp
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible:
 		spec.CatalogProvider = "custom"
 		spec.OpenAICompatible = &agentzv1alpha1.CompatibleProviderConfig{
-			BaseURL:  "http://127.0.0.1:18080/v1",
+			BaseURL:  "http://10.0.0.8:18080/v1",
 			AuthMode: agentzv1alpha1.CompatibleProviderAuthModeNone,
 		}
 	case agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
 		spec.CatalogProvider = "custom"
 		spec.AnthropicCompatible = &agentzv1alpha1.CompatibleProviderConfig{
-			BaseURL:              "http://127.0.0.1:18080/v1",
+			BaseURL:              "http://10.0.0.8:18080/v1",
 			AuthMode:             agentzv1alpha1.CompatibleProviderAuthModeNone,
 			AllowPrivateEndpoint: true,
 		}

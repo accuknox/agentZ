@@ -8,15 +8,15 @@ import {
   type CodingTextRequest,
 } from "@/lib/gateway/client"
 import type { SessionInfo } from "@opencode/client"
-import { useContext, type ReactNode } from "react"
+import { useContext, useState, type ReactNode } from "react"
 import { AgentStatusRow } from "./agent-wake"
 import { ApprovalRequests } from "./approval-requests"
 import { AgentPicker, ChatActivity, ChatComposer, ChatControls } from "./chat-composer"
 import { ChatContext } from "./chat-context"
 import { ChatTimeline } from "./chat-timeline"
-import { createSubmitHandler, followUpDelivery } from "./delivery"
+import { createReadyGate, createSubmitHandler, followUpDelivery, useReadyGate } from "./delivery"
 import { ChatActivityContext, ChatFollowUpContext, useRegisterVisibleChat } from "./display"
-import { RevertDock, TodoDock } from "./docks"
+import { RevertDock } from "./docks"
 import { ModelSelector } from "./model-selector"
 import { NewSessionGreeting } from "./new-session-greeting"
 import { ChatQueue } from "./queue"
@@ -79,7 +79,15 @@ export default function Chat(props: ChatProps) {
   const { composerRef, user, draftKey, draftMessage, promoteDraft } = useChatDraft(props)
   const userID = user?.id
   const identity = { agentName, workspaceId, sessionId, coding, userID }
-  const send = useOpencodeSend(agentName, workspaceId, sessionId, promoteDraft, props.createSession)
+  const [agentReady] = useState(createReadyGate)
+  const send = useOpencodeSend(
+    agentName,
+    workspaceId,
+    sessionId,
+    promoteDraft,
+    props.createSession,
+    agentReady.wait
+  )
   const {
     queue,
     queueError,
@@ -110,6 +118,14 @@ export default function Chat(props: ChatProps) {
     wakePicked,
     contextUsage,
   } = useChatModels(props, history, { readiness, wake, loaded: chat.loaded })
+  useReadyGate(
+    agentReady,
+    agentName,
+    readiness.kind,
+    live && !selector.loading
+      ? { model: selection.selectedModel, variant: selection.selectedReasoningVariant }
+      : undefined
+  )
   const { handleRevert, recoverRejection, restore, restoringId, revertPending } = useTurnRevert(
     identity,
     history,
@@ -133,7 +149,6 @@ export default function Chat(props: ChatProps) {
     queued,
     steering,
     reverted,
-    todos,
   } = useTimelineRows(
     { ...history, showWork, coding, background, isBusy },
     {
@@ -168,7 +183,7 @@ export default function Chat(props: ChatProps) {
     selection.sendWaiting ||
     loading ||
     modeMissing ||
-    !selection.selectedModel ||
+    (live && !selection.selectedModel) ||
     !canSubmit
   const modeDisabled =
     inputDisabled ||
@@ -234,7 +249,6 @@ export default function Chat(props: ChatProps) {
             files={history.session?.revert?.files}
             waitingFor={live ? undefined : agentName}
           />
-          {todos.length > 0 ? <TodoDock todos={todos} /> : null}
         </ChatTimeline>
         <ChatComposer
           composerDock={composerDock}

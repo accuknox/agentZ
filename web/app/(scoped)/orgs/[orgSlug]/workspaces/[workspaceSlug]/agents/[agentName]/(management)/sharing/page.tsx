@@ -54,11 +54,9 @@ async function AgentSharingContent({
     return missingRoute()
   }
 
-  const result = await getWorkspaceAgentDetail(
-    scope.workspace.id,
-    agentName,
-    searchParamStringSchema.parse(page_token)
-  )
+  const result = await getWorkspaceAgentDetail(scope.workspace.id, agentName, {
+    pageToken: searchParamStringSchema.parse(page_token),
+  })
   if (result?.error)
     return <RequestError title="Could not load agent details" error={result.error} />
   const detail = result?.data

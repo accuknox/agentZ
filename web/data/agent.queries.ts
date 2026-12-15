@@ -12,10 +12,9 @@ import {
   type AgentAccessTarget,
   type AgentOwner,
   type AgentShare,
-  type Error,
   type ListAgentsData,
 } from "@/lib/gateway/client"
-import type { ListAgentActionResponse } from "@/data/types"
+import type { GatewayResult, ListAgentActionResponse } from "@/data/types"
 import { agentsTag } from "@/data/cache"
 
 export type AgentShareTarget = AgentAccessTarget
@@ -75,13 +74,10 @@ export async function listAllAgentsCachedQuery(
     : { agents: data, error: undefined, nextPageToken: "" }
 }
 
-export async function getWorkspaceAgentDetail(
+export async function getWorkspaceAgent(
   workspaceId: string,
-  agentName: string,
-  sharePageToken?: string
-): Promise<
-  { data: WorkspaceAgentDetail; error: undefined } | { data: undefined; error: Error } | undefined
-> {
+  agentName: string
+): Promise<GatewayResult<Agent> | undefined> {
   "use cache: private"
 
   cacheLife("minutes")
@@ -91,16 +87,32 @@ export async function getWorkspaceAgentDetail(
   const agents = await listAgents({ query: { agent_name: [agentName], limit: 1 }, client, auth })
   if (agents.error) return { data: undefined, error: agents.error }
   const agent = agents.data?.agents.find((item) => item.name === agentName)
-  if (!agent) return undefined
+  return agent ? { data: agent, error: undefined } : undefined
+}
+
+export async function getWorkspaceAgentDetail(
+  workspaceId: string,
+  agentName: string,
+  sharing?: { pageToken?: string }
+): Promise<GatewayResult<WorkspaceAgentDetail> | undefined> {
+  "use cache: private"
+
+  cacheLife("minutes")
+  cacheTag(agentsTag, `${agentsTag}:${workspaceId}`, `${agentsTag}:${workspaceId}:${agentName}`)
+
+  const result = await getWorkspaceAgent(workspaceId, agentName)
+  if (!result || result.error) return result
+  const agent = result.data
+  const { client, auth } = privateCall(workspaceId)
 
   const canManageAccess = agent.capabilities.share || agent.capabilities.manage_ownership
   const [owner, targets, shares] = await Promise.all([
     getAgentOwner({ path: { agentName }, client, auth }),
     canManageAccess ? listAgentAccessTargets({ path: { agentName }, client, auth }) : undefined,
-    agent.capabilities.share
+    sharing && agent.capabilities.share
       ? listAgentShares({
           path: { agentName },
-          query: { limit: 50, page_token: sharePageToken },
+          query: { limit: 50, page_token: sharing.pageToken },
           client,
           auth,
         })

@@ -17,7 +17,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { getWorkspaceAgentDetail } from "@/data/agent.queries"
+import { getWorkspaceAgent } from "@/data/agent.queries"
 import type { WorkspacePath } from "@/data/types"
 import { resolveWorkspace } from "@/data/workspaces"
 
@@ -69,23 +69,23 @@ async function Header({
     { href: workspacePath, label: scope.workspace.name },
     { href: `${workspacePath}/agents` as const, label: "Agents" },
   ]
-  const result = await getWorkspaceAgentDetail(scope.workspace.id, agentName)
+  const result = await getWorkspaceAgent(scope.workspace.id, agentName)
   // The page body reports a failed lookup, so the header shows only what it knows.
   if (result?.error) return <AdministrationPageHeader parents={parents} title={agentName} />
-  const detail = result?.data
-  if (!detail) return missingRoute()
+  const agent = result?.data
+  if (!agent) return missingRoute()
 
   const root = `${workspacePath}/agents/${encodeURIComponent(agentName)}` as const
   const tabs: RouteTab<`${typeof root}${"" | "/ownership" | "/sharing" | "/tools"}`>[] = [
     { href: root, label: "Summary" },
   ]
-  if (detail.agent.capabilities.manage_ownership) {
+  if (agent.capabilities.manage_ownership) {
     tabs.push({ href: `${root}/ownership`, label: "Ownership" })
   }
-  if (detail.agent.capabilities.share) {
+  if (agent.capabilities.share) {
     tabs.push({ href: `${root}/sharing`, label: "Sharing" })
   }
-  if (detail.agent.capabilities.use) {
+  if (agent.capabilities.use) {
     tabs.push({ href: `${root}/tools`, label: "Tools" })
   }
   const canViewTraces = scope.workspace.capabilities.observability.read
@@ -93,7 +93,7 @@ async function Header({
   return (
     <AdministrationPageHeader
       actions={
-        detail.agent.capabilities.use || canViewTraces ? (
+        agent.capabilities.use || canViewTraces ? (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button aria-label="Agent actions" size="icon" variant="ghost">
@@ -101,7 +101,7 @@ async function Header({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {detail.agent.capabilities.use ? (
+              {agent.capabilities.use ? (
                 <DropdownMenuItem asChild>
                   <Link
                     href={`${workspacePath}/sessions/new?agent=${encodeURIComponent(agentName)}`}
@@ -127,7 +127,7 @@ async function Header({
       }
       parents={parents}
       tabs={<RouteTabs label="Agent settings" tabs={tabs} />}
-      title={detail.agent.name}
+      title={agent.name}
     />
   )
 }

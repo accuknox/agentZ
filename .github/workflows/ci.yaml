@@ -193,6 +193,9 @@ jobs:
         # The derivation includes all build inputs without changing per commit.
         drv=$(nix eval --raw ".#$NIX_PACKAGE.drvPath")
         echo "key=${drv##*/}" >> "$GITHUB_OUTPUT"
+        # The daemon can still be closing SQLite after nix eval returns.
+        # Wait for it to release the store before cache restore replaces the DB.
+        sudo flock -w 60 /nix/var/nix/db/big-lock true
     - uses: nix-community/cache-nix-action@v7
       if: matrix.image.nix-package != ''
       with:

@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -104,20 +105,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
-	agents, err := r.referencingAgents(ctx, sandbox)
+	reader := scope.Snapshot(r.Client)
+	agents, err := referencingAgents(ctx, reader, sandbox)
 	if err != nil {
 		return fmt.Errorf("find referencing agent: %w", err)
 	}
 	if len(agents) > 0 {
 		return fmt.Errorf("sandbox %q is referenced by agent %q", sandbox.Name, agents[0].Name)
 	}
-	if err := r.deleteStaleInferenceRuntime(ctx, sandbox, nil); err != nil {
+	if err := r.deleteStaleInferenceRuntime(ctx, sandbox, nil, nil); err != nil {
 		return err
 	}
-	if err := r.deleteStaleGrants(ctx, sandbox, nil); err != nil {
-		return err
-	}
-	if err := r.reconcileInferenceGateway(ctx, sandbox.Namespace); err != nil {
+	if err := r.reconcileInferenceGateway(ctx, reader, sandbox.Namespace); err != nil {
 		return err
 	}
 	return ctrlutil.RemoveFinalizer(ctx, r.Client, sandbox, mcp.SandboxFinalizer)
@@ -130,7 +129,7 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, sandbox *agentzv1alpha1.
 	}
 
 	if err := r.reconcileMCP(ctx, sandbox); err != nil {
-		return ctrl.Result{}, err
+		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, sandbox, inferenceReady, nil))
 	}
 	// Build with the current defaults even when the spec predates them.
 	env, err := r.Environments.Ensure(ctx, DefaultPackagesForWebhook(sandbox.Spec.Packages))
@@ -150,7 +149,8 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, sandbox *agentzv1alpha1.
 }
 
 func (r *Reconciler) reconcileMCP(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
-	conns, err := mcp.LoadConnections(ctx, r.Client, sandbox)
+	reader := scope.Snapshot(r.Client)
+	conns, err := mcp.LoadConnections(ctx, reader, sandbox)
 	if err != nil {
 		return err
 	}
@@ -159,7 +159,7 @@ func (r *Reconciler) reconcileMCP(ctx context.Context, sandbox *agentzv1alpha1.S
 			return err
 		}
 	}
-	if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
+	if err := r.reconcileGateway(ctx, reader, sandbox.Namespace); err != nil {
 		return err
 	}
 	if len(conns) == 0 {
@@ -168,14 +168,14 @@ func (r *Reconciler) reconcileMCP(ctx context.Context, sandbox *agentzv1alpha1.S
 	if err := r.reconcileBackend(ctx, sandbox, conns); err != nil {
 		return err
 	}
-	return r.reconcileRoute(ctx, sandbox)
+	return r.reconcileRoute(ctx, reader, sandbox)
 }
 
 // referencingAgents resolves explicit scope because Sandbox names are only
 // unique within their target namespace, while the Agent index is cluster-wide.
-func (r *Reconciler) referencingAgents(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) ([]agentzv1alpha1.Agent, error) {
+func referencingAgents(ctx context.Context, reader client.Reader, sandbox *agentzv1alpha1.Sandbox) ([]agentzv1alpha1.Agent, error) {
 	agents := &agentzv1alpha1.AgentList{}
-	err := r.List(ctx, agents, client.MatchingFields{sandboxutil.AgentBySandboxIndex: sandbox.Name})
+	err := reader.List(ctx, agents, client.MatchingFields{sandboxutil.AgentBySandboxIndex: sandbox.Name})
 	if err != nil {
 		return nil, err
 	}
@@ -183,7 +183,7 @@ func (r *Reconciler) referencingAgents(ctx context.Context, sandbox *agentzv1alp
 	matched := make([]agentzv1alpha1.Agent, 0, len(agents.Items))
 	for i := range agents.Items {
 		agt := &agents.Items[i]
-		namespace, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
+		namespace, err := scope.SelectedNamespace(ctx, reader, agt.Namespace, scope.Selection{
 			Scope: agt.Spec.SandboxRef.Scope,
 			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
 			Name:  agt.Spec.SandboxRef.Name,
@@ -255,6 +255,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&agentzv1alpha1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange)).
 		Watches(&agentzv1alpha1.Agent{}, handler.EnqueueRequestsFromMapFunc(r.sandboxForAgent)).
 		Watches(&agentzv1alpha1.MCPConnection{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForMCPConnection)).
+		Watches(
+			&agentzv1alpha1.Workspace{},
+			handler.EnqueueRequestsFromMapFunc(r.sandboxesForWorkspace),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
 		Watches(&agentzv1alpha1.InferenceProvider{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferenceProvider)).
 		Watches(&agentzv1alpha1.InferencePool{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferencePool)).
 		Watches(&gwv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferenceGateway)).
@@ -305,6 +310,10 @@ func (r *Reconciler) sandboxesForEnvironmentBuild(ctx context.Context, obj clien
 		}
 	}
 	return requests
+}
+
+func (r *Reconciler) sandboxesForWorkspace(ctx context.Context, obj client.Object) []reconcile.Request {
+	return r.inferenceSandboxRequests(ctx, obj.GetName())
 }
 
 func (r *Reconciler) sandboxesForInferenceGateway(ctx context.Context, obj client.Object) []reconcile.Request {

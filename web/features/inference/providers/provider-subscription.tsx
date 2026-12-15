@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
+import type { GatewayScope } from "@/lib/gateway/call"
 import { type InferenceProvider, type InferenceProviderKind } from "@/lib/gateway/client"
 import { Check, CircleAlert, ExternalLink, KeyRound } from "lucide-react"
 import * as React from "react"
@@ -13,7 +14,6 @@ import {
   pollInferenceProviderOAuthAction,
   startInferenceProviderOAuthAction,
   type InferenceOAuthResult,
-  type InferenceProviderActionScope,
   type SubscriptionStart,
 } from "./actions"
 import { FormSection } from "./provider-form"
@@ -34,7 +34,7 @@ export function ProviderSubscription({
   onChange,
 }: {
   open: boolean
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
   kind: InferenceProviderKind
   catalogProvider: string
   provider?: Pick<InferenceProvider, "id" | "resource_version">

@@ -31,14 +31,35 @@ import (
 
 const sandboxNamespaceLabel = "agentz.accuknox.com/sandbox-namespace"
 
+// poolProviderKeys resolves the selected provider of each pool member. A pool is
+// one backend, so its route and egress must reflect selection changes even
+// before the pool controller updates its status.
+func poolProviderKeys(ctx context.Context, reader client.Reader, pool *agentzv1alpha1.InferencePool) ([]client.ObjectKey, error) {
+	keys := make([]client.ObjectKey, 0, len(pool.Spec.Members))
+	for _, member := range pool.Spec.Members {
+		key, err := inference.SelectedProviderKey(ctx, reader, pool.Namespace, agentzv1alpha1.InferenceModelRef(member))
+		if err != nil {
+			return nil, fmt.Errorf("resolve inference pool %q member scope: %w", pool.Name, err)
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
 func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) (bool, error) {
 	reader := scope.Snapshot(r.Client)
-	bundle, err := guardrails.Resolve(ctx, reader, sandbox.Namespace, sandbox.Spec.Guardrails)
-	if err != nil {
-		return false, fmt.Errorf("resolve guardrails: %w", err)
+	// Revoke stale access before rendering the remaining dependencies. A failed
+	// provider read or gateway update must not keep an unrelated grant alive.
+	desired := make(map[string]struct{})
+	desiredGrants := make(map[client.ObjectKey]struct{})
+	keep := func(name, namespace string) {
+		desired[inference.SandboxProviderRuntimeName(sandbox.Name, name)] = struct{}{}
+		if namespace != sandbox.Namespace {
+			desiredGrants[grantKey(sandbox, name, namespace)] = struct{}{}
+		}
 	}
-	providers := make(map[string]*agentzv1alpha1.InferenceProvider)
-	models := make(map[string][]string)
+	var poolErr error
+	models := make(map[client.ObjectKey][]string)
 	targets := []inference.SandboxTarget{}
 	ready := len(sandbox.Spec.Inference.Models) > 0
 	for _, ref := range sandbox.Spec.Inference.Models {
@@ -49,11 +70,26 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 			}
 			pool := &agentzv1alpha1.InferencePool{}
 			key := client.ObjectKey{Namespace: ns, Name: ref.Model}
-			if err := r.Get(ctx, key, pool); err != nil {
-				return false, fmt.Errorf("get inference pool %q: %w", ref.Model, err)
+			name := "pool-" + ref.Model
+			if err := reader.Get(ctx, key, pool); err != nil {
+				if !apierrors.IsNotFound(err) {
+					keep(name, ns)
+				}
+				poolErr = fmt.Errorf("get inference pool %q: %w", ref.Model, err)
+				continue
 			}
+			_, err = poolProviderKeys(ctx, reader, pool)
+			if errors.Is(err, scope.ErrNotSelected) {
+				ready = false
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			keep(name, ns)
 			if !pool.DeletionTimestamp.IsZero() {
-				return false, fmt.Errorf("inference pool %q is terminating", ref.Model)
+				poolErr = fmt.Errorf("inference pool %q is terminating", ref.Model)
+				continue
 			}
 			switch pool.Status.State {
 			case agentzv1alpha1.InferencePoolStateReady,
@@ -62,7 +98,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 				ready = false
 			}
 			targets = append(targets, inference.SandboxTarget{
-				Name:             "pool-" + pool.Name,
+				Name:             name,
 				Backend:          pool.Name,
 				BackendNamespace: pool.Namespace,
 				Path:             inference.SandboxPoolPath(sandbox.Name, pool.Name),
@@ -75,46 +111,71 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 			}
 			continue
 		}
-		ns, err := scope.SelectedNamespace(ctx, reader, sandbox.Namespace, scope.Selection{
-			Scope: ref.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-			Name:  ref.Provider,
-		})
+		key, err := inference.SelectedProviderKey(ctx, reader, sandbox.Namespace, ref)
+		if errors.Is(err, scope.ErrNotSelected) {
+			ready = false
+			continue
+		}
 		if err != nil {
 			return false, fmt.Errorf("resolve inference provider scope: %w", err)
 		}
-		providerKey := ns + "/" + ref.Provider
-		provider := providers[providerKey]
-		if provider == nil {
-			provider = &agentzv1alpha1.InferenceProvider{}
-			key := client.ObjectKey{Namespace: ns, Name: ref.Provider}
-			if err := r.Get(ctx, key, provider); err != nil {
-				return false, fmt.Errorf("get inference provider %q: %w", ref.Provider, err)
-			}
-			if !provider.DeletionTimestamp.IsZero() {
-				return false, fmt.Errorf("inference provider %q is terminating", ref.Provider)
-			}
-			providers[providerKey] = provider
-			ready = ready && provider.Status.State == agentzv1alpha1.InferenceProviderStateReady
+		keep(key.Name, key.Namespace)
+		models[key] = append(models[key], ref.Model)
+	}
+	var agents []agentzv1alpha1.Agent
+	var agentErr error
+	if len(desired) != 0 {
+		agents, agentErr = referencingAgents(ctx, reader, sandbox)
+		if agentErr == nil && (len(agents) == 0 || len(agents) > 128) {
+			clear(desired)
+			clear(desiredGrants)
 		}
+	}
+	if err := r.deleteStaleInferenceRuntime(ctx, sandbox, desired, desiredGrants); err != nil {
+		return false, err
+	}
+	if agentErr != nil {
+		return false, fmt.Errorf("find inference sandbox agents: %w", agentErr)
+	}
+	if len(agents) > 128 {
+		return false, fmt.Errorf("inference route has %d agent matches, but the maximum is 128", len(agents))
+	}
+	if err := r.reconcileInferenceGateway(ctx, reader, sandbox.Namespace); err != nil {
+		return false, err
+	}
+	if poolErr != nil || len(models)+len(targets) == 0 {
+		return false, poolErr
+	}
+	bundle, err := guardrails.Resolve(ctx, reader, sandbox.Namespace, sandbox.Spec.Guardrails)
+	if err != nil {
+		return false, fmt.Errorf("resolve guardrails: %w", err)
+	}
+	for key, ids := range models {
+		provider := &agentzv1alpha1.InferenceProvider{}
+		if err := reader.Get(ctx, key, provider); err != nil {
+			return false, fmt.Errorf("get inference provider %q: %w", key.Name, err)
+		}
+		if !provider.DeletionTimestamp.IsZero() {
+			return false, fmt.Errorf("inference provider %q is terminating", key.Name)
+		}
+		ready = ready && provider.Status.State == agentzv1alpha1.InferenceProviderStateReady
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
 			return false, errors.New("claude subscriptions are only available to external Claude agents")
 		}
-		enabled := slices.ContainsFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
-			return model.ID == ref.Model
-		})
-		if !enabled {
-			return false, fmt.Errorf("inference provider %q does not enable model %q", ref.Provider, ref.Model)
+		for _, id := range ids {
+			enabled := slices.ContainsFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
+				return model.ID == id
+			})
+			if !enabled {
+				return false, fmt.Errorf("inference provider %q does not enable model %q", key.Name, id)
+			}
 		}
-		models[providerKey] = append(models[providerKey], ref.Model)
-	}
-	for providerKey, provider := range providers {
 		targets = append(targets, inference.SandboxTarget{
 			Name:             provider.Name,
 			Backend:          provider.Name,
 			BackendNamespace: provider.Namespace,
 			Path:             inference.SandboxProviderPath(sandbox.Name, provider.Name),
-			Models:           models[providerKey],
+			Models:           ids,
 			Labels:           map[string]string{inference.ProviderLabel: provider.Name},
 			ExtAuth:          providerExtAuth(provider),
 			VertexAI:         provider.Spec.VertexAI,
@@ -123,12 +184,6 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 	slices.SortFunc(targets, func(a, b inference.SandboxTarget) int {
 		return strings.Compare(a.Name, b.Name)
 	})
-	if err := r.reconcileInferenceGateway(ctx, sandbox.Namespace); err != nil {
-		return false, err
-	}
-	if len(sandbox.Spec.Inference.Models) == 0 {
-		return false, nil
-	}
 	gateway := &gwv1.Gateway{}
 	key := client.ObjectKey{Namespace: sandbox.Namespace, Name: inference.GatewayName}
 	if err := r.Get(ctx, key, gateway); err != nil {
@@ -141,20 +196,8 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		return false, fmt.Errorf("get inference trace policy status: %w", err)
 	}
 	ready = ready && inferencePolicyReady(tracePolicy)
-	desired := make(map[string]struct{}, len(targets))
-	desiredGrants := make(map[client.ObjectKey]struct{}, len(targets))
-	agents, err := r.referencingAgents(ctx, sandbox)
-	if err != nil {
-		return false, fmt.Errorf("find inference sandbox agents: %w", err)
-	}
-	if len(agents) > 128 {
-		if err := r.deleteStaleInferenceRuntime(ctx, sandbox, desired); err != nil {
-			return false, err
-		}
-		return false, fmt.Errorf("inference route has %d agent matches, but the maximum is 128", len(agents))
-	}
 	if len(agents) == 0 {
-		targets = nil
+		return ready, nil
 	}
 	for _, target := range targets {
 		runtime := inference.RenderSandboxTarget(sandbox.Namespace, sandbox.Name, target, agents, agentgatewayv1alpha1.ExtAuth{
@@ -174,13 +217,10 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		})
 		bundle.Apply(runtime.Policy)
 
-		desired[runtime.Route.Name] = struct{}{}
 		if target.BackendNamespace != "" && target.BackendNamespace != sandbox.Namespace {
+			key := grantKey(sandbox, target.Name, target.BackendNamespace)
 			grant := &gwv1.ReferenceGrant{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      inference.SandboxProviderRuntimeName(sandbox.Namespace+"-"+sandbox.Name, target.Name),
-					Namespace: target.BackendNamespace,
-				},
+				ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace},
 			}
 			_, err := controllerutil.CreateOrPatch(ctx, r.Client, grant, func() error {
 				backend := gwv1.ObjectName(target.Backend)
@@ -205,7 +245,6 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 			if err != nil {
 				return false, fmt.Errorf("reconcile inference backend reference grant: %w", err)
 			}
-			desiredGrants[client.ObjectKeyFromObject(grant)] = struct{}{}
 		}
 		currentRoute := &gwv1.HTTPRoute{
 			ObjectMeta: metav1.ObjectMeta{
@@ -244,13 +283,14 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		}
 		ready = ready && inferencePolicyReady(currentPolicy)
 	}
-	if err := r.deleteStaleGrants(ctx, sandbox, desiredGrants); err != nil {
-		return false, err
-	}
-	if err := r.deleteStaleInferenceRuntime(ctx, sandbox, desired); err != nil {
-		return false, err
-	}
 	return ready, nil
+}
+
+func grantKey(sandbox *agentzv1alpha1.Sandbox, name, namespace string) client.ObjectKey {
+	return client.ObjectKey{
+		Name:      inference.SandboxProviderRuntimeName(sandbox.Namespace+"-"+sandbox.Name, name),
+		Namespace: namespace,
+	}
 }
 
 // providerExtAuth reports whether ext-auth injects the provider's credential.
@@ -308,7 +348,7 @@ func inferencePolicyReady(policy *agentgatewayv1alpha1.AgentgatewayPolicy) bool 
 	return false
 }
 
-func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace string) error {
+func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, reader client.Reader, namespace string) error {
 	sandboxes := &agentzv1alpha1.SandboxList{}
 	if err := r.List(ctx, sandboxes, client.InNamespace(namespace)); err != nil {
 		return fmt.Errorf("list inference gateway owners: %w", err)
@@ -376,21 +416,18 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace},
 	}
-	reader := scope.Snapshot(r.Client)
 	providerKeys := map[client.ObjectKey]struct{}{}
 	poolKeys := map[client.ObjectKey]struct{}{}
 	for i := range owners {
 		for _, model := range owners[i].Spec.Inference.Models {
 			if model.Provider != agentzv1alpha1.InferencePoolProvider {
-				ns, err := scope.SelectedNamespace(ctx, reader, namespace, scope.Selection{
-					Scope: model.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-					Name:  model.Provider,
-				})
+				key, err := inference.SelectedProviderKey(ctx, reader, namespace, model)
+				if errors.Is(err, scope.ErrNotSelected) {
+					continue
+				}
 				if err != nil {
 					return fmt.Errorf("resolve inference policy provider scope: %w", err)
 				}
-				key := client.ObjectKey{Namespace: ns, Name: model.Provider}
 				providerKeys[key] = struct{}{}
 				continue
 			}
@@ -404,23 +441,22 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 			}
 			poolKeys[key] = struct{}{}
 			pool := &agentzv1alpha1.InferencePool{}
-			if err := r.Get(ctx, key, pool); err != nil {
+			err = reader.Get(ctx, key, pool)
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			if err != nil {
 				return fmt.Errorf("get inference policy pool: %w", err)
 			}
-			for _, member := range pool.Spec.Members {
-				memberNamespace, err := scope.SelectedNamespace(ctx, reader, pool.Namespace, scope.Selection{
-					Scope: member.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-					Name:  member.Provider,
-				})
-				if err != nil {
-					return fmt.Errorf("resolve inference policy pool member scope: %w", err)
-				}
-				key := client.ObjectKey{
-					Namespace: memberNamespace,
-					Name:      member.Provider,
-				}
-				providerKeys[key] = struct{}{}
+			keys, err := poolProviderKeys(ctx, reader, pool)
+			if errors.Is(err, scope.ErrNotSelected) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			for _, k := range keys {
+				providerKeys[k] = struct{}{}
 			}
 		}
 	}
@@ -439,7 +475,11 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	extAuthNamespaces := []string{namespace}
 	for key := range providerKeys {
 		provider := &agentzv1alpha1.InferenceProvider{}
-		if err := r.Get(ctx, key, provider); err != nil {
+		err := reader.Get(ctx, key, provider)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
 			return fmt.Errorf("get inference policy provider: %w", err)
 		}
 		if providerExtAuth(provider) && provider.Namespace != namespace {
@@ -465,7 +505,7 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	_, err = controllerutil.CreateOrPatch(ctx, r.Client, policy, func() error {
 		ingress := make([]ciliumapi.IngressRule, 0, len(owners))
 		for i := range owners {
-			agents, err := r.referencingAgents(ctx, &owners[i])
+			agents, err := referencingAgents(ctx, reader, &owners[i])
 			if err != nil {
 				return fmt.Errorf("find inference sandbox agents: %w", err)
 			}
@@ -480,7 +520,8 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 					route(inference.SandboxProviderPath(sandboxName, "[^/]+")),
 					route(inference.SandboxPoolPath(sandboxName, "[^/]+")),
 				}
-				ingress = append(ingress, networkpolicy.SandboxIngress(agt, routes, agentzv1alpha1.StepWorkerSuffix, agentzv1alpha1.ChatWorkerSuffix))
+				rule := networkpolicy.SandboxIngress(agt, routes, agentzv1alpha1.StepWorkerSuffix, agentzv1alpha1.ChatWorkerSuffix)
+				ingress = append(ingress, rule)
 			}
 		}
 		policy.OwnerReferences = sandboxOwnerReferences(owners)
@@ -561,7 +602,10 @@ func (r *Reconciler) inferenceTracing(namespace string) *agentgatewayv1alpha1.Tr
 	}
 }
 
-func (r *Reconciler) deleteStaleInferenceRuntime(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, desired map[string]struct{}) error {
+func (r *Reconciler) deleteStaleInferenceRuntime(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, desired map[string]struct{}, desiredGrants map[client.ObjectKey]struct{}) error {
+	if err := r.deleteStaleGrants(ctx, sandbox, desiredGrants); err != nil {
+		return err
+	}
 	routes := &gwv1.HTTPRouteList{}
 	err := r.List(ctx, routes, client.InNamespace(sandbox.Namespace), client.MatchingLabels{inference.SandboxLabel: sandbox.Name})
 	if err != nil {

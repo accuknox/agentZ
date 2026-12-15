@@ -3,6 +3,7 @@ import type { Error as GatewayError } from "@/lib/gateway/client"
 /** gatewayErrorInterceptor keeps transport failures readable by API consumers. */
 export function gatewayErrorInterceptor(error: unknown, response?: Response): GatewayError {
   // A generated response type cannot guarantee that a proxy returns API JSON.
+  if (error instanceof OrganizationAccessError) return { code: error.code, message: error.message }
   if (isGatewayError(error)) return error
 
   if (!response) {
@@ -46,5 +47,13 @@ export class GatewayUnauthorizedError extends Error {
   constructor() {
     super(GATEWAY_UNAUTHORIZED)
     this.name = "GatewayUnauthorizedError"
+  }
+}
+
+export class OrganizationAccessError extends Error {
+  readonly code = "forbidden"
+
+  constructor() {
+    super("Organization access is unavailable")
   }
 }

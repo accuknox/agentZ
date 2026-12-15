@@ -64,6 +64,7 @@ import (
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
+	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -118,11 +119,12 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 		},
 	}
 	ctx := t.Context()
-	if err := r.reconcileRoute(ctx, sandbox); err != nil {
+	reader := scope.Snapshot(k8sClient)
+	if err := r.reconcileRoute(ctx, reader, sandbox); err != nil {
 		t.Fatalf("reconcileRoute() error = %v", err)
 	}
 	owners := []agentzv1alpha1.Sandbox{*sandbox}
-	if err := r.reconcileGatewayNetworkPolicy(ctx, namespace, owners); err != nil {
+	if err := r.reconcileGatewayNetworkPolicy(ctx, reader, namespace, owners); err != nil {
 		t.Fatalf("reconcileGatewayNetworkPolicy() error = %v", err)
 	}
 	if err := r.reconcileTracePolicy(ctx, namespace, owners); err != nil {
@@ -192,7 +194,7 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	if err := k8sClient.Delete(ctx, agt); err != nil {
 		t.Fatalf("delete Agent: %v", err)
 	}
-	if err := r.reconcileRoute(ctx, sandbox); err != nil {
+	if err := r.reconcileRoute(ctx, scope.Snapshot(k8sClient), sandbox); err != nil {
 		t.Fatalf("reconcileRoute() after Agent deletion error = %v", err)
 	}
 	key = client.ObjectKey{Name: mcp.SandboxRouteName(sandboxName), Namespace: namespace}
@@ -332,7 +334,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 					ServicePort:      4317,
 				},
 			}
-			err := r.reconcileInferenceGateway(t.Context(), workspaceNamespace)
+			err := r.reconcileInferenceGateway(t.Context(), scope.Snapshot(k8sClient), workspaceNamespace)
 			if err != nil {
 				t.Fatalf("reconcileInferenceGateway() error = %v", err)
 			}
@@ -374,7 +376,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 }
 
 // TestReconcileInferenceGatewaySharesReferenceReads keeps scope identity and
-// InferencePool reads constant however many owners repeat a reference, and
+// InferencePool reads constant as owners and Agents repeat references, and
 // leaves the network policy untouched on retry.
 func TestReconcileInferenceGatewaySharesReferenceReads(t *testing.T) {
 	t.Parallel()
@@ -385,35 +387,51 @@ func TestReconcileInferenceGatewaySharesReferenceReads(t *testing.T) {
 		providerName   = "provider"
 		poolName       = "pool"
 	)
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
-	workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
-	models := []agentzv1alpha1.InferenceModelRef{
-		{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: providerName, Model: "model-a"},
-		{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: providerName, Model: "model-b"},
-		{Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: agentzv1alpha1.InferencePoolProvider, Model: poolName},
+	org := agentzv1alpha1.ResourceScopeOrganisation
+	ws := agentzv1alpha1.ResourceScopeWorkspace
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(org, organizationID)
+	workspaceNamespace := agentzv1alpha1.ScopeNamespace(ws, workspaceID)
+	modelA := agentzv1alpha1.InferenceModelRef{
+		Scope:    org,
+		Provider: providerName,
+		Model:    "model-a",
 	}
-	spec := agentzv1alpha1.SandboxSpec{Inference: agentzv1alpha1.SandboxInference{Models: models}}
-	objects := []client.Object{
-		&agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "first", Namespace: workspaceNamespace}, Spec: spec},
-		&agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: workspaceNamespace}, Spec: spec},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name: workspaceNamespace,
-			Labels: map[string]string{
-				agentzv1alpha1.WorkspaceNameLabel:        workspaceNamespace,
-				agentzv1alpha1.TenantOrganizationIDLabel: organizationNamespace,
+	modelB := modelA
+	modelB.Model = "model-b"
+	models := []agentzv1alpha1.InferenceModelRef{
+		modelA,
+		modelB,
+		{Scope: ws, Provider: agentzv1alpha1.InferencePoolProvider, Model: poolName},
+	}
+	spec := agentzv1alpha1.SandboxSpec{
+		Inference: agentzv1alpha1.SandboxInference{Models: models},
+	}
+	sandboxes := []string{"first", "second"}
+	scheme := newScheme()
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: workspaceNamespace,
+				Labels: map[string]string{
+					agentzv1alpha1.WorkspaceNameLabel:        workspaceNamespace,
+					agentzv1alpha1.TenantOrganizationIDLabel: organizationNamespace,
+				},
 			},
-		}},
+		},
 		&agentzv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: workspaceNamespace},
 			Spec: agentzv1alpha1.WorkspaceSpec{
 				WorkspaceID:    workspaceID,
 				OrganizationID: organizationID,
 				SelectedOrganizationResources: agentzv1alpha1.SelectedOrganizationResources{
+					Sandboxes:          sandboxes,
 					InferenceProviders: []string{providerName},
 				},
 			},
 		},
-		&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: organizationNamespace}},
+		&agentzv1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: organizationNamespace},
+		},
 		&agentzv1alpha1.InferenceProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: providerName, Namespace: organizationNamespace},
 			Spec: agentzv1alpha1.InferenceProviderSpec{
@@ -423,15 +441,34 @@ func TestReconcileInferenceGatewaySharesReferenceReads(t *testing.T) {
 		},
 		&agentzv1alpha1.InferencePool{
 			ObjectMeta: metav1.ObjectMeta{Name: poolName, Namespace: workspaceNamespace},
-			Spec: agentzv1alpha1.InferencePoolSpec{Members: []agentzv1alpha1.InferencePoolMember{
-				{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: providerName, Model: "model-a"},
-				{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: providerName, Model: "model-b"},
-			}},
+			Spec: agentzv1alpha1.InferencePoolSpec{
+				Members: []agentzv1alpha1.InferencePoolMember{
+					agentzv1alpha1.InferencePoolMember(modelA),
+					agentzv1alpha1.InferencePoolMember(modelB),
+				},
+			},
 		},
+	)
+	refScopes := []agentzv1alpha1.ResourceScope{ws, org}
+	for _, name := range sandboxes {
+		builder.WithObjects(&agentzv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: workspaceNamespace},
+			Spec:       spec,
+		})
+		for _, refScope := range refScopes {
+			builder.WithObjects(&agentzv1alpha1.Agent{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      name + "-" + strings.ToLower(string(refScope)),
+					Namespace: workspaceNamespace,
+				},
+				Spec: agentzv1alpha1.AgentSpec{
+					SandboxRef: agentzv1alpha1.ResourceReference{Scope: refScope, Name: name},
+				},
+			})
+		}
 	}
-	scheme := newScheme()
 	reads := map[string]int{}
-	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+	k8sClient := builder.
 		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, agentSandbox).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
@@ -458,7 +495,8 @@ func TestReconcileInferenceGatewaySharesReferenceReads(t *testing.T) {
 	var previous *ciliumv2.CiliumNetworkPolicy
 	for attempt := range 2 {
 		clear(reads)
-		if err := r.reconcileInferenceGateway(ctx, workspaceNamespace); err != nil {
+		err := r.reconcileInferenceGateway(ctx, scope.Snapshot(k8sClient), workspaceNamespace)
+		if err != nil {
 			t.Fatalf("reconcileInferenceGateway() attempt %d error = %v", attempt, err)
 		}
 		if reads["Namespace"] > 2 || reads["Workspace"] > 2 || reads["InferencePool"] != 1 {
@@ -469,12 +507,31 @@ func TestReconcileInferenceGatewaySharesReferenceReads(t *testing.T) {
 			t.Fatalf("get inference CiliumNetworkPolicy: %v", err)
 		}
 		if previous != nil && (policy.ResourceVersion != previous.ResourceVersion || !reflect.DeepEqual(policy.Spec, previous.Spec)) {
-			t.Fatalf("retry rewrote inference CiliumNetworkPolicy: resourceVersion %s -> %s", previous.ResourceVersion, policy.ResourceVersion)
+			t.Fatalf("retry rewrote inference CiliumNetworkPolicy: resourceVersion %s -> %s",
+				previous.ResourceVersion, policy.ResourceVersion)
 		}
 		previous = policy
 	}
+	if len(previous.Spec.Ingress) != len(sandboxes) {
+		t.Fatalf("got %d ingress rules, want one per workspace Agent", len(previous.Spec.Ingress))
+	}
+	for i, name := range sandboxes {
+		agent := name + "-workspace"
+		rule := previous.Spec.Ingress[i]
+		worker := networkpolicy.AgentPods(workspaceNamespace, agent, agent+".worker")
+		prefix := "^/agents/" + workspaceNamespace + "/" + agent + "/sandboxes/" + name + "/"
+		fromWorker := slices.ContainsFunc(rule.FromEndpoints, selects(worker))
+		if !fromWorker || len(rule.ToPorts) != 1 || rule.ToPorts[0].Rules == nil {
+			t.Fatalf("ingress for %s = %v, want its own worker and HTTP rules", agent, rule)
+		}
+		http := rule.ToPorts[0].Rules.HTTP
+		if len(http) != 2 || http[0].Path != prefix+"providers/[^/]+/.*$" || http[1].Path != prefix+"pools/[^/]+/.*$" {
+			t.Fatalf("ingress for %s = %v, want provider and pool paths for %s", agent, http, name)
+		}
+	}
 	got := sortedEgressRules(t, previous.Spec.Egress)
-	for _, rule := range sortedEgressRules(t, networkpolicy.ExternalEgress([]networkpolicy.Target{{Host: "api.anthropic.com", Port: 443}})) {
+	providerEgress := networkpolicy.ExternalEgress([]networkpolicy.Target{{Host: "api.anthropic.com", Port: 443}})
+	for _, rule := range sortedEgressRules(t, providerEgress) {
 		if !slices.Contains(got, rule) {
 			t.Fatalf("inference gateway egress:\n%s\nmissing provider rule %s", strings.Join(got, "\n"), rule)
 		}
@@ -557,7 +614,7 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, agentSandbox).
 		Build()
 	r := &Reconciler{Client: k8sClient, Scheme: scheme}
-	referencing, err := r.referencingAgents(t.Context(), sandbox)
+	referencing, err := referencingAgents(t.Context(), scope.Snapshot(k8sClient), sandbox)
 	if err != nil {
 		t.Fatalf("referencingAgents() error = %v", err)
 	}

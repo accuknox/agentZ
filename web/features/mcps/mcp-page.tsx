@@ -65,7 +65,6 @@ export function McpRoute({
         <>
           <RememberRoute />
           <McpPage
-            basePath={`${scope.basePath}/mcps`}
             canCreate={scope.capabilities.create}
             organizationId={scope.organizationId}
             pageScope={scope.pageScope}
@@ -79,21 +78,19 @@ export function McpRoute({
 }
 
 async function McpPage({
-  basePath,
   canCreate,
   organizationId,
   pageScope,
   searchParams,
   workspaceId,
 }: {
-  basePath: string
   canCreate: boolean
   organizationId: string
   pageScope: AdministrationPageScope
   searchParams: Promise<SearchParams>
   workspaceId?: string
 }) {
-  const scope = { basePath, organizationId, workspaceId }
+  const scope = { organizationId, workspaceId }
   const createAction = canCreate ? (
     <NewMcpButton
       oauthCallbackURL={mcpOAuthCallbackURL()}
@@ -103,7 +100,7 @@ async function McpPage({
   const table = {
     canCreate,
     deleteMcpAction: deleteScopedMcpFormAction.bind(null, scope),
-    workspaceId,
+    ...scope,
   }
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
@@ -151,7 +148,7 @@ async function ConnectionRows({
   query: ListMcpConnectionsData["query"]
   table: Omit<ComponentProps<typeof McpTable>, "page">
 }) {
-  const result = await listMcpConnectionsCachedQuery(query, table.workspaceId)
+  const result = await listMcpConnectionsCachedQuery(query, table.workspaceId, table.organizationId)
   if (result.error)
     return <RequestError title="Could not load MCP connections" error={result.error} />
   return <McpTable {...table} page={result} />

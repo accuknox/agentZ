@@ -10,7 +10,7 @@ import {
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { browserCall } from "@/lib/gateway/call"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import {
   type InferenceProvider,
   type InferenceProviderKind,
@@ -23,7 +23,6 @@ import { defaultFilter } from "cmdk"
 import { Check, ChevronsUpDown, Tag } from "lucide-react"
 import * as React from "react"
 import { Controller, useFormContext, useFormState } from "react-hook-form"
-import { type InferenceProviderActionScope } from "./actions"
 import { ConnectionFields } from "./provider-connection"
 import { FormSection } from "./provider-form"
 import { providerDefaults } from "./provider-schema"
@@ -42,7 +41,7 @@ export function ProviderIdentity({
   catalogProvider: string
   provider?: Pick<InferenceProvider, "display_name">
   open: boolean
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
   pending: boolean
   onChange: () => void
 }) {
@@ -55,7 +54,7 @@ export function ProviderIdentity({
       queryKey: ["inferenceProviderCatalog", scope],
       enabled: open,
       queryFn: async ({ signal }) => {
-        const result = await listInferenceProviderCatalog(browserCall(scope.workspaceId, signal))
+        const result = await listInferenceProviderCatalog(browserCall(scope, signal))
         if (result.error) throw new Error(result.error.message)
         return result.data.providers
       },

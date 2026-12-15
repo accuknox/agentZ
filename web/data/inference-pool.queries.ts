@@ -31,13 +31,14 @@ export async function listInferencePoolsPageCachedQuery(
 }
 
 export async function listInferencePoolsCachedQuery(
-  workspaceId: string
+  workspaceId: string,
+  organizationId?: string
 ): Promise<InferencePoolsResult> {
   "use cache: private"
   cacheLife("minutes")
   cacheTag(inferencePoolsTag, `${inferencePoolsTag}:${workspaceId}`)
 
-  const call = privateCall(workspaceId)
+  const call = privateCall(workspaceId, organizationId)
   const { data, error } = await allPages(
     (query) => listInferencePools({ ...call, query }),
     (page) => page.pools

@@ -8,7 +8,7 @@ import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
 import { findTrace, getTraceChart, listTraces } from "@/features/lens/queries"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { LensFilters } from "@/features/lens/lens-filters"
 import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
 import { lensDateRange, type LensDateRange } from "@/features/lens/search-params"
@@ -181,7 +181,7 @@ async function Chart({
   const result = await getTraceChart(
     subject,
     { started_after: params.range.from, started_before: params.range.to },
-    { client: getGatewayServerClient(workspaceId) }
+    serverCall(workspaceId)
   )
   if (result.error) {
     return <RequestError title="Could not load traces" error={result.error} />
@@ -232,7 +232,7 @@ async function Traces({
 
   if (params.traceID) {
     const result = await findTrace(subject, params.traceID, {
-      client: getGatewayServerClient(workspaceId),
+      ...serverCall(workspaceId),
     })
     return (
       <TracesTable
@@ -260,7 +260,7 @@ async function Traces({
       started_after: params.range.from,
       started_before: params.range.to,
     },
-    { client: getGatewayServerClient(workspaceId) }
+    serverCall(workspaceId)
   )
 
   return (

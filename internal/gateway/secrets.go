@@ -352,24 +352,9 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 			_, ok := keys[strings.ToLower(secret.Spec.Key)]
 			return secret.Spec.AgentRef.Name == name && (len(keys) == 0 || ok)
 		}
-		secrets := s.kube.resolver.secrets.watch(r.Context(), ns, watched, wake)
-		sent := sentItems[gatewayapi.SecretListItem]{}
+		s.kube.resolver.secrets.notify(r.Context(), ns, watched, wake)
+		var sent sentItems[gatewayapi.SecretListItem]
 		update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
-			var deleted []gatewayapi.SecretListItem
-			for _, c := range secrets.take() {
-				if !c.deleted {
-					continue
-				}
-				if item, ok := sent.forget(c.object.Spec.Key); ok {
-					deleted = append(deleted, item)
-				}
-			}
-			if len(deleted) > 0 {
-				err := out.send("DELETE", gatewayapi.WatchSecretsEvent{Items: deleted})
-				if err != nil {
-					return 0, err
-				}
-			}
 			items, err := s.listAgentSecrets(ctx, ns, name)
 			if err != nil {
 				return 0, err
@@ -390,11 +375,14 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 			for _, item := range items {
 				summaries = append(summaries, s.secretListItem(item, actors))
 			}
-			changed, err := sent.changed(summaries, func(item gatewayapi.SecretListItem) string { return item.Key })
-			if err != nil || len(changed) == 0 {
-				return 0, err
-			}
-			return 0, out.send("", gatewayapi.WatchSecretsEvent{Items: changed})
+			return 0, sent.sendChanges(out, summaries,
+				func(item gatewayapi.SecretListItem) string {
+					return item.Key
+				},
+				func(rows []gatewayapi.SecretListItem) any {
+					return gatewayapi.WatchSecretsEvent{Items: rows}
+				},
+			)
 		}
 		return &stream{update: update}, nil
 	})

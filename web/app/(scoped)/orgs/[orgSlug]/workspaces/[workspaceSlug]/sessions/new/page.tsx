@@ -17,7 +17,7 @@ import {
   listCodingProjects,
   getChatSessionPreference,
 } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { RequestError } from "@/components/request-error"
 import { searchParamStringSchema } from "@/lib/search-params"
 
@@ -55,7 +55,7 @@ async function NewSessionContent({ params, searchParams }: Props) {
 
   const [agentsResult, preference] = await Promise.all([
     listAllAgentsCachedQuery(scope.workspace.id),
-    getChatSessionPreference({ client: getGatewayServerClient(scope.workspace.id) }),
+    getChatSessionPreference(serverCall(scope.workspace.id)),
   ])
   if (agentsResult.error || preference.error) {
     return (
@@ -108,7 +108,7 @@ async function NewSessionContent({ params, searchParams }: Props) {
   if (scope.workspace.type === "coding") {
     if (!query.project) {
       const projects = await listCodingProjects({
-        client: getGatewayServerClient(scope.workspace.id),
+        ...serverCall(scope.workspace.id),
       })
       if (projects.error)
         return <RequestError title="Could not load projects" error={projects.error} />
@@ -137,7 +137,7 @@ async function NewSessionContent({ params, searchParams }: Props) {
       )
     }
     const project = await getCodingProject({
-      client: getGatewayServerClient(scope.workspace.id),
+      ...serverCall(scope.workspace.id),
       path: { projectId: query.project },
     })
     if (project.response?.status === 404) return missingRoute()

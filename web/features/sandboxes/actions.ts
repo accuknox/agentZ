@@ -16,11 +16,9 @@ import type { FormState } from "@/data/types"
 import * as z from "zod"
 import { zSandboxName } from "@/lib/gateway/client/zod.gen"
 import { sandboxesTag, skillsTag } from "@/data/cache"
+import type { GatewayScope } from "@/lib/gateway/call"
 
-export type SandboxActionScope = {
-  basePath: string
-  workspaceId?: string
-}
+export type SandboxActionScope = GatewayScope & { basePath: string }
 
 export async function deleteSandboxFormAction(
   scope: SandboxActionScope,
@@ -34,7 +32,7 @@ export async function deleteSandboxFormAction(
   }
 
   const result = await deleteSandbox({
-    ...serverCall(scope.workspaceId),
+    ...serverCall(scope.workspaceId, scope.organizationId),
     path: { sandboxName: sandboxName.data },
   })
   if (result.error) {

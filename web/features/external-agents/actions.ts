@@ -5,7 +5,7 @@ import "server-only"
 import { refresh, revalidatePath } from "next/cache"
 import { z } from "zod"
 import { resolveWorkspace } from "@/data/workspaces"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import {
   getCopilotStudioIntegration,
   createCopilotStudioIntegration,
@@ -79,8 +79,7 @@ export async function setCopilotStudioEnabledAction(
   const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") return { error: "Workspace unavailable." }
   const result = await getCopilotStudioIntegration({
-    client: getGatewayServerClient(scope.workspace.id),
-    headers: { "X-AgentZ-Workspace-ID": scope.workspace.id },
+    ...serverCall(scope.workspace.id),
     path: { integrationId: id },
   })
   if (result.error) return { error: result.error.message }
@@ -113,8 +112,7 @@ export async function saveCopilotStudioAction(
   if (!parsed.success)
     return { error: parsed.error.issues[0]?.message ?? "Check the connection fields." }
   const options = {
-    client: getGatewayServerClient(scope.workspace.id),
-    headers: { "X-AgentZ-Workspace-ID": scope.workspace.id },
+    ...serverCall(scope.workspace.id),
     body: parsed.data,
   }
   const result = id

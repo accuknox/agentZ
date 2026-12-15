@@ -1,7 +1,7 @@
 "use server"
 
 import "server-only"
-import { gatewayAction } from "@/data/gateway"
+import { gatewayAction, serverCall } from "@/data/gateway"
 
 import { invalidateResource } from "@/data/page-selection"
 import * as z from "zod"
@@ -30,7 +30,6 @@ import {
   workspaceWorkflowsTag,
   workspaceAgentSecretsTag,
 } from "@/data/cache"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { zAgentShareCapability, zWriteAgentToolRequest } from "@/lib/gateway/client/zod.gen"
 
 /** saveAgentToolAction preserves uploaded source as a structured action argument. */
@@ -61,7 +60,7 @@ export async function deleteAgentToolAction(
   resourceVersion: string
 ) {
   const result = await deleteAgentTool({
-    client: getGatewayServerClient(workspaceId),
+    ...serverCall(workspaceId),
     path: { agentName, toolName },
     query: { resource_version: resourceVersion },
   })
@@ -128,7 +127,7 @@ function agentBody(data: Omit<AgentFormValues, "name">) {
   return {
     appearance: data.appearance,
     auto_archive_hours: data.autoArchiveHours,
-    sandbox: { scope: data.sandboxScope, name: data.sandboxName },
+    sandbox: data.sandbox,
     skills: data.skills,
     browser: { enabled: data.browserEnabled },
     memory: { enabled: data.memoryEnabled },
@@ -142,7 +141,7 @@ export async function deleteAgentFormAction(
   _formData: FormData
 ): Promise<FormState> {
   const result = await deleteAgent({
-    client: getGatewayServerClient(scope.workspaceId),
+    ...serverCall(scope.workspaceId),
     path: { agentName },
   })
   if (result.error) {
@@ -173,7 +172,7 @@ export async function transferAgentOwnerFormAction(
 
   const result = await transferAgentOwner({
     body: { owner_user_id: parsed.data.owner_user_id },
-    client: getGatewayServerClient(scope.workspaceId),
+    ...serverCall(scope.workspaceId),
     path: { agentName },
   })
   if (result.error) {
@@ -205,7 +204,7 @@ export async function upsertAgentShareFormAction(
         ? { target_user_id: parsed.data.target_id }
         : { target_team_id: parsed.data.target_id }),
     },
-    client: getGatewayServerClient(scope.workspaceId),
+    ...serverCall(scope.workspaceId),
     path: { agentName },
   })
   if (result.error) {
@@ -228,7 +227,7 @@ export async function deleteAgentShareFormAction(
   }
 
   const result = await deleteAgentShare({
-    client: getGatewayServerClient(scope.workspaceId),
+    ...serverCall(scope.workspaceId),
     path: { agentName, shareId: parsed.data.share_id },
   })
   if (result.error) {

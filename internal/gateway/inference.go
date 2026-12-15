@@ -136,7 +136,7 @@ func (s *Service) ListInferenceProviders(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	list := func(scope resourceAccess, selected map[string]struct{}) ([]gatewayapi.InferenceProvider, error) {
-		return s.listInferenceProviderItems(r.Context(), scope.namespace, selected, scope)
+		return s.listInferenceProviderItems(r.Context(), selected, scope)
 	}
 	inherited := func(item *gatewayapi.InferenceProvider) {
 		item.CanDelete = false
@@ -178,14 +178,15 @@ func (s *Service) WatchInferenceProviders(w http.ResponseWriter, r *http.Request
 		s.kube.resolver.pools.notify(r.Context(), access.namespace, nil, wake)
 		s.kube.resolver.sandboxes.notify(r.Context(), access.namespace, nil, wake)
 		return &stream{update: snapshots(func(ctx context.Context) ([]gatewayapi.InferenceProvider, error) {
-			return s.listInferenceProviderItems(ctx, access.namespace, filter, access)
+			return s.listInferenceProviderItems(ctx, filter, access)
 		}, func(items []gatewayapi.InferenceProvider) any {
 			return gatewayapi.WatchInferenceProvidersEvent{Providers: items}
 		})}, nil
 	})
 }
 
-func (s *Service) listInferenceProviderItems(ctx context.Context, namespace string, filter map[string]struct{}, access resourceAccess) ([]gatewayapi.InferenceProvider, error) {
+func (s *Service) listInferenceProviderItems(ctx context.Context, filter map[string]struct{}, access resourceAccess) ([]gatewayapi.InferenceProvider, error) {
+	namespace := access.namespace
 	providers := &agentzv1alpha1.InferenceProviderList{}
 	if err := s.kube.client.List(ctx, providers, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list inference providers: %w", err)
@@ -201,45 +202,7 @@ func (s *Service) listInferenceProviderItems(ctx context.Context, namespace stri
 	if err := s.kube.cache.List(ctx, pools, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list inference pools: %w", err)
 	}
-	poolProviders := make(map[string][]string, len(pools.Items))
-	for i := range pools.Items {
-		seen := make(map[string]struct{}, len(pools.Items[i].Spec.Members))
-		for _, member := range pools.Items[i].Spec.Members {
-			if _, exists := seen[member.Provider]; exists {
-				continue
-			}
-			seen[member.Provider] = struct{}{}
-			poolProviders[pools.Items[i].Name] = append(poolProviders[pools.Items[i].Name], member.Provider)
-		}
-	}
-	usage := make(map[string]map[string]struct{})
-	addUsage := func(provider, sandbox string) {
-		if usage[provider] == nil {
-			usage[provider] = make(map[string]struct{})
-		}
-		usage[provider][sandbox] = struct{}{}
-	}
-	for i := range sandboxes.Items {
-		seenProviders := make(map[string]struct{}, len(sandboxes.Items[i].Spec.Inference.Models))
-		seenPools := make(map[string]struct{}, len(sandboxes.Items[i].Spec.Inference.Models))
-		for _, model := range sandboxes.Items[i].Spec.Inference.Models {
-			if model.Provider == agentzv1alpha1.InferencePoolProvider {
-				if _, exists := seenPools[model.Model]; exists {
-					continue
-				}
-				seenPools[model.Model] = struct{}{}
-				for _, provider := range poolProviders[model.Model] {
-					addUsage(provider, sandboxes.Items[i].Name)
-				}
-				continue
-			}
-			if _, exists := seenProviders[model.Provider]; exists {
-				continue
-			}
-			seenProviders[model.Provider] = struct{}{}
-			addUsage(model.Provider, sandboxes.Items[i].Name)
-		}
-	}
+	usage := providerUsages(access, pools.Items, sandboxes.Items)
 	selected := make([]*agentzv1alpha1.InferenceProvider, 0, len(providers.Items))
 	userIDs := make([]string, 0, len(providers.Items)*2)
 	for i := range providers.Items {
@@ -258,7 +221,7 @@ func (s *Service) listInferenceProviderItems(ctx context.Context, namespace stri
 
 	items := make([]gatewayapi.InferenceProvider, 0, len(selected))
 	for _, provider := range selected {
-		item, err := providerToAPI(provider, len(usage[provider.Name]), access, actors)
+		item, err := providerToAPI(provider, len(usage[provider.Name].sandboxes), access, actors)
 		if err != nil {
 			return nil, err
 		}
@@ -587,7 +550,7 @@ func (s *Service) GetInferenceProvider(w http.ResponseWriter, r *http.Request, p
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	provider, usage, apiErr := s.providerAndUsage(r.Context(), access.namespace, providerName)
+	provider, usage, apiErr := s.providerAndUsage(r.Context(), access, providerName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -833,7 +796,7 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	_, usage, apiErr := s.providerAndUsage(r.Context(), ns, current.Name)
+	_, usage, apiErr := s.providerAndUsage(r.Context(), access, current.Name)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -861,7 +824,7 @@ func (s *Service) DeleteInferenceProvider(w http.ResponseWriter, r *http.Request
 	}
 	var eventRecorded bool
 	defer s.recordUnfinishedMutation(r.Context(), &access, providerName, &eventRecorded)
-	provider, usage, apiErr := s.providerAndUsage(r.Context(), access.namespace, providerName)
+	provider, usage, apiErr := s.providerAndUsage(r.Context(), access, providerName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -913,7 +876,7 @@ func (s *Service) GetInferenceProviderUsage(w http.ResponseWriter, r *http.Reque
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	_, usage, apiErr := s.providerAndUsage(r.Context(), access.namespace, providerName)
+	_, usage, apiErr := s.providerAndUsage(r.Context(), access, providerName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -983,47 +946,79 @@ func (s *Service) ListInferenceModelSuggestions(w http.ResponseWriter, r *http.R
 	})
 }
 
-func (s *Service) providerAndUsage(ctx context.Context, namespace, providerName string) (*agentzv1alpha1.InferenceProvider, providerUsage, *apiutil.APIError) {
-	usage := providerUsage{pools: []string{}, sandboxes: []string{}}
+func (s *Service) providerAndUsage(ctx context.Context, access resourceAccess, providerName string) (*agentzv1alpha1.InferenceProvider, providerUsage, *apiutil.APIError) {
 	provider := &agentzv1alpha1.InferenceProvider{}
-	key := ctrlclient.ObjectKey{Namespace: namespace, Name: providerName}
+	key := ctrlclient.ObjectKey{Namespace: access.namespace, Name: providerName}
 	if err := s.kube.client.Get(ctx, key, provider); err != nil {
-		return nil, usage, mapKubeHTTPError("get inference provider", err)
+		return nil, providerUsage{}, mapKubeHTTPError("get inference provider", err)
 	}
 	pools := &agentzv1alpha1.InferencePoolList{}
 	byProvider := ctrlclient.MatchingFields{inference.PoolByProviderIndex: provider.Name}
-	err := s.kube.cache.List(ctx, pools, ctrlclient.InNamespace(namespace), byProvider)
+	err := s.kube.cache.List(ctx, pools, ctrlclient.InNamespace(access.namespace), byProvider)
 	if err != nil {
-		return nil, usage, apiutil.RequestFailed(fmt.Errorf("list dependent inference pools: %w", err))
-	}
-	poolNames := make(map[string]struct{}, len(pools.Items))
-	for _, pool := range pools.Items {
-		poolNames[pool.Name] = struct{}{}
-		usage.pools = append(usage.pools, pool.Name)
+		return nil, providerUsage{}, apiutil.RequestFailed(fmt.Errorf("list dependent inference pools: %w", err))
 	}
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err = s.kube.cache.List(ctx, sandboxes, ctrlclient.InNamespace(namespace))
+	err = s.kube.cache.List(ctx, sandboxes, ctrlclient.InNamespace(access.namespace))
 	if err != nil {
-		return nil, usage, apiutil.RequestFailed(fmt.Errorf("list inference provider usage: %w", err))
+		return nil, providerUsage{}, apiutil.RequestFailed(fmt.Errorf("list inference provider usage: %w", err))
 	}
-	seen := make(map[string]struct{}, len(sandboxes.Items))
-	for _, sandbox := range sandboxes.Items {
-		for _, model := range sandbox.Spec.Inference.Models {
-			direct := model.Provider == provider.Name
-			_, transitive := poolNames[model.Model]
-			if !direct && (model.Provider != agentzv1alpha1.InferencePoolProvider || !transitive) {
-				continue
-			}
-			seen[sandbox.Name] = struct{}{}
-			break
-		}
+	usage := providerUsages(access, pools.Items, sandboxes.Items)[provider.Name]
+	if usage.pools == nil {
+		usage.pools = []string{}
 	}
-	for sandbox := range seen {
-		usage.sandboxes = append(usage.sandboxes, sandbox)
+	if usage.sandboxes == nil {
+		usage.sandboxes = []string{}
 	}
 	slices.Sort(usage.pools)
 	slices.Sort(usage.sandboxes)
 	return provider, usage, nil
+}
+
+// providerUsages counts each sandbox once per provider in the selected scope,
+// even when the sandbox uses that provider both directly and through a pool.
+func providerUsages(access resourceAccess, pools []agentzv1alpha1.InferencePool, sandboxes []agentzv1alpha1.Sandbox) map[string]providerUsage {
+	scope := agentzv1alpha1.ResourceScope(resourceScope(access.workspaceID))
+	usages := map[string]providerUsage{}
+	poolProviders := make(map[string][]string, len(pools))
+	for i := range pools {
+		pool := &pools[i]
+		providers := poolProviders[pool.Name]
+		for _, member := range pool.Spec.Members {
+			if member.Scope != scope {
+				continue
+			}
+			if slices.Contains(providers, member.Provider) {
+				continue
+			}
+			providers = append(providers, member.Provider)
+			usage := usages[member.Provider]
+			usage.pools = append(usage.pools, pool.Name)
+			usages[member.Provider] = usage
+		}
+		poolProviders[pool.Name] = providers
+	}
+	for i := range sandboxes {
+		sandbox := &sandboxes[i]
+		var providers []string
+		for _, model := range sandbox.Spec.Inference.Models {
+			if model.Scope != scope {
+				continue
+			}
+			if model.Provider == agentzv1alpha1.InferencePoolProvider {
+				providers = append(providers, poolProviders[model.Model]...)
+				continue
+			}
+			providers = append(providers, model.Provider)
+		}
+		slices.Sort(providers)
+		for _, provider := range slices.Compact(providers) {
+			usage := usages[provider]
+			usage.sandboxes = append(usage.sandboxes, sandbox.Name)
+			usages[provider] = usage
+		}
+	}
+	return usages
 }
 
 var providerKindLabels = map[string]string{

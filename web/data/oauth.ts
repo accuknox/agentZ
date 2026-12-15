@@ -5,7 +5,6 @@ import {
   type PendingOAuthOperation,
   mcpOAuthCookieName,
   oauthCookieOptions,
-  sealPendingOAuthState,
 } from "@/lib/mcp-oauth"
 import { oauthErrorFieldNames } from "@/lib/mcp-oauth-shared"
 import { currentGatewayAuthContext } from "@/lib/gateway/auth"
@@ -30,12 +29,12 @@ export async function startOAuth(operation: PendingOAuthOperation) {
     return { error: { code, message, errors } }
   }
   try {
-    const { pending, authorizationURL } = result.value
+    const { cookie, flowId, authorizationURL } = result.value
     const cookieStore = await cookies()
-    cookieStore.set(mcpOAuthCookieName, await sealPendingOAuthState(pending), oauthCookieOptions())
+    cookieStore.set(mcpOAuthCookieName, cookie, oauthCookieOptions())
     return {
       status: "oauth_pending" as const,
-      oauth: { flowId: pending.flowId, url: authorizationURL.toString() },
+      oauth: { flowId, url: authorizationURL.toString() },
     }
   } catch {
     return { error: { code: "OAUTH_START_FAILED", message: "OAuth flow could not be started" } }

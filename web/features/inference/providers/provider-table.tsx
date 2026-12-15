@@ -41,13 +41,10 @@ import {
 import { RelativeDateTime } from "@/components/ui/table"
 import { Status, statuses } from "@/components/status"
 import { TokenTablePagination } from "@/components/table-pagination"
-import {
-  deleteInferenceProviderAction,
-  type InferenceProviderActionScope,
-} from "@/features/inference/providers/actions"
+import { deleteInferenceProviderAction } from "@/features/inference/providers/actions"
 
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
-import { browserCall } from "@/lib/gateway/call"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import { useStreamedRows } from "@/lib/use-streamed-rows"
 import {
   watchInferenceProviders,
@@ -69,6 +66,8 @@ const layout = {
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
+const providerId = (provider: InferenceProvider) => JSON.stringify([provider.scope, provider.id])
+
 /** Without a page, the grid holds its loading layout. */
 export function InferenceProviderTable({
   canCreate,
@@ -77,25 +76,26 @@ export function InferenceProviderTable({
 }: {
   canCreate: boolean
   page?: { providers: InferenceProvider[]; nextPageToken: string }
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
 }) {
   "use no memo"
 
   const providers = page?.providers ?? []
+  const owner = scope.workspaceId ? "Workspace" : "Organisation"
+  const isOwned = (provider: InferenceProvider) => provider.scope === owner
+  const references = providers.filter(isOwned).map(({ id, scope }) => ({ name: id, scope }))
   const watched = useStreamedRows({
-    queryKey: [
-      "watchInferenceProviders",
-      scope.workspaceId ?? "organization",
-      providers.map(({ id, scope }) => ({ id, scope })),
-    ],
+    queryKey: ["watchInferenceProviders", scope, references],
     rows: providers,
-    id: (provider) => JSON.stringify([provider.scope, provider.id]),
+    events: "snapshots",
+    watched: isOwned,
+    id: providerId,
     updates: (event: WatchInferenceProvidersEvent) => event.providers,
     watch: async (options) =>
       watchInferenceProviders({
-        baseUrl: await getGatewayBaseURL(),
-        body: {},
-        ...browserCall(scope.workspaceId),
+        baseUrl: await getGatewayBaseURL(options.signal),
+        body: { providers: references },
+        ...browserCall(scope),
         ...options,
       }),
   })
@@ -173,6 +173,7 @@ export function InferenceProviderTable({
     data: watched,
     columns,
     features: adminTableFeatures,
+    getRowId: providerId,
   })
 
   return (
@@ -233,7 +234,7 @@ function ProviderActions({
   onEditAction,
 }: {
   provider: InferenceProvider
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
   onEditAction: (provider: InferenceProvider) => void
 }) {
   const [deleteOpen, setDeleteOpen] = React.useState(false)
@@ -296,7 +297,7 @@ function DeleteProviderDialog({
 }: {
   provider: InferenceProvider
   open: boolean
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
   setOpen: React.Dispatch<React.SetStateAction<boolean>>
 }) {
   const [error, setError] = React.useState("")

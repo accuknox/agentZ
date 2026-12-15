@@ -4,7 +4,7 @@ import { Suspense } from "react"
 import { AdministrationState } from "@/components/administration"
 import { resolveWorkspace } from "@/data/workspaces"
 import { listAgentTools } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { AgentTools, AgentToolsSkeleton } from "@/features/agents/agent-tools"
 
 export const metadata = { title: "Tools" }
@@ -30,7 +30,7 @@ async function AgentToolsContent({
   if (scope.kind !== "ready") return missingRoute()
 
   const result = await listAgentTools({
-    client: getGatewayServerClient(scope.workspace.id),
+    ...serverCall(scope.workspace.id),
     path: { agentName },
   })
   if (result.error) {

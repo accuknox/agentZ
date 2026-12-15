@@ -19,7 +19,7 @@ import {
   listGuardrailEvents,
   type ResourceCapabilities,
 } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { zGuardrailRuntimeEvaluation } from "@/lib/gateway/client/zod.gen"
 import {
   GuardrailPolicyList,
@@ -144,13 +144,12 @@ function GuardrailEventsSection({
   orgSlug: string
   workspaceId?: string
 }) {
-  const client = getGatewayServerClient(workspaceId)
-  const headers = workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined
+  const call = serverCall(workspaceId)
   const to = filters.to ?? dayjs().toISOString()
   const from = filters.from ?? dayjs(to).subtract(24, "hour").toISOString()
   const query = { ...filters, from, to }
-  const chart = getGuardrailEventChart({ client, headers, query })
-  const page = listGuardrailEvents({ client, headers, query: { ...query, limit: 25, cursor } })
+  const chart = getGuardrailEventChart({ ...call, query })
+  const page = listGuardrailEvents({ ...call, query: { ...query, limit: 25, cursor } })
   const sources = listGuardrailEventSourcesQuery(workspaceId ?? filters.workspace_id)
   return (
     <div className="flex min-w-0 flex-col">

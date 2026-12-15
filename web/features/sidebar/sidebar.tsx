@@ -48,7 +48,7 @@ import {
 } from "@/lib/gateway/client"
 import { resourceLabels } from "@/lib/resource-labels"
 
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { currentGatewayAuthContext } from "@/lib/gateway/auth"
 import { RequestError } from "@/components/request-error"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -347,7 +347,7 @@ async function WorkspaceChatSessions(props: WorkspaceChatSessionsProps) {
       <RequestError compact className="p-3" title="Could not load agents" error={agents.error} />
     )
   }
-  const preference = await getChatSessionPreference({ client: getGatewayServerClient(workspaceId) })
+  const preference = await getChatSessionPreference(serverCall(workspaceId))
   if (preference.error) {
     return (
       <RequestError
@@ -369,7 +369,7 @@ async function WorkspaceChatSessions(props: WorkspaceChatSessionsProps) {
   }
   const [sessions, pinned, actor] = await Promise.all([
     listChatSessions({
-      client: getGatewayServerClient(workspaceId),
+      ...serverCall(workspaceId),
       query: {
         ...query,
         group_by: preferences.group_by,
@@ -377,7 +377,7 @@ async function WorkspaceChatSessions(props: WorkspaceChatSessionsProps) {
       },
     }),
     listChatSessions({
-      client: getGatewayServerClient(workspaceId),
+      ...serverCall(workspaceId),
       query: { ...query, shelf: "pinned", group_by: "none", include_filter_options: false },
     }),
     currentGatewayAuthContext(),

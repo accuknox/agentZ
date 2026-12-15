@@ -230,7 +230,7 @@ export function SandboxWizard({
                     initialMcpConnectionRefs={data.mcps}
                     initialNextPageToken={mcpConnectionsNextPageToken}
                     mcpConnections={mcpConnections}
-                    workspaceId={scope.workspaceId}
+                    gatewayScope={scope}
                     onNext={(mcps) => advance({ mcps })}
                   />
                 ),
@@ -239,7 +239,7 @@ export function SandboxWizard({
                     immutableSkills={immutableSkills}
                     initialNextPageToken={immutableSkillsNextPageToken}
                     initialSkills={data.skills}
-                    workspaceId={scope.workspaceId}
+                    gatewayScope={scope}
                     onNext={(skills) => advance({ skills })}
                   />
                 ),

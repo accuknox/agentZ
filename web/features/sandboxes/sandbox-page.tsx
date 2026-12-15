@@ -6,6 +6,7 @@ import Link from "next/link"
 import * as z from "zod"
 import { Plus } from "lucide-react"
 import type { Route } from "next"
+import type { GatewayScope } from "@/lib/gateway/call"
 import { deleteSandboxFormAction } from "@/features/sandboxes/actions"
 import { listSandboxesCachedQuery } from "@/data/sandbox.queries"
 import {
@@ -35,13 +36,13 @@ async function SandboxesPage({
   capabilities,
   pageScope,
   searchParams,
-  workspaceId,
+  scope,
 }: {
   basePath: string
   capabilities: ResourceCapabilities
   pageScope: AdministrationPageScope
   searchParams: Promise<SandboxesSearchParams>
-  workspaceId?: string
+  scope: GatewayScope
 }) {
   const createAction = capabilities.create ? (
     <Button asChild>
@@ -54,9 +55,9 @@ async function SandboxesPage({
   const table = {
     basePath,
     canCreate: capabilities.create,
-    deleteSandboxAction: deleteSandboxFormAction.bind(null, { basePath, workspaceId }),
-    showOrganization: workspaceId !== undefined,
-    workspaceId,
+    deleteSandboxAction: deleteSandboxFormAction.bind(null, { basePath, ...scope }),
+    showOrganization: scope.workspaceId !== undefined,
+    scope,
   }
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
@@ -68,12 +69,14 @@ async function SandboxesPage({
   )
 }
 
+type ScopedTable = Omit<ComponentProps<typeof SandboxTable>, "page"> & { scope: GatewayScope }
+
 async function Sandboxes({
   searchParams,
   table,
 }: {
   searchParams: Promise<SandboxesSearchParams>
-  table: Omit<ComponentProps<typeof SandboxTable>, "page" | "sort">
+  table: ScopedTable
 }) {
   const parsed = sandboxesSearchParamsSchema.safeParse(await searchParams)
   if (!parsed.success)
@@ -98,9 +101,9 @@ async function SandboxRows({
   table,
 }: {
   query: ListSandboxesData["query"]
-  table: Omit<ComponentProps<typeof SandboxTable>, "page">
+  table: ScopedTable
 }) {
-  const result = await listSandboxesCachedQuery(query, table.workspaceId)
+  const result = await listSandboxesCachedQuery(query, table.scope)
   if (result.error) {
     return <RequestError title="Could not load sandboxes" error={result.error} />
   }
@@ -145,7 +148,7 @@ export function SandboxesRoute({
             capabilities={scope.capabilities}
             pageScope={scope.pageScope}
             searchParams={searchParams}
-            workspaceId={scope.workspaceId}
+            scope={{ organizationId: scope.organizationId, workspaceId: scope.workspaceId }}
           />
         </>
       )}

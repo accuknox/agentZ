@@ -1,7 +1,7 @@
 import "server-only"
 import { cacheLife, cacheTag } from "next/cache"
 import { privateCall, gatewayPage } from "./gateway"
-import { allPages } from "@/lib/gateway/call"
+import { allPages, type GatewayScope } from "@/lib/gateway/call"
 import type { Page } from "@/data/types"
 import {
   listInferenceProviders,
@@ -24,7 +24,7 @@ type InferenceProvidersPageResult = Page<"providers", InferenceProvider>
 
 export async function listInferenceProvidersPageCachedQuery(
   query: { limit: number; page_token?: string },
-  workspaceId?: string
+  { workspaceId, organizationId }: GatewayScope
 ): Promise<InferenceProvidersPageResult> {
   "use cache: private"
   cacheLife("minutes")
@@ -32,19 +32,20 @@ export async function listInferenceProvidersPageCachedQuery(
 
   return gatewayPage(
     "providers",
-    listInferenceProviders({ ...privateCall(workspaceId), query }),
+    listInferenceProviders({ ...privateCall(workspaceId, organizationId), query }),
     (data) => data.providers
   )
 }
 
 export async function listInferenceProvidersCachedQuery(
-  workspaceId?: string
+  workspaceId?: string,
+  organizationId?: string
 ): Promise<InferenceProvidersResult> {
   "use cache: private"
   cacheLife("minutes")
   cacheTag(inferenceProvidersTag, `${inferenceProvidersTag}:${workspaceId ?? "organization"}`)
 
-  const call = privateCall(workspaceId)
+  const call = privateCall(workspaceId, organizationId)
   const { data, error } = await allPages(
     (query) => listInferenceProviders({ ...call, query }),
     (page) => page.providers

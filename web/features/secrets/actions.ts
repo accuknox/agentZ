@@ -8,7 +8,7 @@ import * as z from "zod"
 import { deleteSecret, putSecret } from "@/lib/gateway/client"
 import { workspaceAgentSecretsTag, secretsTag } from "@/data/cache"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
-import { defaultMcpAuthLocation, type ParsedMcpForm } from "@/lib/validation/mcp"
+import { defaultMcpAuthLocation } from "@/lib/validation/mcp"
 import {
   oauthSecretFormInputSchema,
   secretFormInputSchema,
@@ -64,30 +64,28 @@ export async function startOAuthSecretFormAction(
     }
   }
 
-  const form: ParsedMcpForm = {
-    name: parsed.data.key,
-    endpoint: {
-      url: parsed.data.endpoint_url,
-      insecure_skip_verify: false,
-      headers: {},
-    },
-    authMode: "oauth",
-    oauth: {
-      issuer: parsed.data.issuer,
-      authorizationEndpoint: parsed.data.authorization_endpoint,
-      tokenEndpoint: parsed.data.token_endpoint,
-      registrationEndpoint: parsed.data.registration_endpoint,
-      resource: parsed.data.resource,
-      scopes: parsed.data.scopes,
-      location: defaultMcpAuthLocation,
-      clientId: parsed.data.client_id || undefined,
-      clientSecret: parsed.data.client_secret || undefined,
-    },
-  }
-
   return startOAuth({
     kind: "secret",
-    form,
+    form: {
+      name: parsed.data.key,
+      endpoint: {
+        url: parsed.data.endpoint_url,
+        insecure_skip_verify: false,
+        headers: {},
+      },
+      authMode: "oauth",
+      oauth: {
+        issuer: parsed.data.issuer,
+        authorizationEndpoint: parsed.data.authorization_endpoint,
+        tokenEndpoint: parsed.data.token_endpoint,
+        registrationEndpoint: parsed.data.registration_endpoint,
+        resource: parsed.data.resource,
+        scopes: parsed.data.scopes,
+        location: defaultMcpAuthLocation,
+        clientId: parsed.data.client_id || undefined,
+        clientSecret: parsed.data.client_secret || undefined,
+      },
+    },
     workspaceId: scope.workspaceId,
     secret: {
       agentName,

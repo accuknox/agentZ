@@ -1,6 +1,7 @@
 "use server"
 
-import { gatewayAction } from "@/data/gateway"
+import type { GatewayScope } from "@/lib/gateway/call"
+import { gatewayAction, serverCall } from "@/data/gateway"
 import "server-only"
 
 import { inferenceProvidersTag, sandboxesTag } from "@/data/cache"
@@ -27,7 +28,6 @@ import {
   zInferenceProviderName,
   zUpdateInferenceProviderRequestWritable,
 } from "@/lib/gateway/client/zod.gen"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { openOAuthState, sealOAuthState } from "@/lib/oauth-state"
 import { cookies } from "next/headers"
 import { createHash, randomBytes } from "node:crypto"
@@ -102,10 +102,8 @@ type SaveInferenceProviderInput =
   | { providerName: string; body: UpdateInferenceProviderRequestWritable }
   | { providerName?: undefined; body: CreateInferenceProviderRequestWritable }
 
-export type InferenceProviderActionScope = { workspaceId?: string }
-
 export async function startInferenceProviderOAuthAction(
-  scope: InferenceProviderActionScope,
+  scope: GatewayScope,
   value: InferenceProviderKind,
   provider?: PendingInferenceOAuth["provider"]
 ): Promise<SubscriptionStart> {
@@ -114,11 +112,11 @@ export async function startInferenceProviderOAuthAction(
     return { status: "error", message: "Select a subscription provider" }
   }
 
-  const initiator = await currentGatewayAuthContext()
-  const context = { provider, initiator, workspaceId: scope.workspaceId }
   try {
+    const initiator = await currentGatewayAuthContext(scope.organizationId)
+    const context = { provider, initiator, workspaceId: scope.workspaceId }
     if (kind.data === "ClaudeSubscription") {
-      const tenant = await ensureTenant({ client: getGatewayServerClient(scope.workspaceId) })
+      const tenant = await ensureTenant(serverCall(scope.workspaceId, scope.organizationId))
       if (tenant.error || !tenant.data.allow_claude_subscription) {
         return {
           status: "error",
@@ -198,7 +196,7 @@ async function saveInferenceOAuth(pending: PendingInferenceOAuth) {
 }
 
 export async function pollInferenceProviderOAuthAction(
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
 ): Promise<InferenceOAuthResult | { status: "pending"; interval: number }> {
   try {
     const cookieStore = await cookies()
@@ -263,7 +261,7 @@ export async function pollInferenceProviderOAuthAction(
 
 async function readInferenceOAuth(
   cookieStore: Awaited<ReturnType<typeof cookies>>,
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
 ): Promise<PendingInferenceOAuth | Extract<InferenceOAuthResult, { status: "error" }>> {
   const sealed = cookieStore.get(inferenceOAuthCookieName)?.value
   if (!sealed) {
@@ -279,12 +277,19 @@ async function readInferenceOAuth(
   }
   const pending = parsed.data
 
-  const initiator = await currentGatewayAuthContext()
   if (
-    pending.initiator.organizationId !== initiator.organizationId ||
-    pending.initiator.sessionId !== initiator.sessionId ||
-    pending.initiator.userId !== initiator.userId ||
+    pending.initiator.organizationId !== scope.organizationId ||
     pending.workspaceId !== scope.workspaceId
+  ) {
+    return {
+      status: "error",
+      message: "This sign-in belongs to another organization or workspace.",
+    }
+  }
+  const initiator = await currentGatewayAuthContext(scope.organizationId)
+  if (
+    pending.initiator.sessionId !== initiator.sessionId ||
+    pending.initiator.userId !== initiator.userId
   ) {
     cookieStore.delete(inferenceOAuthCookieName)
     return { status: "error", message: "This sign-in is no longer valid. Start again." }
@@ -301,11 +306,9 @@ async function connectInferenceOAuth(
   pending: PendingInferenceOAuth,
   credentials: InferenceProviderOAuthCredentials
 ): Promise<InferenceOAuthResult> {
-  const { workspaceId } = pending
   const options = {
     body: { kind: pending.kind, resource_version: pending.provider?.resourceVersion, credentials },
-    client: getGatewayServerClient(workspaceId),
-    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
+    ...serverCall(pending.workspaceId, pending.initiator.organizationId),
   }
   const result = pending.provider
     ? await reauthenticateInferenceProviderOAuthTicket({
@@ -320,7 +323,7 @@ async function connectInferenceOAuth(
 }
 
 export async function completeClaudeSubscriptionOAuthAction(
-  scope: InferenceProviderActionScope,
+  scope: GatewayScope,
   callback: string
 ): Promise<InferenceOAuthResult> {
   try {
@@ -378,7 +381,7 @@ export async function completeClaudeSubscriptionOAuthAction(
 }
 
 export async function saveInferenceProviderAction(
-  scope: InferenceProviderActionScope,
+  scope: GatewayScope,
   input: SaveInferenceProviderInput
 ): Promise<SaveInferenceProviderState> {
   const tags = [inferenceProvidersTag, sandboxesTag]
@@ -410,7 +413,7 @@ export async function saveInferenceProviderAction(
   return result.error ? { error: result.error } : { provider: result.data }
 }
 export async function deleteInferenceProviderAction(
-  scope: InferenceProviderActionScope,
+  scope: GatewayScope,
   name: string
 ): Promise<{ error?: GatewayError }> {
   const { error } = await gatewayAction(

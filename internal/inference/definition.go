@@ -5,6 +5,7 @@ package inference
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -13,9 +14,11 @@ import (
 	"strings"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -32,8 +35,6 @@ const (
 
 	// SandboxByProviderIndex indexes Sandboxes by referenced provider ID.
 	SandboxByProviderIndex = "spec.inference.models.provider"
-	// SandboxByProviderModelIndex indexes Sandboxes by provider and model ID.
-	SandboxByProviderModelIndex = "spec.inference.models.providerModel"
 )
 
 var gatewayControlledHeaders = map[string]struct{}{
@@ -421,66 +422,114 @@ func invalidHeaderRune(r rune) bool {
 	return r == 0x7f || (r < 0x20 && r != '\t')
 }
 
+// SelectedProviderKey resolves a direct model reference against the namespace's provider selection.
+func SelectedProviderKey(ctx context.Context, reader client.Reader, namespace string, ref agentzv1alpha1.InferenceModelRef) (client.ObjectKey, error) {
+	ns, err := scope.SelectedNamespace(ctx, reader, namespace, scope.Selection{
+		Scope: ref.Scope,
+		Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+		Name:  ref.Provider,
+	})
+	return client.ObjectKey{Namespace: ns, Name: ref.Provider}, err
+}
+
+func providerScopeUnavailable(err error) bool {
+	return errors.Is(err, scope.ErrNotSelected) || errors.Is(err, scope.ErrInvalidScope) || apierrors.IsNotFound(err)
+}
+
 // ValidateModelRemoval rejects removal of models referenced by Pools or Sandboxes.
 func ValidateModelRemoval(ctx context.Context, reader client.Reader, current, desired *agentzv1alpha1.InferenceProvider) ([]Issue, error) {
-	kept := make(map[string]struct{}, len(desired.Spec.Models))
-	for _, model := range desired.Spec.Models {
-		kept[model.ID] = struct{}{}
-	}
-	var removed []string
+	removed := make(map[string]bool, len(current.Spec.Models))
 	for _, model := range current.Spec.Models {
-		if _, exists := kept[model.ID]; !exists {
-			removed = append(removed, model.ID)
-		}
+		removed[model.ID] = true
 	}
-	issues := []Issue{}
+	for _, model := range desired.Spec.Models {
+		delete(removed, model.ID)
+	}
 	if len(removed) == 0 {
-		return issues, nil
+		return nil, nil
 	}
-	pools := &agentzv1alpha1.InferencePoolList{}
-	poolsByProvider := client.MatchingFields{PoolByProviderIndex: desired.Name}
-	err := reader.List(ctx, pools, client.InNamespace(desired.Namespace), poolsByProvider)
+
+	org, err := scope.Namespace(ctx, reader, current.Namespace, agentzv1alpha1.ResourceScopeOrganisation)
+	if err != nil {
+		return nil, fmt.Errorf("resolve provider scope: %w", err)
+	}
+	ns := client.InNamespace(current.Namespace)
+	providerScope := agentzv1alpha1.ResourceScopeWorkspace
+	if org == current.Namespace {
+		ns = client.InNamespace("")
+		providerScope = agentzv1alpha1.ResourceScopeOrganisation
+	}
+	selected := map[string]bool{}
+	inherited := map[string]bool{}
+	record := func(source client.Object, ref agentzv1alpha1.InferenceModelRef, names map[string][]string) error {
+		if ref.Scope != providerScope || ref.Provider != current.Name || !removed[ref.Model] {
+			return nil
+		}
+		namespace := source.GetNamespace()
+		if namespace == current.Namespace {
+			names[ref.Model] = append(names[ref.Model], source.GetName())
+			return nil
+		}
+		if _, checked := selected[namespace]; !checked {
+			key, err := SelectedProviderKey(ctx, reader, namespace, ref)
+			if err != nil && !providerScopeUnavailable(err) {
+				return fmt.Errorf("resolve provider reference: %w", err)
+			}
+			selected[namespace] = err == nil && key.Namespace == current.Namespace
+		}
+		if selected[namespace] {
+			inherited[ref.Model] = true
+		}
+		return nil
+	}
+
+	var pools agentzv1alpha1.InferencePoolList
+	err = reader.List(ctx, &pools, ns, client.MatchingFields{PoolByProviderIndex: current.Name})
 	if err != nil {
 		return nil, fmt.Errorf("list pools referencing provider model: %w", err)
 	}
-	for _, model := range removed {
-		poolNames := []string{}
-		for _, pool := range pools.Items {
-			for _, member := range pool.Spec.Members {
-				if member.Provider == desired.Name && member.Model == model {
-					poolNames = append(poolNames, pool.Name)
-					break
-				}
+	poolNames := map[string][]string{}
+	for i := range pools.Items {
+		pool := &pools.Items[i]
+		for _, ref := range pool.Spec.Members {
+			if err := record(pool, agentzv1alpha1.InferenceModelRef(ref), poolNames); err != nil {
+				return nil, err
 			}
 		}
-		if len(poolNames) > 0 {
-			slices.Sort(poolNames)
-			issues = append(issues, Issue{
-				Field:   "models",
-				Message: fmt.Sprintf("model %q is referenced by pools %v", model, poolNames),
-			})
-			continue
-		}
-		sandboxes := &agentzv1alpha1.SandboxList{}
-		sandboxesByModel := client.MatchingFields{
-			SandboxByProviderModelIndex: desired.Name + "\x00" + model,
-		}
-		err := reader.List(ctx, sandboxes, client.InNamespace(desired.Namespace), sandboxesByModel)
+	}
+	sandboxNames := map[string][]string{}
+	if len(poolNames) < len(removed) {
+		var sandboxes agentzv1alpha1.SandboxList
+		err = reader.List(ctx, &sandboxes, ns, client.MatchingFields{SandboxByProviderIndex: current.Name})
 		if err != nil {
 			return nil, fmt.Errorf("list sandboxes referencing provider model: %w", err)
 		}
-		if len(sandboxes.Items) == 0 {
+		for i := range sandboxes.Items {
+			sandbox := &sandboxes.Items[i]
+			for _, ref := range sandbox.Spec.Inference.Models {
+				if err := record(sandbox, ref, sandboxNames); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	var issues []Issue
+	for _, model := range current.Spec.Models {
+		kind, names := "pools", poolNames[model.ID]
+		if len(names) == 0 {
+			kind, names = "sandboxes", sandboxNames[model.ID]
+		}
+		var message string
+		switch {
+		case len(names) > 0:
+			slices.Sort(names)
+			message = fmt.Sprintf("model %q is referenced by %s %v", model.ID, kind, names)
+		case inherited[model.ID]:
+			message = fmt.Sprintf("model %q is referenced by a workspace", model.ID)
+		default:
 			continue
 		}
-		names := make([]string, 0, len(sandboxes.Items))
-		for _, sandbox := range sandboxes.Items {
-			names = append(names, sandbox.Name)
-		}
-		slices.Sort(names)
-		issues = append(issues, Issue{
-			Field:   "models",
-			Message: fmt.Sprintf("model %q is referenced by sandboxes %v", model, names),
-		})
+		issues = append(issues, Issue{Field: "models", Message: message})
 	}
 	return issues, nil
 }
@@ -725,9 +774,9 @@ func CredentialsForUpdate(spec agentzv1alpha1.InferenceProviderSpec, values Cred
 	}
 }
 
-// IndexSandboxes registers provider and provider/model reference indexes.
+// IndexSandboxes registers the direct provider reference index.
 func IndexSandboxes(ctx context.Context, idx client.FieldIndexer) error {
-	err := idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByProviderIndex, func(obj client.Object) []string {
+	return idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByProviderIndex, func(obj client.Object) []string {
 		sandbox := obj.(*agentzv1alpha1.Sandbox)
 		values := make([]string, 0, len(sandbox.Spec.Inference.Models))
 		seen := make(map[string]struct{}, len(sandbox.Spec.Inference.Models))
@@ -740,20 +789,6 @@ func IndexSandboxes(ctx context.Context, idx client.FieldIndexer) error {
 			}
 			seen[model.Provider] = struct{}{}
 			values = append(values, model.Provider)
-		}
-		return values
-	})
-	if err != nil {
-		return fmt.Errorf("index sandboxes by inference provider: %w", err)
-	}
-	return idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByProviderModelIndex, func(obj client.Object) []string {
-		sandbox := obj.(*agentzv1alpha1.Sandbox)
-		values := make([]string, 0, len(sandbox.Spec.Inference.Models))
-		for _, model := range sandbox.Spec.Inference.Models {
-			if model.Provider == agentzv1alpha1.InferencePoolProvider {
-				continue
-			}
-			values = append(values, model.Provider+"\x00"+model.Model)
 		}
 		return values
 	})

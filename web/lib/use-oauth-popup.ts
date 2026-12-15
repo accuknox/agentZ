@@ -28,6 +28,7 @@ const popupFeatures = "popup=yes,width=520,height=760,resizable=yes,scrollbars=y
 
 export function useOAuthPopup(windowNamePrefix: string) {
   const [flowId, setFlowId] = React.useState<string>()
+  const mounted = React.useRef(false)
   const activeFlowIdRef = React.useRef<string | undefined>(undefined)
   const handledFlowIdRef = React.useRef<string | undefined>(undefined)
   const popupRef = React.useRef<Window | null>(null)
@@ -68,16 +69,17 @@ export function useOAuthPopup(windowNamePrefix: string) {
     }
   }, [])
 
-  React.useEffect(
-    () => () => {
+  React.useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
       cleanup({ closePopup: true, resetState: false })
-    },
-    [cleanup]
-  )
+    }
+  }, [cleanup])
 
   const open = React.useCallback(
     (oauth: OAuthPopup, handlers: OAuthPopupHandlers) => {
-      if (handledFlowIdRef.current === oauth.flowId) {
+      if (!mounted.current || handledFlowIdRef.current === oauth.flowId) {
         return
       }
 

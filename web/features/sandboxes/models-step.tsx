@@ -83,15 +83,15 @@ export function ModelsStep({
   onChangeAction,
   onNext,
 }: ModelsStepProps) {
-  const { workspaceId } = scope
   const catalog = useQuery(
     queryOptions({
-      queryKey: ["sandbox-inference", scope.basePath, workspaceId],
+      queryKey: ["sandbox-inference", scope],
       enabled: false,
       retry: false,
       gcTime: 0,
       queryFn: async ({ signal }) => {
-        const call = browserCall(workspaceId, signal)
+        const call = browserCall(scope, signal)
+        const { headers } = call
         const [providers, pools] = await Promise.all([
           unwrap<InferenceProvider[]>(
             allPages(
@@ -99,10 +99,10 @@ export function ModelsStep({
               (page) => page.providers
             )
           ),
-          workspaceId
+          headers
             ? unwrap<InferencePool[]>(
                 allPages(
-                  (query) => listInferencePools({ ...browserCall(workspaceId, signal), query }),
+                  (query) => listInferencePools({ ...call, headers, query }),
                   (page) => page.pools
                 )
               )

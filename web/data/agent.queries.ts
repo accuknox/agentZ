@@ -83,8 +83,8 @@ export async function getWorkspaceAgent(
   cacheLife("minutes")
   cacheTag(agentsTag, `${agentsTag}:${workspaceId}`, `${agentsTag}:${workspaceId}:${agentName}`)
 
-  const { client, auth } = privateCall(workspaceId)
-  const agents = await listAgents({ query: { agent_name: [agentName], limit: 1 }, client, auth })
+  const call = privateCall(workspaceId)
+  const agents = await listAgents({ query: { agent_name: [agentName], limit: 1 }, ...call })
   if (agents.error) return { data: undefined, error: agents.error }
   const agent = agents.data?.agents.find((item) => item.name === agentName)
   return agent ? { data: agent, error: undefined } : undefined
@@ -103,18 +103,17 @@ export async function getWorkspaceAgentDetail(
   const result = await getWorkspaceAgent(workspaceId, agentName)
   if (!result || result.error) return result
   const agent = result.data
-  const { client, auth } = privateCall(workspaceId)
+  const call = privateCall(workspaceId)
 
   const canManageAccess = agent.capabilities.share || agent.capabilities.manage_ownership
   const [owner, targets, shares] = await Promise.all([
-    getAgentOwner({ path: { agentName }, client, auth }),
-    canManageAccess ? listAgentAccessTargets({ path: { agentName }, client, auth }) : undefined,
+    getAgentOwner({ path: { agentName }, ...call }),
+    canManageAccess ? listAgentAccessTargets({ path: { agentName }, ...call }) : undefined,
     sharing && agent.capabilities.share
       ? listAgentShares({
           path: { agentName },
           query: { limit: 50, page_token: sharing.pageToken },
-          client,
-          auth,
+          ...call,
         })
       : undefined,
   ])

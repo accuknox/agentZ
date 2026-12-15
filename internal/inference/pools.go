@@ -13,7 +13,6 @@ import (
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -64,22 +63,22 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 	if len(pool.Spec.Members) > 8 {
 		return PoolDefinition{}, []Issue{{Field: "members", Message: "at most eight members are allowed"}}, nil
 	}
+	reader = scope.Snapshot(reader)
 	resolved := make([]ResolvedPoolMember, 0, len(pool.Spec.Members))
 	seen := make(map[agentzv1alpha1.InferencePoolMember]struct{}, len(pool.Spec.Members))
-	providers := make(map[types.NamespacedName]*agentzv1alpha1.InferenceProvider, len(pool.Spec.Members))
+	providers := make(map[client.ObjectKey]*agentzv1alpha1.InferenceProvider, len(pool.Spec.Members))
 	for i, ref := range pool.Spec.Members {
 		field := fmt.Sprintf("members.%d", i)
-		ns, err := scope.SelectedNamespace(ctx, reader, pool.Namespace, scope.Selection{
-			Scope: ref.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-			Name:  ref.Provider,
-		})
-		if err != nil {
+		key, err := SelectedProviderKey(ctx, reader, pool.Namespace, agentzv1alpha1.InferenceModelRef(ref))
+		if providerScopeUnavailable(err) {
 			issues = append(issues, Issue{
 				Field:   field + ".scope",
 				Message: "scope is not available from the selected Pool scope",
 			})
 			continue
+		}
+		if err != nil {
+			return PoolDefinition{}, nil, fmt.Errorf("resolve pool member %d scope: %w", i+1, err)
 		}
 		if _, exists := seen[ref]; exists {
 			issues = append(issues, Issue{Field: field, Message: "scoped provider-model reference is duplicated"})
@@ -87,7 +86,6 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 		}
 		seen[ref] = struct{}{}
 
-		key := types.NamespacedName{Namespace: ns, Name: ref.Provider}
 		provider := providers[key]
 		if provider == nil {
 			provider = &agentzv1alpha1.InferenceProvider{}

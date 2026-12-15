@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { QueryClient, QueryObserver } from "@tanstack/react-query"
+import { createSseClient } from "./gateway/client/core/serverSentEvents.gen"
 import { follow } from "./stream"
 import { streamedRowsOptions } from "./use-streamed-rows"
 
@@ -84,48 +85,132 @@ test("a follower that stops reading closes its stream", async () => {
   assert.equal(connections[0]?.aborted, true)
 })
 
-test("streamed rows keep live values while hidden and resync on the next connection", async () => {
+type Row = { id: string; value: number; inherited?: boolean }
+
+const local = { id: "local", value: 1 }
+const shared = { id: "org", value: 0, inherited: true }
+
+function watchRows(events: "snapshots" | "changes", rows: Row[]) {
   const { target, show } = page()
-  const client = new QueryClient()
-  const connections: AbortSignal[] = []
+  const signals: AbortSignal[] = []
   const attempts: number[] = []
-  const options = (inherited: number) =>
+  const client = new QueryClient()
+  let sender: ReadableStreamDefaultController<Uint8Array>
+  const options = (rows: Row[]) =>
     streamedRowsOptions(
       {
-        queryKey: ["watch", "local"],
-        rows: [
-          { id: "local", value: 0 },
-          { id: "org", value: inherited },
-        ],
+        queryKey: ["watch"],
+        rows,
+        events,
         id: (row) => row.id,
-        updates: (rows: { id: string; value: number }[]) => rows,
-        watch: async ({ signal, sseMaxRetryAttempts }) => {
-          connections.push(signal)
-          attempts.push(sseMaxRetryAttempts)
-          return { stream: held(signal, [[{ id: "local", value: connections.length }]]) }
+        watched: (row) => !row.inherited,
+        updates: (items: Row[]) => items,
+        watch: async (options) => {
+          signals.push(options.signal)
+          attempts.push(options.sseMaxRetryAttempts)
+          return createSseClient<Row[]>({
+            ...options,
+            method: "POST",
+            url: "https://gateway.test/watch",
+            fetch: async () =>
+              new Response(
+                new ReadableStream<Uint8Array>({
+                  start(controller) {
+                    sender = controller
+                  },
+                })
+              ),
+          })
         },
       },
       target
     )
-  const observer = new QueryObserver(client, options(0))
-  const values = () => observer.getCurrentResult().data?.map((row) => row.value)
+  const observer = new QueryObserver(client, options(rows))
   const unsubscribe = observer.subscribe(() => {})
+  return {
+    signals,
+    attempts,
+    shown: () => observer.getCurrentResult().data ?? rows,
+    refresh: (next: Row[]) => observer.setOptions(options(next)),
+    async hidden(value: boolean) {
+      show(value)
+      await setImmediate()
+    },
+    async send(items: Row[], event = "") {
+      const frame =
+        (event ? "event: " + event + "\n" : "") + "data: " + JSON.stringify(items) + "\n\n"
+      sender.enqueue(new TextEncoder().encode(frame))
+      await setImmediate()
+    },
+    close() {
+      unsubscribe()
+      client.clear()
+    },
+  }
+}
+
+test("snapshots replace owned rows on this page and leave inherited rows to the server", async () => {
+  const view = watchRows("snapshots", [local, shared])
   try {
     await setImmediate()
-    assert.deepEqual(values(), [1, 0])
-    show(true)
-    await setImmediate()
-    assert.equal(connections[0]?.aborted, true)
-    observer.setOptions(options(7))
-    assert.deepEqual(values(), [1, 7])
-    assert.equal(connections.length, 1)
-    show(false)
-    await setImmediate()
-    assert.deepEqual(values(), [2, 7])
-    assert.deepEqual(attempts, [1, 1])
-    unsubscribe()
-    assert.equal(connections[1]?.aborted, true)
+    assert.deepEqual(view.shown(), [local, shared])
+    const update = { ...local, value: 2 }
+    await view.send([update, { id: "off-page", value: 3 }])
+    assert.deepEqual(view.shown(), [update, shared])
+    const inherited = { ...shared, value: 7 }
+    view.refresh([local, inherited])
+    assert.deepEqual(view.shown(), [update, inherited])
+    await view.send([])
+    assert.deepEqual(view.shown(), [inherited])
+    await view.send([local])
+    assert.deepEqual(view.shown(), [local, inherited])
   } finally {
-    client.clear()
+    view.close()
+  }
+})
+
+test("a DELETE removes only that row and a later update restores it", async () => {
+  const other = { id: "b", value: 1 }
+  const view = watchRows("changes", [local, other])
+  try {
+    await setImmediate()
+    await view.send([local, other])
+    await view.send([local], "DELETE")
+    assert.deepEqual(view.shown(), [other])
+    const recreated = { ...local, value: 2 }
+    await view.send([recreated])
+    assert.deepEqual(view.shown(), [recreated, other])
+  } finally {
+    view.close()
+  }
+})
+
+test("hidden views retain live values and resync even from an empty opening snapshot", async () => {
+  const view = watchRows("changes", [local, shared])
+  try {
+    await setImmediate()
+    const update = { ...local, value: 2 }
+    await view.send([update])
+    await view.hidden(true)
+    assert.equal(view.signals[0]?.aborted, true)
+    assert.deepEqual(view.shown(), [update, shared])
+    await view.hidden(false)
+    assert.deepEqual(view.attempts, [1, 1])
+    await view.send([])
+    assert.deepEqual(view.shown(), [shared])
+  } finally {
+    view.close()
+  }
+  assert.equal(view.signals[1]?.aborted, true)
+})
+
+test("inherited-only pages need no connection", async () => {
+  const view = watchRows("changes", [shared])
+  try {
+    await setImmediate()
+    assert.equal(view.signals.length, 0)
+    assert.deepEqual(view.shown(), [shared])
+  } finally {
+    view.close()
   }
 })

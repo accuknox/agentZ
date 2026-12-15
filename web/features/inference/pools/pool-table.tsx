@@ -75,6 +75,7 @@ import {
   getInferencePoolUsage,
   watchInferencePools,
   type InferencePool,
+  type InferencePoolMember,
   type InferenceProvider,
   type WatchInferencePoolsEvent,
 } from "@/lib/gateway/client"
@@ -90,6 +91,10 @@ const layout = {
   updated_at: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
+
+const poolId = (pool: InferencePool) => pool.id
+const memberKey = (member: InferencePoolMember) =>
+  `${member.scope}\u0000${member.provider}\u0000${member.model}`
 
 /** Without a page, the grid holds its loading layout. */
 export function InferencePoolTable({
@@ -115,20 +120,23 @@ export function InferencePoolTable({
   const watched = useStreamedRows({
     queryKey: ["watchInferencePools", scope.workspaceId, poolIDs],
     rows: pools,
-    id: (pool) => pool.id,
+    events: "snapshots",
+    id: poolId,
     updates: (event: WatchInferencePoolsEvent) => event.pools,
     watch: async (options) =>
       watchInferencePools({
-        baseUrl: await getGatewayBaseURL(),
+        baseUrl: await getGatewayBaseURL(options.signal),
         body: { pool_ids: poolIDs },
         headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
         ...options,
       }),
   })
-  const providerByID = React.useMemo(
-    () => new Map(page?.providers.map((provider) => [provider.id, provider])),
-    [page?.providers]
-  )
+  const providerFor = React.useMemo(() => {
+    const byScopeAndID = new Map(
+      page?.providers.map((provider) => [`${provider.scope}:${provider.id}`, provider])
+    )
+    return (member: InferencePoolMember) => byScopeAndID.get(`${member.scope}:${member.provider}`)
+  }, [page?.providers])
   const columns = React.useMemo<ColumnDef<AdminTableFeatures, InferencePool>[]>(
     () => [
       {
@@ -154,7 +162,7 @@ export function InferencePoolTable({
         cell: ({ row }) => {
           const primary = row.original.members[0]
           if (!primary) return null
-          const provider = providerByID.get(primary.provider)
+          const provider = providerFor(primary)
           return (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -181,12 +189,9 @@ export function InferencePoolTable({
                 className="max-w-[min(42rem,var(--radix-tooltip-content-available-width))] flex-col items-stretch gap-2 p-2.5"
               >
                 {row.original.members.map((member, index) => {
-                  const itemProvider = providerByID.get(member.provider)
+                  const itemProvider = providerFor(member)
                   return (
-                    <div
-                      key={`${member.provider}\u0000${member.model}`}
-                      className="flex min-w-0 items-center gap-2"
-                    >
+                    <div key={memberKey(member)} className="flex min-w-0 items-center gap-2">
                       <span className="w-4 shrink-0 text-right text-background tabular-nums">
                         {index + 1}
                       </span>
@@ -240,13 +245,14 @@ export function InferencePoolTable({
         ),
       },
     ],
-    [providerByID, scope]
+    [providerFor, scope]
   )
 
   const table = useTable({
     data: watched,
     columns,
     features: adminTableFeatures,
+    getRowId: poolId,
   })
 
   return (
@@ -274,7 +280,7 @@ export function InferencePoolTable({
         />
         <PoolViewSheet
           pool={viewing}
-          providers={providers}
+          providerFor={providerFor}
           open={Boolean(viewing)}
           onOpenChange={(open) => !open && setViewing(undefined)}
           scope={scope}
@@ -432,13 +438,13 @@ function DeletePoolDialog({
 
 function PoolViewSheet({
   pool,
-  providers,
+  providerFor,
   open,
   onOpenChange,
   scope,
 }: {
   pool?: InferencePool
-  providers: InferenceProvider[]
+  providerFor: (member: InferencePoolMember) => InferenceProvider | undefined
   open: boolean
   onOpenChange: (open: boolean) => void
   scope: InferencePoolActionScope
@@ -472,7 +478,6 @@ function PoolViewSheet({
       refetchOnMount: "always",
     })
   )
-  const providerByID = new Map(providers.map((provider) => [provider.id, provider]))
 
   let body: React.ReactNode = (
     <>
@@ -589,11 +594,13 @@ function PoolViewSheet({
         <DetailSection title="Members">
           <div className="divide-y rounded-lg border">
             {pool.members.map((member, index) => {
-              const provider = providerByID.get(member.provider)
-              const status = pool.member_statuses[index]
+              const provider = providerFor(member)
+              const status = pool.member_statuses.find(
+                (item) => memberKey(item) === memberKey(member)
+              )
               return (
                 <div
-                  key={`${member.provider}\u0000${member.model}`}
+                  key={memberKey(member)}
                   className="flex min-w-0 items-center gap-2.5 px-3 py-2.5"
                 >
                   <span className="w-4 shrink-0 text-right text-sm text-muted-foreground tabular-nums">

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation"
 import { resolveWorkspace } from "@/data/workspaces"
 import { listAllAgentsCachedQuery } from "@/data/agent.queries"
 import { listCodingProjects } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { AdministrationPageHeader } from "@/components/administration"
 import { ProjectTableSkeleton } from "@/features/coding/project-table"
 import { Projects } from "@/features/coding/projects"
@@ -50,9 +50,9 @@ async function ProjectsContent({ params, searchParams }: Props) {
     const query = new URLSearchParams({ project, ...(agent && { agent }) })
     redirect(`/orgs/${orgSlug}/workspaces/${workspaceSlug}/sessions/new?${query}`)
   }
-  const client = getGatewayServerClient(scope.workspace.id)
+  const call = serverCall(scope.workspace.id)
   const [projects, agents] = await Promise.all([
-    listCodingProjects({ client }),
+    listCodingProjects(call),
     listAllAgentsCachedQuery(scope.workspace.id),
   ])
   if (projects.error || agents.error)

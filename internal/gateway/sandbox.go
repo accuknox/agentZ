@@ -39,7 +39,7 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 		return
 	}
 
-	refs, err := sandboxutil.ReferencedNames(r.Context(), s.kube.client, access.namespace)
+	refs, err := sandboxutil.AgentReferences(r.Context(), s.kube.client, access.namespace)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list sandbox references: %w", err)))
 		return
@@ -63,9 +63,11 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 		if err != nil {
 			return nil, err
 		}
+		sandboxScope := agentzv1alpha1.ResourceScope(resourceScope(scope.workspaceID))
 		items := make([]gatewayapi.Sandbox, len(visible))
 		for i, item := range visible {
-			items[i] = sandboxFromCRD(item, refs[item.Name], scope, actors)
+			ref := agentzv1alpha1.ResourceReference{Scope: sandboxScope, Name: item.Name}
+			items[i] = sandboxFromCRD(item, refs[ref], scope, actors)
 		}
 		return items, nil
 	}

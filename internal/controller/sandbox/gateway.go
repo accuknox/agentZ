@@ -45,8 +45,8 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func (r *Reconciler) reconcileGateway(ctx context.Context, namespace string) error {
-	owners, err := r.gatewayOwners(ctx, namespace)
+func (r *Reconciler) reconcileGateway(ctx context.Context, reader client.Reader, namespace string) error {
+	owners, err := gatewayOwners(ctx, reader, namespace)
 	if err != nil {
 		return err
 	}
@@ -77,7 +77,7 @@ func (r *Reconciler) reconcileGateway(ctx context.Context, namespace string) err
 	if err := r.applyGateway(ctx, mcp.Gateway(namespace), owners, delegated); err != nil {
 		return err
 	}
-	if err := r.reconcileGatewayNetworkPolicy(ctx, namespace, owners); err != nil {
+	if err := r.reconcileGatewayNetworkPolicy(ctx, reader, namespace, owners); err != nil {
 		return err
 	}
 	if err := r.reconcileTracePolicy(ctx, namespace, owners); err != nil {
@@ -247,14 +247,14 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 	return nil
 }
 
-func (r *Reconciler) reconcileRoute(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
+func (r *Reconciler) reconcileRoute(ctx context.Context, reader client.Reader, sandbox *agentzv1alpha1.Sandbox) error {
 	route := &gwv1.HTTPRoute{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      mcp.SandboxRouteName(sandbox.Name),
 			Namespace: sandbox.Namespace,
 		},
 	}
-	agents, err := r.referencingAgents(ctx, sandbox)
+	agents, err := referencingAgents(ctx, reader, sandbox)
 	if err != nil {
 		return fmt.Errorf("find sandbox agents: %w", err)
 	}
@@ -376,9 +376,9 @@ func (r *Reconciler) applyGateway(ctx context.Context, desired *gwv1.Gateway, ow
 	return nil
 }
 
-func (r *Reconciler) gatewayOwners(ctx context.Context, namespace string) ([]agentzv1alpha1.Sandbox, error) {
+func gatewayOwners(ctx context.Context, reader client.Reader, namespace string) ([]agentzv1alpha1.Sandbox, error) {
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	if err := r.List(ctx, sandboxes, client.InNamespace(namespace)); err != nil {
+	if err := reader.List(ctx, sandboxes, client.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list sandboxes: %w", err)
 	}
 
@@ -387,7 +387,7 @@ func (r *Reconciler) gatewayOwners(ctx context.Context, namespace string) ([]age
 		if !sandbox.DeletionTimestamp.IsZero() {
 			continue
 		}
-		conns, err := mcp.LoadConnections(ctx, r.Client, &sandbox)
+		conns, err := mcp.LoadConnections(ctx, reader, &sandbox)
 		if err != nil {
 			return nil, err
 		}
@@ -523,7 +523,7 @@ func (r *Reconciler) reconcileTraceBackend(ctx context.Context, namespace, name 
 	return nil
 }
 
-func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespace string, owners []agentzv1alpha1.Sandbox) error {
+func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, reader client.Reader, namespace string, owners []agentzv1alpha1.Sandbox) error {
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      mcp.GatewayName,
@@ -536,7 +536,7 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 		targets := []networkpolicy.Target{}
 		extAuthNamespaces := []string{}
 		for i := range owners {
-			connections, err := mcp.LoadConnections(ctx, r.Client, &owners[i])
+			connections, err := mcp.LoadConnections(ctx, reader, &owners[i])
 			if err != nil {
 				return fmt.Errorf("load sandbox connections: %w", err)
 			}
@@ -551,7 +551,7 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 				})
 				extAuthNamespaces = append(extAuthNamespaces, connections[j].Namespace)
 			}
-			agents, err := r.referencingAgents(ctx, &owners[i])
+			agents, err := referencingAgents(ctx, reader, &owners[i])
 			if err != nil {
 				return fmt.Errorf("find sandbox agents: %w", err)
 			}

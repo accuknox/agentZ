@@ -5,7 +5,6 @@ import {
   zAgent,
   zAgentOpencodeConfig,
   zResourceReference,
-  zResourceScope,
   zSkillName,
 } from "@/lib/gateway/client/zod.gen"
 import { sandboxNameSchema } from "./sandbox"
@@ -29,8 +28,7 @@ export const createAgentSimpleFormSchema = z.object({
     .min(0, autoArchiveHoursMessage)
     .max(8760, autoArchiveHoursMessage)
     .pipe(zAgent.shape.auto_archive_hours),
-  sandboxScope: zResourceScope,
-  sandboxName: sandboxNameSchema,
+  sandbox: zResourceReference.extend({ name: sandboxNameSchema }),
   skills: z.array(zResourceReference.extend({ name: zSkillName })),
   browserEnabled: z.boolean(),
   memoryEnabled: z.boolean(),

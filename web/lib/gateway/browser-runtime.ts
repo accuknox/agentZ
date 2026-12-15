@@ -1,6 +1,7 @@
 "use client"
 
 import { decodeJwt } from "jose"
+import { GatewayUnauthorizedError } from "./errors"
 import { clientRedirectToSignIn } from "@/lib/sign-in-redirect"
 import type { ClientOptions } from "@/lib/gateway/client"
 
@@ -25,10 +26,7 @@ async function fetchGatewayResponse(
 ): Promise<string> {
   const response = await fetch(path, gatewayFetchInit)
 
-  if (response.status === 401) {
-    clientRedirectToSignIn()
-    throw new Error("Unauthorized")
-  }
+  if (response.status === 401) throw new GatewayUnauthorizedError()
   if (!response.ok) {
     throw new Error(errorMessage)
   }
@@ -36,6 +34,18 @@ async function fetchGatewayResponse(
   const value: unknown = (await response.json())?.[field]
   if (typeof value !== "string" || !value) throw new Error(errorMessage)
   return value
+}
+
+// Mints are shared. Navigation belongs to the caller that is still active.
+async function requireSession<T>(pending: Promise<T>, signal?: AbortSignal | null): Promise<T> {
+  try {
+    return await pending
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (!(error instanceof GatewayUnauthorizedError)) throw error
+    clientRedirectToSignIn()
+    throw new Error("Unauthorized", { cause: error })
+  }
 }
 
 function gatewayOrigin(value: string): string {
@@ -50,7 +60,9 @@ function gatewayOrigin(value: string): string {
  * getGatewayBaseURL returns the browser-safe gateway origin for direct API
  * calls.
  */
-export async function getGatewayBaseURL(): Promise<ClientOptions["baseUrl"]> {
+export async function getGatewayBaseURL(
+  signal?: AbortSignal | null
+): Promise<ClientOptions["baseUrl"]> {
   if (!gatewayBaseURLPromise) {
     gatewayBaseURLPromise = fetchGatewayResponse(
       "/api/gateway/base-url",
@@ -64,25 +76,37 @@ export async function getGatewayBaseURL(): Promise<ClientOptions["baseUrl"]> {
       })
   }
 
-  return await gatewayBaseURLPromise
+  return requireSession(gatewayBaseURLPromise, signal)
+}
+
+function gatewayTokenPath(workspaceId?: string, organizationId?: string): string {
+  const params = new URLSearchParams()
+  if (workspaceId) params.set("workspace_id", workspaceId)
+  if (organizationId !== undefined) params.set("organization_id", organizationId)
+  return params.size ? `/api/gateway/token?${params}` : "/api/gateway/token"
 }
 
 /**
  * getGatewayToken shares a scoped credential until shortly before expiry.
  * Pending mints are shared too, so concurrent reads do not stampede auth.
  */
-export async function getGatewayToken(workspaceId?: string): Promise<string> {
-  const scope = workspaceId ?? ""
+export function getGatewayToken(workspaceId?: string, organizationId?: string): Promise<string> {
+  return requireSession(cachedGatewayToken(workspaceId, organizationId))
+}
+
+async function cachedGatewayToken(workspaceId?: string, organizationId?: string): Promise<string> {
+  const scope = gatewayTokenPath(workspaceId, organizationId)
   const current = gatewayTokens.get(scope)
   if (current && current.refreshAt > Date.now()) return current.token
-  const path = workspaceId
-    ? `/api/gateway/token?workspace_id=${encodeURIComponent(workspaceId)}`
-    : "/api/gateway/token"
   const entry: GatewayToken = {
     refreshAt: Infinity,
-    token: fetchGatewayResponse(path, "Failed to load gateway token", "token").then((token) => {
-      // The gateway verifies the signature. Decoding here only schedules refresh.
-      const { exp } = decodeJwt(token)
+    token: fetchGatewayResponse(scope, "Failed to load gateway token", "token").then((token) => {
+      // Older web replicas ignore organization_id. Never send their active-org
+      // token on a different organization's request. The gateway verifies the JWT.
+      const { exp, organization_id } = decodeJwt(token)
+      if (organizationId !== undefined && organization_id !== organizationId) {
+        throw new Error("Gateway token belongs to a different organization")
+      }
       if (typeof exp !== "number" || !Number.isFinite(exp)) {
         throw new Error("Gateway token has no expiry")
       }
@@ -105,13 +129,17 @@ export async function getGatewayToken(workspaceId?: string): Promise<string> {
  */
 export async function gatewayAuthenticatedFetch(
   input: RequestInfo | URL,
-  init?: RequestInit
+  init?: RequestInit,
+  organizationId?: string
 ): Promise<Response> {
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
   signal?.throwIfAborted()
   const requestHeaders = init?.headers ?? (input instanceof Request ? input.headers : undefined)
   const workspaceId = new Headers(requestHeaders).get("X-AgentZ-Workspace-ID") ?? undefined
-  const [token, baseUrl] = await Promise.all([getGatewayToken(workspaceId), getGatewayBaseURL()])
+  const [token, baseUrl] = await Promise.all([
+    requireSession(cachedGatewayToken(workspaceId, organizationId), signal),
+    getGatewayBaseURL(signal),
+  ])
   signal?.throwIfAborted()
 
   let target = input
@@ -131,11 +159,14 @@ export async function gatewayAuthenticatedFetch(
   if (response.status !== 401) return response
   await response.body?.cancel()
   signal?.throwIfAborted()
-  const scope = workspaceId ?? ""
+  const scope = gatewayTokenPath(workspaceId, organizationId)
   const current = gatewayTokens.get(scope)
   const cached = await current?.token
   if (gatewayTokens.get(scope) === current && cached === token) gatewayTokens.delete(scope)
-  retry.headers.set("Authorization", `Bearer ${await getGatewayToken(workspaceId)}`)
+  retry.headers.set(
+    "Authorization",
+    `Bearer ${await requireSession(cachedGatewayToken(workspaceId, organizationId), signal)}`
+  )
   signal?.throwIfAborted()
   return fetch(retry)
 }

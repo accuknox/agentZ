@@ -121,24 +121,9 @@ func (s *Service) WatchMCPConnections(w http.ResponseWriter, r *http.Request, pa
 			return len(names) == 0 || ok
 		}
 		match := func(conn *agentzv1alpha1.MCPConnection) bool { return watched(conn.Name) }
-		connections := s.kube.resolver.mcpConnections.watch(r.Context(), access.namespace, match, wake)
-		sent := sentItems[gatewayapi.MCPConnectionSummary]{}
+		s.kube.resolver.mcpConnections.notify(r.Context(), access.namespace, match, wake)
+		var sent sentItems[gatewayapi.MCPConnectionSummary]
 		update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
-			var deleted []gatewayapi.MCPConnectionSummary
-			for _, c := range connections.take() {
-				if !c.deleted {
-					continue
-				}
-				if item, ok := sent.forget(c.object.Name); ok {
-					deleted = append(deleted, item)
-				}
-			}
-			if len(deleted) > 0 {
-				err := out.send("DELETE", gatewayapi.WatchMCPConnectionsEvent{McpConnections: deleted})
-				if err != nil {
-					return 0, err
-				}
-			}
 			conns, err := s.listMCPConnections(ctx, access.namespace)
 			if err != nil {
 				return 0, err
@@ -158,11 +143,14 @@ func (s *Service) WatchMCPConnections(w http.ResponseWriter, r *http.Request, pa
 			if err != nil {
 				return 0, err
 			}
-			changed, err := sent.changed(items, func(item gatewayapi.MCPConnectionSummary) string { return item.Name })
-			if err != nil || len(changed) == 0 {
-				return stale, err
-			}
-			return stale, out.send("", gatewayapi.WatchMCPConnectionsEvent{McpConnections: changed})
+			return stale, sent.sendChanges(out, items,
+				func(item gatewayapi.MCPConnectionSummary) string {
+					return item.Name
+				},
+				func(rows []gatewayapi.MCPConnectionSummary) any {
+					return gatewayapi.WatchMCPConnectionsEvent{McpConnections: rows}
+				},
+			)
 		}
 		return &stream{update: update}, nil
 	})

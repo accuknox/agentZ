@@ -1,8 +1,7 @@
 "use client"
 
 import { Lock } from "lucide-react"
-import * as React from "react"
-import { type SortingState, useTable } from "@tanstack/react-table"
+import type { SortingState } from "@tanstack/react-table"
 import {
   watchSecrets,
   type SecretListItem,
@@ -12,9 +11,8 @@ import {
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { TokenTablePagination } from "@/components/table-pagination"
-import { AdminDataGrid, adminTableFeatures } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
-import { createSecretColumns, secretColumnLayout } from "./secret-columns"
+import { SecretGrid, secretRowId } from "./secret-columns"
 import type { DeleteSecretFormAction } from "@/data/types"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { useStreamedRows } from "@/lib/use-streamed-rows"
@@ -70,34 +68,25 @@ export function SecretTable({
   const rows = useStreamedRows({
     queryKey: ["watchSecrets", workspaceId, agentName, keys],
     rows: secrets,
-    id: (secret) => secret.key,
+    events: "changes",
+    id: secretRowId,
     updates: (event: WatchSecretsEvent) => event.items,
     watch: async (options) =>
       watchSecrets({
-        baseUrl: await getGatewayBaseURL(),
+        baseUrl: await getGatewayBaseURL(options.signal),
         headers: { "X-AgentZ-Workspace-ID": workspaceId },
         path: { agentName },
         body: { keys },
         ...options,
       }),
   })
-  const columns = React.useMemo(
-    () => createSecretColumns(agentName, deleteSecretAction, canDelete),
-    [agentName, deleteSecretAction, canDelete]
-  )
-
-  const table = useTable({
-    data: rows,
-    columns,
-    features: adminTableFeatures,
-    manualSorting: true,
-    onSortingChange,
-    state: { sorting },
-  })
 
   return (
-    <AdminDataGrid
-      ariaLabel="Secrets"
+    <SecretGrid
+      key={JSON.stringify([workspaceId, agentName])}
+      deleteAction={canDelete ? deleteSecretAction.bind(null, agentName) : undefined}
+      sorting={sorting}
+      onSortingChange={onSortingChange}
       emptyState={
         <AdministrationState
           icon={Lock}
@@ -106,11 +95,8 @@ export function SecretTable({
           description="Store credentials for services your agents use."
         />
       }
-      layout={secretColumnLayout}
-      loading={!page}
       pagination={page ? <TokenTablePagination nextPageToken={page.nextPageToken} /> : undefined}
-      rows={rows}
-      table={table}
+      rows={page ? rows : undefined}
     />
   )
 }

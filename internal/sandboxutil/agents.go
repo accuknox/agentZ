@@ -26,9 +26,9 @@ func IndexAgentsBySandbox(ctx context.Context, idx client.FieldIndexer) error {
 	})
 }
 
-// ReferencedNames returns sandbox names referenced by agents.
-func ReferencedNames(ctx context.Context, c client.Client, ns string) (map[string]bool, error) {
-	refs := map[string]bool{}
+// AgentReferences returns the scoped sandbox references used by agents in ns.
+func AgentReferences(ctx context.Context, c client.Reader, ns string) (map[agentzv1alpha1.ResourceReference]bool, error) {
+	refs := map[agentzv1alpha1.ResourceReference]bool{}
 	agents := &agentzv1alpha1.AgentList{}
 	if err := c.List(ctx, agents, client.InNamespace(ns)); err != nil {
 		return nil, err
@@ -38,7 +38,7 @@ func ReferencedNames(ctx context.Context, c client.Client, ns string) (map[strin
 		if ref.Name == "" {
 			continue
 		}
-		refs[ref.Name] = true
+		refs[ref] = true
 	}
 	return refs, nil
 }

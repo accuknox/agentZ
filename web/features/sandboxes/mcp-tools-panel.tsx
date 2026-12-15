@@ -1,3 +1,4 @@
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import { getMcpConnection, type McpConnectionSummary } from "@/lib/gateway/client"
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import { CircleAlert, UserCheck } from "lucide-react"
@@ -6,14 +7,13 @@ import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { type SelectedMcpConnectionRef, type SelectedMcpTool } from "./wizard-form"
 
 export function McpToolsPanel({
   connection,
   selectedRef,
   onToolsChange,
-  workspaceId,
+  gatewayScope,
 }: {
   connection: McpConnectionSummary
   selectedRef?: SelectedMcpConnectionRef
@@ -22,15 +22,14 @@ export function McpToolsPanel({
     name: string,
     tools: SelectedMcpTool[]
   ) => void
-  workspaceId?: string
+  gatewayScope: GatewayScope
 }) {
   const query = useQuery(
     queryOptions({
-      queryKey: ["mcp-connection", workspaceId, connection.scope, connection.name],
-      queryFn: async () => {
+      queryKey: ["mcp-connection", gatewayScope, connection.scope, connection.name],
+      queryFn: async ({ signal }) => {
         const result = await getMcpConnection({
-          baseUrl: await getGatewayBaseURL(),
-          headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
+          ...browserCall(gatewayScope, signal),
           path: { name: connection.name },
           query: { scope: connection.scope },
         })
@@ -179,6 +178,7 @@ export function McpToolsPanel({
                   <TooltipContent side="top">{consentLabel}</TooltipContent>
                 </Tooltip>
                 <Switch
+                  disabled={!selectedRef}
                   checked={selected}
                   onCheckedChange={handleCheckedChange}
                   aria-label={`Enable ${tool.name}`}

@@ -1,21 +1,41 @@
-import type { Client } from "@/lib/gateway/client/client"
+import type { ServerCall } from "@/lib/gateway/server-client"
+import { gatewayAuthenticatedFetch } from "@/lib/gateway/browser-runtime"
 import type { GatewayResult } from "@/data/types"
 
-/** GatewayCall selects the server client, or the browser client scoped by header. */
-export type GatewayCall = {
-  client?: Client
-  headers?: Record<string, string>
+/** GatewayCall selects the server client or a scoped browser request. */
+export type GatewayCall = BrowserCall | ServerCall<string | undefined>
+
+type BrowserCall = {
+  client?: never
+  fetch?: typeof fetch
+  headers?: { "X-AgentZ-Workspace-ID": string }
   signal?: AbortSignal
 }
 
-/** browserCall scopes a browser-direct gateway read to one workspace. */
+export type GatewayScope = { organizationId: string; workspaceId?: string }
+
+/** Pin credential refreshes to the page organization, including SSE retries. */
 export function browserCall(
   workspaceId: string,
   signal?: AbortSignal
-): { headers: { "X-AgentZ-Workspace-ID": string }; signal?: AbortSignal }
-export function browserCall(workspaceId: string | undefined, signal?: AbortSignal): GatewayCall
-export function browserCall(workspaceId: string | undefined, signal?: AbortSignal): GatewayCall {
-  return { headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined, signal }
+): BrowserCall & { headers: { "X-AgentZ-Workspace-ID": string } }
+export function browserCall(
+  scope: string | GatewayScope | undefined,
+  signal?: AbortSignal
+): BrowserCall
+export function browserCall(
+  scope: string | GatewayScope | undefined,
+  signal?: AbortSignal
+): BrowserCall {
+  const { workspaceId, organizationId } = typeof scope === "object" ? scope : { workspaceId: scope }
+  const call: BrowserCall = {
+    headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
+    signal,
+  }
+  if (organizationId !== undefined) {
+    call.fetch = (input, init) => gatewayAuthenticatedFetch(input, init, organizationId)
+  }
+  return call
 }
 
 /** unwrap turns a gateway result into the value or the error TanStack Query expects. */

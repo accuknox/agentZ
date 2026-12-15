@@ -2,7 +2,7 @@ import "server-only"
 import { assignmentMember, roleJoin, grantJoin } from "./role-queries"
 
 import { ensureTenant } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { organizationSessionTag } from "./cache"
 import { cacheLife, cacheTag } from "next/cache"
 import type { Route } from "next"
@@ -254,7 +254,7 @@ export async function activateOrganization(organizationId: string) {
 
 export const ensureActiveTenant = cache(async (organizationId: string) => {
   if (!(await activateOrganization(organizationId))) return
-  return ensureTenant({ client: getGatewayServerClient() })
+  return ensureTenant(serverCall())
 })
 
 export async function rootOrganizationPath(): Promise<Route> {

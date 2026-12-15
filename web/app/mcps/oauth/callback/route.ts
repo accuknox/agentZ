@@ -12,7 +12,7 @@ import {
   type PendingOAuthState,
 } from "@/lib/mcp-oauth"
 import { currentGatewayAuthContext } from "@/lib/gateway/auth"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 
 function resultResponse(input: {
   success: boolean
@@ -114,10 +114,7 @@ export async function GET(request: Request) {
             oauth: result.value.credentials,
           },
         },
-        client: getGatewayServerClient(pending.operation.workspaceId),
-        headers: pending.operation.workspaceId
-          ? { "X-AgentZ-Workspace-ID": pending.operation.workspaceId }
-          : undefined,
+        ...serverCall(pending.operation.workspaceId, pending.initiator.organizationId),
       })
       if (createResult.error) {
         console.error("mcp oauth connection save failed", {
@@ -135,10 +132,7 @@ export async function GET(request: Request) {
           resource_version: pending.operation.resourceVersion,
           credentials: { oauth: result.value.credentials },
         },
-        client: getGatewayServerClient(pending.operation.workspaceId),
-        headers: pending.operation.workspaceId
-          ? { "X-AgentZ-Workspace-ID": pending.operation.workspaceId }
-          : undefined,
+        ...serverCall(pending.operation.workspaceId, pending.initiator.organizationId),
       })
       if (saved.error) throw new Error(saved.error.message)
       revalidateTag(mcpsTag, { expire: 0 })
@@ -163,8 +157,7 @@ export async function GET(request: Request) {
             },
           },
         } satisfies CreateSecretRequest,
-        client: getGatewayServerClient(pending.operation.workspaceId),
-        headers: { "X-AgentZ-Workspace-ID": pending.operation.workspaceId },
+        ...serverCall(pending.operation.workspaceId, pending.initiator.organizationId),
         path: { agentName: pending.operation.secret.agentName },
         query: {
           update_sandbox: preferences.updateSandbox,

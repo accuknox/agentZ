@@ -7,22 +7,14 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogTrigger } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { type AgentActionScope } from "@/features/agents/actions"
-import type { Agent, AgentOpencodeConfig, Sandbox, Skill } from "@/lib/gateway/client"
+import type { Agent, Sandbox, Skill } from "@/lib/gateway/client"
 
 export type AgentDialogProps = {
-  mode: "create" | "update"
+  agent?: Agent
   actionScope: AgentActionScope
   sandboxes: Sandbox[]
   immutableSkills: Skill[]
   initialNextSandboxPageToken: string
-  agentName?: string
-  initialAutoArchiveHours?: number
-  initialAppearance?: Agent["appearance"]
-  initialSandboxName?: string
-  initialBrowserEnabled?: boolean
-  initialMemoryEnabled?: boolean
-  initialSkills?: Agent["skills"]
-  initialInstruction?: AgentOpencodeConfig["instruction"]
   open?: boolean
   onOpenChangeAction?: (open: boolean) => void
 }
@@ -43,7 +35,7 @@ export function AgentDialog({ open, onOpenChangeAction, ...props }: AgentDialogP
 
   return (
     <Dialog open={open ?? visible} onOpenChange={onOpenChange}>
-      {props.mode === "create" ? (
+      {!props.agent ? (
         <DialogTrigger asChild>
           <Button>
             <Plus />

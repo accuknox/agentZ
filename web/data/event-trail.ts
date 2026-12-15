@@ -3,7 +3,7 @@ import "server-only"
 import { inArray } from "drizzle-orm"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
-import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
+import { resolveOrganizationSlug } from "@/data/organizations"
 import type { EventsChartData } from "@/data/types"
 import { resolveWorkspace } from "@/data/workspaces"
 import {
@@ -17,11 +17,10 @@ import {
   zPageTokenQuery,
 } from "@/lib/gateway/client/zod.gen"
 import { dayjs } from "@/lib/format"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 
 const chartSourceLimit = 100
 const maxChartPoints = 25
-type EventTrailOptions = Parameters<typeof listEventTrailEvents>[0]
 
 export const eventTrailQuerySchema = z.object({
   filters: z
@@ -65,15 +64,13 @@ async function getEventTrailActorImages(actorIds: string[]) {
 
 async function loadEventTrail(
   body: ListEventTrailEventsData["body"],
-  client: NonNullable<EventTrailOptions["client"]>,
-  headers?: EventTrailOptions["headers"]
+  call: ReturnType<typeof serverCall>
 ) {
   const [page, chart] = await Promise.all([
-    listEventTrailEvents({ body, client, headers }),
+    listEventTrailEvents({ body, ...call }),
     listEventTrailEvents({
       body: { filters: body.filters, limit: chartSourceLimit },
-      client,
-      headers,
+      ...call,
     }),
   ])
   if (page.error) {
@@ -100,8 +97,7 @@ export async function listOrganizationEventTrailEvents(
     return
   }
 
-  await activateOrganization(scope.organization.id)
-  return loadEventTrail(body, getGatewayServerClient())
+  return loadEventTrail(body, serverCall(undefined, scope.organization.id))
 }
 
 export async function listWorkspaceEventTrailEvents(
@@ -117,8 +113,7 @@ export async function listWorkspaceEventTrailEvents(
     return
   }
 
-  const headers = { "X-AgentZ-Workspace-ID": scope.workspace.id }
-  return loadEventTrail(body, getGatewayServerClient(scope.workspace.id), headers)
+  return loadEventTrail(body, serverCall(scope.workspace.id, scope.scope.organization.id))
 }
 
 function eventTrailChart(events: EventTrailEvent[]): EventsChartData {

@@ -17,7 +17,7 @@ import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config
 import { getAuthSession } from "@/lib/auth"
 import { currentGatewayAuthContext } from "@/lib/gateway/auth"
 import { getWorkspace, listAgents, listWorkflowSummaries } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { dayjs } from "@/lib/format"
 import { signInURL } from "@/lib/sign-in-redirect"
 
@@ -46,14 +46,14 @@ export async function createAPIKeyFormAction(
   }
 
   const access = await getWorkspace({
-    client: getGatewayServerClient(),
+    ...serverCall(),
     path: { workspaceId: scope.workspaceId },
   })
   if (access.error) return { error: access.error }
 
   const authContext = await currentGatewayAuthContext()
   const { data, error } = await listAgents({
-    client: getGatewayServerClient(scope.workspaceId),
+    ...serverCall(scope.workspaceId),
   })
   if (error) {
     return {
@@ -87,7 +87,7 @@ export async function createAPIKeyFormAction(
     const workflowResults = await Promise.all(
       [...workflowsByAgent].map(async ([agentName, selectedNames]) => {
         const result = await listWorkflowSummaries({
-          client: getGatewayServerClient(scope.workspaceId),
+          ...serverCall(scope.workspaceId),
           path: { agentName },
         })
         return { agentName, selectedNames, result }
@@ -173,7 +173,7 @@ export async function createAPIKeyFormAction(
         .limit(1)
       if (!member) throw new Error("active Membership is required")
       const currentAccess = await getWorkspace({
-        client: getGatewayServerClient(),
+        ...serverCall(),
         path: { workspaceId: scope.workspaceId },
       })
       if (currentAccess.error) {

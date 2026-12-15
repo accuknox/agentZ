@@ -1,6 +1,7 @@
 package scope
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -166,8 +167,13 @@ func TestSelectedNamespace(t *testing.T) {
 		t.Fatalf("selected = %q, %v; want %q", got, err, testOrg)
 	}
 	got, err = SelectedNamespace(t.Context(), reader, testWorkspace, selection(api.ResourceScopeOrganisation, "claude"))
-	if err == nil {
-		t.Fatalf("unselected = %q, want an error", got)
+	if got != "" || !errors.Is(err, ErrNotSelected) {
+		t.Fatalf("unselected = %q, %v; want ErrNotSelected", got, err)
+	}
+	missing := newReader(t, workspaceNamespace(testWorkspace, testOrg))
+	_, err = SelectedNamespace(t.Context(), missing, testWorkspace, selection(api.ResourceScopeOrganisation, "codex"))
+	if err == nil || errors.Is(err, ErrNotSelected) {
+		t.Fatalf("missing Workspace = %v, want lookup error", err)
 	}
 	got, err = SelectedNamespace(t.Context(), reader, testWorkspace, selection(api.ResourceScopeWorkspace, "claude"))
 	if err != nil || got != testWorkspace {

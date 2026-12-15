@@ -11,7 +11,7 @@ import { listInferenceProvidersPageCachedQuery } from "@/data/inference-provider
 import { NewInferenceProviderButton } from "./new-provider-button"
 import { InferenceProviderTable } from "./provider-table"
 import type { ResourceCapabilities } from "@/lib/gateway/client"
-import type { InferenceProviderActionScope } from "@/features/inference/providers/actions"
+import type { GatewayScope } from "@/lib/gateway/call"
 import { resourceLabels } from "@/lib/resource-labels"
 import { ScopedResourcePage, type ScopeParams } from "@/components/scoped-resource-page"
 import { RememberRoute } from "@/data/route-memory"
@@ -41,7 +41,7 @@ export function InferenceProvidersRoute({
             scope
             title={resourceLabels.inference.collection}
           />
-          <InferenceProviderTable canCreate={false} scope={{}} />
+          <InferenceProviderTable canCreate={false} scope={{ organizationId: "" }} />
         </div>
       }
       resource="inference_providers"
@@ -53,7 +53,7 @@ export function InferenceProvidersRoute({
           <InferenceProvidersPage
             capabilities={scope.capabilities}
             pageScope={scope.pageScope}
-            scope={{ workspaceId: scope.workspaceId }}
+            scope={{ organizationId: scope.organizationId, workspaceId: scope.workspaceId }}
             searchParams={searchParams}
           />
         </>
@@ -71,7 +71,7 @@ function InferenceProvidersPage({
   capabilities: ResourceCapabilities
   searchParams: PageSearchParams
   pageScope: AdministrationPageScope
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
 }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-6">
@@ -93,13 +93,13 @@ async function Providers({
   searchParams,
 }: {
   canCreate: boolean
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
   searchParams: PageSearchParams
 }) {
   const pageToken = searchParamStringSchema.parse((await searchParams).page_token)
   const result = await listInferenceProvidersPageCachedQuery(
     { limit: 50, page_token: pageToken },
-    scope.workspaceId
+    scope
   )
   if (result.error) {
     return <RequestError title="Could not load model providers" error={result.error} />

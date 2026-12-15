@@ -17,6 +17,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query"
 import { CircleAlert, FingerprintPattern } from "lucide-react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall } from "@/lib/gateway/call"
 import {
   Sheet,
   SheetBody,
@@ -60,12 +61,14 @@ export function McpViewSheet({
   name,
   open,
   onOpenChangeAction,
+  organizationId,
   scope,
   workspaceId,
 }: {
   name: string
   open: boolean
   onOpenChangeAction: (open: boolean) => void
+  organizationId: string
   scope: ResourceScope
   workspaceId?: string
 }) {
@@ -80,13 +83,13 @@ export function McpViewSheet({
   const query = useQuery(
     queryOptions({
       enabled: open,
-      queryKey: ["mcp-connection", workspaceId, scope, name],
-      queryFn: async () => {
+      queryKey: ["mcp-connection", organizationId, workspaceId, scope, name],
+      queryFn: async ({ signal }) => {
         const result = await getMcpConnection({
-          baseUrl: await getGatewayBaseURL(),
+          baseUrl: await getGatewayBaseURL(signal),
           path: { name },
           query: { scope },
-          headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
+          ...browserCall({ organizationId, workspaceId }, signal),
         })
         if (result.error) {
           throw new Error(result.error.message)
@@ -168,20 +171,20 @@ export function McpViewSheet({
               setSuccess(false)
               startTransition(async () => {
                 const result = await reauthenticateMcpAction(
+                  { organizationId, workspaceId },
                   name,
                   connection.resource_version,
                   token,
-                  workspaceId,
                   clientId || undefined,
                   clientSecret || undefined
                 )
                 setToken("")
                 setClientSecret("")
-                if (result.error) {
+                if ("error" in result) {
                   setError(result.error.message)
                   return
                 }
-                if (result.oauth) {
+                if ("oauth" in result) {
                   popup.open(result.oauth, {
                     onError: setError,
                     onSuccess: () => {

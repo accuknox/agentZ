@@ -178,6 +178,40 @@ type sentItem[T any] struct {
 	raw  string
 }
 
+// sendChanges starts with a full list, then sends only removals and changed rows.
+func (sent *sentItems[T]) sendChanges(out sseWriter, items []T, key func(T) string, event func([]T) any) error {
+	if *sent == nil {
+		*sent = make(sentItems[T], len(items))
+		if len(items) == 0 {
+			return out.send("", event([]T{}))
+		}
+	}
+	changed, err := sent.changed(items, key)
+	if err != nil {
+		return err
+	}
+	current := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		current[key(item)] = struct{}{}
+	}
+	var deleted []T
+	for k, prev := range *sent {
+		if _, ok := current[k]; !ok {
+			deleted = append(deleted, prev.item)
+			delete(*sent, k)
+		}
+	}
+	if len(deleted) != 0 {
+		if err := out.send("DELETE", event(deleted)); err != nil {
+			return err
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return out.send("", event(changed))
+}
+
 // changed returns the items that differ from what was sent for their keys,
 // and remembers them as sent.
 func (sent sentItems[T]) changed(items []T, key func(T) string) ([]T, error) {

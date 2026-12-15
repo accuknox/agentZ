@@ -90,7 +90,12 @@ async function loadAgents({
   const author = scope.workspace.capabilities.agents.author
   const [agents, sandboxes, skills] = await Promise.all([
     listAgentsCachedQuery(query, workspaceId),
-    author ? listSandboxesCachedQuery({ limit: 50 }, workspaceId) : undefined,
+    author
+      ? listSandboxesCachedQuery(
+          { limit: 50 },
+          { workspaceId, organizationId: scope.scope.organization.id }
+        )
+      : undefined,
     author ? listImmutableSkillsCachedQuery(workspaceId) : undefined,
   ])
   const failed = (error: GatewayError) =>
@@ -115,7 +120,6 @@ async function loadAgents({
 
   const createAction = author ? (
     <AgentDialog
-      mode="create"
       actionScope={actionScope}
       immutableSkills={skills?.skills ?? []}
       sandboxes={sandboxes?.sandboxes ?? []}

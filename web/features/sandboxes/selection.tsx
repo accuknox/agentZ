@@ -1,3 +1,4 @@
+import type { GatewayScope } from "@/lib/gateway/call"
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query"
 import { CircleAlert } from "lucide-react"
 import { useState } from "react"
@@ -11,7 +12,7 @@ type CursorPage<T> = {
 
 export function useCursorPage<T>(
   resource: string,
-  workspaceId: string | undefined,
+  gatewayScope: GatewayScope,
   sort: string,
   initial: CursorPage<T> | undefined,
   load: (signal: AbortSignal, pageToken?: string) => Promise<CursorPage<T>>
@@ -20,7 +21,7 @@ export function useCursorPage<T>(
   if (cursor.sort !== sort) setCursor({ sort, index: 0 })
   const query = useInfiniteQuery(
     infiniteQueryOptions({
-      queryKey: ["sandbox-selection", resource, workspaceId, sort],
+      queryKey: ["sandbox-selection", resource, gatewayScope, sort],
       initialPageParam: "",
       initialData: initial ? { pages: [initial], pageParams: [""] } : undefined,
       queryFn: ({ signal, pageParam }) => load(signal, pageParam || undefined),

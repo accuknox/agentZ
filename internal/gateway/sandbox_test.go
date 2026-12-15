@@ -107,6 +107,8 @@ func (q *sandboxQueries) GatewayListUsersByID(context.Context, []string) ([]gate
 	return []gatewaydb.GatewayListUsersByIDRow{{ID: testUserID, Name: "Test User", Email: "test@example.com"}}, nil
 }
 
+// TestGeneratedSandboxListSelectsAuthorizedNamespace checks that sandbox visibility
+// and agent references respect the selected scope.
 func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 	t.Parallel()
 
@@ -143,7 +145,22 @@ func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 					State:          gatewaydb.WorkspaceStateReady,
 				},
 			}
-			router := sandboxTestRouter(sandboxTestService(t, queries))
+			service := sandboxTestService(t, queries)
+			namespace := testOrgNamespace
+			if tt.workspaceID != "" {
+				namespace = testWorkspaceNS
+			}
+			agent := &agentzv1alpha1.Agent{
+				ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: namespace},
+			}
+			agent.Spec.SandboxRef = agentzv1alpha1.ResourceReference{
+				Scope: agentzv1alpha1.ResourceScopeOrganisation,
+				Name:  tt.wantSandbox,
+			}
+			if err := service.kube.client.Create(t.Context(), agent); err != nil {
+				t.Fatal(err)
+			}
+			router := sandboxTestRouter(service)
 			req := httptest.NewRequest(http.MethodGet, "/api/sandbox", nil)
 			if tt.workspaceID != "" {
 				req.Header.Set("X-AgentZ-Workspace-ID", tt.workspaceID)
@@ -160,6 +177,11 @@ func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 			}
 			if len(body.Sandboxes) != 1 || body.Sandboxes[0].Name != tt.wantSandbox {
 				t.Fatalf("sandboxes = %#v, want only %q", body.Sandboxes, tt.wantSandbox)
+			}
+			got := body.Sandboxes[0].Metadata.ReferencedByAgent
+			want := tt.workspaceID == ""
+			if got != want {
+				t.Errorf("referenced by organization-scoped agent reference = %v, want %v", got, want)
 			}
 		})
 	}

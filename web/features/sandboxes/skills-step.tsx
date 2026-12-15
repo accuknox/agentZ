@@ -1,4 +1,5 @@
-import { browserCall } from "@/lib/gateway/call"
+import { resourceKey } from "@/lib/resource-reference"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import {
   listSkills,
   type ImmutableSkillSortByQuery,
@@ -32,7 +33,7 @@ type SkillsStepProps = {
   immutableSkills: Skill[]
   initialNextPageToken: string
   initialSkills: ResourceReference[]
-  workspaceId?: string
+  gatewayScope: GatewayScope
   onNext: (skills: ResourceReference[]) => void
 }
 
@@ -74,15 +75,13 @@ function createSkillSelectionColumns({
     {
       id: "attach",
       header: "",
-      accessorFn: (row) => selectedReferences.has(JSON.stringify([row.scope, row.name])),
       cell: ({ row }) => {
         const skill = row.original
-        const selected = selectedReferences.has(JSON.stringify([skill.scope, skill.name]))
 
         return (
           <div className="flex justify-end">
             <Switch
-              checked={selected}
+              checked={selectedReferences.has(row.id)}
               aria-label={`Attach ${skill.name}`}
               onCheckedChange={(checked) => onSelectedChange(skill, checked)}
             />
@@ -97,7 +96,7 @@ export function SkillsStep({
   immutableSkills,
   initialNextPageToken,
   initialSkills,
-  workspaceId,
+  gatewayScope,
   onNext,
 }: SkillsStepProps) {
   const searchParams = useSearchParams()
@@ -126,10 +125,7 @@ export function SkillsStep({
     name: "skills",
     defaultValue: initialSkills,
   })
-  const selectedReferences = React.useMemo(
-    () => new Set(selected.map((ref) => JSON.stringify([ref.scope, ref.name]))),
-    [selected]
-  )
+  const selectedReferences = React.useMemo(() => new Set(selected.map(resourceKey)), [selected])
 
   const setSelected = React.useCallback(
     (skill: Skill, checked: boolean) => {
@@ -151,14 +147,14 @@ export function SkillsStep({
   const sort = `${sortBy}:${sortOrder}`
   const page = useCursorPage(
     "skills",
-    workspaceId,
+    gatewayScope,
     sort,
     sort === "name:asc"
       ? { rows: immutableSkills, nextPageToken: initialNextPageToken }
       : undefined,
     async (signal, page_token) => {
       const { data, error } = await listSkills({
-        ...browserCall(workspaceId, signal),
+        ...browserCall(gatewayScope, signal),
         query: { limit: 50, page_token, sort_by: sortBy, sort_order: sortOrder },
       })
       if (error) throw new Error(error.message)
@@ -176,6 +172,7 @@ export function SkillsStep({
 
   const table = useTable({
     data: page.rows,
+    getRowId: resourceKey,
     columns,
     features: adminTableFeatures,
     manualSorting: true,

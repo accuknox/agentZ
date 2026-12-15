@@ -3,6 +3,7 @@ package inference
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"maps"
 	"mime/multipart"
@@ -16,11 +17,13 @@ import (
 	"github.com/andybalholm/brotli"
 	"golang.org/x/oauth2"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -357,45 +360,149 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 	}
 }
 
-func TestValidateModelRemovalRejectsPoolReference(t *testing.T) {
+// TestValidateModelRemoval checks local and inherited references without exposing
+// resource names from other workspaces or repeating lookups for each model.
+func TestValidateModelRemoval(t *testing.T) {
 	t.Parallel()
-
-	current := &agentzv1alpha1.InferenceProvider{
-		ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "default"},
-		Spec:       providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI),
+	ctx := t.Context()
+	org, ws := agentzv1alpha1.ResourceScopeOrganisation, agentzv1alpha1.ResourceScopeWorkspace
+	orgNS := agentzv1alpha1.ScopeNamespace(org, "org")
+	otherNS := agentzv1alpha1.ScopeNamespace(org, "other")
+	wsNS := agentzv1alpha1.ScopeNamespace(ws, "ws")
+	workspace := &agentzv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: wsNS},
+		Spec:       agentzv1alpha1.WorkspaceSpec{OrganizationID: "org", WorkspaceID: "ws"},
 	}
-	desired := current.DeepCopy()
-	desired.Spec.Models = nil
-	pool := &agentzv1alpha1.InferencePool{
-		ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
-		Spec: agentzv1alpha1.InferencePoolSpec{
-			Members: []agentzv1alpha1.InferencePoolMember{{
-				Scope:    agentzv1alpha1.ResourceScopeOrganisation,
-				Provider: current.Name,
-				Model:    "model",
-			}},
+	workspace.Spec.SelectedOrganizationResources.InferenceProviders = []string{"shared"}
+	namespace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: wsNS,
+			Labels: map[string]string{
+				agentzv1alpha1.WorkspaceNameLabel:        wsNS,
+				agentzv1alpha1.TenantOrganizationIDLabel: orgNS,
+			},
 		},
 	}
+	organization := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   orgNS,
+			Labels: map[string]string{agentzv1alpha1.TenantNameLabel: orgNS},
+		},
+	}
+	other := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   otherNS,
+			Labels: map[string]string{agentzv1alpha1.TenantNameLabel: otherNS},
+		},
+	}
+
+	pool := &agentzv1alpha1.InferencePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: wsNS},
+	}
+	pool.Spec.Members = []agentzv1alpha1.InferencePoolMember{
+		{Scope: org, Provider: "shared", Model: "inherited-pool"},
+		{Scope: ws, Provider: "shared", Model: "local-pool"},
+	}
+	sandbox := &agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: wsNS},
+	}
+	sandbox.Spec.Inference.Models = []agentzv1alpha1.InferenceModelRef{
+		{Scope: org, Provider: "shared", Model: "inherited-direct"},
+		{Scope: ws, Provider: "shared", Model: "local-direct"},
+		{Scope: ws, Provider: "shared", Model: "local-pool"},
+		{Scope: ws, Provider: "other", Model: "inherited-direct"},
+	}
+	stale := &agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "stale", Namespace: "gone"},
+	}
+	stale.Spec.Inference.Models = []agentzv1alpha1.InferenceModelRef{
+		{Scope: org, Provider: "shared", Model: "local-pool"},
+		{Scope: org, Provider: "shared", Model: "local-direct"},
+	}
+
 	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(pool)
-	if err := IndexPools(t.Context(), builderIndexer{builder}); err != nil {
+	builder := fake.NewClientBuilder().WithScheme(scheme).WithObjects(organization, other, namespace, workspace, pool, sandbox, stale)
+	if err := IndexPools(ctx, builderIndexer{builder}); err != nil {
 		t.Fatal(err)
 	}
-	issues, err := ValidateModelRemoval(t.Context(), builder.Build(), current, desired)
-	if err != nil {
-		t.Fatalf("ValidateModelRemoval() error = %v", err)
+	if err := IndexSandboxes(ctx, builderIndexer{builder}); err != nil {
+		t.Fatal(err)
 	}
-	if len(issues) != 1 {
-		t.Fatalf("ValidateModelRemoval() issues = %#v", issues)
+	var lists, gets int
+	var workspaceErr error
+	reader := builder.WithInterceptorFuncs(interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			lists++
+			return c.List(ctx, list, opts...)
+		},
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			gets++
+			if _, ok := obj.(*agentzv1alpha1.Workspace); ok && workspaceErr != nil {
+				return workspaceErr
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	}).Build()
+	check := func(ns string, maxGets int, messages ...string) {
+		t.Helper()
+		lists, gets = 0, 0
+		current := &agentzv1alpha1.InferenceProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: ns},
+		}
+		current.Spec.Models = []agentzv1alpha1.InferenceModel{
+			{ID: "keep"},
+			{ID: "inherited-pool"},
+			{ID: "inherited-direct"},
+			{ID: "local-pool"},
+			{ID: "local-direct"},
+		}
+		desired := current.DeepCopy()
+		desired.Spec.Models = desired.Spec.Models[:1]
+		issues, err := ValidateModelRemoval(ctx, reader, current, desired)
+		want := make([]Issue, len(messages))
+		for i, message := range messages {
+			want[i] = Issue{Field: "models", Message: message}
+		}
+		if err != nil || !slices.Equal(issues, want) {
+			t.Errorf("removal in %s = %v, %v, want %v", ns, issues, err, want)
+		}
+		if lists != 2 || gets > maxGets {
+			t.Errorf("removal in %s did %d lists, %d gets, want two lists and at most %d identity reads", ns, lists, gets, maxGets)
+		}
 	}
-	fieldMismatch := issues[0].Field != "models"
-	messageMismatch := issues[0].Message != "model \"model\" is referenced by pools [pool]"
-	if fieldMismatch || messageMismatch {
-		t.Fatalf("ValidateModelRemoval() issues = %#v", issues)
+	check(wsNS, 2,
+		`model "local-pool" is referenced by pools [pool]`,
+		`model "local-direct" is referenced by sandboxes [sandbox]`,
+	)
+	check(orgNS, 4,
+		`model "inherited-pool" is referenced by a workspace`,
+		`model "inherited-direct" is referenced by a workspace`,
+	)
+	check(otherNS, 4)
+
+	provider := &agentzv1alpha1.InferenceProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "shared", Namespace: orgNS},
 	}
+	provider.Spec.Models = []agentzv1alpha1.InferenceModel{{ID: "inherited-direct"}}
+	desired := provider.DeepCopy()
+	desired.Spec.Models = nil
+	workspaceErr = context.DeadlineExceeded
+	_, err := ValidateModelRemoval(ctx, reader, provider, desired)
+	if !errors.Is(err, workspaceErr) {
+		t.Errorf("workspace lookup failure = %v, want %v", err, workspaceErr)
+	}
+	workspaceErr = nil
+	workspace.Spec.SelectedOrganizationResources.InferenceProviders = nil
+	if err := reader.Update(ctx, workspace); err != nil {
+		t.Fatal(err)
+	}
+	check(orgNS, 4)
 }
 
 // builderIndexer registers production field indexes on a fake client.

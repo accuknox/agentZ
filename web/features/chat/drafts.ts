@@ -27,7 +27,7 @@ export type DraftMetadata = Omit<SessionDraft, "message" | "submission" | "queue
 
 interface DraftDatabase extends DBSchema {
   drafts: { key: [string, string]; value: SessionDraft; indexes: { scope: string } }
-  discarded: { key: [string, string]; value: true }
+  discarded: { key: [string, string]; value: boolean }
 }
 
 type DraftChange = { scope: string; id: string; removed: boolean } | { cleared: true }
@@ -42,6 +42,7 @@ const active = new Set<string>()
 const persisted = new Set<string>()
 const writes = new Map<string, ReturnType<typeof setTimeout>>()
 const writing = new Map<string, symbol>()
+const syncing = new Map<string, symbol>()
 let database: ReturnType<typeof openDB<DraftDatabase>> | undefined
 let channel: BroadcastChannel | undefined
 let generation = 0
@@ -57,11 +58,21 @@ function forget() {
   generation += 1
   for (const timer of writes.values()) clearTimeout(timer)
   writes.clear()
+  syncing.clear()
   records.clear()
   metadata.clear()
   persisted.clear()
   snapshots.clear()
   for (const listener of listeners) listener()
+}
+
+function forgetDraft(key: string) {
+  syncing.delete(key)
+  clearTimeout(writes.get(key))
+  writes.delete(key)
+  records.delete(key)
+  metadata.delete(key)
+  persisted.delete(key)
 }
 
 // The sidebar freezes an open draft's preview, just like the reference. Typing
@@ -108,25 +119,39 @@ async function openDrafts(): ReturnType<typeof openDB<DraftDatabase>> {
       if (!snapshots.has(data.scope)) return
       const key = JSON.stringify([data.scope, data.id])
       if (data.removed) {
-        clearTimeout(writes.get(key))
-        writes.delete(key)
-        records.delete(key)
-        metadata.delete(key)
-        persisted.delete(key)
+        forgetDraft(key)
         publish(data.scope)
         return
       }
+      if (writes.has(key) || writing.has(key)) return
+      const sync = Symbol()
+      syncing.set(key, sync)
       try {
         const db = await openDrafts()
         const draft = await db.get("drafts", [data.scope, data.id])
-        // A remote edit must not replace this tab's unflushed input.
-        if (!draft || writes.has(key) || writing.has(key)) return
-        records.set(key, draft)
-        setMetadata(key, draft)
-        persisted.add(key)
+        if (syncing.get(key) !== sync) return
+        if (draft) {
+          records.set(key, draft)
+          setMetadata(key, draft)
+          persisted.add(key)
+        } else {
+          const current = records.get(key)
+          if (!current || !persisted.has(key)) return
+          if (active.has(key)) {
+            records.set(key, {
+              ...current,
+              message: { text: "", files: [] },
+              submission: undefined,
+            })
+          } else {
+            forgetDraft(key)
+          }
+        }
         publish(data.scope)
       } catch {
         toast.error("Could not sync drafts")
+      } finally {
+        if (syncing.get(key) === sync) syncing.delete(key)
       }
     }
     window.addEventListener("pagehide", () => sessionDrafts.flush())
@@ -234,6 +259,7 @@ export const sessionDrafts = {
             !draft.sessionID &&
             !draft.message.text.trim() &&
             !draft.message.files.length &&
+            !persisted.has(JSON.stringify([scope, draft.id])) &&
             !(snapshots.get(scope) ?? empty).some((row) => row.id === draft.id)
         )
     if (existing && (!projectId || existing.projectId === projectId)) return existing
@@ -265,6 +291,7 @@ export const sessionDrafts = {
     const current = this.get(scope, id)
     if (!current) return
     const key = JSON.stringify([scope, id])
+    syncing.delete(key)
     const draft = { ...current, ...change }
     records.set(key, draft)
     const contentOnly = Object.keys(change).every((key) => key === "message")
@@ -293,29 +320,34 @@ export const sessionDrafts = {
         const store = tx.objectStore("drafts")
         // An explicit deletion in another tab wins over a stale queued write.
         // Its durable marker also covers suspended tabs that missed broadcasts.
-        const discarded = await tx.objectStore("discarded").get([draft.scope, draft.id])
-        if (discarded || (persisted.has(key) && !(await store.getKey([draft.scope, draft.id])))) {
+        const markers = tx.objectStore("discarded")
+        const identity: [string, string] = [draft.scope, draft.id]
+        const discarded = await markers.get(identity)
+        const cleared =
+          discarded === undefined && persisted.has(key) && !(await store.getKey(identity))
+        if (discarded || cleared) {
           await tx.done
-          records.delete(key)
-          metadata.delete(key)
-          persisted.delete(key)
+          forgetDraft(key)
           publish(draft.scope)
           return
         }
         const message = draft.submission ?? draft.message
         const keep = Boolean(message.text.trim() || message.files.length || draft.queueEdit)
+        const track = keep || persisted.has(key) || (await store.getKey(identity)) !== undefined
         if (keep) {
           await store.put(draft)
+          if (discarded === false) await markers.delete(identity)
         } else {
-          await store.delete([draft.scope, draft.id])
+          // A missed empty save is writable. Logout clears both stores.
+          if (track) await markers.put(false, identity)
+          await store.delete(identity)
         }
         await tx.done
-        if (keep) persisted.add(key)
-        else persisted.delete(key)
+        if (track) persisted.add(key)
         channel?.postMessage({
           scope: draft.scope,
           id: draft.id,
-          removed: !keep,
+          removed: false,
         } satisfies DraftChange)
       })()
         .catch(() => toast.error("Could not save the draft. Keep this tab open to preserve it."))
@@ -326,12 +358,7 @@ export const sessionDrafts = {
   },
   remove(scope: string, id: string): void {
     if (!this.get(scope, id)) return
-    const key = JSON.stringify([scope, id])
-    clearTimeout(writes.get(key))
-    writes.delete(key)
-    records.delete(key)
-    metadata.delete(key)
-    persisted.delete(key)
+    forgetDraft(JSON.stringify([scope, id]))
     publish(scope)
     void openDrafts()
       .then(async (db) => {

@@ -7,7 +7,7 @@ import { AdministrationPageHeader, AdministrationState } from "@/components/admi
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
 import { readMcpGraph } from "@/features/lens/queries"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { McpEmptyState, McpGraph } from "@/features/lens/mcp/mcp-graph"
 import { McpGraphSkeleton } from "@/features/lens/mcp/mcp-graph-skeleton"
 import { LensFilters } from "@/features/lens/lens-filters"
@@ -175,7 +175,7 @@ async function Graph({
   const result = await readMcpGraph(
     scope.subject,
     { from: range.from, to: range.to, session_id: scope.selected.session_id },
-    { client: getGatewayServerClient(workspaceId) }
+    serverCall(workspaceId)
   )
   if (result.error) {
     return <RequestError title="Could not load MCP activity" error={result.error} />

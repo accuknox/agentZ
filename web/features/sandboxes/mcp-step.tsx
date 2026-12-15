@@ -1,4 +1,5 @@
-import { browserCall } from "@/lib/gateway/call"
+import { resourceKey } from "@/lib/resource-reference"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import {
   getMcpConnection,
   listMcpConnections,
@@ -17,11 +18,11 @@ import {
   adminTableFeatures,
   type AdminTableFeatures,
 } from "@/components/admin-data-grid"
+import { FieldError } from "@/components/ui/field"
 import { Badge } from "@/components/ui/badge"
 import { Switch } from "@/components/ui/switch"
 import { RelativeDateTime } from "@/components/ui/table"
 import * as z from "zod"
-import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { renderMcpServerIcon } from "@/features/mcps/catalog"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import {
@@ -39,7 +40,7 @@ type McpStepProps = {
   initialMcpConnectionRefs: SelectedMcpConnectionRef[]
   initialNextPageToken: string
   mcpConnections: McpConnectionSummary[]
-  workspaceId?: string
+  gatewayScope: GatewayScope
   onNext: (mcpConnectionRefs: SelectedMcpConnectionRef[]) => void
 }
 
@@ -53,12 +54,14 @@ const mcpLayout: Record<string, AdminColumnLayout> = {
 
 function createMcpSelectionColumns({
   expandedReferences,
-  selectedReferences,
+  selectedByReference,
+  pending,
   onExpandedChange,
   onSelectedChange,
 }: {
   expandedReferences: ReadonlySet<string>
-  selectedReferences: ReadonlySet<string>
+  selectedByReference: ReadonlyMap<string, SelectedMcpConnectionRef>
+  pending: readonly string[]
   onExpandedChange: (reference: string) => void
   onSelectedChange: (connection: McpConnectionSummary, checked: boolean) => void
 }): ColumnDef<AdminTableFeatures, McpConnectionSummary>[] {
@@ -69,16 +72,15 @@ function createMcpSelectionColumns({
       header: "Name",
       cell: ({ row }) => {
         const connection = row.original
-        const reference = JSON.stringify([connection.scope, connection.name])
 
         return (
           <button
             type="button"
             className="flex w-full items-center gap-2 text-left"
-            onClick={() => onExpandedChange(reference)}
+            onClick={() => onExpandedChange(row.id)}
           >
             <ChevronDown
-              className={`size-4 shrink-0 transition-transform ${expandedReferences.has(reference) ? "rotate-180" : ""}`}
+              className={`size-4 shrink-0 transition-transform ${expandedReferences.has(row.id) ? "rotate-180" : ""}`}
             />
             <div className="flex min-w-0 items-center gap-2">
               {renderMcpServerIcon(connection.endpoint_url, {
@@ -121,11 +123,10 @@ function createMcpSelectionColumns({
     {
       id: "attach",
       header: "",
-      accessorFn: (row) => selectedReferences.has(JSON.stringify([row.scope, row.name])),
       cell: ({ row }) => {
         const connection = row.original
-        const selected = selectedReferences.has(JSON.stringify([connection.scope, connection.name]))
-        const disabled = !connection.tool_catalog_ready && !selected
+        const selected = selectedByReference.has(row.id)
+        const disabled = pending.includes(row.id) || (!connection.tool_catalog_ready && !selected)
 
         return (
           <div className="flex justify-end">
@@ -146,7 +147,7 @@ export function McpStep({
   initialMcpConnectionRefs,
   initialNextPageToken,
   mcpConnections,
-  workspaceId,
+  gatewayScope,
   onNext,
 }: McpStepProps) {
   const searchParams = useSearchParams()
@@ -175,104 +176,79 @@ export function McpStep({
     defaultValue: initialMcpConnectionRefs,
   })
   const selectedByReference = React.useMemo(
-    () => new Map(selected.map((ref) => [JSON.stringify([ref.scope, ref.name]), ref])),
+    () => new Map(selected.map((ref) => [resourceKey(ref), ref])),
     [selected]
   )
-  const selectedReferences = React.useMemo(
-    () => new Set(selectedByReference.keys()),
-    [selectedByReference]
-  )
-  const [expandedReferences, setExpandedReferences] = React.useState<string[]>([])
-  const expandedReferenceSet = React.useMemo(
-    () => new Set(expandedReferences),
-    [expandedReferences]
-  )
+  const [pending, setPending] = React.useState<string[]>([])
+  const [expandedReferences, setExpandedReferences] = React.useState(() => new Set<string>())
   const toggleExpandedReference = React.useCallback((reference: string) => {
-    setExpandedReferences((current) =>
-      current.includes(reference)
-        ? current.filter((value) => value !== reference)
-        : [...current, reference]
-    )
+    setExpandedReferences((current) => {
+      const next = new Set(current)
+      if (!next.delete(reference)) next.add(reference)
+      return next
+    })
   }, [])
+
+  const setEnabledTools = React.useCallback(
+    (scope: McpConnectionSummary["scope"], name: string, tools: SelectedMcpTool[]) => {
+      const current = form.getValues("mcpConnectionRefs")
+      const next = current.filter((ref) => ref.scope !== scope || ref.name !== name)
+      if (tools.length) next.push({ scope, name, tools })
+      form.setValue("mcpConnectionRefs", next, { shouldDirty: true, shouldValidate: true })
+    },
+    [form]
+  )
 
   const setSelected = React.useCallback(
     async (connection: McpConnectionSummary, checked: boolean) => {
-      const current = form.getValues("mcpConnectionRefs")
-      const next = new Map(
-        current.map((ref) => [JSON.stringify([ref.scope, ref.name]), ref] as const)
-      )
-      const reference = JSON.stringify([connection.scope, connection.name])
-
-      if (!checked) {
-        next.delete(reference)
-      } else {
-        const existing = next.get(reference)
-        if (existing) {
-          next.set(reference, {
-            scope: existing.scope,
-            name: existing.name,
-            tools: existing.tools.toSorted((a, b) => a.name.localeCompare(b.name)),
-          })
-        } else {
-          const result = await getMcpConnection({
-            baseUrl: await getGatewayBaseURL(),
-            headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-            path: { name: connection.name },
-            query: { scope: connection.scope },
-          })
-          if (result.error || !result.data.tool_catalog_ready) {
-            return
-          }
-          next.set(reference, {
-            scope: connection.scope,
-            name: connection.name,
-            tools: result.data.tools
-              .map((tool) => ({
-                name: tool.name,
-                requireConsent: false,
-              }))
-              .toSorted((a, b) => a.name.localeCompare(b.name)),
-          })
-        }
+      const { scope, name } = connection
+      if (!checked) return setEnabledTools(scope, name, [])
+      const key = resourceKey(connection)
+      form.clearErrors("root")
+      const fail = (message: string) =>
+        form.setError("root", { message: `Could not attach ${name}. ${message}` })
+      const signal = AbortSignal.timeout(15_000)
+      const finish = () => setPending((current) => current.filter((item) => item !== key))
+      setPending((current) => [...current, key])
+      // A shared token mint may still be pending when the request times out.
+      signal.onabort = () => {
+        finish()
+        fail("The request timed out.")
       }
-
-      const nextRefs = [...next.values()].toSorted(
-        (a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope)
-      )
-
-      form.setValue("mcpConnectionRefs", nextRefs, {
-        shouldDirty: true,
-        shouldValidate: true,
-      })
+      try {
+        const result = await getMcpConnection({
+          ...browserCall(gatewayScope, signal),
+          path: { name },
+          query: { scope },
+        })
+        if (signal.aborted) return
+        if (result.error) return fail(result.error.message)
+        if (!result.data.tool_catalog_ready || !result.data.tools.length)
+          return fail("No tools are available.")
+        setEnabledTools(
+          scope,
+          name,
+          result.data.tools.map((tool) => ({ name: tool.name, requireConsent: false }))
+        )
+      } finally {
+        signal.onabort = null
+        if (!signal.aborted) finish()
+      }
     },
-    [form, workspaceId]
-  )
-  const setEnabledTools = React.useCallback(
-    (scope: McpConnectionSummary["scope"], name: string, tools: SelectedMcpTool[]) => {
-      const next = form
-        .getValues("mcpConnectionRefs")
-        .map((ref) => (ref.scope === scope && ref.name === name ? { scope, name, tools } : ref))
-        .filter((ref) => ref.tools.length > 0)
-
-      form.setValue("mcpConnectionRefs", next, {
-        shouldDirty: true,
-        shouldValidate: true,
-      })
-    },
-    [form]
+    [form, gatewayScope, setEnabledTools]
   )
 
   const sort = `${sortBy}:${sortOrder}`
   const page = useCursorPage(
     "mcps",
-    workspaceId,
+    gatewayScope,
     sort,
     sort === "created_at:desc"
       ? { rows: mcpConnections, nextPageToken: initialNextPageToken }
       : undefined,
     async (signal, page_token) => {
       const { data, error } = await listMcpConnections({
-        ...browserCall(workspaceId, signal),
+        ...browserCall(gatewayScope, signal),
         query: { limit: 50, page_token, sort_by: sortBy, sort_order: sortOrder },
       })
       if (error) throw new Error(error.message)
@@ -282,18 +258,20 @@ export function McpStep({
   const columns = React.useMemo(
     () =>
       createMcpSelectionColumns({
-        expandedReferences: expandedReferenceSet,
-        selectedReferences,
+        expandedReferences,
+        selectedByReference,
+        pending,
         onExpandedChange: toggleExpandedReference,
         onSelectedChange: (connection, checked) => {
           void setSelected(connection, checked)
         },
       }),
-    [expandedReferenceSet, selectedReferences, setSelected, toggleExpandedReference]
+    [expandedReferences, selectedByReference, pending, setSelected, toggleExpandedReference]
   )
 
   const table = useTable({
     data: page.rows,
+    getRowId: resourceKey,
     columns,
     features: adminTableFeatures,
     manualSorting: true,
@@ -304,9 +282,9 @@ export function McpStep({
   return (
     <form
       id={formIdByStep.mcps}
-      onSubmit={form.handleSubmit((data) =>
-        onNext(data.mcpConnectionRefs.toSorted((a, b) => a.name.localeCompare(b.name)))
-      )}
+      onSubmit={form.handleSubmit((data) => {
+        if (!pending.length) onNext(data.mcpConnectionRefs)
+      })}
       className="flex min-h-full w-full min-w-0 flex-col gap-5"
       noValidate
     >
@@ -319,13 +297,13 @@ export function McpStep({
           layout={mcpLayout}
           pagination={<SelectionPagination page={page} />}
           renderSubRow={(connection) => {
-            const reference = JSON.stringify([connection.scope, connection.name])
-            return expandedReferenceSet.has(reference) ? (
+            const reference = resourceKey(connection)
+            return expandedReferences.has(reference) ? (
               <McpToolsPanel
                 connection={connection}
                 selectedRef={selectedByReference.get(reference)}
                 onToolsChange={setEnabledTools}
-                workspaceId={workspaceId}
+                gatewayScope={gatewayScope}
               />
             ) : null
           }}
@@ -333,9 +311,10 @@ export function McpStep({
           table={table}
         />
       </div>
+      <FieldError>{form.formState.errors.root?.message}</FieldError>
       <StepNavigation
-        pending={form.formState.isSubmitting}
-        disabled={form.formState.isSubmitting || selected.some((ref) => ref.tools.length === 0)}
+        pending={form.formState.isSubmitting || pending.length > 0}
+        disabled={selected.some((ref) => ref.tools.length === 0)}
       />
     </form>
   )

@@ -9,7 +9,7 @@ import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-se
 import { RememberPageSelection } from "@/components/page-selection"
 import type { RuntimeTelemetryTab } from "@/data/types"
 import { listTelemetrySummary } from "@/features/lens/queries"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import { LensFilters } from "@/features/lens/lens-filters"
 import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
 import { lensDateRange, type LensDateRange } from "@/features/lens/search-params"
@@ -36,12 +36,7 @@ const loadTelemetry = cache(
     to: string,
     workspaceId: string,
     pageToken: string | undefined
-  ) =>
-    listTelemetrySummary(
-      tab,
-      { agentName, from, to, pageToken },
-      { client: getGatewayServerClient(workspaceId) }
-    )
+  ) => listTelemetrySummary(tab, { agentName, from, to, pageToken }, serverCall(workspaceId))
 )
 
 export function RuntimeTelemetryPage(props: TelemetryPageProps & { tab: RuntimeTelemetryTab }) {

@@ -5,7 +5,7 @@ import {
   listAgents,
   type Workspace,
 } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import type { Metadata } from "next"
 import { cache, Suspense } from "react"
 import { ChatFrame, ChatShell, ChatSkeleton } from "@/features/chat/chat-shell"
@@ -21,15 +21,15 @@ type ChatPageProps = Pick<
 // page renders without waking or calling the Agent.
 const loadChat = cache(
   async (workspaceId: string, type: Workspace["type"], agentName: string, sessionId: string) => {
-    const client = getGatewayServerClient(workspaceId)
-    const agents = await listAgents({ client, query: { agent_name: [agentName], limit: 1 } })
+    const call = serverCall(workspaceId)
+    const agents = await listAgents({ ...call, query: { agent_name: [agentName], limit: 1 } })
     if (agents.error) return { error: agents.error }
     const agent = agents.data.agents.find((item) => item.name === agentName)
     if (!agent) return missingRoute()
     const [state, coding] = await Promise.all([
-      getChatSessionState({ client, path: { agentName, sessionId } }),
+      getChatSessionState({ ...call, path: { agentName, sessionId } }),
       type === "coding"
-        ? getCodingThread({ client, path: { agentName, sessionId } })
+        ? getCodingThread({ ...call, path: { agentName, sessionId } })
         : Promise.resolve(undefined),
     ])
     if (state.response?.status === 404 || coding?.response?.status === 404) return missingRoute()

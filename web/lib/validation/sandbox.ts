@@ -1,3 +1,4 @@
+import { resourceKey } from "@/lib/resource-reference"
 import * as z from "zod"
 import {
   zGuardrailAssignment,
@@ -78,7 +79,7 @@ export const createSandboxFormSchema = z.object({
     .superRefine((refs, ctx) => {
       const references = new Set<string>()
       for (const [index, ref] of refs.entries()) {
-        const reference = JSON.stringify([ref.scope, ref.name])
+        const reference = resourceKey(ref)
         if (references.has(reference)) {
           ctx.addIssue({
             code: "custom",

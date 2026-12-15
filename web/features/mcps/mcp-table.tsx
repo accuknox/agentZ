@@ -1,4 +1,5 @@
 "use client"
+import { resourceKey } from "@/lib/resource-reference"
 import dynamic from "next/dynamic"
 import { McpSheetSkeleton } from "./mcp-sheet-skeleton"
 
@@ -13,6 +14,7 @@ import {
   type WatchMcpConnectionsEvent,
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall } from "@/lib/gateway/call"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { AdminDataGrid, adminTableFeatures } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
@@ -27,6 +29,7 @@ export function McpTableSkeleton({ workspace }: { workspace: boolean }) {
   return (
     <McpTable
       deleteMcpAction={async (_name, state) => state}
+      organizationId=""
       sort={{ by: "created_at", order: "desc" }}
       workspaceId={workspace ? "" : undefined}
     />
@@ -37,12 +40,14 @@ export function McpTableSkeleton({ workspace }: { workspace: boolean }) {
 export function McpTable({
   canCreate,
   deleteMcpAction,
+  organizationId,
   page,
   sort,
   workspaceId,
 }: {
   canCreate?: boolean
   deleteMcpAction: (name: string, state: FormState, formData: FormData) => Promise<FormState>
+  organizationId: string
   page?: { mcpConnections: McpConnectionSummary[]; nextPageToken: string }
   sort?: { by: ResourceSortByQuery; order: SortOrderQuery }
   workspaceId?: string
@@ -62,20 +67,20 @@ export function McpTable({
   const [viewConnection, setViewConnection] = React.useState<McpConnectionSummary>()
   const mcpConnections = page?.mcpConnections ?? []
   const scope = workspaceId ? "Workspace" : "Organisation"
-  const connectionNames = mcpConnections
-    .filter((connection) => connection.scope === scope)
-    .map((connection) => connection.name)
+  const watched = (connection: McpConnectionSummary) => connection.scope === scope
+  const connections = mcpConnections.filter(watched).map(({ name, scope }) => ({ name, scope }))
   const rows = useStreamedRows({
-    queryKey: ["watchMcpConnections", workspaceId, connectionNames],
+    queryKey: ["watchMcpConnections", organizationId, workspaceId, connections],
     rows: mcpConnections,
-    enabled: connectionNames.length > 0,
-    id: (connection) => JSON.stringify([connection.scope, connection.name]),
+    events: "changes",
+    watched,
+    id: resourceKey,
     updates: (event: WatchMcpConnectionsEvent) => event.mcp_connections,
     watch: async (options) =>
       watchMcpConnections({
-        baseUrl: await getGatewayBaseURL(),
-        body: { connections: connectionNames.map((name) => ({ name, scope })) },
-        headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
+        baseUrl: await getGatewayBaseURL(options.signal),
+        body: { connections },
+        ...browserCall({ organizationId, workspaceId }),
         ...options,
       }),
   })
@@ -93,6 +98,7 @@ export function McpTable({
     data: rows,
     columns,
     features: adminTableFeatures,
+    getRowId: resourceKey,
     manualSorting: true,
     onSortingChange,
     state: { sorting },
@@ -126,6 +132,7 @@ export function McpTable({
         >
           <McpViewSheet
             name={viewConnection.name}
+            organizationId={organizationId}
             scope={viewConnection.scope}
             workspaceId={workspaceId}
             open

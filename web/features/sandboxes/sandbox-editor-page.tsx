@@ -1,11 +1,11 @@
 import { ScopedResourcePage, type ScopeParams } from "@/components/scoped-resource-page"
 import type { UrlObject } from "node:url"
 import { Suspense } from "react"
-import { listGuardrailPoliciesQuery, getGuardrailSettingsQuery } from "@/data/guardrail.queries"
+import type { SandboxActionScope } from "./actions"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { listMcpConnectionsCachedQuery } from "@/data/mcp.queries"
 import { defaultSandboxPackages } from "./defaults"
-import { listSkills } from "@/lib/gateway/client"
+import { listSkills, listGuardrailPolicies, getGuardrailSettings } from "@/lib/gateway/client"
 import { listInferenceProvidersCachedQuery } from "@/data/inference-provider.queries"
 import { listInferencePoolsCachedQuery } from "@/data/inference-pool.queries"
 import { SandboxWizard, SandboxWizardSkeleton } from "./wizard"
@@ -13,7 +13,7 @@ import { findSandbox } from "@/data/sandbox.queries"
 import { serverCall } from "@/data/gateway"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
-type Props = { basePath: string; providersHref: UrlObject; workspaceId?: string }
+type Props = { scope: SandboxActionScope; providersHref: UrlObject }
 type UpdateParams = { params: Promise<{ name: string }> }
 export async function generateMetadata({ params }: UpdateParams): Promise<Metadata> {
   return { title: `Edit Sandbox: ${(await params).name}` }
@@ -32,29 +32,27 @@ async function SandboxEditorPage({
     </div>
   )
 }
-async function SandboxEditor({
-  basePath,
-  providersHref,
-  workspaceId,
-  name,
-}: Props & { name?: string }) {
+async function SandboxEditor({ scope, providersHref, name }: Props & { name?: string }) {
+  const { workspaceId, organizationId } = scope
+  const call = serverCall(workspaceId, organizationId)
   const [existing, result, skills, providers, pools, policies, guardrailSettings] =
     await Promise.all([
-      name ? findSandbox(name, workspaceId) : undefined,
+      name ? findSandbox(name, scope) : undefined,
       listMcpConnectionsCachedQuery(
         { limit: 50, sort_by: "created_at", sort_order: "desc" },
-        workspaceId
+        workspaceId,
+        organizationId
       ),
       listSkills({
-        ...serverCall(workspaceId),
+        ...call,
         query: { limit: 50, sort_by: "name", sort_order: "asc" },
       }),
-      listInferenceProvidersCachedQuery(workspaceId),
+      listInferenceProvidersCachedQuery(workspaceId, organizationId),
       workspaceId
-        ? listInferencePoolsCachedQuery(workspaceId)
+        ? listInferencePoolsCachedQuery(workspaceId, organizationId)
         : Promise.resolve({ pools: [], error: undefined }),
-      listGuardrailPoliciesQuery(workspaceId),
-      getGuardrailSettingsQuery(workspaceId),
+      listGuardrailPolicies(call),
+      getGuardrailSettings(call),
     ])
 
   if (existing?.error)
@@ -104,13 +102,13 @@ async function SandboxEditor({
     <>
       {sandbox && <RememberRoute />}
       <SandboxWizard
-        key={JSON.stringify(initial)}
+        key={JSON.stringify([organizationId, workspaceId, initial])}
         {...initial}
         mode={sandbox ? "update" : "create"}
         guardrailPolicies={policies.data.items}
         guardrailSettings={guardrailSettings.data}
         providersHref={providersHref}
-        scope={{ basePath, workspaceId }}
+        scope={scope}
         immutableSkills={skills.data?.skills ?? []}
         immutableSkillsNextPageToken={skills.data?.next_page_token ?? ""}
         inferenceProviders={providers.providers ?? []}
@@ -148,10 +146,13 @@ function SandboxEditorRoute({ params, update }: { params: ScopeParams; update: b
         <>
           {update ? null : <RememberRoute />}
           <SandboxEditorPage
-            basePath={`${scope.basePath}/sandboxes`}
+            scope={{
+              basePath: `${scope.basePath}/sandboxes`,
+              workspaceId: scope.workspaceId,
+              organizationId: scope.organizationId,
+            }}
             params={params}
             providersHref={{ pathname: `${scope.basePath}/inference/providers` }}
-            workspaceId={scope.workspaceId}
           />
         </>
       )}

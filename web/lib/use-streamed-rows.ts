@@ -11,29 +11,38 @@ import { follow, type Page } from "./stream"
 type StreamedRows<Row, Event> = {
   queryKey: QueryKey
   rows: Row[]
-  enabled?: boolean
+  /**
+   * snapshots: every event lists every watched row.
+   * changes: each connection opens with a snapshot, then sends changed rows and DELETE events.
+   */
+  events: "snapshots" | "changes"
   id: (row: Row) => string
+  /** Whether the watch reports this row. Other rows show as the page lists them. */
+  watched?: (row: Row) => boolean
   updates: (event: Event) => Row[]
-  watch: (options: { signal: AbortSignal; sseMaxRetryAttempts: 1 }) => Promise<{
-    stream: AsyncIterable<Event>
-  }>
+  watch: (options: {
+    signal: AbortSignal
+    sseMaxRetryAttempts: 1
+    onSseEvent: (event: { event?: string }) => void
+  }) => Promise<{ stream: AsyncIterable<Event> }>
 }
 
+type Change<Row> = { rows: Row[]; kind: "snapshot" | "upsert" | "delete" }
+
 export function streamedRowsOptions<Row, Event>(
-  { queryKey, rows, enabled = rows.length > 0, id, updates, watch }: StreamedRows<Row, Event>,
+  { queryKey, rows, events, id, watched = () => true, updates, watch }: StreamedRows<Row, Event>,
   page?: Page
 ) {
-  const ids = new Set(rows.map(id))
   return queryOptions({
     queryKey,
-    enabled,
-    queryFn: streamedQuery<Event, Map<string, Row>>({
+    enabled: rows.some(watched),
+    queryFn: streamedQuery<Change<Row>, Map<string, Row>>({
       initialValue: new Map(),
-      reducer: (current, event) => {
-        const next = new Map(current)
-        for (const row of updates(event)) {
-          const key = id(row)
-          if (ids.has(key)) next.set(key, row)
+      reducer: (live, { rows, kind }) => {
+        const next = new Map(kind === "snapshot" ? [] : live)
+        for (const row of rows) {
+          if (kind === "delete") next.delete(id(row))
+          else next.set(id(row), row)
         }
         return next
       },
@@ -41,15 +50,34 @@ export function streamedRowsOptions<Row, Event>(
         follow(
           signal,
           async (connection) => {
-            const { stream } = await watch({ signal: connection, sseMaxRetryAttempts: 1 })
-            return stream
+            let deleted = false
+            const { stream } = await watch({
+              signal: connection,
+              sseMaxRetryAttempts: 1,
+              // Only the SSE event name marks a deletion. The stream yields just the data.
+              onSseEvent: (event) => {
+                deleted = event.event === "DELETE"
+              },
+            })
+            return (async function* (): AsyncGenerator<Change<Row>> {
+              let kind: "snapshot" | "upsert" = "snapshot"
+              for await (const event of stream) {
+                yield { rows: updates(event), kind: deleted ? "delete" : kind }
+                if (!deleted && events === "changes") kind = "upsert"
+              }
+            })()
           },
           undefined,
           page
         ),
     }),
-    // Inherited rows come only from the latest server page, never the workspace watch.
-    select: (live) => rows.map((row) => live.get(id(row)) ?? row),
+    // Rows come only from the latest server page. The watch updates or removes watched ones.
+    select: (live) =>
+      rows.flatMap((row) => {
+        if (!watched(row)) return [row]
+        const latest = live.get(id(row))
+        return latest ? [latest] : []
+      }),
     refetchOnMount: "always",
     refetchOnReconnect: false,
     refetchOnWindowFocus: false,

@@ -2,7 +2,7 @@
 
 import { LoadingButton } from "@/components/interior/loading-button"
 import { useTransition, useEffect, useEffectEvent, useState, useId, useRef } from "react"
-import { Controller, useForm, useFormState, useWatch, type Control } from "react-hook-form"
+import { Controller, useForm, useFormState, type Control } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Box, Save, Wrench, CircleAlert } from "lucide-react"
 import dynamic from "next/dynamic"
@@ -48,7 +48,8 @@ import { Switch } from "@/components/ui/switch"
 import { createAgentFormAction, updateAgentFormAction } from "@/features/agents/actions"
 import { createAgentSimpleFormSchema, type AgentFormValues } from "@/lib/validation/agent"
 import type { FormState } from "@/data/types"
-import { type ResourceScope, type Sandbox, listSandboxes } from "@/lib/gateway/client"
+import { resourceKey, resourceOptions } from "@/lib/resource-reference"
+import { type ResourceReference, type Sandbox, listSandboxes } from "@/lib/gateway/client"
 import { toast } from "sonner"
 import type { AgentDialogProps } from "./agent-dialog"
 import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query"
@@ -194,8 +195,8 @@ function SandboxSelect({
   initialNextPageToken: string
   name: string
   onBlurAction: () => void
-  onValueChangeAction: (value: string) => void
-  value: string
+  onValueChangeAction: (value: ResourceReference) => void
+  value?: ResourceReference
   workspaceId?: string
 }) {
   const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null)
@@ -226,9 +227,8 @@ function SandboxSelect({
       retry: false,
     })
   )
-  const sandboxes = Array.from(
-    new Map(data.pages.flatMap((page) => page.sandboxes).map((item) => [item.name, item])).values()
-  )
+  const sandboxes = resourceOptions(data.pages.flatMap((page) => page.sandboxes))
+  if (value) sandboxes.set(resourceKey(value), value)
   const error = failure?.message
   const loadNextPage = useEffectEvent(() => {
     if (!loading) void fetchNextPage()
@@ -248,22 +248,25 @@ function SandboxSelect({
   }, [hasNextPage, sentinel])
 
   return (
-    <Select value={value} disabled={disabled} onValueChange={onValueChangeAction} name={name}>
+    <Select
+      value={value ? resourceKey(value) : ""}
+      disabled={disabled}
+      onValueChange={(key) => {
+        const sandbox = sandboxes.get(key)
+        if (sandbox) onValueChangeAction(sandbox)
+      }}
+      name={name}
+    >
       <SelectTrigger id={id} onBlur={onBlurAction} aria-invalid={ariaInvalid} className="w-full">
         <SelectValue placeholder="Select a sandbox" />
       </SelectTrigger>
       <SelectContent className="max-h-72">
         <SelectGroup>
-          {value && !sandboxes.some((sandbox) => sandbox.name === value) ? (
-            <SelectItem value={value}>
-              <Box />
-              {value}
-            </SelectItem>
-          ) : null}
-          {sandboxes.map((sandbox) => (
-            <SelectItem key={sandbox.name} value={sandbox.name}>
+          {Array.from(sandboxes, ([key, sandbox]) => (
+            <SelectItem key={key} value={key}>
               <Box />
               {sandbox.name}
+              <span className="text-muted-foreground">{sandbox.scope}</span>
             </SelectItem>
           ))}
         </SelectGroup>
@@ -289,18 +292,10 @@ function SandboxSelect({
 
 export default function AgentForm({
   actionScope,
-  mode,
   sandboxes,
   immutableSkills,
   initialNextSandboxPageToken,
-  agentName,
-  initialAutoArchiveHours = 0,
-  initialAppearance = defaultAgentAppearance,
-  initialSandboxName,
-  initialBrowserEnabled = false,
-  initialMemoryEnabled = false,
-  initialSkills = [],
-  initialInstruction = "",
+  agent,
   onCloseAction,
 }: Omit<AgentDialogProps, "open" | "onOpenChangeAction"> & {
   onCloseAction: () => void
@@ -314,16 +309,16 @@ export default function AgentForm({
     }
   }, [])
   const hasSandboxes = sandboxes.length > 0
-  const defaultValues: AgentFormValues = {
-    name: agentName ?? "",
-    appearance: initialAppearance,
-    autoArchiveHours: initialAutoArchiveHours,
-    sandboxScope: "Organisation",
-    sandboxName: initialSandboxName ?? (mode === "create" ? (sandboxes[0]?.name ?? "") : ""),
-    skills: initialSkills,
-    browserEnabled: initialBrowserEnabled,
-    memoryEnabled: actionScope.workspaceType !== "coding" && initialMemoryEnabled,
-    instruction: initialInstruction,
+  const sandbox = agent?.sandbox ?? sandboxes[0]
+  const defaultValues = {
+    name: agent?.name ?? "",
+    appearance: agent?.appearance ?? defaultAgentAppearance,
+    autoArchiveHours: agent?.auto_archive_hours ?? 0,
+    sandbox: sandbox && { scope: sandbox.scope, name: sandbox.name },
+    skills: agent?.skills ?? [],
+    browserEnabled: agent?.browser.enabled ?? false,
+    memoryEnabled: actionScope.workspaceType !== "coding" && (agent?.memory.enabled ?? false),
+    instruction: agent?.opencode?.instruction ?? "",
   }
   const form = useForm<AgentFormValues>({
     resolver: zodResolver(createAgentSimpleFormSchema),
@@ -332,29 +327,15 @@ export default function AgentForm({
     defaultValues,
   })
   const [isPending, startTransition] = useTransition()
-  const skills = new Map(
-    [...immutableSkills, ...initialSkills].map(({ scope, name }) => [
-      JSON.stringify([scope, name]),
-      { scope, name },
-    ])
-  )
-  const selectedSandboxName = useWatch({
-    control: form.control,
-    name: "sandboxName",
-    defaultValue: defaultValues.sandboxName,
-  })
-  const selectedSandbox = sandboxes.find((sandbox) => sandbox.name === selectedSandboxName)
-  const sandboxScope: ResourceScope = selectedSandbox?.scope ?? defaultValues.sandboxScope
+  const skills = resourceOptions([...immutableSkills, ...defaultValues.skills])
 
   const submit = (values: AgentFormValues) => {
-    const input = { ...values, sandboxScope }
     startTransition(async () => {
       let result: FormState
       try {
-        result =
-          mode === "update" && agentName
-            ? await updateAgentFormAction(actionScope, agentName, input)
-            : await createAgentFormAction(actionScope, input)
+        result = agent
+          ? await updateAgentFormAction(actionScope, agent.name, values)
+          : await createAgentFormAction(actionScope, values)
       } catch {
         result = {
           error: { code: "network_error", message: "Could not save the agent. Try again." },
@@ -371,7 +352,7 @@ export default function AgentForm({
           let field: keyof AgentFormValues | "root"
           switch (error.field.split(/[.[]/, 1)[0]) {
             case "name":
-              field = mode === "create" ? "name" : "root"
+              field = agent ? "root" : "name"
               break
             case "auto_archive_hours":
             case "autoArchiveHours":
@@ -384,9 +365,7 @@ export default function AgentForm({
               field = "skills"
               break
             case "sandbox":
-            case "sandboxScope":
-            case "sandboxName":
-              field = "sandboxName"
+              field = "sandbox"
               break
             case "browser":
             case "browserEnabled":
@@ -416,7 +395,7 @@ export default function AgentForm({
         }
       }
       if (result.success) {
-        toast.success(mode === "update" ? "Agent updated" : "Agent created")
+        toast.success(agent ? "Agent updated" : "Agent created")
         onCloseAction()
         router.refresh()
       }
@@ -426,7 +405,7 @@ export default function AgentForm({
   return (
     <>
       <DialogHeader className="shrink-0 px-5 py-4">
-        <DialogTitle>{mode === "create" ? "New agent" : "Update agent"}</DialogTitle>
+        <DialogTitle>{agent ? "Update agent" : "New agent"}</DialogTitle>
       </DialogHeader>
       <form
         id="agent-form-simple"
@@ -436,7 +415,7 @@ export default function AgentForm({
       >
         <FieldGroup className="min-w-0 gap-4 px-5 pb-4">
           <FieldGroup className="grid gap-4 sm:grid-cols-2">
-            {mode === "create" ? (
+            {!agent ? (
               <Controller
                 name="name"
                 control={form.control}
@@ -466,11 +445,11 @@ export default function AgentForm({
             ) : (
               <Field>
                 <FieldLabel htmlFor="agent-form-name-readonly">Agent name</FieldLabel>
-                <Input id="agent-form-name-readonly" value={agentName ?? ""} disabled />
+                <Input id="agent-form-name-readonly" value={agent.name} disabled />
               </Field>
             )}
             <Controller
-              name="sandboxName"
+              name="sandbox"
               control={form.control}
               render={({ field, fieldState }) => (
                 <Field data-invalid={fieldState.invalid}>
@@ -504,7 +483,15 @@ export default function AgentForm({
                       before continuing.
                     </FieldDescription>
                   ) : null}
-                  {fieldState.invalid && <FieldError errors={[fieldState.error]} />}
+                  {fieldState.invalid && (
+                    <FieldError
+                      errors={[
+                        fieldState.error,
+                        form.formState.errors.sandbox?.name,
+                        form.formState.errors.sandbox?.scope,
+                      ]}
+                    />
+                  )}
                 </Field>
               )}
             />
@@ -524,7 +511,7 @@ export default function AgentForm({
                     badge: skill.scope,
                     value,
                   }))}
-                  value={field.value.map((skill) => JSON.stringify([skill.scope, skill.name]))}
+                  value={field.value.map(resourceKey)}
                   placeholder="Select skills"
                   emptyMessage="No immutable skills"
                   onBlurAction={field.onBlur}
@@ -696,7 +683,7 @@ export default function AgentForm({
           disabled={isPending || !hasSandboxes}
         >
           <Save data-icon="inline-start" />
-          {mode === "create" ? "Create agent" : "Update agent"}
+          {agent ? "Update agent" : "Create agent"}
         </LoadingButton>
       </DialogFooter>
     </>

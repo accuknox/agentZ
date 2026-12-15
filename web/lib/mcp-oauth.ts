@@ -20,11 +20,7 @@ import ipaddr from "ipaddr.js"
 import * as z from "zod"
 import type { McpConnectionAuth } from "@/lib/gateway/client"
 import { zJsonObject } from "@/lib/gateway/client/zod.gen"
-import {
-  defaultMcpAuthLocation,
-  oauthCredentialsFromTokens,
-  type ParsedMcpForm,
-} from "@/lib/validation/mcp"
+import { defaultMcpAuthLocation, oauthCredentialsFromTokens } from "@/lib/validation/mcp"
 import { serverWebBaseURL } from "@/lib/gateway/server-base-url"
 import { dayjs } from "@/lib/format"
 import {
@@ -95,7 +91,9 @@ const authLocationSchema = z.object({
     .optional(),
 })
 
-const parsedMcpFormSchema: z.ZodType<ParsedMcpForm> = z.object({
+type OAuthForm = z.infer<typeof oauthFormSchema>
+
+const oauthFormSchema = z.object({
   name: z.string().min(1),
   endpoint: z.object({
     url: httpsURLSchema,
@@ -103,9 +101,7 @@ const parsedMcpFormSchema: z.ZodType<ParsedMcpForm> = z.object({
     insecure_skip_verify: z.boolean(),
     headers: z.record(z.string(), z.string()),
   }),
-  authMode: z.enum(["bearer", "oauth"]),
-  bearerToken: z.string().min(1).optional(),
-  bearerLocation: authLocationSchema.optional(),
+  authMode: z.literal("oauth"),
   oauth: z.object({
     issuer: httpsURLSchema.optional(),
     authorizationEndpoint: httpsURLSchema.optional(),
@@ -122,18 +118,18 @@ const parsedMcpFormSchema: z.ZodType<ParsedMcpForm> = z.object({
 const pendingOAuthOperationSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("reauthenticate"),
-    form: parsedMcpFormSchema,
+    form: oauthFormSchema,
     workspaceId: z.string().min(1).optional(),
     resourceVersion: z.string().min(1),
   }),
   z.object({
     kind: z.literal("create"),
-    form: parsedMcpFormSchema,
+    form: oauthFormSchema,
     workspaceId: z.string().min(1).optional(),
   }),
   z.object({
     kind: z.literal("secret"),
-    form: parsedMcpFormSchema,
+    form: oauthFormSchema,
     workspaceId: z.string().min(1),
     secret: z.object({
       agentName: z.string().min(1),
@@ -217,7 +213,8 @@ type OAuthResult<T> =
 
 type BeginOAuthFlowValue = {
   authorizationURL: URL
-  pending: PendingOAuthState
+  flowId: string
+  cookie: string
 }
 
 type CompleteOAuthFlowValue = {
@@ -419,12 +416,8 @@ function applyProviderAuthorizationURLCompat(authorizationUrl: URL) {
   return authorizationUrl
 }
 
-function requiresManualClientInput(form: ParsedMcpForm) {
-  return !form.oauth.clientId && !form.oauth.clientSecret
-}
-
 function oauthResourceURL(input: {
-  form: ParsedMcpForm
+  form: OAuthForm
   serverUrl: string | URL
   discoveredResource?: string
 }) {
@@ -451,18 +444,8 @@ function oauthResourceURL(input: {
   return new URL(input.discoveredResource)
 }
 
-function hasOAuthDiscoveryOverrides(form: ParsedMcpForm) {
-  return Boolean(
-    form.oauth.issuer ||
-    form.oauth.authorizationEndpoint ||
-    form.oauth.tokenEndpoint ||
-    form.oauth.registrationEndpoint ||
-    form.oauth.resource
-  )
-}
-
 function mergeDiscoveryStateWithForm(input: {
-  form: ParsedMcpForm
+  form: OAuthForm
   discoveryState: StoredOAuthDiscoveryState
 }): StoredOAuthDiscoveryState {
   const { form, discoveryState } = input
@@ -499,15 +482,11 @@ function mergeDiscoveryStateWithForm(input: {
 }
 
 async function effectiveDiscoveryState(input: {
-  form: ParsedMcpForm
+  form: OAuthForm
   discoveryState?: StoredOAuthDiscoveryState
 }) {
   const { form } = input
   let discoveryState = input.discoveryState
-
-  if (!discoveryState && !hasOAuthDiscoveryOverrides(form)) {
-    return undefined
-  }
 
   if (!discoveryState) {
     const authorizationServerUrl = form.oauth.issuer
@@ -553,7 +532,7 @@ async function effectiveDiscoveryState(input: {
 }
 
 function oauthProvider(input: {
-  form: ParsedMcpForm
+  form: OAuthForm
   runtime: RuntimeOAuthState
   state: string
   redirectURL: URL
@@ -623,10 +602,6 @@ function oauthProvider(input: {
   return provider
 }
 
-export async function sealPendingOAuthState(state: PendingOAuthState) {
-  return sealOAuthState(state, "mcp")
-}
-
 export async function openPendingOAuthState(value: string) {
   return pendingOAuthStateSchema.parse(await openOAuthState(value, "mcp"))
 }
@@ -668,16 +643,12 @@ export async function beginOAuthFlow(input: {
   const flowId = randomBytes(18).toString("base64url")
   const oauthRedirectURL = redirectURL()
   try {
-    const serverURL = await requirePublicOAuthURL(
-      input.operation.form.endpoint.url,
-      "OAuth server URL"
-    )
+    const { form } = input.operation
+    const serverURL = await requirePublicOAuthURL(form.endpoint.url, "OAuth server URL")
     const runtime: RuntimeOAuthState = {
-      discoveryState: await effectiveDiscoveryState({
-        form: input.operation.form,
-      }),
+      discoveryState: await effectiveDiscoveryState({ form }),
     }
-    if (requiresManualClientInput(input.operation.form)) {
+    if (!form.oauth.clientId && !form.oauth.clientSecret) {
       if (!runtime.discoveryState) {
         runtime.discoveryState = await discoverOAuthServerInfo(serverURL.toString(), {
           fetchFn: publicOAuthFetch,
@@ -685,7 +656,7 @@ export async function beginOAuthFlow(input: {
       }
 
       runtime.discoveryState = await effectiveDiscoveryState({
-        form: input.operation.form,
+        form,
         discoveryState: runtime.discoveryState,
       })
       if (!runtime.discoveryState?.authorizationServerMetadata?.registration_endpoint) {
@@ -696,7 +667,7 @@ export async function beginOAuthFlow(input: {
       }
     }
     const provider = oauthProvider({
-      form: input.operation.form,
+      form,
       runtime,
       redirectURL: oauthRedirectURL,
       state,
@@ -704,7 +675,7 @@ export async function beginOAuthFlow(input: {
 
     const result = await auth(provider, {
       serverUrl: serverURL.toString(),
-      scope: input.operation.form.oauth.scopes?.join(" "),
+      scope: form.oauth.scopes?.join(" "),
       fetchFn: publicOAuthFetch,
     })
     if (result !== "REDIRECT" || !runtime.authorizationUrl || !runtime.codeVerifier) {
@@ -749,8 +720,8 @@ export async function beginOAuthFlow(input: {
         : undefined,
       clientInformation: runtime.clientInformation,
     } satisfies PendingOAuthState
-    const sealed = await sealPendingOAuthState(pending)
-    if (sealed.length > oauthPendingCookieBudget) {
+    const cookie = await sealOAuthState(pending, "mcp")
+    if (cookie.length > oauthPendingCookieBudget) {
       return {
         ok: false,
         error: {
@@ -765,7 +736,8 @@ export async function beginOAuthFlow(input: {
       ok: true,
       value: {
         authorizationURL: runtime.authorizationUrl,
-        pending,
+        flowId,
+        cookie,
       },
     }
   } catch (error) {
@@ -838,20 +810,19 @@ export async function completeOAuthFlow(input: {
   }
 
   try {
-    const serverURL = await requirePublicOAuthURL(
-      input.pending.operation.form.endpoint.url,
-      "OAuth server URL"
-    )
+    const { clientInformation } = input.pending
+    const { form } = input.pending.operation
+    const serverURL = await requirePublicOAuthURL(form.endpoint.url, "OAuth server URL")
     const runtime: RuntimeOAuthState = {
       codeVerifier: input.pending.codeVerifier,
-      clientInformation: input.pending.clientInformation,
+      clientInformation,
       discoveryState: await effectiveDiscoveryState({
-        form: input.pending.operation.form,
+        form,
         discoveryState: input.pending.discoveryState,
       }),
     }
     const provider = oauthProvider({
-      form: input.pending.operation.form,
+      form,
       runtime,
       redirectURL: callbackRedirectURL,
       state: input.pending.state,
@@ -860,7 +831,7 @@ export async function completeOAuthFlow(input: {
     const result = await auth(provider, {
       serverUrl: serverURL.toString(),
       authorizationCode: code,
-      scope: input.pending.operation.form.oauth.scopes?.join(" "),
+      scope: form.oauth.scopes?.join(" "),
       fetchFn: publicOAuthFetch,
     })
     if (result !== "AUTHORIZED" || !runtime.tokens || !runtime.discoveryState) {
@@ -882,13 +853,11 @@ export async function completeOAuthFlow(input: {
       ok: true,
       value: {
         flowId: input.pending.flowId,
-        auth: oauthAuthFromPending(runtime.discoveryState, input.pending.operation.form),
+        auth: oauthAuthFromPending(runtime.discoveryState, form),
         credentials: oauthCredentialsFromTokens({
-          clientId: input.pending.clientInformation.client_id,
+          clientId: clientInformation.client_id,
           clientSecret:
-            "client_secret" in input.pending.clientInformation
-              ? input.pending.clientInformation.client_secret
-              : undefined,
+            "client_secret" in clientInformation ? clientInformation.client_secret : undefined,
           accessToken: runtime.tokens.access_token,
           refreshToken: runtime.tokens.refresh_token,
           expiresAt: runtime.tokens.expires_in
@@ -897,9 +866,9 @@ export async function completeOAuthFlow(input: {
           tokenType: runtime.tokens.token_type,
           scopes: runtime.tokens.scope?.split(" ").filter(Boolean),
           registration:
-            "registration_access_token" in input.pending.clientInformation ||
-            "client_secret_expires_at" in input.pending.clientInformation
-              ? zJsonObject.safeParse(input.pending.clientInformation).data
+            "registration_access_token" in clientInformation ||
+            "client_secret_expires_at" in clientInformation
+              ? zJsonObject.safeParse(clientInformation).data
               : undefined,
         }),
         message: refreshWarning ?? "OAuth flow completed.",
@@ -943,7 +912,7 @@ export function discoveredOAuth(discoveryState: StoredOAuthDiscoveryState): OAut
 
 function oauthAuthFromPending(
   discoveryState: StoredOAuthDiscoveryState,
-  form: ParsedMcpForm
+  form: OAuthForm
 ): McpConnectionAuth {
   const discovered = discoveredOAuthAuth(discoveryState)
 

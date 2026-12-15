@@ -5,12 +5,12 @@ import dynamic from "next/dynamic"
 import * as React from "react"
 import { Plus } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { InferenceProviderActionScope } from "@/features/inference/providers/actions"
+import type { GatewayScope } from "@/lib/gateway/call"
 import { resourceLabels } from "@/lib/resource-labels"
 const ProviderSheet = dynamic(() => import("./provider-sheet").then((m) => m.ProviderSheet))
 
 /** NewInferenceProviderButton opens an empty provider sheet. */
-export function NewInferenceProviderButton({ scope }: { scope: InferenceProviderActionScope }) {
+export function NewInferenceProviderButton({ scope }: { scope: GatewayScope }) {
   const [open, setOpen] = React.useState(false)
 
   return (

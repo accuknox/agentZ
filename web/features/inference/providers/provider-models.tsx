@@ -4,7 +4,7 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
 import { Spinner } from "@/components/ui/spinner"
 import { formatCompactNumber } from "@/lib/format"
-import { browserCall, unwrap } from "@/lib/gateway/call"
+import { browserCall, unwrap, type GatewayScope } from "@/lib/gateway/call"
 import {
   type InferenceModel,
   type InferenceModelSuggestion,
@@ -22,7 +22,6 @@ import {
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import { Brain, Pencil, Trash2, TriangleAlert } from "lucide-react"
 import { useFormContext, useFormState } from "react-hook-form"
-import { type InferenceProviderActionScope } from "./actions"
 import { FormSection, isSubscriptionProvider } from "./provider-form"
 
 const capabilities = zInferenceModelCapabilities.keyof().options
@@ -51,7 +50,7 @@ export function ProviderModels({
 }: {
   kind: InferenceProviderKind
   provider?: Pick<InferenceProvider, "id" | "resource_version">
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
   open: boolean
   catalogProvider: string
   subscriptionModels?: InferenceModelSuggestion[]
@@ -82,7 +81,7 @@ export function ProviderModels({
         (!isSubscription || Boolean(providerID)) &&
         !subscriptionModels,
       queryFn: ({ signal }) => {
-        const call = browserCall(scope.workspaceId, signal)
+        const call = browserCall(scope, signal)
         return unwrap(
           isSubscriptionProvider(kind) && providerID
             ? refreshInferenceProviderModels({

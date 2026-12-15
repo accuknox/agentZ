@@ -28,7 +28,6 @@ import {
 } from "@/lib/gateway/client/zod.gen"
 import { getExternalAgentGuardrails } from "@/data/external-agents"
 import { getApplicationGuardrails } from "@/data/delegations"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { sandboxesTag } from "@/data/cache"
 
 export type GuardrailActionScope = { workspaceId?: string }
@@ -113,8 +112,7 @@ export async function saveExternalAgentGuardrailsAction(
   if (!access || !session)
     return { error: "This external agent does not have editable guardrails in this workspace." }
   const validated = await getEffectiveGuardrails({
-    client: getGatewayServerClient(access.workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": access.workspaceId },
+    ...serverCall(access.workspaceId),
     body: { assignment: parsed.data, client_id: clientId },
   })
   if (validated.error) return { error: validated.error.message }
@@ -165,7 +163,7 @@ export async function saveApplicationGuardrailsAction(
   const access = await getApplicationGuardrails(organizationId, clientId)
   if (!access) return { error: "This application does not have editable guardrails." }
   const validated = await getEffectiveGuardrails({
-    client: getGatewayServerClient(),
+    ...serverCall(),
     body: { assignment: parsed.data },
   })
   if (validated.error) return { error: validated.error.message }

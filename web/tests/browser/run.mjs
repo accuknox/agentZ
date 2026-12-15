@@ -32,7 +32,7 @@ try {
       )
     await page.locator("[aria-busy=true] [data-slot=skeleton]").first().waitFor()
     const skeleton = await layout()
-    assert.equal(skeleton.length, width === 390 ? 4 : 16)
+    assert.equal(skeleton.length, width === 390 ? 20 : 80)
     await page.evaluate(() => window.dispatchEvent(new Event("load-rows")))
     await page.locator("tbody tr:first-child [data-status=pending]:visible").waitFor()
     assert.deepEqual(await layout(), skeleton, `Cell layout shifted at ${width}px`)
@@ -46,8 +46,22 @@ try {
     assert.ok(await focused.isVisible(), "Row menu lost focus on refresh")
     await page.keyboard.press("Escape")
     await trigger.and(page.locator(":focus")).waitFor()
+
+    await page.getByRole("button", { name: "Open secret menu" }).nth(1).press("ArrowDown")
+    await page.getByRole("menuitem", { name: "Delete" }).press("Enter")
+    const dialog = page.getByRole("dialog")
+    await dialog.getByRole("heading", { name: "Delete SECOND_KEY?" }).waitFor()
+    await page.evaluate(() => window.dispatchEvent(new Event("insert-row")))
+    await page.locator("tbody tr:first-child", { hasText: "ADDED_KEY" }).waitFor()
+    assert.equal(await dialog.getByRole("heading").textContent(), "Delete SECOND_KEY?")
+    assert.equal(await dialog.locator("input[name=key]").inputValue(), "SECOND_KEY")
+    await page.keyboard.press("Escape")
+    await dialog.waitFor({ state: "detached" })
+
+    await page.evaluate(() => window.dispatchEvent(new Event("revoke-delete")))
+    await trigger.waitFor({ state: "detached" })
     assert.deepEqual(errors, [])
-    console.log(`Grid layout and menu focus passed at ${width}px`)
+    console.log(`Grid layout, menu focus, and delete target passed at ${width}px`)
     await page.close()
   }
 } finally {

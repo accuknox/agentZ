@@ -29,6 +29,12 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// ErrNotSelected means the verified Workspace excludes the requested Organisation resource.
+var ErrNotSelected = errors.New("not selected by Workspace")
+
+// ErrInvalidScope means the current namespace identity cannot resolve the requested scope.
+var ErrInvalidScope = errors.New("invalid scope")
+
 // Selection identifies one explicitly scoped Organisation resource.
 type Selection struct {
 	Scope agentzv1alpha1.ResourceScope
@@ -86,21 +92,21 @@ func resolveNamespace(ctx context.Context, c client.Reader, current string, scop
 	workspaceName := ns.Labels[agentzv1alpha1.WorkspaceNameLabel]
 	if workspaceName == "" {
 		if ns.Labels[agentzv1alpha1.TenantNameLabel] != current {
-			return "", nil, errors.New("current namespace has no AgentZ scope identity")
+			return "", nil, fmt.Errorf("%w: current namespace has no AgentZ scope identity", ErrInvalidScope)
 		}
 		if scope != agentzv1alpha1.ResourceScopeOrganisation {
-			return "", nil, errors.New("organisation namespaces cannot resolve workspace resources")
+			return "", nil, fmt.Errorf("%w: organisation namespaces cannot resolve workspace resources", ErrInvalidScope)
 		}
 		return current, nil, nil
 	}
 	if workspaceName != current {
-		return "", nil, errors.New("current namespace has an invalid Workspace identity")
+		return "", nil, fmt.Errorf("%w: current namespace has an invalid Workspace identity", ErrInvalidScope)
 	}
 	if scope == agentzv1alpha1.ResourceScopeWorkspace {
 		return current, nil, nil
 	}
 	if scope != agentzv1alpha1.ResourceScopeOrganisation {
-		return "", nil, errors.New("resource scope is invalid")
+		return "", nil, fmt.Errorf("%w: resource scope is invalid", ErrInvalidScope)
 	}
 
 	workspace, err := getIdentity(ctx, c, workspaceName, identities.workspaces, &agentzv1alpha1.Workspace{})
@@ -109,7 +115,7 @@ func resolveNamespace(ctx context.Context, c client.Reader, current string, scop
 	}
 	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
 	if ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] != organizationNamespace {
-		return "", nil, errors.New("current namespace has an invalid Organisation identity")
+		return "", nil, fmt.Errorf("%w: current namespace has an invalid Organisation identity", ErrInvalidScope)
 	}
 	return organizationNamespace, workspace, nil
 }
@@ -123,7 +129,7 @@ func SelectedNamespace(ctx context.Context, c client.Reader, current string, sel
 	}
 	names := workspace.Spec.SelectedOrganizationResources.Names(selection.Kind)
 	if !slices.Contains(names, selection.Name) {
-		return "", fmt.Errorf("organisation resource %q is not selected by Workspace", selection.Name)
+		return "", fmt.Errorf("organisation resource %q is %w", selection.Name, ErrNotSelected)
 	}
 	return ns, nil
 }

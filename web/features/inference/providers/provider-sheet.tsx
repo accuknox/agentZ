@@ -22,7 +22,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { browserCall } from "@/lib/gateway/call"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import {
   getInferenceProviderUsage,
   type InferenceProvider,
@@ -34,7 +34,7 @@ import { CircleAlert, Save } from "lucide-react"
 import * as React from "react"
 import { FormProvider, useFieldArray, useForm, useWatch, type FieldPath } from "react-hook-form"
 import { toast } from "sonner"
-import { saveInferenceProviderAction, type InferenceProviderActionScope } from "./actions"
+import { saveInferenceProviderAction } from "./actions"
 import { ModelMetadataDialog } from "./model-metadata-dialog"
 import { ProviderCredentials } from "./provider-connection"
 import { isSubscriptionProvider } from "./provider-form"
@@ -57,7 +57,7 @@ export function ProviderSheet({
   provider?: InferenceProvider
   open: boolean
   onOpenChange: (open: boolean) => void
-  scope: InferenceProviderActionScope
+  scope: GatewayScope
 }) {
   const defaults = provider
     ? zInferenceProviderWriteDiscriminatorWritable.parse(
@@ -220,7 +220,7 @@ export function ProviderSheet({
 
     startTransition(async () => {
       const result = await getInferenceProviderUsage({
-        ...browserCall(scope.workspaceId),
+        ...browserCall(scope),
         path: { providerName: provider.id },
         query: { scope: scope.workspaceId ? "Workspace" : "Organisation" },
       })

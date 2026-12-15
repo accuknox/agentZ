@@ -9,7 +9,7 @@ import type { GenericEndpointContext } from "@better-auth/core"
 import { resolveSigningKey, signJWT, type ResolvedSigningKey } from "better-auth/plugins/jwt"
 import type { JWTPayload } from "jose"
 import { dayjs } from "@/lib/format"
-import { GatewayUnauthorizedError } from "@/lib/gateway/errors"
+import { GatewayUnauthorizedError, OrganizationAccessError } from "@/lib/gateway/errors"
 
 type GatewayAuthContext = {
   organizationId: string
@@ -18,27 +18,33 @@ type GatewayAuthContext = {
   userName: string
 }
 
-/** currentGatewayAuthContext resolves the active organization and browser session. */
-export async function currentGatewayAuthContext(): Promise<GatewayAuthContext> {
-  return gatewayAuthContext(await getOrganizationSession())
+/** currentGatewayAuthContext checks access to the requested or active organization. */
+export async function currentGatewayAuthContext(
+  organizationId?: string
+): Promise<GatewayAuthContext> {
+  return gatewayAuthContext(await getOrganizationSession(), organizationId)
 }
 
 /** privateGatewayAuthContext is currentGatewayAuthContext for "use cache: private" scopes. */
-export async function privateGatewayAuthContext(): Promise<GatewayAuthContext> {
-  return gatewayAuthContext(await getPrivateOrganizationSession())
+export async function privateGatewayAuthContext(
+  organizationId?: string
+): Promise<GatewayAuthContext> {
+  return gatewayAuthContext(await getPrivateOrganizationSession(), organizationId)
 }
 
 function gatewayAuthContext(
-  organizationSession: Awaited<ReturnType<typeof getPrivateOrganizationSession>>
+  organizationSession: Awaited<ReturnType<typeof getPrivateOrganizationSession>>,
+  organizationId?: string
 ): GatewayAuthContext {
   if (!organizationSession) {
     throw new GatewayUnauthorizedError()
   }
 
   const organization = organizationSession.organizations.find(
-    (candidate) => candidate.id === organizationSession.activeOrganizationId
+    (candidate) => candidate.id === (organizationId ?? organizationSession.activeOrganizationId)
   )
   if (!organization) {
+    if (organizationId !== undefined) throw new OrganizationAccessError()
     throw new GatewayUnauthorizedError()
   }
 
@@ -51,8 +57,11 @@ function gatewayAuthContext(
 }
 
 /** currentGatewayAuthToken signs identity for the selected scope; the gateway resolves grants per request. */
-export async function currentGatewayAuthToken(workspaceId?: string): Promise<string> {
-  const state = await currentGatewayAuthContext()
+export async function currentGatewayAuthToken(
+  workspaceId?: string,
+  organizationId?: string
+): Promise<string> {
+  const state = await currentGatewayAuthContext(organizationId)
   return getGatewayAuthToken(
     state.organizationId,
     state.userId,
@@ -63,8 +72,11 @@ export async function currentGatewayAuthToken(workspaceId?: string): Promise<str
 }
 
 /** privateGatewayAuthToken is currentGatewayAuthToken for "use cache: private" scopes. */
-export async function privateGatewayAuthToken(workspaceId?: string): Promise<string> {
-  const state = await privateGatewayAuthContext()
+export async function privateGatewayAuthToken(
+  workspaceId?: string,
+  organizationId?: string
+): Promise<string> {
+  const state = await privateGatewayAuthContext(organizationId)
   return signGatewayAuthToken(
     state.organizationId,
     state.userId,

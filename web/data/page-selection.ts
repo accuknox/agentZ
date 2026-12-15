@@ -25,7 +25,7 @@ import {
   type ChatSession,
   type ChatSessionShelf,
 } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
 import type { LensSubject, TraceSessionFilterItem } from "@/data/types"
 import type { resolveWorkspace } from "@/data/workspaces"
 
@@ -123,7 +123,7 @@ export async function resolvePageSelection(
   }
   if (state.error?.code === "not_found" && state.selected.app_client_id) {
     const id = state.selected.app_client_id
-    const result = await listLensApps({ client: getGatewayServerClient(workspace.workspace.id) })
+    const result = await listLensApps(serverCall(workspace.workspace.id))
     if (!result.error && !result.data.apps.some((app) => app.client_id === id)) {
       state.invalid.push({ app_client_id: id })
       if (!search.app_client_id || remembered.has("app_client_id")) {
@@ -180,7 +180,7 @@ async function resolveSelection(
   const [history, agentsResult, appsResult] = await Promise.all([
     getSelectionHistory(),
     isLens ? listAllAgentsCachedQuery(workspaceId) : listAgentsCachedQuery(undefined, workspaceId),
-    isLens ? listLensApps({ client: getGatewayServerClient(workspaceId) }) : undefined,
+    isLens ? listLensApps(serverCall(workspaceId)) : undefined,
   ])
   const requested = restoreSelection(history, scope, page, search)
   const state: ResolvedPageSelection = {
@@ -285,9 +285,9 @@ async function resolveSelection(
     }
     const rememberedSession =
       requested.app_client_id === app.client_id ? requested.session_id : undefined
-    const client = getGatewayServerClient(workspaceId)
+    const call = serverCall(workspaceId)
     const first = await listAppSessions({
-      client,
+      ...call,
       path: { clientID: app.client_id },
       query: { limit: 50 },
     })
@@ -296,7 +296,7 @@ async function resolveSelection(
     let selected = sessions.find((session) => session.session_id === rememberedSession)
     if (!selected && rememberedSession) {
       const exact = await listAppSessions({
-        client,
+        ...call,
         path: { clientID: app.client_id },
         query: { session_id: rememberedSession },
       })
@@ -357,7 +357,7 @@ async function resolveSelection(
 }
 
 async function listTraceSessionFilter(agentName: string, workspaceId: string) {
-  const client = getGatewayServerClient(workspaceId)
+  const call = serverCall(workspaceId)
   const allShelves: ChatSessionShelf[] = ["pinned", "active", "snoozed", "archived"]
   const shelves = await Promise.all(
     allShelves.map(async (shelf) => {
@@ -365,7 +365,7 @@ async function listTraceSessionFilter(agentName: string, workspaceId: string) {
       let pageToken: string | undefined
       for (;;) {
         const result = await listChatSessions({
-          client,
+          ...call,
           query: {
             agent_name: agentName,
             shelf,

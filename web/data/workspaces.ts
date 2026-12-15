@@ -20,10 +20,10 @@ import {
   retryWorkspace,
   type CreateWorkspaceRequest,
   type InheritedResourceType,
-  type McpConnectionSummary,
   type Workspace,
 } from "@/lib/gateway/client"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { serverCall } from "@/data/gateway"
+import { allPages } from "@/lib/gateway/call"
 import {
   activateOrganization,
   getOrganizationSession,
@@ -43,14 +43,14 @@ export const getWorkspaceDirectory = cache(async (orgSlug: string) => {
   }
 
   await activateOrganization(scope.organization.id)
-  const client = getGatewayServerClient()
+  const call = serverCall()
   const workspaces: Workspace[] = []
   let pageToken: string | undefined
   let canCreate = false
   let canEnterOrganization = false
   do {
     const result = await listWorkspaces({
-      client,
+      ...call,
       query: { limit: 200, page_token: pageToken },
     })
     if (result.error) return { scope, error: result.error }
@@ -77,7 +77,7 @@ export async function getWorkspacePage(orgSlug: string, pageToken?: string) {
 
   await activateOrganization(scope.organization.id)
   const result = await listWorkspaces({
-    client: getGatewayServerClient(),
+    ...serverCall(),
     query: { limit: 50, page_token: pageToken },
   })
   if (result.error) return { scope, error: result.error }
@@ -93,7 +93,7 @@ export const resolveWorkspace = cache(async (orgSlug: string, workspaceSlug: str
 
   await activateOrganization(scope.organization.id)
   const workspace = await resolveWorkspaceSlug({
-    client: getGatewayServerClient(),
+    ...serverCall(),
     path: { workspaceSlug },
   })
   if (workspace.response?.status === 404) {
@@ -157,39 +157,19 @@ export async function getWorkspaceCreation(orgSlug: string) {
   }
 
   await activateOrganization(scope.organization.id)
-  const client = getGatewayServerClient()
+  const call = serverCall()
   const [members, skills, sandboxes, mcps, providers, guardrailConnections, guardrailPolicies] =
     await Promise.all([
-      listWorkspaceMemberCandidates({ client }),
+      listWorkspaceMemberCandidates(call),
       listImmutableSkillsCachedQuery(),
-      (async () => {
-        const names: string[] = []
-        let pageToken: string | undefined
-        do {
-          const result = await listSandboxes({
-            client,
-            query: { limit: 200, page_token: pageToken },
-          })
-          if (result.error) return result
-          names.push(...result.data.sandboxes.map(({ name }) => name))
-          pageToken = result.data.next_page_token || undefined
-        } while (pageToken)
-        return { data: names, error: undefined }
-      })(),
-      (async () => {
-        const connections: McpConnectionSummary[] = []
-        let pageToken: string | undefined
-        do {
-          const result = await listMcpConnections({
-            client,
-            query: { limit: 200, page_token: pageToken },
-          })
-          if (result.error) return result
-          connections.push(...result.data.mcp_connections)
-          pageToken = result.data.next_page_token || undefined
-        } while (pageToken)
-        return { data: connections, error: undefined }
-      })(),
+      allPages(
+        (query) => listSandboxes({ ...call, query }),
+        (page) => page.sandboxes.map(({ name }) => name)
+      ),
+      allPages(
+        (query) => listMcpConnections({ ...call, query }),
+        (page) => page.mcp_connections
+      ),
       listInferenceProvidersCachedQuery(),
       listGuardrailConnectionsQuery(),
       listGuardrailPoliciesQuery(),
@@ -243,7 +223,7 @@ export async function getWorkspaceInheritedResources(
     return
   }
   const result = await listWorkspaceInheritedResources({
-    client: getGatewayServerClient(),
+    ...serverCall(),
     path: { resourceType, workspaceId: scope.workspace.id },
     query: { sort_by: sortBy, sort_order: sortOrder },
   })
@@ -265,7 +245,7 @@ export async function replaceWorkspaceInheritedResourceSelection(
   }
   return replaceWorkspaceInheritedResources({
     body: { names },
-    client: getGatewayServerClient(),
+    ...serverCall(),
     path: { resourceType, workspaceId: scope.workspace.id },
   })
 }
@@ -279,7 +259,7 @@ export async function provisionWorkspace(orgSlug: string, request: CreateWorkspa
   await activateOrganization(scope.organization.id)
   return createWorkspace({
     body: request,
-    client: getGatewayServerClient(),
+    ...serverCall(),
   })
 }
 
@@ -291,7 +271,7 @@ export async function retryWorkspaceProvisioning(orgSlug: string, workspaceId: s
 
   await activateOrganization(scope.organization.id)
   return retryWorkspace({
-    client: getGatewayServerClient(),
+    ...serverCall(),
     path: { workspaceId },
   })
 }

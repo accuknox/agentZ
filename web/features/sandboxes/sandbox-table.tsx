@@ -1,5 +1,6 @@
 "use client"
 
+import { resourceKey } from "@/lib/resource-reference"
 import { Box } from "lucide-react"
 import * as React from "react"
 import { type SortingState, useTable } from "@tanstack/react-table"
@@ -10,7 +11,7 @@ import {
   type Sandbox,
   type SortOrderQuery,
 } from "@/lib/gateway/client"
-import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import { useRefreshWhenSettled } from "@/hooks/use-refresh-when-settled"
 import { createSandboxColumns } from "./sandbox-columns"
 import {
@@ -59,7 +60,7 @@ export function SandboxTable({
   query,
   showOrganization,
   sort,
-  workspaceId,
+  scope,
 }: {
   basePath: string
   canCreate?: boolean
@@ -68,28 +69,27 @@ export function SandboxTable({
   query?: ListSandboxesData["query"]
   showOrganization: boolean
   sort?: { by: ResourceSortByQuery; order: SortOrderQuery }
-  workspaceId?: string
+  scope?: GatewayScope
 }) {
   "use no memo"
 
   const sandboxes = page?.sandboxes ?? []
   const building = sandboxes
     .filter((sandbox) => sandbox.environment.state === "building")
-    .map((sandbox) => sandbox.name)
+    .map(resourceKey)
   useRefreshWhenSettled({
     interval: 5000,
     pending: building.length > 0,
-    queryKey: ["sandbox-builds", workspaceId, query, building],
+    queryKey: ["sandbox-builds", scope, query, building],
     settled: async (signal) => {
       const result = await listSandboxes({
-        baseUrl: await getGatewayBaseURL(),
-        headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
+        ...browserCall(scope, signal),
         query,
-        signal,
       })
       if (result.error) throw new Error(result.error.message)
       return !result.data.sandboxes.some(
-        (sandbox) => building.includes(sandbox.name) && sandbox.environment.state === "building"
+        (sandbox) =>
+          building.includes(resourceKey(sandbox)) && sandbox.environment.state === "building"
       )
     },
   })
@@ -113,6 +113,7 @@ export function SandboxTable({
     data: sandboxes,
     columns,
     features: adminTableFeatures,
+    getRowId: resourceKey,
     manualSorting: true,
     onSortingChange,
     state: { sorting },

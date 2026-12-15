@@ -32,7 +32,10 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-var errRelayOwnership = errors.New("another process is using the relay port. It could not be verified as this profile's relay")
+var (
+	errRelayOwnership   = errors.New("another process is using the relay port. It could not be verified as this profile's relay")
+	errScopeUnavailable = errors.New("systemd user scope unavailable")
+)
 
 type configuration struct {
 	ServerURL      string                     `yaml:"serverURL"`
@@ -481,13 +484,48 @@ func (installed *installation) ensureRelay(ctx context.Context) error {
 		return err
 	}
 	defer log.Close()
+	child := exec.Command(executable, "--config", installed.configPath, "--profile", installed.name, "relay", "serve")
+	if scoped := scopedRelay(child); scoped != nil {
+		err := installed.launchRelay(ctx, startupCtx, scoped, log, true)
+		if !errors.Is(err, errScopeUnavailable) || startupCtx.Err() != nil {
+			return err
+		}
+	}
+	return installed.launchRelay(ctx, startupCtx, child, log, false)
+}
+
+// Setsid leaves the relay in the first launcher's cgroup. A transient
+// scope lets it outlive that group while preserving its PID for readiness.
+func scopedRelay(child *exec.Cmd) *exec.Cmd {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	runner, err := exec.LookPath("systemd-run")
+	if err != nil {
+		return nil
+	}
+	opts := []string{"--user", "--scope", "--quiet"}
+	// Older systemd versions lack this option. Only require it for literal dollars.
+	hasDollar := slices.ContainsFunc(child.Args, func(arg string) bool {
+		return strings.Contains(arg, "$")
+	})
+	if hasDollar {
+		opts = append(opts, "--expand-environment=no")
+	}
+	opts = append(opts, "--")
+	return exec.Command(runner, append(opts, child.Args...)...)
+}
+
+func (installed *installation) launchRelay(ctx, startupCtx context.Context, child *exec.Cmd, log *os.File, scoped bool) error {
 	info, err := log.Stat()
 	if err != nil {
 		return err
 	}
-	child := exec.Command(executable, "--config", installed.configPath, "--profile", installed.name, "relay", "serve")
 	child.Stdout, child.Stderr = log, log
 	if err := startRelay(child); err != nil {
+		if scoped {
+			return errScopeUnavailable
+		}
 		return err
 	}
 	exited := make(chan struct{})
@@ -497,6 +535,7 @@ func (installed *installation) ensureRelay(ctx context.Context) error {
 		childErr = child.Wait()
 		close(exited)
 	}()
+	fallbackAt := time.Now().Add(2 * time.Second)
 	ready := false
 	defer func() {
 		// A canceled launcher releases its ownership lock on exit. Let a relay
@@ -509,8 +548,10 @@ func (installed *installation) ensureRelay(ctx context.Context) error {
 	_, err = backoff.Retry(
 		startupCtx,
 		func() (bool, error) {
+			// Check readiness after the cutoff. Another launcher may already
+			// be using a relay that started between the last two probes.
+			pastCutoff := time.Now().After(fallbackAt)
 			var finished bool
-
 			select {
 			case <-exited:
 				finished = true
@@ -535,6 +576,9 @@ func (installed *installation) ensureRelay(ctx context.Context) error {
 			if errors.Is(err, errRelayOwnership) {
 				return false, backoff.Permanent(err)
 			}
+			if scoped && (finished || pastCutoff) {
+				return false, backoff.Permanent(errScopeUnavailable)
+			}
 			if !finished {
 				return false, err
 			}
@@ -548,7 +592,7 @@ func (installed *installation) ensureRelay(ctx context.Context) error {
 		backoff.WithBackOff(backoff.NewConstantBackOff(100*time.Millisecond)),
 	)
 	if err != nil {
-		return fmt.Errorf("start relay at %s: %w\nRelay log: %s", installed.address, err, logPath)
+		return fmt.Errorf("start relay at %s: %w\nRelay log: %s", installed.address, err, log.Name())
 	}
 	return nil
 }

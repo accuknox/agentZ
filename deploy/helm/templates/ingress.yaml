@@ -25,41 +25,15 @@ spec:
     - host: {{ .host }}
       http:
         paths:
-          - path: /api/github
+          {{- range list "github" "auth" "account" "gateway" "message-actors" "external-agents" "guardrail-assignment" "nix-packages" }}
+          - path: /api/{{ . }}
             pathType: Prefix
             backend:
               service:
                 name: {{ include "web.fullname" $.Subcharts.web }}
                 port:
                   number: {{ $.Values.web.service.port }}
-          - path: /api/auth
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "web.fullname" $.Subcharts.web }}
-                port:
-                  number: {{ $.Values.web.service.port }}
-          - path: /api/account
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "web.fullname" $.Subcharts.web }}
-                port:
-                  number: {{ $.Values.web.service.port }}
-          - path: /api/gateway
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "web.fullname" $.Subcharts.web }}
-                port:
-                  number: {{ $.Values.web.service.port }}
-          - path: /api/message-actors
-            pathType: Prefix
-            backend:
-              service:
-                name: {{ include "web.fullname" $.Subcharts.web }}
-                port:
-                  number: {{ $.Values.web.service.port }}
+          {{- end }}
           - path: /api
             pathType: Prefix
             backend:

@@ -931,7 +931,7 @@ function ApplicationEditor({
         if (!pending && !open) onClose()
       }}
     >
-      <SheetContent size="md" className="gap-0">
+      <SheetContent size="md">
         <SheetHeader>
           <SheetTitle>{client ? "Edit application" : "Create application"}</SheetTitle>
           <SheetDescription>

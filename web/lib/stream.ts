@@ -1,4 +1,4 @@
-type Page = EventTarget & { readonly hidden: boolean }
+export type Page = EventTarget & { readonly hidden: boolean }
 
 // A dropped stream retries quietly. It counts as an outage only once it stays down.
 const outageAfterMs = 3000

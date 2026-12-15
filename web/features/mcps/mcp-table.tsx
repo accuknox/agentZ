@@ -71,15 +71,13 @@ export function McpTable({
     enabled: connectionNames.length > 0,
     id: (connection) => JSON.stringify([connection.scope, connection.name]),
     updates: (event: WatchMcpConnectionsEvent) => event.mcp_connections,
-    stream: async (signal) => {
-      const result = await watchMcpConnections({
+    watch: async (options) =>
+      watchMcpConnections({
         baseUrl: await getGatewayBaseURL(),
         body: { connections: connectionNames.map((name) => ({ name, scope })) },
-        signal,
         headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
-      })
-      return result.stream
-    },
+        ...options,
+      }),
   })
   const columns = React.useMemo(
     () =>

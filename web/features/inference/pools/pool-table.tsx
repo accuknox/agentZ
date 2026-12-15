@@ -117,15 +117,13 @@ export function InferencePoolTable({
     rows: pools,
     id: (pool) => pool.id,
     updates: (event: WatchInferencePoolsEvent) => event.pools,
-    stream: async (signal) => {
-      const result = await watchInferencePools({
+    watch: async (options) =>
+      watchInferencePools({
         baseUrl: await getGatewayBaseURL(),
         body: { pool_ids: poolIDs },
         headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
-        signal,
-      })
-      return result.stream
-    },
+        ...options,
+      }),
   })
   const providerByID = React.useMemo(
     () => new Map(page?.providers.map((provider) => [provider.id, provider])),

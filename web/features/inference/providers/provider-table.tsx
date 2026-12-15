@@ -91,14 +91,13 @@ export function InferenceProviderTable({
     rows: providers,
     id: (provider) => JSON.stringify([provider.scope, provider.id]),
     updates: (event: WatchInferenceProvidersEvent) => event.providers,
-    stream: async (signal) => {
-      const result = await watchInferenceProviders({
+    watch: async (options) =>
+      watchInferenceProviders({
         baseUrl: await getGatewayBaseURL(),
         body: {},
-        ...browserCall(scope.workspaceId, signal),
-      })
-      return result.stream
-    },
+        ...browserCall(scope.workspaceId),
+        ...options,
+      }),
   })
   const [editing, setEditing] = React.useState<InferenceProvider>()
   const columns = React.useMemo<ColumnDef<AdminTableFeatures, InferenceProvider>[]>(

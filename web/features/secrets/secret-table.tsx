@@ -72,16 +72,14 @@ export function SecretTable({
     rows: secrets,
     id: (secret) => secret.key,
     updates: (event: WatchSecretsEvent) => event.items,
-    stream: async (signal) => {
-      const result = await watchSecrets({
+    watch: async (options) =>
+      watchSecrets({
         baseUrl: await getGatewayBaseURL(),
         headers: { "X-AgentZ-Workspace-ID": workspaceId },
         path: { agentName },
         body: { keys },
-        signal,
-      })
-      return result.stream
-    },
+        ...options,
+      }),
   })
   const columns = React.useMemo(
     () => createSecretColumns(agentName, deleteSecretAction, canDelete),

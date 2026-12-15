@@ -52,8 +52,8 @@ OAPI_CODEGEN := $(NIX) run .\#oapi-codegen --
 SQLC := $(NIX) run .\#sqlc --
 YAMLFMT := $(NIX) run .\#yamlfmt --
 
-# Codex 0.171.0 protocol schemas, including experimental gateway OAuth.
-CODEX_SOURCE_URL := https://raw.githubusercontent.com/openai/codex/ccf9be8cc458bd6b8336fe84d68d8893f2691a5e/codex-rs
+# Codex 0.177.4 protocol schemas, including experimental gateway OAuth.
+CODEX_SOURCE_URL := https://raw.githubusercontent.com/openai/codex/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs
 CODEX_SCHEMA_URL := $(CODEX_SOURCE_URL)/app-server-protocol/schema/json
 
 GO_PKGS := ./cmd/... ./hack/... ./internal/... ./pkg/...

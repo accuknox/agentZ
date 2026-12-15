@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "bun test",
+    "test": "bun test --isolate",
     "test:browser": "bun tests/browser/run.mjs",
     "typecheck": "tsc --noEmit",
     "format": "prettier . --write",

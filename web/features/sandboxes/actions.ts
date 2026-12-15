@@ -1,7 +1,6 @@
 "use server"
 
 import "server-only"
-import { findSandbox } from "@/data/sandbox.queries"
 import { gatewayAction, serverCall } from "@/data/gateway"
 
 import { invalidateRoute } from "@/data/route-memory"
@@ -34,15 +33,6 @@ export async function deleteSandboxFormAction(
     return { error: { code: "INVALID_FORM", message: "Invalid sandbox name" } }
   }
 
-  const { sandbox, error } = await findSandbox(sandboxName.data, scope.workspaceId)
-  if (error) return { error }
-  if (sandbox?.metadata.referenced_by_agent)
-    return {
-      error: {
-        code: "ENVIRONMENT_REFERENCED",
-        message: "Sandbox is referenced by one or more agents",
-      },
-    }
   const result = await deleteSandbox({
     ...serverCall(scope.workspaceId),
     path: { sandboxName: sandboxName.data },

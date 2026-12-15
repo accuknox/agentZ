@@ -64,10 +64,7 @@ export type TraceListItem = {
 export type GatewayResult<T> = { data: T; error: undefined } | { data: undefined; error: Error }
 
 /** FormState is what every mutation Server Action reports back to its form. */
-export type FormState = {
-  error?: Error
-  success?: boolean
-}
+export type FormState = { success: true; error?: undefined } | { success?: false; error?: Error }
 
 export type TracePage = {
   traces: TraceListItem[]

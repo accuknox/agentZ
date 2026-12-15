@@ -115,7 +115,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 			Path:             inference.SandboxProviderPath(sandbox.Name, provider.Name),
 			Models:           models[providerKey],
 			Labels:           map[string]string{inference.ProviderLabel: provider.Name},
-			ExtAuth:          provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
+			ExtAuth:          providerExtAuth(provider),
 			VertexAI:         provider.Spec.VertexAI,
 		})
 	}
@@ -250,6 +250,12 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		return false, err
 	}
 	return ready, nil
+}
+
+// providerExtAuth reports whether ext-auth injects the provider's credential.
+// Sandbox routes and inference gateway egress must agree on it.
+func providerExtAuth(provider *agentzv1alpha1.InferenceProvider) bool {
+	return provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
 }
 
 func (r *Reconciler) deleteStaleGrants(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, desiredGrants map[client.ObjectKey]struct{}) error {
@@ -429,8 +435,7 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 		if err := r.Get(ctx, key, provider); err != nil {
 			return fmt.Errorf("get inference policy provider: %w", err)
 		}
-		codex := provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
-		if codex && provider.Namespace != namespace {
+		if providerExtAuth(provider) && provider.Namespace != namespace {
 			extAuthNamespaces = append(extAuthNamespaces, provider.Namespace)
 		}
 		target, err := inference.RenderProviderTarget(provider, "")

@@ -201,14 +201,27 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	}
 }
 
+func sortedEgressRules(t *testing.T, rules []ciliumapi.EgressRule) []string {
+	t.Helper()
+	var result []string
+	for _, rule := range rules {
+		raw, err := json.Marshal(rule)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result = append(result, string(raw))
+	}
+	slices.Sort(result)
+	return result
+}
+
 type inferenceExtAuthCase struct {
 	name        string
 	provider    agentzv1alpha1.InferenceProviderSpec
+	wantHost    string
 	wantExtAuth bool
 }
 
-// TestReconcileInferenceGatewayExtAuthEgress lets the inference gateway reach
-// ext-auth only for subscription providers, and admits saved and chat workers.
 func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 	t.Parallel()
 
@@ -218,6 +231,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			provider: agentzv1alpha1.InferenceProviderSpec{
 				Kind: agentzv1alpha1.InferenceProviderKindOpenAICodex,
 			},
+			wantHost:    "chatgpt.com",
 			wantExtAuth: true,
 		},
 		{
@@ -226,7 +240,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				Kind:      agentzv1alpha1.InferenceProviderKindAnthropic,
 				Anthropic: &agentzv1alpha1.AnthropicProviderConfig{},
 			},
-			wantExtAuth: false,
+			wantHost: "api.anthropic.com",
 		},
 		{
 			name: "stored in-cluster compatible endpoint",
@@ -238,7 +252,6 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 					AllowPrivateEndpoint: true,
 				},
 			},
-			wantExtAuth: false,
 		},
 	}
 	for _, tt := range tests {
@@ -337,19 +350,21 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			if !admitted {
 				t.Fatalf("inference CiliumNetworkPolicy ingress = %v, want saved and chat workers admitted", policy.Spec.Ingress)
 			}
-			want := networkpolicy.ServiceEgress(organizationNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)[0]
-			hasExtAuth := slices.ContainsFunc(policy.Spec.Egress, func(rule ciliumapi.EgressRule) bool {
-				return reflect.DeepEqual(rule.ToServices, want.ToServices)
-			})
-			if hasExtAuth != tt.wantExtAuth {
-				t.Fatalf("inference CiliumNetworkPolicy extAuth egress = %t, want %t", hasExtAuth, tt.wantExtAuth)
+			want := slices.Concat(
+				[]ciliumapi.EgressRule{networkpolicy.NamespaceEgress()},
+				networkpolicy.ServiceEgress("agentgateway-system", "agentgateway", 9978),
+				networkpolicy.ServiceEgress("agentz-system", "observer", 4317),
+				networkpolicy.ServiceEgress(workspaceNamespace, "extauth", 18081),
+			)
+			if tt.wantHost != "" {
+				want = append(want, networkpolicy.ExternalEgress([]networkpolicy.Target{{Host: tt.wantHost, Port: 443}})...)
 			}
-			for _, rule := range policy.Spec.Egress {
-				for _, service := range rule.ToServices {
-					if service.K8sService.Namespace == "openbao" {
-						t.Fatalf("inference CiliumNetworkPolicy opens a tenant-chosen Service: %+v", rule)
-					}
-				}
+			if tt.wantExtAuth {
+				want = append(want, networkpolicy.ServiceEgress(organizationNamespace, "extauth", 18081)...)
+			}
+			gotRules, wantRules := sortedEgressRules(t, policy.Spec.Egress), sortedEgressRules(t, want)
+			if !slices.Equal(gotRules, wantRules) {
+				t.Fatalf("inference gateway egress:\n%s\nwant:\n%s", strings.Join(gotRules, "\n"), strings.Join(wantRules, "\n"))
 			}
 			if !reflect.DeepEqual(policy.Spec.EgressDeny, networkpolicy.MetadataEgressDeny()) {
 				t.Fatalf("inference CiliumNetworkPolicy egress deny = %+v, want metadata denied", policy.Spec.EgressDeny)

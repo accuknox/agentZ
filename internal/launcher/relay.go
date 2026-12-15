@@ -345,9 +345,8 @@ func (installed *installation) serve(ctx context.Context) error {
 			}
 		}
 		shutdownTimeout := 5 * time.Second
-		if installed.Provider == "claude" {
-			// Let credential requests finish their lock wait and any rotation
-			// before exiting, even when the last Claude window has closed.
+		if installed.Provider == "claude" || adapter {
+			// Let relay-owned credentials finish their lock wait and rotation.
 			shutdownTimeout += oauthRequestTimeout + oauthRefreshTries*oauthRefreshTimeout
 		}
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)

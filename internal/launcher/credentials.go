@@ -167,16 +167,15 @@ func (installed *installation) accessToken(ctx context.Context, resource, sessio
 		return "", fmt.Errorf("%w. Run %s", errCredentialRequired, login)
 	}
 
-	refreshCtx := lockCtx
-	if claude {
-		// Once committed to the exchange, save the rotation even if Claude exits.
-		refreshCtx = context.WithoutCancel(ctx)
+	if err := lockCtx.Err(); err != nil {
+		return "", err
 	}
+	// Once the exchange starts, finish the rotation even if the caller disconnects.
 	client := &http.Client{
 		Timeout:       oauthRefreshTimeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	refreshCtx = context.WithValue(refreshCtx, oauth2.HTTPClient, client)
+	refreshCtx := context.WithValue(context.WithoutCancel(ctx), oauth2.HTTPClient, client)
 	config := oauth2.Config{
 		ClientID: installed.ClientID,
 		Endpoint: oauth2.Endpoint{

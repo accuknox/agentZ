@@ -203,7 +203,7 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 
 func sortedEgressRules(t *testing.T, rules []ciliumapi.EgressRule) []string {
 	t.Helper()
-	var result []string
+	result := make([]string, 0, len(rules))
 	for _, rule := range rules {
 		raw, err := json.Marshal(rule)
 		if err != nil {
@@ -370,6 +370,114 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				t.Fatalf("inference CiliumNetworkPolicy egress deny = %+v, want metadata denied", policy.Spec.EgressDeny)
 			}
 		})
+	}
+}
+
+// TestReconcileInferenceGatewaySharesReferenceReads keeps scope identity and
+// InferencePool reads constant however many owners repeat a reference, and
+// leaves the network policy untouched on retry.
+func TestReconcileInferenceGatewaySharesReferenceReads(t *testing.T) {
+	t.Parallel()
+
+	const (
+		organizationID = "organization-id"
+		workspaceID    = "workspace-id"
+		providerName   = "provider"
+		poolName       = "pool"
+	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
+	workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
+	models := []agentzv1alpha1.InferenceModelRef{
+		{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: providerName, Model: "model-a"},
+		{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: providerName, Model: "model-b"},
+		{Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: agentzv1alpha1.InferencePoolProvider, Model: poolName},
+	}
+	spec := agentzv1alpha1.SandboxSpec{Inference: agentzv1alpha1.SandboxInference{Models: models}}
+	objects := []client.Object{
+		&agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "first", Namespace: workspaceNamespace}, Spec: spec},
+		&agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "second", Namespace: workspaceNamespace}, Spec: spec},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: workspaceNamespace,
+			Labels: map[string]string{
+				agentzv1alpha1.WorkspaceNameLabel:        workspaceNamespace,
+				agentzv1alpha1.TenantOrganizationIDLabel: organizationNamespace,
+			},
+		}},
+		&agentzv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: workspaceNamespace},
+			Spec: agentzv1alpha1.WorkspaceSpec{
+				WorkspaceID:    workspaceID,
+				OrganizationID: organizationID,
+				SelectedOrganizationResources: agentzv1alpha1.SelectedOrganizationResources{
+					InferenceProviders: []string{providerName},
+				},
+			},
+		},
+		&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: organizationNamespace}},
+		&agentzv1alpha1.InferenceProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: providerName, Namespace: organizationNamespace},
+			Spec: agentzv1alpha1.InferenceProviderSpec{
+				Kind:      agentzv1alpha1.InferenceProviderKindAnthropic,
+				Anthropic: &agentzv1alpha1.AnthropicProviderConfig{},
+			},
+		},
+		&agentzv1alpha1.InferencePool{
+			ObjectMeta: metav1.ObjectMeta{Name: poolName, Namespace: workspaceNamespace},
+			Spec: agentzv1alpha1.InferencePoolSpec{Members: []agentzv1alpha1.InferencePoolMember{
+				{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: providerName, Model: "model-a"},
+				{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: providerName, Model: "model-b"},
+			}},
+		},
+	}
+	scheme := newScheme()
+	reads := map[string]int{}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, agentSandbox).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				switch obj.(type) {
+				case *corev1.Namespace, *agentzv1alpha1.Workspace, *agentzv1alpha1.InferencePool:
+					reads[reflect.TypeOf(obj).Elem().Name()]++
+				}
+				return c.Get(ctx, key, obj, opts...)
+			},
+		}).
+		Build()
+	r := &Reconciler{
+		Client: k8sClient,
+		Scheme: scheme,
+		TraceBackend: TraceBackend{
+			Mode:             TraceBackendModeService,
+			ServiceName:      "observer",
+			ServiceNamespace: "agentz-system",
+			ServicePort:      4317,
+		},
+	}
+	ctx := t.Context()
+	key := client.ObjectKey{Name: inference.GatewayName, Namespace: workspaceNamespace}
+	var previous *ciliumv2.CiliumNetworkPolicy
+	for attempt := range 2 {
+		clear(reads)
+		if err := r.reconcileInferenceGateway(ctx, workspaceNamespace); err != nil {
+			t.Fatalf("reconcileInferenceGateway() attempt %d error = %v", attempt, err)
+		}
+		if reads["Namespace"] > 2 || reads["Workspace"] > 2 || reads["InferencePool"] != 1 {
+			t.Fatalf("attempt %d reference reads = %v, want at most two identity reads per kind and one pool read", attempt, reads)
+		}
+		policy := &ciliumv2.CiliumNetworkPolicy{}
+		if err := k8sClient.Get(ctx, key, policy); err != nil {
+			t.Fatalf("get inference CiliumNetworkPolicy: %v", err)
+		}
+		if previous != nil && (policy.ResourceVersion != previous.ResourceVersion || !reflect.DeepEqual(policy.Spec, previous.Spec)) {
+			t.Fatalf("retry rewrote inference CiliumNetworkPolicy: resourceVersion %s -> %s", previous.ResourceVersion, policy.ResourceVersion)
+		}
+		previous = policy
+	}
+	got := sortedEgressRules(t, previous.Spec.Egress)
+	for _, rule := range sortedEgressRules(t, networkpolicy.ExternalEgress([]networkpolicy.Target{{Host: "api.anthropic.com", Port: 443}})) {
+		if !slices.Contains(got, rule) {
+			t.Fatalf("inference gateway egress:\n%s\nmissing provider rule %s", strings.Join(got, "\n"), rule)
+		}
 	}
 }
 

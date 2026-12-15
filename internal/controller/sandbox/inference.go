@@ -32,7 +32,8 @@ import (
 const sandboxNamespaceLabel = "agentz.accuknox.com/sandbox-namespace"
 
 func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) (bool, error) {
-	bundle, err := guardrails.Resolve(ctx, r.Client, sandbox.Namespace, sandbox.Spec.Guardrails)
+	reader := scope.Snapshot(r.Client)
+	bundle, err := guardrails.Resolve(ctx, reader, sandbox.Namespace, sandbox.Spec.Guardrails)
 	if err != nil {
 		return false, fmt.Errorf("resolve guardrails: %w", err)
 	}
@@ -41,11 +42,11 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 	targets := []inference.SandboxTarget{}
 	ready := len(sandbox.Spec.Inference.Models) > 0
 	for _, ref := range sandbox.Spec.Inference.Models {
-		ns, err := scope.Namespace(ctx, r.Client, sandbox.Namespace, ref.Scope)
-		if err != nil {
-			return false, fmt.Errorf("resolve inference reference scope: %w", err)
-		}
 		if ref.Provider == agentzv1alpha1.InferencePoolProvider {
+			ns, err := scope.Namespace(ctx, reader, sandbox.Namespace, ref.Scope)
+			if err != nil {
+				return false, fmt.Errorf("resolve inference reference scope: %w", err)
+			}
 			pool := &agentzv1alpha1.InferencePool{}
 			key := client.ObjectKey{Namespace: ns, Name: ref.Model}
 			if err := r.Get(ctx, key, pool); err != nil {
@@ -74,7 +75,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 			}
 			continue
 		}
-		ns, err = scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
+		ns, err := scope.SelectedNamespace(ctx, reader, sandbox.Namespace, scope.Selection{
 			Scope: ref.Scope,
 			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
 			Name:  ref.Provider,
@@ -375,15 +376,13 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace},
 	}
+	reader := scope.Snapshot(r.Client)
 	providerKeys := map[client.ObjectKey]struct{}{}
+	poolKeys := map[client.ObjectKey]struct{}{}
 	for i := range owners {
 		for _, model := range owners[i].Spec.Inference.Models {
-			ns, err := scope.Namespace(ctx, r.Client, namespace, model.Scope)
-			if err != nil {
-				return fmt.Errorf("resolve inference policy reference scope: %w", err)
-			}
 			if model.Provider != agentzv1alpha1.InferencePoolProvider {
-				ns, err = scope.SelectedNamespace(ctx, r.Client, namespace, scope.Selection{
+				ns, err := scope.SelectedNamespace(ctx, reader, namespace, scope.Selection{
 					Scope: model.Scope,
 					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
 					Name:  model.Provider,
@@ -395,13 +394,21 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 				providerKeys[key] = struct{}{}
 				continue
 			}
-			pool := &agentzv1alpha1.InferencePool{}
+			ns, err := scope.Namespace(ctx, reader, namespace, model.Scope)
+			if err != nil {
+				return fmt.Errorf("resolve inference policy reference scope: %w", err)
+			}
 			key := client.ObjectKey{Namespace: ns, Name: model.Model}
+			if _, ok := poolKeys[key]; ok {
+				continue
+			}
+			poolKeys[key] = struct{}{}
+			pool := &agentzv1alpha1.InferencePool{}
 			if err := r.Get(ctx, key, pool); err != nil {
 				return fmt.Errorf("get inference policy pool: %w", err)
 			}
 			for _, member := range pool.Spec.Members {
-				memberNamespace, err := scope.SelectedNamespace(ctx, r.Client, pool.Namespace, scope.Selection{
+				memberNamespace, err := scope.SelectedNamespace(ctx, reader, pool.Namespace, scope.Selection{
 					Scope: member.Scope,
 					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
 					Name:  member.Provider,
@@ -419,7 +426,7 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	}
 	egressTargets := make([]networkpolicy.Target, 0, len(providerKeys)+1)
 	for i := range owners {
-		bundle, err := guardrails.Resolve(ctx, r.Client, namespace, owners[i].Spec.Guardrails)
+		bundle, err := guardrails.Resolve(ctx, reader, namespace, owners[i].Spec.Guardrails)
 		if err != nil {
 			return err
 		}

@@ -55,6 +55,16 @@ function keepProgress(tool: Info): Info {
 export default {
   id: "agentz.tools",
   async setup(ctx) {
+    // Worktree removal shares the edit permission, so filter the registry directly.
+    await ctx.tool.transform((tools) => {
+      tools.remove("opencode_list_mcp_events")
+      tools.remove("opencode_list_mcp_resources")
+      tools.remove("opencode_read_mcp_resource")
+      tools.remove("opencode_session_rename")
+      tools.remove("opencode_worktree_create")
+      tools.remove("opencode_worktree_list")
+      tools.remove("opencode_worktree_remove")
+    })
     if (!process.env.AGENTZ_GATEWAY_TOKEN_PATH) return
     const inputs = await trackInputs(ctx)
     const all = [

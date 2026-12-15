@@ -233,9 +233,10 @@ type opencodeInstructionFile struct {
 
 func (envCfg sandboxConfig) openCodeConfig() opencodeConfigFile {
 	cfg := opencodeConfigFile{
-		Schema:     opencodeConfigSchema,
-		Model:      envCfg.Model,
-		SmallModel: envCfg.SmallModel,
+		Schema:      opencodeConfigSchema,
+		Automations: false,
+		Model:       envCfg.Model,
+		SmallModel:  envCfg.SmallModel,
 		// Later skill sources win. OpenCode loads the bundled /etc/opencode/skills
 		// and writable ~/.agents/skills itself, before these attached immutable skills.
 		Skills:           []string{opencodeImmutableSkillsPath},
@@ -369,6 +370,7 @@ func deny(action, resource string) gatewayapi.OpencodePermissionRule {
 // opencodeConfigFile uses OpenCode v2's native agent, permission and skill keys.
 type opencodeConfigFile struct {
 	Schema           string                               `json:"$schema"`
+	Automations      bool                                 `json:"automations"`
 	Model            string                               `json:"model,omitempty"`
 	SmallModel       string                               `json:"small_model,omitempty"`
 	Agents           map[string]opencodeAgentFile         `json:"agents,omitempty"`

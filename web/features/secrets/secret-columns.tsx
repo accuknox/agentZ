@@ -51,7 +51,7 @@ export function createSecretColumns(
             {row.original.key}
           </span>
           <div className={cn("flex items-center gap-2", whileHidden(secretColumnLayout.type))}>
-            <span className={whileHidden(secretColumnLayout.status)}>
+            <span className={cn("flex", whileHidden(secretColumnLayout.status))}>
               <Status {...statuses.secret[row.original.status]} message={row.original.message} />
             </span>
             <span className="text-xs text-muted-foreground capitalize">{row.original.type}</span>

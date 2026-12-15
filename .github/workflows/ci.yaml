@@ -82,6 +82,11 @@ jobs:
       run: bun run test
     - name: Typecheck
       run: bun run typecheck
+    - name: Check loading and refresh behavior in Chromium
+      if: matrix.directory == 'web'
+      run: |
+        bun run playwright-core install --with-deps --only-shell chromium
+        bun run test:browser
 
   yaml:
     name: YAML lint

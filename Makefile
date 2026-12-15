@@ -118,17 +118,21 @@ fmt-markdown lint-markdown:
 
 .PHONY: test
 test:
-	go test -race -shuffle=on $(GO_PKGS) -coverprofile cover.out
+	CGO_ENABLED=1 go test -race -shuffle=on $(GO_PKGS) -coverprofile cover.out
 	cd web && bun run test
 	cd opencode/config && bun run test
 	cd opencode/browser && bun run test
+
+.PHONY: test-browser
+test-browser:
+	cd web && bun run test:browser
 
 .PHONY: lint
 lint:
 	go vet $(GO_PKGS)
 	golangci-lint run $(GO_PKGS)
 	yamllint .
-	cd web && bun run lint && bun run typecheck
+	cd web && bun run lint && bun run next typegen && bun run typecheck
 	cd opencode/config && bun run lint && bun run typecheck
 	cd opencode/browser && bun run typecheck
 	$(MAKE) lint-markdown

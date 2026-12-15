@@ -121,8 +121,15 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 	if len(guardrailRole.OwnerReferences) != 1 || guardrailRole.OwnerReferences[0].Name != org {
 		t.Fatal("guardrail access must follow the runtime namespace lifecycle")
 	}
+	grantKey := client.ObjectKey{Namespace: org, Name: mcp.ExtAuthServiceName + "-" + allowed.Name}
+	if err := c.Get(t.Context(), grantKey, &gwv1.ReferenceGrant{}); err != nil {
+		t.Fatal(err)
+	}
 	if err := r.deleteExtAuthRuntime(t.Context(), org); err != nil {
 		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), grantKey, &gwv1.ReferenceGrant{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("disabled runtime retained its workspace grant: %v", err)
 	}
 	objects := []client.Object{&rbacv1.Role{}, &rbacv1.RoleBinding{}}
 	for _, object := range objects {
@@ -133,6 +140,47 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 	err = c.Get(t.Context(), client.ObjectKeyFromObject(policy), &ciliumv2.CiliumNetworkPolicy{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("disabled runtime retained its egress policy: %v", err)
+	}
+}
+
+func TestCodexOnlyWorkspaceExtAuthGrant(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{rbacv1.AddToScheme, gwv1.Install} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &ExtAuthRuntimeReconciler{Client: c}
+	scope := extAuthScope{
+		namespace:  "org",
+		workspaces: []workspaceAccess{{name: "workspace", namespace: "workspace", inference: true}},
+	}
+	if err := r.reconcileExtAuthWorkspaceAccess(t.Context(), scope); err != nil {
+		t.Fatal(err)
+	}
+	grants := &gwv1.ReferenceGrantList{}
+	if err := c.List(t.Context(), grants, client.InNamespace(scope.namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if len(grants.Items) != 1 {
+		t.Fatalf("got %d organization grants, want 1", len(grants.Items))
+	}
+	grant := &grants.Items[0]
+	want := gwv1.ReferenceGrantSpec{
+		From: []gwv1.ReferenceGrantFrom{{Group: "agentgateway.dev", Kind: "AgentgatewayPolicy", Namespace: "workspace"}},
+		To:   []gwv1.ReferenceGrantTo{{Kind: "Service", Name: new(gwv1.ObjectName(mcp.ExtAuthServiceName))}},
+	}
+	if !equality.Semantic.DeepEqual(grant.Spec, want) {
+		t.Fatalf("unexpected ext-auth grant: %+v", grant.Spec)
+	}
+	scope.workspaces[0].inference = false
+	if err := r.reconcileExtAuthWorkspaceAccess(t.Context(), scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(grant), grant); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected grant removal after deselection, got %v", err)
 	}
 }
 

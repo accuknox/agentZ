@@ -547,6 +547,15 @@ func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns 
 	managed := client.MatchingLabels{
 		"app.kubernetes.io/managed-by": "agentz-extauth-controller",
 	}
+	grants := &gwv1.ReferenceGrantList{}
+	if err := r.List(ctx, grants, client.InNamespace(ns), managed); err != nil {
+		return fmt.Errorf("list workspace ext auth grants: %w", err)
+	}
+	for i := range grants.Items {
+		if err := ctrlutil.Delete(ctx, r.Client, &grants.Items[i]); err != nil {
+			return err
+		}
+	}
 	bindings := &rbacv1.RoleBindingList{}
 	if err := r.List(ctx, bindings, managed); err != nil {
 		return fmt.Errorf("list workspace ext auth role bindings: %w", err)

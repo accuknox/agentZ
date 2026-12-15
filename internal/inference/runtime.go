@@ -123,7 +123,7 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 	if len(target.secretKeys) == 0 {
 		runtime := Runtime{Backend: backend, SecretKeys: []string{}}
 		if provider.Spec.Kind.IsSubscription() {
-			runtime.AuthPolicy = RenderInferenceAuthPolicy(provider.Namespace, provider.Name, nil, provider.Name, "")
+			runtime.AuthPolicy = RenderInferenceAuthPolicy(provider.Namespace, provider.Name, nil, provider, "")
 		}
 		return runtime, nil
 	}
@@ -184,20 +184,25 @@ func RenderRuntime(provider *agentzv1alpha1.InferenceProvider, storeName string,
 }
 
 // RenderInferenceAuthPolicy applies fail-closed target authorization and
-// credential injection to a direct provider or one named Pool member.
-func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionName, provider, pool string) *agentgatewayv1alpha1.AgentgatewayPolicy {
-	identity := backend + "\x00" + provider
+// credential injection to a direct provider or one named Pool member. Only the
+// ext-auth in the provider's namespace can resolve its subscription credential.
+func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionName, provider *agentzv1alpha1.InferenceProvider, pool string) *agentgatewayv1alpha1.AgentgatewayPolicy {
+	identity := backend + "\x00" + provider.Name
 	if section != nil {
 		identity += "\x00" + string(*section)
 	}
 	sum := sha256.Sum256([]byte(identity))
 	name := fmt.Sprintf("inference-auth-%x", sum[:8])
 	contextExtensions := map[string]string{
-		"agentz.namespace":          namespace,
-		"agentz.inference_provider": provider,
+		"agentz.namespace":          provider.Namespace,
+		"agentz.inference_provider": provider.Name,
 	}
 	if pool != "" {
 		contextExtensions["agentz.inference_pool"] = pool
+	}
+	var authNamespace *gwv1.Namespace
+	if provider.Namespace != namespace {
+		authNamespace = new(gwv1.Namespace(provider.Namespace))
 	}
 	return &agentgatewayv1alpha1.AgentgatewayPolicy{
 		APIVersion: agentgatewayv1alpha1.GroupVersion.String(),
@@ -214,8 +219,9 @@ func RenderInferenceAuthPolicy(namespace, backend string, section *gwv1.SectionN
 			Backend: &agentgatewayv1alpha1.BackendFull{
 				ExtAuth: &agentgatewayv1alpha1.ExtAuth{
 					BackendRef: &gwv1.BackendObjectReference{
-						Name: gwv1.ObjectName(mcp.ExtAuthServiceName),
-						Port: new(mcp.ExtAuthPort),
+						Name:      gwv1.ObjectName(mcp.ExtAuthServiceName),
+						Namespace: authNamespace,
+						Port:      new(mcp.ExtAuthPort),
 					},
 					GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{ContextExtensions: contextExtensions},
 				},

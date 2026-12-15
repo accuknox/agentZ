@@ -216,7 +216,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthWorkspaceAccess(ctx context.C
 		owners := []metav1.OwnerReference{workspace.owner}
 		var err error
 		switch {
-		case workspace.mcp:
+		case workspace.mcp || workspace.inference:
 			err = r.apply(ctx, grant, labels, owners, func() {
 				service := gwv1.ObjectName(mcp.ExtAuthServiceName)
 				grant.Spec = gwv1.ReferenceGrantSpec{

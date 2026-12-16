@@ -265,14 +265,21 @@ func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, sco
 	if err != nil {
 		return err
 	}
-	return recordChange(ctx, q, gatewaydb.GatewayCreateEventTrailEventParams{
-		OrganizationID: scope.OrganizationID,
-		WorkspaceID:    pgtype.Text{String: scope.WorkspaceID, Valid: true},
-		ActorType:      gatewaydb.EventTrailActorSystem,
-		TargetType:     gatewaydb.EventTrailTargetAgent,
-		TargetID:       agent.AgentName,
-		Category:       "agent",
-		Action:         "agent.delete",
-		Result:         gatewaydb.EventTrailResultSucceeded,
-	}, []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: agent.AgentName}}, []gatewayapi.EventTrailField{})
+	return recordChange(
+		ctx, q,
+		gatewaydb.GatewayCreateEventTrailEventParams{
+			OrganizationID: scope.OrganizationID,
+			WorkspaceID:    pgtype.Text{String: scope.WorkspaceID, Valid: true},
+			ActorType:      gatewaydb.EventTrailActorSystem,
+			TargetType:     gatewaydb.EventTrailTargetAgent,
+			TargetID:       agent.AgentName,
+			Category:       "agent",
+			Action:         "agent.delete",
+			Result:         gatewaydb.EventTrailResultSucceeded,
+		},
+		[]gatewayapi.EventTrailField{{
+			Field: gatewayapi.EventTrailFieldName, Value: agent.AgentName,
+		}},
+		[]gatewayapi.EventTrailField{},
+	)
 }

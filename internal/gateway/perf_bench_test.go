@@ -602,7 +602,7 @@ func BenchmarkAgentWatchFanout(b *testing.B) {
 		ObjectMeta: metav1.ObjectMeta{Name: "coder", Namespace: "other-workspace"},
 	}
 	g.reset(b)
-	for range b.N {
+	for b.Loop() {
 		g.Service.kube.resolver.agents.publish(other, false)
 	}
 	b.StopTimer()

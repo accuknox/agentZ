@@ -12,7 +12,7 @@ import (
 )
 
 type store interface {
-	insertBatch(ctx context.Context, batch batch) error
+	insertBatch(ctx context.Context, b *batch) error
 }
 
 type stats struct {
@@ -86,7 +86,11 @@ func (s *sink) run(ctx context.Context) {
 				pending[len(pending)-1] = batch{}
 				pending = pending[:len(pending)-1]
 			}
-			err := s.store.insertBatch(attempt, b)
+			before := b.count()
+			err := s.store.insertBatch(attempt, &b)
+			if filtered := before - b.count(); filtered > 0 {
+				atomic.AddUint64(&s.stats.filtered, uint64(filtered))
+			}
 			if err == nil {
 				// Split batches share backing arrays. Release committed payloads without
 				// touching their uncommitted siblings. The healthy path needs no scan.

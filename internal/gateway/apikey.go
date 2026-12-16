@@ -210,15 +210,16 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 	workflows := workflowdb.New(s.db.pool)
 	for _, target := range targets {
 		if _, ok := validatedAgents[target.AgentName]; !ok {
-			_, err := s.db.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
+			owner, err := s.db.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
 				OrganizationID: scope.OrganizationID,
 				WorkspaceID:    scope.WorkspaceID,
 				AgentName:      target.AgentName,
 			})
-			if err != nil {
-				if !errors.Is(err, pgx.ErrNoRows) {
-					return fmt.Errorf("resolve api key Agent target: %w", err)
-				}
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return fmt.Errorf("resolve api key Agent target: %w", err)
+			}
+			// A key scoped by name must not follow a newly created Agent.
+			if err != nil || owner.CreatedAt.Time.After(scope.CreatedAt.Time) {
 				reason := "Target Agent " + target.AgentName + " no longer exists."
 				if err := s.revokeAPIKeyScope(ctx, scope, reason); err != nil {
 					return err

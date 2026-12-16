@@ -131,7 +131,7 @@ ORDER BY updated_at DESC, agent_name ASC, workflow_name ASC;
 
 -- name: WorkflowLockAgent :one
 SELECT agent_name FROM agents
-WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND deleting_at IS NULL
 FOR UPDATE;
 
 -- name: WorkflowLockDefinitions :many
@@ -215,7 +215,11 @@ ORDER BY ordinal ASC, id ASC;
 
 -- name: RunEvaluationCreate :one
 INSERT INTO workflow_run_evaluations (id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, request, result)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+WHERE EXISTS (
+  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.deleting_at IS NULL
+  FOR KEY SHARE
+)
 ON CONFLICT (id) DO NOTHING RETURNING *;
 
 -- name: RunEvaluationGet :one
@@ -246,6 +250,9 @@ WHERE id=(
   SELECT e.id FROM workflow_run_evaluations e
   WHERE (e.state IN ('queued','running') OR e.delete_requested)
     AND e.lease_until < now()
+    AND EXISTS (
+      SELECT FROM agents a WHERE a.tenant_namespace=e.tenant_namespace AND a.agent_name=e.agent_name AND a.deleting_at IS NULL
+    )
     AND (e.cancel_requested OR e.delete_requested)=sqlc.arg(cleanup)::boolean
   ORDER BY e.lease_until FOR UPDATE SKIP LOCKED LIMIT 1
 ) RETURNING *;

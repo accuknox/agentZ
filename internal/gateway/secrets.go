@@ -37,7 +37,7 @@ import (
 var secretKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // PutSecret handles POST /api/secret/{agentName}.
-func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, params gatewayapi.PutSecretParams) {
+func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath, params gatewayapi.PutSecretParams) {
 	claims, apiErr := externalWorkspaceClaims(r.Context())
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -48,17 +48,19 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	ns, name, apiErr := s.secretAgent(r.Context(), agtName)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
 
 	var req gatewayapi.CreateSecretRequest
 	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+
+	ns, release, apiErr := s.secretAgent(r.Context(), name, true)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	defer release()
 
 	secret, record, apiErr := s.secretFromRequest(r.Context(), ns, tenant, name, req)
 	if apiErr != nil {
@@ -92,7 +94,7 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 
 	err = s.syncAgentEnv(r.Context(), name, claims.UserID, []string{secret.Spec.Key}, nil)
 	if err != nil {
-		_ = s.kube.client.Delete(r.Context(), secret)
+		_ = s.kube.client.Delete(r.Context(), secret, ctrlclient.Preconditions{UID: &secret.UID})
 		_ = s.deleteAgentSecretRuntime(r.Context(), ns, name, secret.Spec.Key)
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -184,35 +186,42 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName stri
 	return nil, nil
 }
 
-// secretAgent resolves the caller's tenant namespace and an existing Agent
-// whose secrets a request addresses.
-func (s *Service) secretAgent(ctx context.Context, agentName gatewayapi.AgentNamePath) (string, string, *apiutil.APIError) {
+func agentSecretLock(namespace, name string) string {
+	return "agent-secrets/" + namespace + "/" + name
+}
+
+// A pending deletion waits for admitted secret mutations before listing Secrets.
+// Check the deletion marker while holding the same lock as the worker.
+func (s *Service) secretAgent(ctx context.Context, name gatewayapi.AgentNamePath, write bool) (string, func(), *apiutil.APIError) {
+	if _, apiErr := validAgentName(name, "agentName"); apiErr != nil {
+		return "", nil, apiErr
+	}
 	ns, err := tenantNamespace(ctx)
 	if err != nil {
-		return "", "", apiutil.RequestFailed(err)
+		return "", nil, apiutil.RequestFailed(err)
 	}
-	name, apiErr := validAgentName(agentName, "agentName")
-	if apiErr != nil {
-		return "", "", apiErr
+	q, release := s.db.queries, func() {}
+	if write {
+		q, release, err = lockGatewayResource(ctx, s.db.locks, agentSecretLock(ns, name), false)
+		if err != nil {
+			return "", nil, apiutil.RequestFailed(err)
+		}
 	}
-	exists, err := s.db.queries.GatewayAgentExists(ctx, gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
+	exists, err := q.GatewayAgentExists(ctx, gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
 	if err != nil {
-		return "", "", apiutil.RequestFailed(err)
+		release()
+		return "", nil, apiutil.RequestFailed(err)
 	}
 	if !exists {
-		return "", "", apiutil.NotFound("agent not found", errAgentNotFound)
+		release()
+		return "", nil, apiutil.NotFound("agent not found", errAgentNotFound)
 	}
-	return ns, name, nil
+	return ns, release, nil
 }
 
 // DeleteSecret handles POST /api/secret/{agentName}/delete.
-func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
+func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath) {
 	claims, apiErr := externalWorkspaceClaims(r.Context())
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	ns, name, apiErr := s.secretAgent(r.Context(), agentName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -228,7 +237,14 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 		return
 	}
 
-	items, err := s.listAgentSecrets(r.Context(), ns, name)
+	ns, release, apiErr := s.secretAgent(r.Context(), name, true)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	defer release()
+
+	items, err := listAgentSecrets(r.Context(), s.kube.authorityReader(), ns, name)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -251,7 +267,7 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 		if secret == nil {
 			continue
 		}
-		err := s.kube.client.Delete(r.Context(), secret)
+		err := s.kube.client.Delete(r.Context(), secret, ctrlclient.Preconditions{UID: &secret.UID})
 		if err != nil && !apierrors.IsNotFound(err) {
 			apiutil.WriteError(w, r, mapKubeHTTPError("delete secret", err))
 			return
@@ -268,15 +284,15 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 }
 
 // ListSecrets handles GET /api/secret/{agentName}.
-func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListSecretsParams) {
-	ns, name, apiErr := s.secretAgent(r.Context(), agentName)
+func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath, params gatewayapi.ListSecretsParams) {
+	ns, _, apiErr := s.secretAgent(r.Context(), name, false)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	limit := pageLimit(params.Limit)
 
-	items, err := s.listAgentSecrets(r.Context(), ns, name)
+	items, err := listAgentSecrets(r.Context(), s.kube.resolver.cache, ns, name)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -325,9 +341,9 @@ func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName 
 }
 
 // WatchSecrets handles POST /api/secret/{agentName}/watch.
-func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
+func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath) {
 	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
-		ns, name, apiErr := s.secretAgent(r.Context(), agentName)
+		ns, _, apiErr := s.secretAgent(r.Context(), name, false)
 		if apiErr != nil {
 			return nil, apiErr
 		}
@@ -355,7 +371,7 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 		s.kube.resolver.secrets.notify(r.Context(), ns, watched, wake)
 		var sent sentItems[gatewayapi.SecretListItem]
 		update := func(ctx context.Context, out sseWriter) (time.Duration, error) {
-			items, err := s.listAgentSecrets(ctx, ns, name)
+			items, err := listAgentSecrets(ctx, s.kube.resolver.cache, ns, name)
 			if err != nil {
 				return 0, err
 			}
@@ -390,7 +406,7 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 
 func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agentzv1alpha1.Tenant, agtName string, req gatewayapi.CreateSecretRequest) (*agentzv1alpha1.Secret, secretstore.Record, *apiutil.APIError) {
 	key := strings.TrimSpace(req.Key)
-	items, err := s.listAgentSecrets(ctx, ns, agtName)
+	items, err := listAgentSecrets(ctx, s.kube.authorityReader(), ns, agtName)
 	if err != nil {
 		return nil, nil, apiutil.RequestFailed(err)
 	}
@@ -510,8 +526,9 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 			Kind:       "Secret",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      secretName,
-			Namespace: ns,
+			Name:       secretName,
+			Namespace:  ns,
+			Finalizers: []string{agentzv1alpha1.SecretFinalizer},
 			OwnerReferences: []metav1.OwnerReference{{
 				APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
 				Kind:       "Tenant",
@@ -527,9 +544,9 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 	return secret, record, nil
 }
 
-func (s *Service) listAgentSecrets(ctx context.Context, namespace string, agentName string) ([]agentzv1alpha1.Secret, error) {
+func listAgentSecrets(ctx context.Context, reader ctrlclient.Reader, namespace, agentName string) ([]agentzv1alpha1.Secret, error) {
 	list := &agentzv1alpha1.SecretList{}
-	if err := s.kube.resolver.cache.List(ctx, list, ctrlclient.InNamespace(namespace)); err != nil {
+	if err := reader.List(ctx, list, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(list.Items, func(item agentzv1alpha1.Secret) bool {
@@ -601,19 +618,6 @@ func (s *Service) deleteAgentSecretRuntime(ctx context.Context, namespace, agent
 		return nil
 	}
 	return err
-}
-
-func (s *Service) deleteAgentSecretResources(ctx context.Context, namespace, agentName string) error {
-	items, err := s.listAgentSecrets(ctx, namespace, agentName)
-	if err != nil {
-		return err
-	}
-	for i := range items {
-		if err := s.kube.client.Delete(ctx, &items[i]); err != nil && !apierrors.IsNotFound(err) {
-			return err
-		}
-	}
-	return nil
 }
 
 // syncAgentEnv updates the Agent CR spec.env by adding placeholder entries

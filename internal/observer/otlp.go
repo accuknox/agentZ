@@ -26,6 +26,7 @@ import (
 
 const (
 	attrAgentZAgentName       = "agentz.agent_name"
+	attrAgentZAgentUID        = "agentz.agent_uid"
 	attrAgentZTenantNamespace = "agentz.tenant_namespace"
 	attrK8sNamespaceName      = "k8s.namespace.name"
 	attrSessionID             = "session.id"
@@ -417,6 +418,8 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 	}
 
 	return traceSpanEvent{
+		agentUID:   resourceAttrs[attrAgentZAgentUID].GetStringValue(),
+		mcpGateway: mcpGateway,
 		span: observerdb.InsertTraceSpanParams{
 			TenantNamespace:    tenantNamespace,
 			AgentName:          agentName,

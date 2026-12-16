@@ -13,13 +13,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 	jwtrequest "github.com/golang-jwt/jwt/v5/request"
-	"github.com/jackc/pgx/v5"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -304,6 +302,14 @@ func (s *Service) repairAgentRows(ctx context.Context) error {
 	if err != nil || !locked {
 		return err
 	}
+	overdue, err := q.GatewayOverdueAgentDeletions(ctx)
+	if err != nil {
+		return err
+	}
+	for _, agent := range overdue {
+		slog.WarnContext(ctx, "agent deletion overdue", "namespace", agent.TenantNamespace,
+			"agent", agent.AgentName, "job_id", agent.DeletionJobID.Int64, "since", agent.DeletingAt.Time)
+	}
 	namespaces, err := q.GatewayAgentNamespaces(ctx)
 	if err != nil {
 		return err
@@ -316,33 +322,11 @@ func (s *Service) repairAgentRows(ctx context.Context) error {
 	return nil
 }
 
-// CreateAgent inserts the unique row before creating the Kubernetes object.
-// Hold that row through the live GET so a recreate cannot race the DELETE.
 func (s *Service) deleteMissingAgent(ctx context.Context, namespace, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	tx, err := s.db.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	q := gatewaydb.New(tx)
-	_, err = q.GatewayLockAgentRow(ctx, gatewaydb.GatewayLockAgentRowParams{TenantNamespace: namespace, AgentName: name})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	err = s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &agentzv1alpha1.Agent{})
-	if !apierrors.IsNotFound(err) {
-		return err
-	}
-	_, err = q.GatewayDeleteAgent(ctx, gatewaydb.GatewayDeleteAgentParams{TenantNamespace: namespace, AgentName: name})
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	_, err := s.requestAgentCleanup(ctx, namespace, name, true, time.Time{})
+	return err
 }
 
 func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) error {
@@ -361,19 +345,13 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 		live[list.Items[i].Name] = struct{}{}
 	}
 
-	rows, err := s.db.queries.GatewayListAgents(ctx, gatewaydb.GatewayListAgentsParams{
-		TenantNamespace: namespace,
-		SortBy:          "name",
-		SortDesc:        false,
-		PageSize:        1 << 30,
-		PageOffset:      0,
-	})
+	rows, err := s.db.queries.GatewayListCleanupAgents(ctx, namespace)
 	if err != nil {
 		return fmt.Errorf("list tenant agent rows: %w", err)
 	}
 
 	for _, row := range rows {
-		if _, ok := live[row.AgentName]; ok {
+		if _, ok := live[row.AgentName]; ok || row.Deleting {
 			continue
 		}
 		err := s.deleteMissingAgent(ctx, namespace, row.AgentName)
@@ -544,6 +522,14 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 	agtKey := ctrlclient.ObjectKey{Name: agentName, Namespace: user.namespace}
 	err = s.kube.authorityReader().Get(r.Context(), agtKey, agt)
 	if err != nil {
+		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", err)
+	}
+
+	active, err := s.db.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{
+		TenantNamespace: agt.Namespace,
+		AgentName:       agt.Name,
+	})
+	if err != nil || !active {
 		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", err)
 	}
 

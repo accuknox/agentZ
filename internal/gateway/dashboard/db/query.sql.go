@@ -439,30 +439,33 @@ func (q *Queries) DashboardCountInvalidRecords(ctx context.Context, arg Dashboar
 const dashboardCreate = `-- name: DashboardCreate :one
 INSERT INTO dashboards (
   tenant_namespace, organization_id, workspace_id, agent_name, name, title
-) VALUES (
-  $1, $2, $3,
-  $4, $5, $6
 )
+SELECT $1, o.organization_id, o.workspace_id, o.agent_name, $2, $3
+FROM agent_owners o
+WHERE o.organization_id = $4
+  AND o.workspace_id = $5
+  AND o.agent_name = $6
+FOR KEY SHARE
 RETURNING id, tenant_namespace, organization_id, workspace_id, agent_name, name, title, created_at
 `
 
 type DashboardCreateParams struct {
 	TenantNamespace string `json:"tenant_namespace"`
+	Name            string `json:"name"`
+	Title           string `json:"title"`
 	OrganizationID  string `json:"organization_id"`
 	WorkspaceID     string `json:"workspace_id"`
 	AgentName       string `json:"agent_name"`
-	Name            string `json:"name"`
-	Title           string `json:"title"`
 }
 
 func (q *Queries) DashboardCreate(ctx context.Context, arg DashboardCreateParams) (Dashboard, error) {
 	row := q.db.QueryRow(ctx, dashboardCreate,
 		arg.TenantNamespace,
+		arg.Name,
+		arg.Title,
 		arg.OrganizationID,
 		arg.WorkspaceID,
 		arg.AgentName,
-		arg.Name,
-		arg.Title,
 	)
 	var i Dashboard
 	err := row.Scan(
@@ -508,12 +511,16 @@ func (q *Queries) DashboardCreateWidgets(ctx context.Context, arg DashboardCreat
 }
 
 const dashboardDelete = `-- name: DashboardDelete :one
-DELETE FROM dashboards
-WHERE tenant_namespace = $1
-  AND workspace_id = $2
-  AND agent_name = $3
-  AND name = $4
-RETURNING id
+DELETE FROM dashboards d
+USING agent_owners o, agents a
+WHERE d.tenant_namespace = $1
+  AND d.workspace_id = $2
+  AND d.agent_name = $3
+  AND d.name = $4
+  AND (o.workspace_id, o.agent_name, o.organization_id) = (d.workspace_id, d.agent_name, d.organization_id)
+  AND (a.tenant_namespace, a.agent_name) = (d.tenant_namespace, d.agent_name)
+  AND a.deleting_at IS NULL
+RETURNING d.id
 `
 
 type DashboardDeleteParams struct {
@@ -609,12 +616,15 @@ func (q *Queries) DashboardDeleteExpiredWindows(ctx context.Context, cutoff time
 }
 
 const dashboardGet = `-- name: DashboardGet :one
-SELECT id, tenant_namespace, organization_id, workspace_id, agent_name, name, title, created_at
-FROM dashboards
-WHERE tenant_namespace = $1
-  AND workspace_id = $2
-  AND agent_name = $3
-  AND name = $4
+SELECT d.id, d.tenant_namespace, d.organization_id, d.workspace_id, d.agent_name, d.name, d.title, d.created_at
+FROM dashboards d
+JOIN agent_owners o USING (workspace_id, organization_id, agent_name)
+JOIN agents a USING (tenant_namespace, agent_name)
+WHERE d.tenant_namespace = $1
+  AND d.workspace_id = $2
+  AND d.agent_name = $3
+  AND d.name = $4
+  AND a.deleting_at IS NULL
 `
 
 type DashboardGetParams struct {
@@ -679,11 +689,14 @@ SELECT
   d.organization_id,
   d.agent_name,
   d.name AS dashboard_name
-FROM dashboard_widgets w
-JOIN dashboards d
-  ON d.id = w.dashboard_id
- AND d.tenant_namespace = w.tenant_namespace
+FROM dashboards d
+JOIN agent_owners o USING (workspace_id, organization_id, agent_name)
+JOIN agents a USING (tenant_namespace, agent_name)
+JOIN dashboard_widgets w
+  ON w.dashboard_id = d.id
+ AND w.tenant_namespace = d.tenant_namespace
 WHERE w.tenant_namespace = $1
+  AND a.deleting_at IS NULL
   AND d.workspace_id = $2
   AND d.agent_name = $3
   AND d.name = $4
@@ -747,23 +760,19 @@ func (q *Queries) DashboardGetWidget(ctx context.Context, arg DashboardGetWidget
 
 const dashboardHasPurgeScopeMismatch = `-- name: DashboardHasPurgeScopeMismatch :one
 SELECT EXISTS (
-  SELECT FROM dashboards d LEFT JOIN dashboard_widgets w ON w.dashboard_id = d.id
-  WHERE d.agent_name = $1
-    AND (d.tenant_namespace = $2 OR d.workspace_id = $3)
-    AND (d.tenant_namespace <> $2 OR d.workspace_id <> $3
-      OR w.tenant_namespace <> d.tenant_namespace)
+  SELECT FROM dashboards d JOIN dashboard_widgets w ON w.dashboard_id = d.id
+  WHERE d.tenant_namespace = $1 AND d.agent_name = $2
+    AND w.tenant_namespace <> d.tenant_namespace
 )
 `
 
 type DashboardHasPurgeScopeMismatchParams struct {
-	AgentName       string `json:"agent_name"`
 	TenantNamespace string `json:"tenant_namespace"`
-	WorkspaceID     string `json:"workspace_id"`
+	AgentName       string `json:"agent_name"`
 }
 
-// Either the agent or its owner can cascade a dashboard deletion.
 func (q *Queries) DashboardHasPurgeScopeMismatch(ctx context.Context, arg DashboardHasPurgeScopeMismatchParams) (bool, error) {
-	row := q.db.QueryRow(ctx, dashboardHasPurgeScopeMismatch, arg.AgentName, arg.TenantNamespace, arg.WorkspaceID)
+	row := q.db.QueryRow(ctx, dashboardHasPurgeScopeMismatch, arg.TenantNamespace, arg.AgentName)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -825,11 +834,14 @@ SELECT
   d.created_at,
   count(w.revision)::integer AS widget_count
 FROM dashboards d
+JOIN agent_owners o USING (workspace_id, organization_id, agent_name)
+JOIN agents a USING (tenant_namespace, agent_name)
 LEFT JOIN dashboard_widgets w
   ON w.dashboard_id = d.id
  AND w.tenant_namespace = d.tenant_namespace
 WHERE d.tenant_namespace = $1
   AND d.workspace_id = $2
+  AND a.deleting_at IS NULL
   AND (
     $3::text IS NULL OR
     d.agent_name = $3::text
@@ -954,6 +966,7 @@ SELECT agent_name
 FROM agents
 WHERE tenant_namespace = $1
   AND agent_name = $2
+  AND deleting_at IS NULL
 FOR UPDATE
 `
 
@@ -976,15 +989,19 @@ SELECT
   d.organization_id,
   d.agent_name,
   d.name AS dashboard_name
-FROM dashboard_widgets w
-JOIN dashboards d
-  ON d.id = w.dashboard_id
- AND d.tenant_namespace = w.tenant_namespace
+FROM dashboards d
+JOIN agent_owners o USING (workspace_id, organization_id, agent_name)
+JOIN agents a USING (tenant_namespace, agent_name)
+JOIN dashboard_widgets w
+  ON w.dashboard_id = d.id
+ AND w.tenant_namespace = d.tenant_namespace
 WHERE w.tenant_namespace = $1
+  AND a.deleting_at IS NULL
   AND d.workspace_id = $2
   AND d.agent_name = $3
   AND d.name = $4
   AND w.name = $5
+FOR KEY SHARE OF a, o
 FOR UPDATE OF d, w
 `
 

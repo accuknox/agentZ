@@ -548,7 +548,6 @@ export type {
   DeleteAgentMutableSkillsErrors,
   DeleteAgentMutableSkillsResponse,
   DeleteAgentMutableSkillsResponses,
-  DeleteAgentResponse,
   DeleteAgentResponses,
   DeleteAgentShareData,
   DeleteAgentShareError,

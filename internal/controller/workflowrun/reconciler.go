@@ -370,13 +370,12 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 func (r *Reconciler) cleanupSession(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
 	agt := &agentzv1alpha1.Agent{}
 	err := r.Get(ctx, client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}, agt)
-	// A deleted Agent took its sessions with it; a sleeping one is woken by
-	// the abort below.
-	if apierrors.IsNotFound(err) {
-		return nil
-	}
 	if err != nil {
-		return fmt.Errorf("get agent %q: %w", run.Spec.AgentName, err)
+		return client.IgnoreNotFound(err)
+	}
+	// Foreground Agent deletion waits for this run. Its session goes away with the Agent.
+	if !agt.DeletionTimestamp.IsZero() {
+		return nil
 	}
 	err = r.abortRun(ctx, run)
 	if err != nil {

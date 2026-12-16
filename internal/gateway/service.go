@@ -20,7 +20,9 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	baoapi "github.com/openbao/openbao/api/v2"
+	"github.com/riverqueue/river"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
@@ -88,6 +90,7 @@ type Service struct {
 	baoKV              *baoapi.KVv2
 	catalog            *inference.Catalog
 	db                 database
+	cleanup            *river.Client[pgx.Tx]
 	kube               kubeClients
 	storage            objectStorage
 	delegation         delegationProxy
@@ -342,6 +345,9 @@ func Serve(ctx context.Context, cfg Config) error {
 			return fmt.Errorf("watch delegation inputs: %w", err)
 		}
 	}
+	if err := svc.startCleanup(runCtx); err != nil {
+		return fmt.Errorf("start River cleanup: %w", err)
+	}
 	var workers sync.WaitGroup
 	backgroundJobs := []func(context.Context){
 		svc.runAgentRowRepair,
@@ -406,6 +412,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		err = fmt.Errorf("run kubernetes cache: %w", cacheErr)
 	}
 
+	stopRun()
 	if !serverStopped {
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 		shutdownErr := srv.Shutdown(shutdownCtx)
@@ -419,7 +426,7 @@ func Serve(ctx context.Context, cfg Config) error {
 			err = errors.Join(err, serveErr)
 		}
 	}
-	stopRun()
+	<-svc.cleanup.Stopped()
 	workers.Wait()
 
 	if err != nil && !errors.Is(err, http.ErrServerClosed) {

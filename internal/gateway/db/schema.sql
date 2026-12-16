@@ -8,6 +8,9 @@ CREATE TABLE agents(
     ),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  kubernetes_uid TEXT NOT NULL DEFAULT '',
+  deleting_at TIMESTAMPTZ,
+  deletion_job_id BIGINT,
   PRIMARY KEY(tenant_namespace, agent_name)
 );
 

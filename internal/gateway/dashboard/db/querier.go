@@ -26,12 +26,15 @@ type Querier interface {
 	DashboardGet(ctx context.Context, arg DashboardGetParams) (Dashboard, error)
 	DashboardGetPublishReplay(ctx context.Context, arg DashboardGetPublishReplayParams) (DashboardGetPublishReplayRow, error)
 	DashboardGetWidget(ctx context.Context, arg DashboardGetWidgetParams) (DashboardGetWidgetRow, error)
+	// Either the agent or its owner can cascade a dashboard deletion.
+	DashboardHasPurgeScopeMismatch(ctx context.Context, arg DashboardHasPurgeScopeMismatchParams) (bool, error)
 	DashboardInsertTemporalRecords(ctx context.Context, arg DashboardInsertTemporalRecordsParams) (int64, error)
 	DashboardLatestBytes(ctx context.Context, arg DashboardLatestBytesParams) (int64, error)
 	DashboardList(ctx context.Context, arg DashboardListParams) ([]DashboardListRow, error)
 	DashboardListWidgets(ctx context.Context, arg DashboardListWidgetsParams) ([]DashboardWidget, error)
 	DashboardLockAgent(ctx context.Context, arg DashboardLockAgentParams) (string, error)
 	DashboardLockWidget(ctx context.Context, arg DashboardLockWidgetParams) (DashboardLockWidgetRow, error)
+	DashboardPurgeAgentRecords(ctx context.Context, arg DashboardPurgeAgentRecordsParams) (bool, error)
 	DashboardReadRecords(ctx context.Context, arg DashboardReadRecordsParams) ([]DashboardReadRecordsRow, error)
 	DashboardReleaseQueryLease(ctx context.Context, arg DashboardReleaseQueryLeaseParams) (int64, error)
 	DashboardReplaceLatestRecords(ctx context.Context, arg DashboardReplaceLatestRecordsParams) error

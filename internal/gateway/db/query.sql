@@ -186,6 +186,145 @@ DELETE FROM agents
 WHERE tenant_namespace = $1
   AND agent_name = $2;
 
+-- name: GatewaySetPurgeLockTimeout :exec
+SET LOCAL lock_timeout = '250ms';
+
+-- name: GatewayLockPurgeAgent :one
+SELECT coalesce(w.id, '')::text AS workspace_id, coalesce(w.organization_id, '')::text AS organization_id
+FROM agents a LEFT JOIN workspaces w ON w.namespace = a.tenant_namespace
+WHERE a.tenant_namespace = @tenant_namespace AND a.agent_name = @agent_name
+  AND a.created_at = @created_at
+FOR NO KEY UPDATE OF a;
+
+-- name: GatewayLockPurgeTraces :many
+SELECT trace_id, started_at FROM observer_traces
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  AND (started_at, trace_id) < (coalesce(sqlc.narg(before_time)::timestamptz, 'infinity'), @before_trace::bytea)
+ORDER BY started_at DESC, trace_id DESC
+LIMIT @batch_size FOR UPDATE;
+
+-- name: GatewayPurgeTraceChildren :one
+WITH spans AS (
+  DELETE FROM observer_trace_spans sp
+  USING (
+    SELECT s.id, s.start_time FROM observer_trace_spans s
+    WHERE s.tenant_namespace = @tenant_namespace AND s.agent_name = @agent_name
+      AND s.trace_id = ANY(@traces::bytea[])
+    LIMIT @batch_size FOR UPDATE
+  ) batch
+  WHERE (sp.id, sp.start_time) = (batch.id, batch.start_time)
+  RETURNING 1
+), sessions AS (
+  DELETE FROM observer_trace_sessions
+  WHERE ctid = ANY(ARRAY(
+    SELECT s.ctid FROM observer_trace_sessions s
+    WHERE s.trace_id = ANY(@traces::bytea[])
+      AND s.tenant_namespace = @tenant_namespace AND s.agent_name = @agent_name
+    LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM spans) OR EXISTS (SELECT FROM sessions))::boolean;
+
+-- name: GatewayPurgeTraces :execrows
+DELETE FROM observer_traces t
+WHERE t.tenant_namespace = @tenant_namespace AND t.agent_name = @agent_name
+  AND t.trace_id = ANY(@traces::bytea[])
+  AND NOT EXISTS (SELECT FROM observer_trace_spans s WHERE s.trace_id = t.trace_id)
+  AND NOT EXISTS (SELECT FROM observer_trace_sessions s WHERE s.trace_id = t.trace_id);
+
+-- name: GatewayHasAgentTraces :one
+SELECT (EXISTS (SELECT FROM observer_traces t WHERE t.tenant_namespace = @tenant_namespace AND t.agent_name = @agent_name)
+    OR EXISTS (SELECT FROM observer_trace_spans t WHERE t.tenant_namespace = @tenant_namespace AND t.agent_name = @agent_name)
+    OR EXISTS (SELECT FROM observer_trace_sessions t WHERE t.tenant_namespace = @tenant_namespace AND t.agent_name = @agent_name))::boolean;
+
+-- name: GatewayPurgeAgentEvents :one
+WITH process AS (
+  DELETE FROM observer_process_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_process_events r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.event_time DESC, r.id DESC LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), file AS (
+  DELETE FROM observer_file_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_file_events r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.event_time DESC, r.id DESC LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), network AS (
+  DELETE FROM observer_network_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_network_events r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.event_time DESC, r.id DESC LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), invocations AS (
+  DELETE FROM observer_mcp_tool_invocations d
+  USING (
+    SELECT r.id, r.start_time FROM observer_mcp_tool_invocations r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.start_time DESC LIMIT @batch_size FOR UPDATE
+  ) batch
+  WHERE (d.id, d.start_time) = (batch.id, batch.start_time)
+  RETURNING 1
+), last_called AS (
+  DELETE FROM observer_mcp_tool_last_called d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_mcp_tool_last_called r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.mcp_connection_name, r.tool_name LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM process)
+    OR EXISTS (SELECT FROM file)
+    OR EXISTS (SELECT FROM network)
+    OR EXISTS (SELECT FROM invocations)
+    OR EXISTS (SELECT FROM last_called))::boolean;
+
+-- name: GatewayPurgeStepDeliveries :execrows
+DELETE FROM chat_step_deliveries d
+WHERE d.ctid = ANY(ARRAY(
+  SELECT step.ctid FROM chat_inputs i JOIN chat_step_deliveries step ON step.input_id = i.id
+  WHERE i.workspace_id = @workspace_id AND i.agent_name = @agent_name
+  LIMIT @batch_size FOR UPDATE OF step
+));
+
+-- name: GatewayPurgeAgentChatData :one
+WITH inputs AS (
+  DELETE FROM chat_inputs d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM chat_inputs r
+    WHERE r.workspace_id = @workspace_id AND r.agent_name = @agent_name
+    ORDER BY r.session_id LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), participants AS (
+  DELETE FROM chat_session_participants d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM chat_session_participants r
+    WHERE r.workspace_id = @workspace_id AND r.agent_name = @agent_name
+    ORDER BY r.session_id, r.user_id LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), shares AS (
+  DELETE FROM agent_shares d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM agent_shares r
+    WHERE r.workspace_id = @workspace_id AND r.agent_name = @agent_name
+    LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM inputs)
+    OR EXISTS (SELECT FROM participants)
+    OR EXISTS (SELECT FROM shares))::boolean;
+
 -- name: GatewayDeleteWorkspaceAgents :execrows
 DELETE FROM agents
 WHERE tenant_namespace = $1;
@@ -420,11 +559,15 @@ LEFT JOIN coding_threads thread ON thread.workspace_id = changed.workspace_id
 LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
 LEFT JOIN coding_projects project ON project.id = tree.project_id;
 
--- name: GatewayDeleteAgentChatSessions :exec
+-- name: GatewayDeleteAgentChatSessions :execrows
 WITH changed AS (
 DELETE FROM chat_sessions
-WHERE chat_sessions.workspace_id = sqlc.arg(workspace_id)
-  AND chat_sessions.agent_name = sqlc.arg(agent_name)
+WHERE chat_sessions.workspace_id = @workspace_id AND chat_sessions.agent_name = @agent_name
+  AND (@batch_size::int = 0 OR chat_sessions.session_id = ANY(ARRAY(
+    SELECT s.session_id FROM chat_sessions s
+    WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
+    ORDER BY s.session_id LIMIT @batch_size FOR UPDATE
+  )))
 RETURNING chat_sessions.workspace_id, chat_sessions.agent_name, chat_sessions.session_id
 )
 SELECT pg_notify('agentz_chat_sessions', changed.workspace_id || COALESCE('/' || project.owner_id, ''))

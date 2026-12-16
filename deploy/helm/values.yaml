@@ -31,7 +31,10 @@ migrations:
   # Go runner deadline. The Job allows twice this value plus 60s for both
   # phases, including Drizzle Kit connection setup and image startup.
   # Set Helm --timeout above the Job deadline plus its 20s termination grace.
-  # Old pods keep running, so migrations must support the deployed application.
+  # Before upgrading from the legacy cleanup scheduler, scale web, gateway,
+  # manager and observer to zero and wait for their pods to stop. The Go role
+  # must own cleanup_jobs and cleanup_state to drop them after the transfer.
+  # The web role needs permission to enqueue River jobs.
   # Before retrying a failed/interrupted operation, inspect the Job, then run:
   # kubectl delete job <release>-migrate --cascade=foreground --wait
   # After interruption, confirm its PostgreSQL sessions have ended as well.

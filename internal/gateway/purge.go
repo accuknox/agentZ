@@ -41,15 +41,15 @@ func PurgeAgent(ctx context.Context, pool *pgxpool.Pool, agent gatewaydb.Agent) 
 	}
 }
 
-func purgeAgentBatch(
-	ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, cursor *gatewaydb.GatewayLockPurgeTracesParams,
-) (bool, error) {
+func purgeAgentBatch(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, cursor *gatewaydb.GatewayLockPurgeTracesParams) (bool, error) {
 	q := gatewaydb.New(tx)
 	if err := q.GatewaySetPurgeLockTimeout(ctx); err != nil {
 		return false, err
 	}
 	scope, err := q.GatewayLockPurgeAgent(ctx, gatewaydb.GatewayLockPurgeAgentParams{
-		TenantNamespace: agent.TenantNamespace, AgentName: agent.AgentName, CreatedAt: agent.CreatedAt,
+		TenantNamespace: agent.TenantNamespace,
+		AgentName:       agent.AgentName,
+		CreatedAt:       agent.CreatedAt,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
@@ -65,39 +65,54 @@ func purgeAgentBatch(
 		return false, err
 	}
 	batch := gatewaydb.GatewayPurgeAgentEventsParams{
-		TenantNamespace: agent.TenantNamespace, AgentName: agent.AgentName, BatchSize: purgeBatchSize,
+		TenantNamespace: agent.TenantNamespace,
+		AgentName:       agent.AgentName,
+		BatchSize:       purgeBatchSize,
 	}
-	if more, err := q.GatewayPurgeAgentEvents(ctx, batch); err != nil || more {
+	more, err := q.GatewayPurgeAgentEvents(ctx, batch)
+	if err != nil || more {
 		return false, err
 	}
+
 	wf := workflowdb.New(tx)
-	if more, err := wf.WorkflowPurgeAgentData(ctx, workflowdb.WorkflowPurgeAgentDataParams(batch)); err != nil || more {
+	more, err = wf.WorkflowPurgeAgentData(ctx, workflowdb.WorkflowPurgeAgentDataParams(batch))
+	if err != nil || more {
 		return false, err
 	}
-	if n, err := wf.WorkflowPurgeAgentNodes(ctx, workflowdb.WorkflowPurgeAgentNodesParams(batch)); err != nil || n > 0 {
+	n, err := wf.WorkflowPurgeAgentNodes(ctx, workflowdb.WorkflowPurgeAgentNodesParams(batch))
+	if err != nil || n > 0 {
 		return false, err
 	}
-	if n, err := wf.WorkflowPurgeAgentDefinitions(ctx, workflowdb.WorkflowPurgeAgentDefinitionsParams(batch)); err != nil || n > 0 {
+	n, err = wf.WorkflowPurgeAgentDefinitions(ctx, workflowdb.WorkflowPurgeAgentDefinitionsParams(batch))
+	if err != nil || n > 0 {
 		return false, err
 	}
-	more, err := dashboarddb.New(tx).DashboardPurgeAgentRecords(ctx, dashboarddb.DashboardPurgeAgentRecordsParams{
-		TenantNamespace: agent.TenantNamespace, WorkspaceID: scope.WorkspaceID,
-		AgentName: agent.AgentName, BatchSize: purgeBatchSize,
+
+	more, err = dashboarddb.New(tx).DashboardPurgeAgentRecords(ctx, dashboarddb.DashboardPurgeAgentRecordsParams{
+		TenantNamespace: agent.TenantNamespace,
+		WorkspaceID:     scope.WorkspaceID,
+		AgentName:       agent.AgentName,
+		BatchSize:       purgeBatchSize,
 	})
 	if err != nil || more {
 		return false, err
 	}
 
 	chats := gatewaydb.GatewayPurgeAgentChatDataParams{
-		WorkspaceID: scope.WorkspaceID, AgentName: agent.AgentName, BatchSize: purgeBatchSize,
+		WorkspaceID: scope.WorkspaceID,
+		AgentName:   agent.AgentName,
+		BatchSize:   purgeBatchSize,
 	}
-	if n, err := q.GatewayPurgeStepDeliveries(ctx, gatewaydb.GatewayPurgeStepDeliveriesParams(chats)); err != nil || n > 0 {
+	n, err = q.GatewayPurgeStepDeliveries(ctx, gatewaydb.GatewayPurgeStepDeliveriesParams(chats))
+	if err != nil || n > 0 {
 		return false, err
 	}
-	if more, err := q.GatewayPurgeAgentChatData(ctx, chats); err != nil || more {
+	more, err = q.GatewayPurgeAgentChatData(ctx, chats)
+	if err != nil || more {
 		return false, err
 	}
-	if n, err := q.GatewayDeleteAgentChatSessions(ctx, gatewaydb.GatewayDeleteAgentChatSessionsParams(chats)); err != nil || n > 0 {
+	n, err = q.GatewayDeleteAgentChatSessions(ctx, gatewaydb.GatewayDeleteAgentChatSessionsParams(chats))
+	if err != nil || n > 0 {
 		return false, err
 	}
 	return true, finishAgentPurge(ctx, tx, agent, scope)
@@ -113,8 +128,10 @@ func purgeTraces(ctx context.Context, q *gatewaydb.Queries, cursor *gatewaydb.Ga
 		ids[i] = row.TraceID
 	}
 	removed, err := q.GatewayPurgeTraceChildren(ctx, gatewaydb.GatewayPurgeTraceChildrenParams{
-		TenantNamespace: cursor.TenantNamespace, AgentName: cursor.AgentName,
-		Traces: ids, BatchSize: purgeBatchSize,
+		TenantNamespace: cursor.TenantNamespace,
+		AgentName:       cursor.AgentName,
+		Traces:          ids,
+		BatchSize:       cursor.BatchSize,
 	})
 	if err != nil {
 		return false, err
@@ -122,7 +139,9 @@ func purgeTraces(ctx context.Context, q *gatewaydb.Queries, cursor *gatewaydb.Ga
 	// The trace foreign keys reference only trace_id. Never cascade into
 	// another scope or advance past a trace with more children to drain.
 	n, err := q.GatewayPurgeTraces(ctx, gatewaydb.GatewayPurgeTracesParams{
-		TenantNamespace: cursor.TenantNamespace, AgentName: cursor.AgentName, Traces: ids,
+		TenantNamespace: cursor.TenantNamespace,
+		AgentName:       cursor.AgentName,
+		Traces:          ids,
 	})
 	if err != nil {
 		return false, err
@@ -141,7 +160,10 @@ func purgeTraces(ctx context.Context, q *gatewaydb.Queries, cursor *gatewaydb.Ga
 
 func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, scope gatewaydb.GatewayLockPurgeAgentRow) error {
 	q := gatewaydb.New(tx)
-	key := gatewaydb.GatewayLockAgentRowParams{TenantNamespace: agent.TenantNamespace, AgentName: agent.AgentName}
+	key := gatewaydb.GatewayLockAgentRowParams{
+		TenantNamespace: agent.TenantNamespace,
+		AgentName:       agent.AgentName,
+	}
 	if _, err := q.GatewayLockAgentRow(ctx, key); err != nil {
 		return err
 	}
@@ -153,7 +175,9 @@ func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, sco
 		return errors.New("agent traces remain after purge")
 	}
 	mismatch, err := dashboarddb.New(tx).DashboardHasPurgeScopeMismatch(ctx, dashboarddb.DashboardHasPurgeScopeMismatchParams{
-		TenantNamespace: agent.TenantNamespace, AgentName: agent.AgentName, WorkspaceID: scope.WorkspaceID,
+		TenantNamespace: agent.TenantNamespace,
+		AgentName:       agent.AgentName,
+		WorkspaceID:     scope.WorkspaceID,
 	})
 	if err != nil {
 		return err
@@ -161,14 +185,19 @@ func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, sco
 	if mismatch {
 		return errors.New("agent dashboard belongs to a different workspace")
 	}
-	if err := q.GatewayClearAgentChatPreferences(ctx, gatewaydb.GatewayClearAgentChatPreferencesParams{
-		WorkspaceID: scope.WorkspaceID, AgentName: agent.AgentName,
-	}); err != nil {
+	err = q.GatewayClearAgentChatPreferences(ctx, gatewaydb.GatewayClearAgentChatPreferencesParams{
+		WorkspaceID: scope.WorkspaceID,
+		AgentName:   agent.AgentName,
+	})
+	if err != nil {
 		return err
 	}
-	if _, err := q.GatewayDeleteAgentOwner(ctx, gatewaydb.GatewayDeleteAgentOwnerParams{
-		OrganizationID: scope.OrganizationID, WorkspaceID: scope.WorkspaceID, AgentName: agent.AgentName,
-	}); err != nil {
+	_, err = q.GatewayDeleteAgentOwner(ctx, gatewaydb.GatewayDeleteAgentOwnerParams{
+		OrganizationID: scope.OrganizationID,
+		WorkspaceID:    scope.WorkspaceID,
+		AgentName:      agent.AgentName,
+	})
+	if err != nil {
 		return err
 	}
 	_, err = q.GatewayDeleteAgent(ctx, gatewaydb.GatewayDeleteAgentParams(key))

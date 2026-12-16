@@ -15,6 +15,7 @@ import { randomUUID } from "node:crypto"
 import { cacheLife, cacheTag } from "next/cache"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
+import { withCleanup } from "@/data/cleanup"
 import {
   assertActiveSuperadmin,
   isActiveSuperadmin,
@@ -574,7 +575,7 @@ export async function deleteTeam(
   const actor = await organizationActor(orgSlug, false)
   if (!actor) return { error: "forbidden" as const }
   return preserveActiveSuperadmin(() =>
-    getDB().transaction(async (tx) => {
+    withCleanup(async (tx, enqueueCleanup) => {
       await tx
         .select({ id: schema.organizations.id })
         .from(schema.organizations)
@@ -725,10 +726,7 @@ export async function deleteTeam(
         actor.organizationId,
         teamUsers.map(({ memberId }) => memberId)
       )
-      const cleanupId = `cleanup-${randomUUID()}`
-      await tx.insert(schema.cleanupJobs).values({
-        id: cleanupId,
-        operation: "team_delete",
+      const cleanupId = await enqueueCleanup({
         organizationId: actor.organizationId,
         payload: {
           api_key_count: effects.keys.length,

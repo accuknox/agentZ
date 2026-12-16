@@ -3,13 +3,11 @@ package gateway
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/riverqueue/river"
-	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 	"k8s.io/apimachinery/pkg/types"
 
 	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
@@ -30,27 +28,6 @@ func (deleteAgentArgs) Kind() string { return "delete_agent" }
 type deleteAgentWorker struct {
 	river.WorkerDefaults[deleteAgentArgs]
 	service *Service
-}
-
-func (s *Service) startCleanup(ctx context.Context) error {
-	workers := river.NewWorkers()
-	river.AddWorker(workers, &deleteAgentWorker{service: s})
-	client, err := river.NewClient(riverpgxv5.New(s.db.pool), &river.Config{
-		Workers:              workers,
-		Queues:               map[string]river.QueueConfig{"cleanup": {MaxWorkers: 1}},
-		JobTimeout:           30 * time.Second,
-		RescueStuckJobsAfter: 2 * time.Minute,
-		SoftStopTimeout:      15 * time.Second,
-		Logger:               slog.Default(),
-		// Ownerless deletions still need their job ID for operator retries.
-		CancelledJobRetentionPeriod: -1,
-		DiscardedJobRetentionPeriod: -1,
-	})
-	if err != nil {
-		return err
-	}
-	s.cleanup = client
-	return client.Start(ctx)
 }
 
 func (w *deleteAgentWorker) preparePurge(ctx context.Context, job *river.Job[deleteAgentArgs]) (gatewaydb.Agent, error) {
@@ -107,8 +84,7 @@ func (w *deleteAgentWorker) Work(ctx context.Context, job *river.Job[deleteAgent
 			if err != nil || !done {
 				return err
 			}
-			_, err = river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
-			return err
+			return completeCleanupJob(ctx, tx, job)
 		})
 		if err != nil || done {
 			return err

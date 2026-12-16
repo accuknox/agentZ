@@ -85,6 +85,13 @@
       "when": 1797078752113,
       "tag": "0011_drop-workspace-slug-history",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797448937943,
+      "tag": "0012_cleanup-requests",
+      "breakpoints": true
     }
   ]
 }

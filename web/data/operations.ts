@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto"
 import type { UrlObject } from "node:url"
 import { and, asc, eq, exists, inArray, isNull, ne, not, notInArray, or } from "drizzle-orm"
 import { getDB, schema } from "@/db"
+import { withCleanup } from "@/data/cleanup"
 import { dayjs } from "@/lib/format"
 
 export type DestructiveTarget =
@@ -1245,7 +1246,7 @@ export async function deleteWorkspace(
   if (!result) {
     return { error: "forbidden" as const }
   }
-  return getDB().transaction(async (tx) => {
+  return withCleanup(async (tx, enqueueCleanup) => {
     const authority = await lockOrganizationForSuperadmin(tx, result.organization.id, result.userId)
     if (!authority) return { error: "forbidden" as const }
     const [workspace] = await tx
@@ -1397,10 +1398,7 @@ export async function deleteWorkspace(
       .update(schema.workspaces)
       .set({ deletedAt: now, failureReason: null, state: "deleting", updatedAt: now })
       .where(eq(schema.workspaces.id, workspace.id))
-    const cleanupId = `cleanup-${randomUUID()}`
-    await tx.insert(schema.cleanupJobs).values({
-      id: cleanupId,
-      operation: "workspace_delete",
+    const cleanupId = await enqueueCleanup({
       organizationId: result.organization.id,
       payload: {
         api_key_count: keyIds.length,

@@ -2,6 +2,7 @@ package subcommands
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -82,6 +83,11 @@ var MigrateCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("create migration locker: %w", err)
 		}
+		// Gateway migrations can enqueue existing cleanup requests.
+		if err := migrateRiver(ctx, db, cfg, locker); err != nil {
+			return err
+		}
+
 		owners := []string{"gateway", "observer", "gateway/workflow", "gateway/dashboard"}
 		for _, owner := range owners {
 			// give each stream its own lock retry budget.
@@ -105,32 +111,35 @@ var MigrateCmd = &cli.Command{
 			}
 			slog.InfoContext(ctx, "Migrations complete", "owner", name, "applied", len(results), "duration", time.Since(start))
 		}
-
-		// River owns its migration transactions. Serialize concurrent migration
-		// Jobs using the same session lock as the Goose streams.
-		conn, err := db.Conn(ctx)
-		if err != nil {
-			return err
-		}
-		defer conn.Close()
-		if err := locker.SessionLock(ctx, conn); err != nil {
-			return fmt.Errorf("lock River migrations: %w", err)
-		}
-		defer locker.SessionUnlock(context.WithoutCancel(ctx), conn)
-		pool, err := pgxpool.NewWithConfig(ctx, cfg)
-		if err != nil {
-			return err
-		}
-		defer pool.Close()
-		migrator, err := rivermigrate.New(riverpgxv5.New(pool), nil)
-		if err != nil {
-			return fmt.Errorf("load River migrations: %w", err)
-		}
-		result, err := migrator.Migrate(ctx, rivermigrate.DirectionUp, nil)
-		if err != nil {
-			return fmt.Errorf("apply River migrations: %w", err)
-		}
-		slog.InfoContext(ctx, "Migrations complete", "owner", "river", "applied", len(result.Versions))
 		return nil
 	},
+}
+
+func migrateRiver(ctx context.Context, db *sql.DB, cfg *pgxpool.Config, locker lock.SessionLocker) error {
+	// River owns its migration transactions. Serialize concurrent migration
+	// Jobs using the same session lock as the Goose streams.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := locker.SessionLock(ctx, conn); err != nil {
+		return fmt.Errorf("lock River migrations: %w", err)
+	}
+	defer locker.SessionUnlock(context.WithoutCancel(ctx), conn)
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	migrator, err := rivermigrate.New(riverpgxv5.New(pool), nil)
+	if err != nil {
+		return fmt.Errorf("load River migrations: %w", err)
+	}
+	result, err := migrator.Migrate(ctx, rivermigrate.DirectionUp, nil)
+	if err != nil {
+		return fmt.Errorf("apply River migrations: %w", err)
+	}
+	slog.InfoContext(ctx, "Migrations complete", "owner", "river", "applied", len(result.Versions))
+	return nil
 }

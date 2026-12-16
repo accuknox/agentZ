@@ -137,12 +137,14 @@ function agentBody(data: Omit<AgentFormValues, "name">) {
 export async function deleteAgentFormAction(
   scope: AgentActionScope,
   agentName: string,
+  createdAt: string,
   _: FormState,
   _formData: FormData
 ): Promise<FormState> {
   const result = await deleteAgent({
     ...serverCall(scope.workspaceId),
     path: { agentName },
+    query: { created_at: createdAt },
   })
   if (result.error) {
     return { error: result.error }

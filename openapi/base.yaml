@@ -1615,6 +1615,11 @@ paths:
       tags: [agents]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - name: created_at
+        in: query
+        required: true
+        description: Creation time of the Agent selected for deletion.
+        schema: {type: string, format: date-time}
       responses:
         '202':
           description: Access revoked. The agent's name stays reserved until cleanup finishes.
@@ -1623,7 +1628,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: An agent chat is locked. Unlock it before retrying.
+          description: The agent was replaced or a chat is locked.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -3240,6 +3245,11 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          description: A secret is awaiting its cleanup finalizer. Retry shortly.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
         '500':
           $ref: '#/components/responses/InternalError'
 

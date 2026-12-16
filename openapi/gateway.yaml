@@ -24682,6 +24682,13 @@ paths:
       operationId: deleteAgent
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - description: Creation time of the Agent selected for deletion.
+        in: query
+        name: created_at
+        required: true
+        schema:
+          format: date-time
+          type: string
       responses:
         "202":
           description: Access revoked. The agent's name stays reserved until cleanup finishes.
@@ -24694,7 +24701,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-          description: An agent chat is locked. Unlock it before retrying.
+          description: The agent was replaced or a chat is locked.
         "423":
           content:
             application/json:
@@ -42821,6 +42828,12 @@ paths:
           $ref: '#/components/responses/BadRequest'
         "404":
           $ref: '#/components/responses/NotFound'
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: A secret is awaiting its cleanup finalizer. Retry shortly.
         "415":
           $ref: '#/components/responses/UnsupportedMediaType'
         "422":

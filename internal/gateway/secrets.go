@@ -255,7 +255,7 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, name gate
 		index[strings.ToLower(items[i].Spec.Key)] = &items[i]
 	}
 
-	removeKeys := make([]string, 0, len(req.Keys))
+	selected := make([]*agentzv1alpha1.Secret, 0, len(req.Keys))
 	for i, rawKey := range req.Keys {
 		key := strings.TrimSpace(rawKey)
 		if key == "" {
@@ -267,12 +267,21 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, name gate
 		if secret == nil {
 			continue
 		}
+		if !slices.Contains(secret.Finalizers, agentzv1alpha1.SecretFinalizer) {
+			apiutil.WriteError(w, r, apiutil.Conflict("Secret cleanup is not ready. Retry shortly", nil))
+			return
+		}
+		selected = append(selected, secret)
+	}
+
+	removeKeys := make([]string, len(selected))
+	for i, secret := range selected {
 		err := s.kube.client.Delete(r.Context(), secret, ctrlclient.Preconditions{UID: &secret.UID})
 		if err != nil && !apierrors.IsNotFound(err) {
 			apiutil.WriteError(w, r, mapKubeHTTPError("delete secret", err))
 			return
 		}
-		removeKeys = append(removeKeys, secret.Spec.Key)
+		removeKeys[i] = secret.Spec.Key
 	}
 
 	if err := s.syncAgentEnv(r.Context(), name, claims.UserID, nil, removeKeys); err != nil {

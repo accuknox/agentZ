@@ -938,7 +938,7 @@ func (q *Queries) GatewayCountChatSessionShelves(ctx context.Context, arg Gatewa
 const gatewayCreateAgent = `-- name: GatewayCreateAgent :one
 INSERT INTO agents(tenant_namespace, agent_name)
 VALUES ($1, $2)
-RETURNING tenant_namespace, agent_name, created_at, updated_at
+RETURNING tenant_namespace, agent_name, created_at, updated_at, kubernetes_uid, deleting_at, deletion_job_id
 `
 
 type GatewayCreateAgentParams struct {
@@ -954,6 +954,9 @@ func (q *Queries) GatewayCreateAgent(ctx context.Context, arg GatewayCreateAgent
 		&i.AgentName,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.KubernetesUid,
+		&i.DeletingAt,
+		&i.DeletionJobID,
 	)
 	return i, err
 }
@@ -3410,6 +3413,33 @@ func (q *Queries) GatewayGetDelegationGrant(ctx context.Context, arg GatewayGetD
 	return i, err
 }
 
+const gatewayGetDeletingAgent = `-- name: GatewayGetDeletingAgent :one
+SELECT tenant_namespace, agent_name, created_at, updated_at, kubernetes_uid, deleting_at, deletion_job_id FROM agents
+WHERE tenant_namespace = $1 AND agent_name = $2
+  AND deletion_job_id = $3::bigint AND deleting_at IS NOT NULL
+`
+
+type GatewayGetDeletingAgentParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+	JobID           int64  `json:"job_id"`
+}
+
+func (q *Queries) GatewayGetDeletingAgent(ctx context.Context, arg GatewayGetDeletingAgentParams) (Agent, error) {
+	row := q.db.QueryRow(ctx, gatewayGetDeletingAgent, arg.TenantNamespace, arg.AgentName, arg.JobID)
+	var i Agent
+	err := row.Scan(
+		&i.TenantNamespace,
+		&i.AgentName,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.KubernetesUid,
+		&i.DeletingAt,
+		&i.DeletionJobID,
+	)
+	return i, err
+}
+
 const gatewayGetExternalAgent = `-- name: GatewayGetExternalAgent :one
 SELECT client_id, organization_id, workspace_id, user_id, kind, created_at FROM external_agents WHERE client_id = $1
 `
@@ -4713,7 +4743,7 @@ func (q *Queries) GatewayListAgentShares(ctx context.Context, arg GatewayListAge
 }
 
 const gatewayListAgents = `-- name: GatewayListAgents :many
-SELECT tenant_namespace, agent_name, created_at, updated_at
+SELECT tenant_namespace, agent_name, created_at, updated_at, kubernetes_uid, deleting_at, deletion_job_id
 FROM agents
 WHERE tenant_namespace = $1
 ORDER BY
@@ -4758,6 +4788,9 @@ func (q *Queries) GatewayListAgents(ctx context.Context, arg GatewayListAgentsPa
 			&i.AgentName,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.KubernetesUid,
+			&i.DeletingAt,
+			&i.DeletionJobID,
 		); err != nil {
 			return nil, err
 		}
@@ -4770,7 +4803,7 @@ func (q *Queries) GatewayListAgents(ctx context.Context, arg GatewayListAgentsPa
 }
 
 const gatewayListAgentsByName = `-- name: GatewayListAgentsByName :many
-SELECT tenant_namespace, agent_name, created_at, updated_at
+SELECT tenant_namespace, agent_name, created_at, updated_at, kubernetes_uid, deleting_at, deletion_job_id
 FROM agents
 WHERE tenant_namespace = $1
   AND agent_name = ANY($2::text[])
@@ -4818,6 +4851,9 @@ func (q *Queries) GatewayListAgentsByName(ctx context.Context, arg GatewayListAg
 			&i.AgentName,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.KubernetesUid,
+			&i.DeletingAt,
+			&i.DeletionJobID,
 		); err != nil {
 			return nil, err
 		}
@@ -8336,14 +8372,14 @@ const gatewayLockPurgeAgent = `-- name: GatewayLockPurgeAgent :one
 SELECT coalesce(w.id, '')::text AS workspace_id, coalesce(w.organization_id, '')::text AS organization_id
 FROM agents a LEFT JOIN workspaces w ON w.namespace = a.tenant_namespace
 WHERE a.tenant_namespace = $1 AND a.agent_name = $2
-  AND a.created_at = $3
+  AND a.deletion_job_id = $3::bigint AND a.deleting_at IS NOT NULL
 FOR NO KEY UPDATE OF a
 `
 
 type GatewayLockPurgeAgentParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	AgentName       string    `json:"agent_name"`
-	CreatedAt       time.Time `json:"created_at"`
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+	JobID           int64  `json:"job_id"`
 }
 
 type GatewayLockPurgeAgentRow struct {
@@ -8352,7 +8388,7 @@ type GatewayLockPurgeAgentRow struct {
 }
 
 func (q *Queries) GatewayLockPurgeAgent(ctx context.Context, arg GatewayLockPurgeAgentParams) (GatewayLockPurgeAgentRow, error) {
-	row := q.db.QueryRow(ctx, gatewayLockPurgeAgent, arg.TenantNamespace, arg.AgentName, arg.CreatedAt)
+	row := q.db.QueryRow(ctx, gatewayLockPurgeAgent, arg.TenantNamespace, arg.AgentName, arg.JobID)
 	var i GatewayLockPurgeAgentRow
 	err := row.Scan(&i.WorkspaceID, &i.OrganizationID)
 	return i, err
@@ -10588,7 +10624,7 @@ UPDATE agents
 SET updated_at = $1
 WHERE tenant_namespace = $2
   AND agent_name = $3
-RETURNING tenant_namespace, agent_name, created_at, updated_at
+RETURNING tenant_namespace, agent_name, created_at, updated_at, kubernetes_uid, deleting_at, deletion_job_id
 `
 
 type GatewayTouchAgentParams struct {
@@ -10605,6 +10641,9 @@ func (q *Queries) GatewayTouchAgent(ctx context.Context, arg GatewayTouchAgentPa
 		&i.AgentName,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.KubernetesUid,
+		&i.DeletingAt,
+		&i.DeletionJobID,
 	)
 	return i, err
 }

@@ -3,21 +3,75 @@ package gateway
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/riverdriver/riverpgxv5"
+	"k8s.io/apimachinery/pkg/types"
 
 	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
 )
 
 const purgeBatchSize = 1000
 
-// PurgeAgent removes data for an agent whose writers have been stopped.
-// Retries must use the original row, even after an ambiguous commit.
-func PurgeAgent(ctx context.Context, pool *pgxpool.Pool, agent gatewaydb.Agent) error {
+type deleteAgentArgs struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+}
+
+func (deleteAgentArgs) Kind() string { return "delete_agent" }
+
+type deleteAgentWorker struct {
+	river.WorkerDefaults[deleteAgentArgs]
+	service *Service
+}
+
+func (s *Service) startCleanup(ctx context.Context) error {
+	workers := river.NewWorkers()
+	river.AddWorker(workers, &deleteAgentWorker{service: s})
+	client, err := river.NewClient(riverpgxv5.New(s.db.pool), &river.Config{
+		Workers:              workers,
+		Queues:               map[string]river.QueueConfig{"cleanup": {MaxWorkers: 1}},
+		JobTimeout:           30 * time.Second,
+		RescueStuckJobsAfter: 2 * time.Minute,
+		SoftStopTimeout:      15 * time.Second,
+		Logger:               slog.Default(),
+	})
+	if err != nil {
+		return err
+	}
+	s.cleanup = client
+	return client.Start(ctx)
+}
+
+func (w *deleteAgentWorker) Work(ctx context.Context, job *river.Job[deleteAgentArgs]) error {
+	s := w.service
+	agent, err := s.db.queries.GatewayGetDeletingAgent(ctx, gatewaydb.GatewayGetDeletingAgentParams{
+		TenantNamespace: job.Args.Namespace,
+		AgentName:       job.Args.Name,
+		JobID:           job.ID,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	pending, err := s.deleteAgentResources(ctx, agent.TenantNamespace, agent.AgentName, types.UID(agent.KubernetesUid))
+	if err != nil {
+		return err
+	}
+	if pending {
+		return river.JobSnooze(2 * time.Second)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
 	// Seek past deleted index entries during this invocation. Committed
 	// deletes are the only progress a retry needs.
 	cursor := gatewaydb.GatewayLockPurgeTracesParams{
@@ -30,13 +84,20 @@ func PurgeAgent(ctx context.Context, pool *pgxpool.Pool, agent gatewaydb.Agent) 
 			return err
 		}
 		var done bool
-		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		err := pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
 			var err error
 			done, err = purgeAgentBatch(ctx, tx, agent, &cursor)
+			if err != nil || !done {
+				return err
+			}
+			_, err = river.JobCompleteTx[*riverpgxv5.Driver](ctx, tx, job)
 			return err
 		})
 		if err != nil || done {
 			return err
+		}
+		if time.Now().After(deadline) {
+			return river.JobSnooze(time.Second)
 		}
 	}
 }
@@ -49,7 +110,7 @@ func purgeAgentBatch(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, curs
 	scope, err := q.GatewayLockPurgeAgent(ctx, gatewaydb.GatewayLockPurgeAgentParams{
 		TenantNamespace: agent.TenantNamespace,
 		AgentName:       agent.AgentName,
-		CreatedAt:       agent.CreatedAt,
+		JobID:           agent.DeletionJobID.Int64,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
@@ -201,5 +262,17 @@ func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, sco
 		return err
 	}
 	_, err = q.GatewayDeleteAgent(ctx, gatewaydb.GatewayDeleteAgentParams(key))
-	return err
+	if err != nil {
+		return err
+	}
+	return recordChange(ctx, q, gatewaydb.GatewayCreateEventTrailEventParams{
+		OrganizationID: scope.OrganizationID,
+		WorkspaceID:    pgtype.Text{String: scope.WorkspaceID, Valid: true},
+		ActorType:      gatewaydb.EventTrailActorSystem,
+		TargetType:     gatewaydb.EventTrailTargetAgent,
+		TargetID:       agent.AgentName,
+		Category:       "agent",
+		Action:         "agent.delete",
+		Result:         gatewaydb.EventTrailResultSucceeded,
+	}, []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: agent.AgentName}}, []gatewayapi.EventTrailField{})
 }

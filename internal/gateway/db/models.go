@@ -921,10 +921,13 @@ func (ns NullWorkspaceType) Value() (driver.Value, error) {
 }
 
 type Agent struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	AgentName       string    `json:"agent_name"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	TenantNamespace string             `json:"tenant_namespace"`
+	AgentName       string             `json:"agent_name"`
+	CreatedAt       time.Time          `json:"created_at"`
+	UpdatedAt       time.Time          `json:"updated_at"`
+	KubernetesUid   string             `json:"kubernetes_uid"`
+	DeletingAt      pgtype.Timestamptz `json:"deleting_at"`
+	DeletionJobID   pgtype.Int8        `json:"deletion_job_id"`
 }
 
 type AgentOwner struct {

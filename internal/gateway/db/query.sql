@@ -189,11 +189,16 @@ WHERE tenant_namespace = $1
 -- name: GatewaySetPurgeLockTimeout :exec
 SET LOCAL lock_timeout = '250ms';
 
+-- name: GatewayGetDeletingAgent :one
+SELECT * FROM agents
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  AND deletion_job_id = @job_id::bigint AND deleting_at IS NOT NULL;
+
 -- name: GatewayLockPurgeAgent :one
 SELECT coalesce(w.id, '')::text AS workspace_id, coalesce(w.organization_id, '')::text AS organization_id
 FROM agents a LEFT JOIN workspaces w ON w.namespace = a.tenant_namespace
 WHERE a.tenant_namespace = @tenant_namespace AND a.agent_name = @agent_name
-  AND a.created_at = @created_at
+  AND a.deletion_job_id = @job_id::bigint AND a.deleting_at IS NOT NULL
 FOR NO KEY UPDATE OF a;
 
 -- name: GatewayLockPurgeTraces :many

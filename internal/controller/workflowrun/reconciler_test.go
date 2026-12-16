@@ -15,6 +15,7 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -775,6 +776,32 @@ func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
 	run, err = h.reconcile()
 	if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
 		t.Fatalf("phase = %q, err = %v, want Running once the Agent is ready", run.Status.Phase, err)
+	}
+}
+
+func TestTerminatingAgentDoesNotBlockRunFinalization(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	ctx := t.Context()
+	var agent agentzv1alpha1.Agent
+	key := client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}
+	if err := h.r.Get(ctx, key, &agent); err != nil {
+		t.Fatal(err)
+	}
+	agent.Finalizers = []string{metav1.FinalizerDeleteDependents}
+	if err := h.r.Update(ctx, &agent); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.Delete(ctx, &agent); err != nil {
+		t.Fatal(err)
+	}
+	h.agent.asleep = true
+	if err := h.r.Delete(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reconcile(); !apierrors.IsNotFound(err) {
+		t.Fatalf("run still blocks foreground deletion: %v", err)
 	}
 }
 

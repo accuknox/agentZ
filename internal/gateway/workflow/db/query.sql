@@ -131,7 +131,7 @@ ORDER BY updated_at DESC, agent_name ASC, workflow_name ASC;
 
 -- name: WorkflowLockAgent :one
 SELECT agent_name FROM agents
-WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND deleting_at IS NULL
 FOR UPDATE;
 
 -- name: WorkflowLockDefinitions :many
@@ -215,7 +215,11 @@ ORDER BY ordinal ASC, id ASC;
 
 -- name: RunEvaluationCreate :one
 INSERT INTO workflow_run_evaluations (id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, request, result)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+WHERE EXISTS (
+  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.deleting_at IS NULL
+  FOR KEY SHARE
+)
 ON CONFLICT (id) DO NOTHING RETURNING *;
 
 -- name: RunEvaluationGet :one
@@ -246,6 +250,9 @@ WHERE id=(
   SELECT e.id FROM workflow_run_evaluations e
   WHERE (e.state IN ('queued','running') OR e.delete_requested)
     AND e.lease_until < now()
+    AND EXISTS (
+      SELECT FROM agents a WHERE a.tenant_namespace=e.tenant_namespace AND a.agent_name=e.agent_name AND a.deleting_at IS NULL
+    )
     AND (e.cancel_requested OR e.delete_requested)=sqlc.arg(cleanup)::boolean
   ORDER BY e.lease_until FOR UPDATE SKIP LOCKED LIMIT 1
 ) RETURNING *;
@@ -283,3 +290,58 @@ WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND s
 
 -- name: WorkflowClearNodes :exec
 DELETE FROM workflow_nodes WHERE tenant_namespace= @tenant_namespace AND agent_name= @agent_name AND workflow_name= @workflow_name;
+
+-- name: WorkflowPurgeAgentData :one
+WITH evaluations AS (
+  DELETE FROM workflow_run_evaluations d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_run_evaluations r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.workflow_name, r.created_at DESC LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), edges AS (
+  DELETE FROM workflow_edges d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_edges r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.workflow_name, r.source_node_name LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), tools AS (
+  DELETE FROM workflow_node_preferred_tools d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_node_preferred_tools r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.workflow_name, r.node_name, r.ordinal LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), skills AS (
+  DELETE FROM workflow_node_preferred_skills d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_node_preferred_skills r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.workflow_name, r.node_name, r.ordinal LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM evaluations)
+    OR EXISTS (SELECT FROM edges)
+    OR EXISTS (SELECT FROM tools)
+    OR EXISTS (SELECT FROM skills))::boolean;
+
+-- name: WorkflowPurgeAgentNodes :execrows
+DELETE FROM workflow_nodes d
+WHERE d.ctid = ANY(ARRAY(
+  SELECT r.ctid FROM workflow_nodes r
+  WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+  ORDER BY r.workflow_name, r.node_name LIMIT @batch_size FOR UPDATE
+));
+
+-- name: WorkflowPurgeAgentDefinitions :execrows
+DELETE FROM workflows d
+WHERE d.ctid = ANY(ARRAY(
+  SELECT r.ctid FROM workflows r
+  WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+  ORDER BY r.workflow_name LIMIT @batch_size FOR UPDATE
+));

@@ -7290,7 +7290,12 @@ export type DeleteAgentData = {
      */
     agentName: AgentName
   }
-  query?: never
+  query: {
+    /**
+     * Creation time of the Agent selected for deletion.
+     */
+    created_at: string
+  }
   url: "/api/agent/{agentName}"
 }
 
@@ -7305,6 +7310,10 @@ export type DeleteAgentErrors = {
    */
   404: Error
   /**
+   * The agent was replaced or a chat is locked.
+   */
+  409: Error
+  /**
    * A workflow is locked. A user must unlock it in Workflows before retrying.
    */
   423: Error
@@ -7318,12 +7327,10 @@ export type DeleteAgentError = DeleteAgentErrors[keyof DeleteAgentErrors]
 
 export type DeleteAgentResponses = {
   /**
-   * Agent was deleted.
+   * Access revoked. The agent's name stays reserved until cleanup finishes.
    */
-  204: void
+  202: unknown
 }
-
-export type DeleteAgentResponse = DeleteAgentResponses[keyof DeleteAgentResponses]
 
 export type UpdateAgentData = {
   body: UpdateAgentRequest
@@ -10187,6 +10194,10 @@ export type DeleteSecretErrors = {
    *
    */
   404: Error
+  /**
+   * A secret is awaiting its cleanup finalizer. Retry shortly.
+   */
+  409: Error
   /**
    * The request Content-Type is not supported by this operation.
    */

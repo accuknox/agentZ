@@ -21,6 +21,9 @@ WHERE id=(
   SELECT e.id FROM workflow_run_evaluations e
   WHERE (e.state IN ('queued','running') OR e.delete_requested)
     AND e.lease_until < now()
+    AND EXISTS (
+      SELECT FROM agents a WHERE a.tenant_namespace=e.tenant_namespace AND a.agent_name=e.agent_name AND a.deleting_at IS NULL
+    )
     AND (e.cancel_requested OR e.delete_requested)=$2::boolean
   ORDER BY e.lease_until FOR UPDATE SKIP LOCKED LIMIT 1
 ) RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, cancel_requested, delete_requested, lease_token, lease_until, created_at, updated_at
@@ -57,7 +60,11 @@ func (q *Queries) RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaim
 
 const runEvaluationCreate = `-- name: RunEvaluationCreate :one
 INSERT INTO workflow_run_evaluations (id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, request, result)
-VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
+WHERE EXISTS (
+  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.deleting_at IS NULL
+  FOR KEY SHARE
+)
 ON CONFLICT (id) DO NOTHING RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, cancel_requested, delete_requested, lease_token, lease_until, created_at, updated_at
 `
 
@@ -903,7 +910,7 @@ func (q *Queries) WorkflowListSummaries(ctx context.Context, arg WorkflowListSum
 
 const workflowLockAgent = `-- name: WorkflowLockAgent :one
 SELECT agent_name FROM agents
-WHERE tenant_namespace = $1 AND agent_name = $2
+WHERE tenant_namespace = $1 AND agent_name = $2 AND deleting_at IS NULL
 FOR UPDATE
 `
 
@@ -957,6 +964,105 @@ func (q *Queries) WorkflowLockDefinitions(ctx context.Context, arg WorkflowLockD
 		return nil, err
 	}
 	return items, nil
+}
+
+const workflowPurgeAgentData = `-- name: WorkflowPurgeAgentData :one
+WITH evaluations AS (
+  DELETE FROM workflow_run_evaluations d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_run_evaluations r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.workflow_name, r.created_at DESC LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+), edges AS (
+  DELETE FROM workflow_edges d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_edges r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.workflow_name, r.source_node_name LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+), tools AS (
+  DELETE FROM workflow_node_preferred_tools d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_node_preferred_tools r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.workflow_name, r.node_name, r.ordinal LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+), skills AS (
+  DELETE FROM workflow_node_preferred_skills d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_node_preferred_skills r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.workflow_name, r.node_name, r.ordinal LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM evaluations)
+    OR EXISTS (SELECT FROM edges)
+    OR EXISTS (SELECT FROM tools)
+    OR EXISTS (SELECT FROM skills))::boolean
+`
+
+type WorkflowPurgeAgentDataParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+	BatchSize       int32  `json:"batch_size"`
+}
+
+func (q *Queries) WorkflowPurgeAgentData(ctx context.Context, arg WorkflowPurgeAgentDataParams) (bool, error) {
+	row := q.db.QueryRow(ctx, workflowPurgeAgentData, arg.TenantNamespace, arg.AgentName, arg.BatchSize)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const workflowPurgeAgentDefinitions = `-- name: WorkflowPurgeAgentDefinitions :execrows
+DELETE FROM workflows d
+WHERE d.ctid = ANY(ARRAY(
+  SELECT r.ctid FROM workflows r
+  WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+  ORDER BY r.workflow_name LIMIT $3 FOR UPDATE
+))
+`
+
+type WorkflowPurgeAgentDefinitionsParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+	BatchSize       int32  `json:"batch_size"`
+}
+
+func (q *Queries) WorkflowPurgeAgentDefinitions(ctx context.Context, arg WorkflowPurgeAgentDefinitionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, workflowPurgeAgentDefinitions, arg.TenantNamespace, arg.AgentName, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const workflowPurgeAgentNodes = `-- name: WorkflowPurgeAgentNodes :execrows
+DELETE FROM workflow_nodes d
+WHERE d.ctid = ANY(ARRAY(
+  SELECT r.ctid FROM workflow_nodes r
+  WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+  ORDER BY r.workflow_name, r.node_name LIMIT $3 FOR UPDATE
+))
+`
+
+type WorkflowPurgeAgentNodesParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+	BatchSize       int32  `json:"batch_size"`
+}
+
+func (q *Queries) WorkflowPurgeAgentNodes(ctx context.Context, arg WorkflowPurgeAgentNodesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, workflowPurgeAgentNodes, arg.TenantNamespace, arg.AgentName, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const workflowSetLock = `-- name: WorkflowSetLock :exec

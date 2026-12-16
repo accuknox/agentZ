@@ -1625,7 +1625,7 @@ export const uploadBrowserFile = <ThrowOnError extends boolean = false>(
   )
 
 /**
- * Delete an Agent resource.
+ * Queue an Agent for deletion.
  */
 export const deleteAgent = <ThrowOnError extends boolean = false>(
   options: Options<DeleteAgentData, ThrowOnError>

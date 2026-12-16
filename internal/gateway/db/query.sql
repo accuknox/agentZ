@@ -4,6 +4,7 @@ SELECT EXISTS(
   FROM agents
   WHERE tenant_namespace = $1
     AND agent_name = $2
+    AND deleting_at IS NULL
 );
 
 -- name: GatewayListGuardrailEventSources :many
@@ -163,11 +164,39 @@ INSERT INTO agents(tenant_namespace, agent_name)
 VALUES (@tenant_namespace, @agent_name)
 RETURNING *;
 
+-- name: GatewaySetAgentUID :exec
+UPDATE agents SET kubernetes_uid = @uid
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name;
+
+-- name: GatewayGetAgentForDeletion :one
+SELECT * FROM agents WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name;
+
+-- name: GatewayLockAgentDeletion :one
+SELECT sqlc.embed(a), w.id AS workspace_id, w.organization_id
+FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
+WHERE a.tenant_namespace = @tenant_namespace AND a.agent_name = @agent_name
+  AND a.created_at = @created_at
+FOR UPDATE OF a;
+
+-- name: GatewayMarkAgentDeleting :exec
+WITH marked AS (
+  UPDATE agents SET deleting_at = coalesce(deleting_at, now()),
+    kubernetes_uid = @uid, deletion_job_id = @job_id::bigint
+  WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  RETURNING agent_name
+)
+SELECT pg_notify('agentz_stream_authorization', '') FROM marked;
+
+-- name: GatewayOverdueAgentDeletions :many
+SELECT tenant_namespace, agent_name, deletion_job_id, deleting_at FROM agents
+WHERE deleting_at < now() - interval '15 minutes';
+
 -- name: GatewayTouchAgent :one
 UPDATE agents
 SET updated_at = sqlc.arg(updated_at)
 WHERE tenant_namespace = sqlc.arg(tenant_namespace)
   AND agent_name = sqlc.arg(agent_name)
+  AND deleting_at IS NULL
 RETURNING *;
 
 -- name: GatewayNotifyChatSessionPolicy :exec
@@ -181,14 +210,159 @@ SELECT agent_name FROM agents
 WHERE tenant_namespace = $1 AND agent_name = $2
 FOR UPDATE;
 
--- name: GatewayDeleteAgent :execrows
+-- name: GatewayDeleteAgent :exec
 DELETE FROM agents
 WHERE tenant_namespace = $1
   AND agent_name = $2;
 
--- name: GatewayDeleteWorkspaceAgents :execrows
-DELETE FROM agents
-WHERE tenant_namespace = $1;
+-- name: GatewaySetPurgeLockTimeout :exec
+SET LOCAL lock_timeout = '250ms';
+
+-- name: GatewayGetDeletingAgent :one
+SELECT * FROM agents
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  AND deletion_job_id = @job_id::bigint AND deleting_at IS NOT NULL;
+
+-- name: GatewayLockPurgeAgent :one
+SELECT coalesce(w.id, '')::text AS workspace_id, coalesce(w.organization_id, '')::text AS organization_id
+FROM agents a LEFT JOIN workspaces w ON w.namespace = a.tenant_namespace
+WHERE a.tenant_namespace = @tenant_namespace AND a.agent_name = @agent_name
+  AND a.deletion_job_id = @job_id::bigint AND a.deleting_at IS NOT NULL
+FOR NO KEY UPDATE OF a;
+
+-- name: GatewayLockPurgeTraces :many
+SELECT trace_id, started_at FROM observer_traces
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  AND (started_at, trace_id) < (coalesce(sqlc.narg(before_time)::timestamptz, 'infinity'), @before_trace::bytea)
+ORDER BY started_at DESC, trace_id DESC
+LIMIT @batch_size FOR UPDATE;
+
+-- name: GatewayPurgeTraceChildren :one
+WITH spans AS (
+  DELETE FROM observer_trace_spans sp
+  USING (
+    SELECT s.id, s.start_time FROM observer_trace_spans s
+    WHERE s.tenant_namespace = @tenant_namespace AND s.agent_name = @agent_name
+      AND s.trace_id = ANY(@traces::bytea[])
+    LIMIT @batch_size FOR UPDATE
+  ) batch
+  WHERE (sp.id, sp.start_time) = (batch.id, batch.start_time)
+  RETURNING 1
+), sessions AS (
+  DELETE FROM observer_trace_sessions
+  WHERE ctid = ANY(ARRAY(
+    SELECT s.ctid FROM observer_trace_sessions s
+    WHERE s.trace_id = ANY(@traces::bytea[])
+      AND s.tenant_namespace = @tenant_namespace AND s.agent_name = @agent_name
+    LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM spans) OR EXISTS (SELECT FROM sessions))::boolean;
+
+-- name: GatewayPurgeTraces :execrows
+DELETE FROM observer_traces t
+WHERE t.tenant_namespace = @tenant_namespace AND t.agent_name = @agent_name
+  AND t.trace_id = ANY(@traces::bytea[])
+  AND NOT EXISTS (SELECT FROM observer_trace_spans s WHERE s.trace_id = t.trace_id)
+  AND NOT EXISTS (SELECT FROM observer_trace_sessions s WHERE s.trace_id = t.trace_id);
+
+-- name: GatewayHasAgentTraces :one
+SELECT (EXISTS (SELECT FROM observer_traces t WHERE t.tenant_namespace = @tenant_namespace AND t.agent_name = @agent_name)
+    OR EXISTS (SELECT FROM observer_trace_spans t WHERE t.tenant_namespace = @tenant_namespace AND t.agent_name = @agent_name)
+    OR EXISTS (SELECT FROM observer_trace_sessions t WHERE t.tenant_namespace = @tenant_namespace AND t.agent_name = @agent_name))::boolean;
+
+-- name: GatewayPurgeAgentEvents :one
+WITH process AS (
+  DELETE FROM observer_process_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_process_events r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.event_time DESC, r.id DESC LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), file AS (
+  DELETE FROM observer_file_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_file_events r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.event_time DESC, r.id DESC LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), network AS (
+  DELETE FROM observer_network_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_network_events r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.event_time DESC, r.id DESC LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), invocations AS (
+  DELETE FROM observer_mcp_tool_invocations d
+  USING (
+    SELECT r.id, r.start_time FROM observer_mcp_tool_invocations r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.start_time DESC LIMIT @batch_size FOR UPDATE
+  ) batch
+  WHERE (d.id, d.start_time) = (batch.id, batch.start_time)
+  RETURNING 1
+), last_called AS (
+  DELETE FROM observer_mcp_tool_last_called d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_mcp_tool_last_called r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    ORDER BY r.mcp_connection_name, r.tool_name LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM process)
+    OR EXISTS (SELECT FROM file)
+    OR EXISTS (SELECT FROM network)
+    OR EXISTS (SELECT FROM invocations)
+    OR EXISTS (SELECT FROM last_called))::boolean;
+
+-- name: GatewayPurgeStepDeliveries :execrows
+DELETE FROM chat_step_deliveries d
+WHERE d.ctid = ANY(ARRAY(
+  SELECT step.ctid FROM chat_inputs i JOIN chat_step_deliveries step ON step.input_id = i.id
+  WHERE i.workspace_id = @workspace_id AND i.agent_name = @agent_name
+  LIMIT @batch_size FOR UPDATE OF step
+));
+
+-- name: GatewayPurgeAgentChatData :one
+WITH inputs AS (
+  DELETE FROM chat_inputs d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM chat_inputs r
+    WHERE r.workspace_id = @workspace_id AND r.agent_name = @agent_name
+    ORDER BY r.session_id LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), participants AS (
+  DELETE FROM chat_session_participants d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM chat_session_participants r
+    WHERE r.workspace_id = @workspace_id AND r.agent_name = @agent_name
+    ORDER BY r.session_id, r.user_id LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+), shares AS (
+  DELETE FROM agent_shares d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM agent_shares r
+    WHERE r.workspace_id = @workspace_id AND r.agent_name = @agent_name
+    LIMIT @batch_size FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM inputs)
+    OR EXISTS (SELECT FROM participants)
+    OR EXISTS (SELECT FROM shares))::boolean;
+
+-- name: GatewayListCleanupAgents :many
+SELECT agent_name, (deleting_at IS NOT NULL)::boolean AS deleting
+FROM agents WHERE tenant_namespace = $1
+ORDER BY agent_name;
 
 -- name: GatewayDeleteSessionTraces :execrows
 DELETE FROM observer_traces ot
@@ -328,7 +502,8 @@ GROUP BY changed.workspace_id, project.owner_id;
 -- Agents with a turn the mirror has shown running since before stale_before.
 SELECT DISTINCT s.workspace_id, s.agent_name, w.namespace
 FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
-WHERE s.status <> 'idle' AND s.updated_at < @stale_before;
+JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name
+WHERE a.deleting_at IS NULL AND s.status <> 'idle' AND s.updated_at < @stale_before;
 
 -- name: GatewayMarkChatSessionBusy :exec
 -- A turn the gateway starts shows in the mirror without a status reader, so
@@ -420,11 +595,15 @@ LEFT JOIN coding_threads thread ON thread.workspace_id = changed.workspace_id
 LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
 LEFT JOIN coding_projects project ON project.id = tree.project_id;
 
--- name: GatewayDeleteAgentChatSessions :exec
+-- name: GatewayDeleteAgentChatSessions :execrows
 WITH changed AS (
 DELETE FROM chat_sessions
-WHERE chat_sessions.workspace_id = sqlc.arg(workspace_id)
-  AND chat_sessions.agent_name = sqlc.arg(agent_name)
+WHERE chat_sessions.workspace_id = @workspace_id AND chat_sessions.agent_name = @agent_name
+  AND chat_sessions.session_id = ANY(ARRAY(
+    SELECT s.session_id FROM chat_sessions s
+    WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
+    ORDER BY s.session_id LIMIT @batch_size FOR UPDATE
+  ))
 RETURNING chat_sessions.workspace_id, chat_sessions.agent_name, chat_sessions.session_id
 )
 SELECT pg_notify('agentz_chat_sessions', changed.workspace_id || COALESCE('/' || project.owner_id, ''))
@@ -859,11 +1038,15 @@ INSERT INTO workspace_chat_preferences(
 VALUES (
   sqlc.arg(workspace_id),
   sqlc.arg(user_id),
-  sqlc.narg(agent_name),
+  (SELECT a.agent_name FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
+   WHERE w.id = sqlc.arg(workspace_id) AND a.agent_name = sqlc.narg(agent_name) AND a.deleting_at IS NULL
+   FOR KEY SHARE OF a),
   sqlc.arg(participant_user_ids),
   sqlc.arg(include_workflow_runs),
   sqlc.arg(group_by),
-  sqlc.narg(last_agent_name)
+  (SELECT a.agent_name FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
+   WHERE w.id = sqlc.arg(workspace_id) AND a.agent_name = sqlc.narg(last_agent_name) AND a.deleting_at IS NULL
+   FOR KEY SHARE OF a)
 )
 ON CONFLICT (workspace_id, user_id) DO UPDATE SET
   agent_name = EXCLUDED.agent_name,
@@ -874,27 +1057,11 @@ ON CONFLICT (workspace_id, user_id) DO UPDATE SET
   updated_at = NOW()
 RETURNING *;
 
--- name: GatewayListAgents :many
-SELECT *
-FROM agents
-WHERE tenant_namespace = $1
-ORDER BY
-  CASE WHEN sqlc.arg(sort_by)::text = 'name'
-    AND NOT sqlc.arg(sort_desc)::boolean THEN agent_name END ASC,
-  CASE WHEN sqlc.arg(sort_by)::text = 'name'
-    AND sqlc.arg(sort_desc)::boolean THEN agent_name END DESC,
-  CASE WHEN sqlc.arg(sort_by)::text = 'created_at'
-    AND NOT sqlc.arg(sort_desc)::boolean THEN created_at END ASC,
-  CASE WHEN sqlc.arg(sort_by)::text = 'created_at'
-    AND sqlc.arg(sort_desc)::boolean THEN created_at END DESC,
-  CASE WHEN sqlc.arg(sort_desc)::boolean THEN agent_name END DESC,
-  agent_name ASC
-LIMIT sqlc.arg(page_size) OFFSET sqlc.arg(page_offset);
-
 -- name: GatewayListAgentsByName :many
 SELECT *
 FROM agents
 WHERE tenant_namespace = $1
+  AND deleting_at IS NULL
   AND agent_name = ANY($2::text[])
 ORDER BY
   CASE WHEN sqlc.arg(sort_by)::text = 'name'
@@ -1736,9 +1903,13 @@ SELECT
   created_at,
   updated_at
 FROM agent_owners
-WHERE organization_id = sqlc.arg(organization_id)
-  AND workspace_id = sqlc.arg(workspace_id)
-  AND agent_name = sqlc.arg(agent_name);
+WHERE agent_owners.organization_id = sqlc.arg(organization_id)
+  AND agent_owners.workspace_id = sqlc.arg(workspace_id)
+  AND agent_owners.agent_name = sqlc.arg(agent_name)
+  AND EXISTS (
+    SELECT FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
+    WHERE w.id = agent_owners.workspace_id AND a.agent_name = agent_owners.agent_name AND a.deleting_at IS NULL
+  );
 
 -- name: GatewayLockAgentOwner :one
 SELECT
@@ -1750,12 +1921,17 @@ SELECT
   created_at,
   updated_at
 FROM agent_owners
-WHERE organization_id = sqlc.arg(organization_id)
-  AND workspace_id = sqlc.arg(workspace_id)
-  AND agent_name = sqlc.arg(agent_name)
+WHERE agent_owners.organization_id = sqlc.arg(organization_id)
+  AND agent_owners.workspace_id = sqlc.arg(workspace_id)
+  AND agent_owners.agent_name = sqlc.arg(agent_name)
+  AND EXISTS (
+    SELECT FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
+    WHERE w.id = agent_owners.workspace_id AND a.agent_name = agent_owners.agent_name AND a.deleting_at IS NULL
+    FOR KEY SHARE OF a
+  )
 FOR UPDATE;
 
--- name: GatewayDeleteAgentOwner :execrows
+-- name: GatewayDeleteAgentOwner :exec
 DELETE FROM agent_owners
 WHERE organization_id = sqlc.arg(organization_id)
   AND workspace_id = sqlc.arg(workspace_id)
@@ -1767,6 +1943,9 @@ SELECT
   agent_owners.owner_user_id,
   agent_share_grants.capability
 FROM agent_owners
+JOIN workspaces w ON w.id = agent_owners.workspace_id AND w.organization_id = agent_owners.organization_id
+JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = agent_owners.agent_name
+  AND (a.deleting_at IS NULL OR @include_deleting::boolean)
 LEFT JOIN agent_shares
   ON agent_shares.organization_id = agent_owners.organization_id
   AND agent_shares.workspace_id = agent_owners.workspace_id
@@ -2140,40 +2319,17 @@ RETURNING
   cleanup_jobs.updated_at,
   cleanup_jobs.completed_at;
 
--- name: GatewayCompleteCleanupJob :execrows
+-- name: GatewayReleaseCleanupJob :execrows
 UPDATE cleanup_jobs
 SET
-  state = 'succeeded',
-  lease_token = NULL,
-  lease_expires_at = NULL,
-  last_error = NULL,
-  updated_at = sqlc.arg(completed_at),
-  completed_at = sqlc.arg(completed_at)
-WHERE id = sqlc.arg(id)
-  AND state = 'running'
-  AND lease_token = sqlc.arg(lease_token);
-
--- name: GatewayRetryCleanupJob :execrows
-UPDATE cleanup_jobs
-SET
-  state = 'retrying',
+  state = sqlc.arg(state),
+  attempts = sqlc.arg(attempts),
   next_attempt_at = sqlc.arg(next_attempt_at),
   lease_token = NULL,
   lease_expires_at = NULL,
   last_error = sqlc.arg(last_error),
-  updated_at = sqlc.arg(updated_at)
-WHERE id = sqlc.arg(id)
-  AND state = 'running'
-  AND lease_token = sqlc.arg(lease_token);
-
--- name: GatewayFailCleanupJob :execrows
-UPDATE cleanup_jobs
-SET
-  state = 'failed',
-  lease_token = NULL,
-  lease_expires_at = NULL,
-  last_error = sqlc.arg(last_error),
-  updated_at = sqlc.arg(failed_at)
+  updated_at = sqlc.arg(updated_at),
+  completed_at = sqlc.arg(completed_at)
 WHERE id = sqlc.arg(id)
   AND state = 'running'
   AND lease_token = sqlc.arg(lease_token);
@@ -3005,6 +3161,10 @@ SELECT
 SELECT DISTINCT ON ((workspace_id || '/' || agent_name || '/' || session_id)) * FROM chat_inputs
 WHERE (state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL)
  OR (origin <> 'user' AND state='delivered' AND completed_at IS NULL))
+ AND EXISTS (
+   SELECT FROM workspaces w JOIN agents a ON a.tenant_namespace = w.namespace
+   WHERE w.id = chat_inputs.workspace_id AND a.agent_name = chat_inputs.agent_name AND a.deleting_at IS NULL
+ )
  AND (workspace_id || '/' || agent_name || '/' || session_id) > @after_key::text
 ORDER BY (workspace_id || '/' || agent_name || '/' || session_id),
  CASE
@@ -3784,6 +3944,7 @@ SELECT * FROM changed;
 -- name: GatewayPendingChatCleanup :many
 SELECT sqlc.embed(s), w.organization_id, w.namespace, COALESCE(o.owner_user_id, '')::text AS author_id
 FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
+JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name AND a.deleting_at IS NULL
 LEFT JOIN agent_owners o ON o.workspace_id = s.workspace_id AND o.agent_name = s.agent_name
 LEFT JOIN chat_input_sessions i ON i.workspace_id = s.workspace_id
  AND i.agent_name = s.agent_name AND i.session_id = s.session_id
@@ -3844,10 +4005,9 @@ WITH changed AS (
 )
 SELECT pg_notify('agentz_chat_sessions', workspace_id) FROM changed;
 
--- name: GatewayLockAgentChatSessions :many
-SELECT locked FROM chat_sessions
-WHERE workspace_id = @workspace_id AND agent_name = @agent_name
-FOR UPDATE;
+-- name: GatewayHasLockedAgentChats :one
+SELECT EXISTS (SELECT FROM chat_sessions
+  WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND locked);
 
 -- name: GatewayListCopilotStudioIntegrations :many
 SELECT i.* FROM copilot_studio_integrations i
@@ -3877,7 +4037,7 @@ WHERE i.id = @id AND w.deleted_at IS NULL AND w.state = 'ready';
 
 -- name: GatewayRevokeWorkspaceCopilotStudioIntegrations :exec
 UPDATE copilot_studio_integrations SET enabled = false
-WHERE workspace_id = @workspace_id AND organization_id = @organization_id;
+WHERE workspace_id = @workspace_id AND organization_id = @organization_id AND enabled;
 
 -- name: GatewaySaveCopilotStudioIntegration :one
 WITH notification AS (
@@ -3974,6 +4134,7 @@ WHERE i.id = @id AND i.workspace_id = @workspace_id AND i.agent_name = @agent_na
 -- name: GatewayStepDestination :one
 SELECT s.workspace_id FROM chat_sessions s
 JOIN workspaces w ON w.id = s.workspace_id
+JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name AND a.deleting_at IS NULL
 WHERE w.namespace = @namespace AND s.agent_name = @agent_name AND s.session_id = @session_id
   AND s.generation = @generation AND NOT s.deleting;
 

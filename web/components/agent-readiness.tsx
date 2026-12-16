@@ -16,7 +16,6 @@ import {
   type Agent,
   type AgentStatus,
   type AgentWakeStage,
-  type WatchAgentsResponse,
 } from "@/lib/gateway/client"
 import {
   experimental_streamedQuery as streamedQuery,
@@ -37,30 +36,38 @@ export function watchAgentsQueryOptions(
   return queryOptions({
     placeholderData: initialAgents,
     queryFn: streamedQuery<
-      WatchAgentsResponse,
+      Agent[],
       Agent[],
       readonly ["watchAgents", string, Agent["name"][] | undefined]
     >({
       initialValue: initialAgents,
-      refetchMode: "reset",
-      reducer: (agents, event) => {
-        const byName = new Map(agents.map((agent) => [agent.name, agent]))
-        for (const agent of event.agents) {
-          if (agent.status === "DELETED") byName.delete(agent.name)
-          else byName.set(agent.name, agent)
-        }
-        return [...byName.values()]
-      },
+      refetchMode: "append",
+      reducer: (_, agents) => agents,
       streamFn: ({ signal }) =>
         follow(signal, async (connection) => {
+          let deleted = false
           const { stream } = await watchAgents({
             baseUrl: await getGatewayBaseURL(),
             body: agentNames === undefined ? undefined : { agent_names: agentNames },
             headers: { "X-AgentZ-Workspace-ID": workspaceId },
             signal: connection,
             sseMaxRetryAttempts: 1,
+            onSseEvent: (event) => {
+              deleted = event.event === "DELETE"
+            },
           })
-          return stream
+          return (async function* () {
+            // Keep the server page order. Only rows in this connection's snapshot are live.
+            const byName = new Map<string, Agent | undefined>(
+              initialAgents.map(({ name }) => [name, undefined])
+            )
+            for await (const event of stream) {
+              for (const agent of event.agents) {
+                byName.set(agent.name, deleted ? undefined : agent)
+              }
+              yield [...byName.values()].filter((agent) => agent !== undefined)
+            }
+          })()
         }),
     }),
     queryKey: ["watchAgents", workspaceId, agentNames] as const,

@@ -21,6 +21,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// SecretFinalizer holds the Secret until its OpenBao record is removed.
+const SecretFinalizer = "agentz.accuknox.com/secret"
+
 const (
 	// SecretTypeStatic stores a static secret value in OpenBao.
 	SecretTypeStatic SecretType = "Static"

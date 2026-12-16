@@ -1,3 +1,6 @@
+CREATE UNIQUE INDEX dashboard_workspace_identity_idx
+ON workspaces(id, organization_id, namespace);
+
 CREATE TABLE dashboards (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   tenant_namespace TEXT NOT NULL,
@@ -13,8 +16,9 @@ CREATE TABLE dashboards (
   UNIQUE (tenant_namespace, workspace_id, agent_name, name),
   FOREIGN KEY (tenant_namespace, agent_name)
     REFERENCES agents(tenant_namespace, agent_name) ON DELETE CASCADE,
-  FOREIGN KEY (workspace_id, agent_name, organization_id)
-    REFERENCES agent_owners(workspace_id, agent_name, organization_id) ON DELETE CASCADE
+  CONSTRAINT dashboards_workspace_fk
+    FOREIGN KEY (workspace_id, organization_id, tenant_namespace)
+    REFERENCES workspaces(id, organization_id, namespace) ON DELETE RESTRICT
 );
 
 CREATE INDEX dashboards_workspace_created_idx

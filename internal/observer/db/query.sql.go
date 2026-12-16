@@ -244,6 +244,56 @@ type InsertProcessEventsParams struct {
 	Source            string    `json:"source"`
 }
 
+const lockActiveAgents = `-- name: LockActiveAgents :many
+WITH requested AS (
+  SELECT unnest($1::text[]) AS tenant_namespace,
+         unnest($2::text[]) AS agent_name
+)
+SELECT a.tenant_namespace, a.agent_name, a.created_at, a.kubernetes_uid
+FROM agents a JOIN requested r
+  ON a.tenant_namespace = r.tenant_namespace AND a.agent_name = r.agent_name
+WHERE a.deleting_at IS NULL
+ORDER BY a.tenant_namespace, a.agent_name
+FOR KEY SHARE OF a
+`
+
+type LockActiveAgentsParams struct {
+	Namespaces []string `json:"namespaces"`
+	Names      []string `json:"names"`
+}
+
+type LockActiveAgentsRow struct {
+	TenantNamespace string    `json:"tenant_namespace"`
+	AgentName       string    `json:"agent_name"`
+	CreatedAt       time.Time `json:"created_at"`
+	KubernetesUid   string    `json:"kubernetes_uid"`
+}
+
+func (q *Queries) LockActiveAgents(ctx context.Context, arg LockActiveAgentsParams) ([]LockActiveAgentsRow, error) {
+	rows, err := q.db.Query(ctx, lockActiveAgents, arg.Namespaces, arg.Names)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []LockActiveAgentsRow{}
+	for rows.Next() {
+		var i LockActiveAgentsRow
+		if err := rows.Scan(
+			&i.TenantNamespace,
+			&i.AgentName,
+			&i.CreatedAt,
+			&i.KubernetesUid,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockAppInvocationKeys = `-- name: LockAppInvocationKeys :exec
 SELECT pg_advisory_xact_lock(hashtextextended(key, 0))
 FROM (SELECT DISTINCT unnest($1::text[]) AS key ORDER BY key) ordered

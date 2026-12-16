@@ -23,7 +23,7 @@ type shutdownStore struct {
 	err  error
 }
 
-func (s *shutdownStore) insertBatch(ctx context.Context, b batch) error {
+func (s *shutdownStore) insertBatch(ctx context.Context, b *batch) error {
 	s.err = ctx.Err()
 	s.rows += len(b.apps)
 	return s.err
@@ -61,7 +61,7 @@ type retryStore struct {
 	cancel   context.CancelFunc
 }
 
-func (s *retryStore) insertBatch(_ context.Context, b batch) error {
+func (s *retryStore) insertBatch(_ context.Context, b *batch) error {
 	s.attempts++
 	if s.attempts == 1 {
 		if s.cancel != nil {
@@ -109,7 +109,7 @@ type recoveryStore struct {
 	code        string
 }
 
-func (s *recoveryStore) insertBatch(_ context.Context, b batch) error {
+func (s *recoveryStore) insertBatch(_ context.Context, b *batch) error {
 	s.attempts++
 	if s.code != "" && s.attempts == 1 {
 		return &pgconn.PgError{Code: s.code}
@@ -247,7 +247,7 @@ type jsonbStore struct {
 	stored []observerdb.InsertAppOperationParams
 }
 
-func (s *jsonbStore) insertBatch(_ context.Context, b batch) error {
+func (s *jsonbStore) insertBatch(_ context.Context, b *batch) error {
 	for i, op := range b.apps {
 		payloads := [][]byte{op.InputMessages, op.OutputMessages, op.ToolArguments, op.ToolResult, op.ToolError}
 		for _, payload := range payloads {
@@ -302,5 +302,77 @@ func TestSinkKeepsOperationsWithUnstorablePayloads(t *testing.T) {
 	}
 	if stripped.GrantID != "telemetry-test-grant" || !stripped.InputTokens.Valid || !stripped.CostUsd.Valid {
 		t.Fatalf("operation identity or usage lost: %+v", stripped)
+	}
+}
+
+type activeAgents struct {
+	observerdb.Querier
+	rows []observerdb.LockActiveAgentsRow
+}
+
+func (a activeAgents) LockActiveAgents(context.Context, observerdb.LockActiveAgentsParams) ([]observerdb.LockActiveAgentsRow, error) {
+	return a.rows, nil
+}
+
+func TestBatchRejectsStaleAgentTelemetry(t *testing.T) {
+	now := time.Now()
+	earlier := now.Add(-time.Hour)
+	q := activeAgents{
+		rows: []observerdb.LockActiveAgentsRow{
+			{TenantNamespace: "ns", AgentName: "agent", KubernetesUid: "new", CreatedAt: now},
+			{TenantNamespace: "other", AgentName: "agent", CreatedAt: earlier},
+		},
+	}
+	b := batch{
+		processes: []observerdb.InsertProcessEventsParams{
+			{TenantNamespace: "ns", AgentName: "agent", EventTime: earlier},
+			{TenantNamespace: "other", AgentName: "agent", EventTime: earlier},
+		},
+		files: []observerdb.InsertFileEventsParams{
+			{TenantNamespace: "ns", AgentName: "deleting", EventTime: now},
+		},
+		networks: []observerdb.InsertNetworkEventsParams{
+			{TenantNamespace: "ns", AgentName: "agent", EventTime: now},
+		},
+	}
+	trace := func(namespace, uid, service string, at time.Time) traceSpanEvent {
+		t.Helper()
+		span := &tracepb.Span{
+			TraceId:           make([]byte, 16),
+			SpanId:            make([]byte, 8),
+			StartTimeUnixNano: uint64(at.UnixNano()),
+			Attributes: []*commonpb.KeyValue{
+				stringAttr(attrAgentZAgentName, "agent"),
+				stringAttr(attrSessionID, "session"),
+				stringAttr(attrAgentZAgentUID, "new"),
+			},
+		}
+		attrs := []*commonpb.KeyValue{
+			stringAttr(attrAgentZTenantNamespace, namespace),
+			stringAttr("service.name", service),
+			stringAttr(attrAgentZAgentUID, uid),
+		}
+		ev, err := traceEventFromOTLPSpan(span, attrsMap(attrs))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ev
+	}
+	b.traces = []traceSpanEvent{
+		trace("ns", "old", "opencode", now),
+		trace("ns", "", "opencode", now),
+		trace("ns", "new", "opencode", now),
+		trace("other", "", "opencode", now),
+		trace("ns", "", "agentz-mcp-gateway", now),
+		trace("ns", "", "agentz-mcp-gateway", earlier),
+	}
+	if err := b.filterAgentEvents(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.processes) != 1 || b.processes[0].TenantNamespace != "other" || len(b.files) != 0 || len(b.networks) != 1 {
+		t.Fatal("event attributed to the wrong agent generation")
+	}
+	if len(b.traces) != 3 || b.traces[0].agentUID != "new" || b.traces[1].span.TenantNamespace != "other" || !b.traces[2].mcpGateway {
+		t.Fatal("expected current native span, legacy agent span and current gateway span")
 	}
 }

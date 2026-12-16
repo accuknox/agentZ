@@ -39,7 +39,6 @@ type Querier interface {
 	GatewayCodingSessionsInDirectory(ctx context.Context, arg GatewayCodingSessionsInDirectoryParams) ([]string, error)
 	GatewayCodingWorktreeBound(ctx context.Context, worktreeID string) (bool, error)
 	GatewayCompleteBackgroundInput(ctx context.Context, arg GatewayCompleteBackgroundInputParams) (ChatInput, error)
-	GatewayCompleteCleanupJob(ctx context.Context, arg GatewayCompleteCleanupJobParams) (int64, error)
 	GatewayContinuedSteps(ctx context.Context, inputID uuid.UUID) (GatewayContinuedStepsRow, error)
 	GatewayCopilotStudioRuntimeSubjects(ctx context.Context) ([]GatewayCopilotStudioRuntimeSubjectsRow, error)
 	GatewayCopilotStudioTenants(ctx context.Context) ([]string, error)
@@ -55,9 +54,9 @@ type Querier interface {
 	GatewayCreateWorkspace(ctx context.Context, arg GatewayCreateWorkspaceParams) error
 	GatewayCreateWorkspaceAdminRole(ctx context.Context, arg GatewayCreateWorkspaceAdminRoleParams) (RoleScope, error)
 	GatewayDelayCodingGitHub(ctx context.Context, arg GatewayDelayCodingGitHubParams) error
-	GatewayDeleteAgent(ctx context.Context, arg GatewayDeleteAgentParams) (int64, error)
-	GatewayDeleteAgentChatSessions(ctx context.Context, arg GatewayDeleteAgentChatSessionsParams) error
-	GatewayDeleteAgentOwner(ctx context.Context, arg GatewayDeleteAgentOwnerParams) (int64, error)
+	GatewayDeleteAgent(ctx context.Context, arg GatewayDeleteAgentParams) error
+	GatewayDeleteAgentChatSessions(ctx context.Context, arg GatewayDeleteAgentChatSessionsParams) (int64, error)
+	GatewayDeleteAgentOwner(ctx context.Context, arg GatewayDeleteAgentOwnerParams) error
 	GatewayDeleteAgentShare(ctx context.Context, arg GatewayDeleteAgentShareParams) (int64, error)
 	GatewayDeleteChatSession(ctx context.Context, arg GatewayDeleteChatSessionParams) error
 	GatewayDeleteCodingAgentCheckouts(ctx context.Context, arg GatewayDeleteCodingAgentCheckoutsParams) error
@@ -68,7 +67,6 @@ type Querier interface {
 	GatewayDeleteExpiredEventTrailEvents(ctx context.Context, expiresBefore pgtype.Timestamptz) (int64, error)
 	GatewayDeleteOldCodingOperations(ctx context.Context) error
 	GatewayDeleteSessionTraces(ctx context.Context, arg GatewayDeleteSessionTracesParams) (int64, error)
-	GatewayDeleteWorkspaceAgents(ctx context.Context, tenantNamespace string) (int64, error)
 	GatewayDeleteWorkspaceInheritedResources(ctx context.Context, arg GatewayDeleteWorkspaceInheritedResourcesParams) (int64, error)
 	GatewayDeletingCodingProjects(ctx context.Context) ([]GatewayDeletingCodingProjectsRow, error)
 	GatewayDeletingCodingWorktree(ctx context.Context, arg GatewayDeletingCodingWorktreeParams) error
@@ -79,11 +77,11 @@ type Querier interface {
 	// The aggregate forces execution of the notification CTE.
 	GatewayExpireChatSessions(ctx context.Context, arg GatewayExpireChatSessionsParams) (GatewayExpireChatSessionsRow, error)
 	GatewayFailBackgroundInput(ctx context.Context, arg GatewayFailBackgroundInputParams) (ChatInput, error)
-	GatewayFailCleanupJob(ctx context.Context, arg GatewayFailCleanupJobParams) (int64, error)
 	GatewayFindGuardrailTraceSource(ctx context.Context, arg GatewayFindGuardrailTraceSourceParams) ([]GatewayFindGuardrailTraceSourceRow, error)
 	GatewayFinishChatCleanup(ctx context.Context, arg GatewayFinishChatCleanupParams) error
 	GatewayGetAPIKeyByHash(ctx context.Context, arg GatewayGetAPIKeyByHashParams) (GatewayGetAPIKeyByHashRow, error)
 	GatewayGetAPIKeyScopeByKey(ctx context.Context, arg GatewayGetAPIKeyScopeByKeyParams) (GatewayGetAPIKeyScopeByKeyRow, error)
+	GatewayGetAgentForDeletion(ctx context.Context, arg GatewayGetAgentForDeletionParams) (Agent, error)
 	GatewayGetAgentOwner(ctx context.Context, arg GatewayGetAgentOwnerParams) (AgentOwner, error)
 	GatewayGetAgentShare(ctx context.Context, arg GatewayGetAgentShareParams) (AgentShare, error)
 	GatewayGetAppMCPGraph(ctx context.Context, arg GatewayGetAppMCPGraphParams) ([]GatewayGetAppMCPGraphRow, error)
@@ -106,6 +104,7 @@ type Querier interface {
 	GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash string) (GatewayGetDelegationAPIKeyGrantRow, error)
 	GatewayGetDelegationAgent(ctx context.Context, clientID string) (GatewayGetDelegationAgentRow, error)
 	GatewayGetDelegationGrant(ctx context.Context, arg GatewayGetDelegationGrantParams) (GatewayGetDelegationGrantRow, error)
+	GatewayGetDeletingAgent(ctx context.Context, arg GatewayGetDeletingAgentParams) (Agent, error)
 	GatewayGetExternalAgent(ctx context.Context, clientID string) (ExternalAgent, error)
 	GatewayGetGuardrailEvent(ctx context.Context, arg GatewayGetGuardrailEventParams) (GatewayGetGuardrailEventRow, error)
 	GatewayGetGuardrailEventChart(ctx context.Context, arg GatewayGetGuardrailEventChartParams) ([]GatewayGetGuardrailEventChartRow, error)
@@ -115,6 +114,8 @@ type Querier interface {
 	GatewayGetSpanDetail(ctx context.Context, arg GatewayGetSpanDetailParams) (GatewayGetSpanDetailRow, error)
 	GatewayGetWorkspace(ctx context.Context, arg GatewayGetWorkspaceParams) (Workspace, error)
 	GatewayGetWorkspaceChatPreference(ctx context.Context, arg GatewayGetWorkspaceChatPreferenceParams) (WorkspaceChatPreference, error)
+	GatewayHasAgentTraces(ctx context.Context, arg GatewayHasAgentTracesParams) (bool, error)
+	GatewayHasLockedAgentChats(ctx context.Context, arg GatewayHasLockedAgentChatsParams) (bool, error)
 	GatewayHeadChatInput(ctx context.Context, arg GatewayHeadChatInputParams) (ChatInput, error)
 	GatewayHeartbeatCodingOperation(ctx context.Context, arg GatewayHeartbeatCodingOperationParams) (int64, error)
 	GatewayInsertWorkspaceInheritedResources(ctx context.Context, arg GatewayInsertWorkspaceInheritedResourcesParams) (int64, error)
@@ -130,7 +131,6 @@ type Querier interface {
 	GatewayListAgentRelationships(ctx context.Context, arg GatewayListAgentRelationshipsParams) ([]GatewayListAgentRelationshipsRow, error)
 	GatewayListAgentShareGrants(ctx context.Context, arg GatewayListAgentShareGrantsParams) ([]AgentShareGrant, error)
 	GatewayListAgentShares(ctx context.Context, arg GatewayListAgentSharesParams) ([]AgentShare, error)
-	GatewayListAgents(ctx context.Context, arg GatewayListAgentsParams) ([]Agent, error)
 	GatewayListAgentsByName(ctx context.Context, arg GatewayListAgentsByNameParams) ([]Agent, error)
 	GatewayListAppSessions(ctx context.Context, arg GatewayListAppSessionsParams) ([]GatewayListAppSessionsRow, error)
 	GatewayListAppSpans(ctx context.Context, arg GatewayListAppSpansParams) ([]GatewayListAppSpansRow, error)
@@ -140,6 +140,7 @@ type Querier interface {
 	GatewayListChatSessionDateGroups(ctx context.Context, arg GatewayListChatSessionDateGroupsParams) ([]string, error)
 	GatewayListChatSessionFilterUsers(ctx context.Context, arg GatewayListChatSessionFilterUsersParams) ([]GatewayListChatSessionFilterUsersRow, error)
 	GatewayListChatSessions(ctx context.Context, arg GatewayListChatSessionsParams) ([]GatewayListChatSessionsRow, error)
+	GatewayListCleanupAgents(ctx context.Context, tenantNamespace string) ([]GatewayListCleanupAgentsRow, error)
 	GatewayListCodingOperations(ctx context.Context, arg GatewayListCodingOperationsParams) ([]CodingOperation, error)
 	GatewayListCodingProjects(ctx context.Context, arg GatewayListCodingProjectsParams) ([]CodingProject, error)
 	GatewayListCodingThreads(ctx context.Context, arg GatewayListCodingThreadsParams) ([]GatewayListCodingThreadsRow, error)
@@ -182,15 +183,18 @@ type Querier interface {
 	GatewayListenStreamAuthorization(ctx context.Context) error
 	GatewayLockActiveOrganizationMember(ctx context.Context, arg GatewayLockActiveOrganizationMemberParams) (string, error)
 	GatewayLockActiveWorkspace(ctx context.Context, arg GatewayLockActiveWorkspaceParams) (string, error)
-	GatewayLockAgentChatSessions(ctx context.Context, arg GatewayLockAgentChatSessionsParams) ([]bool, error)
+	GatewayLockAgentDeletion(ctx context.Context, arg GatewayLockAgentDeletionParams) (GatewayLockAgentDeletionRow, error)
 	GatewayLockAgentOwner(ctx context.Context, arg GatewayLockAgentOwnerParams) (AgentOwner, error)
 	GatewayLockAgentRow(ctx context.Context, arg GatewayLockAgentRowParams) (string, error)
 	GatewayLockAgentShares(ctx context.Context, arg GatewayLockAgentSharesParams) ([]AgentShare, error)
 	GatewayLockCodingIdentity(ctx context.Context, id string) (string, error)
 	GatewayLockCodingWorktree(ctx context.Context, id string) error
 	GatewayLockOrganization(ctx context.Context, organizationID string) (GatewayLockOrganizationRow, error)
+	GatewayLockPurgeAgent(ctx context.Context, arg GatewayLockPurgeAgentParams) (GatewayLockPurgeAgentRow, error)
+	GatewayLockPurgeTraces(ctx context.Context, arg GatewayLockPurgeTracesParams) ([]GatewayLockPurgeTracesRow, error)
 	GatewayLockResource(ctx context.Context, arg GatewayLockResourceParams) error
 	GatewayLockTeam(ctx context.Context, arg GatewayLockTeamParams) (string, error)
+	GatewayMarkAgentDeleting(ctx context.Context, arg GatewayMarkAgentDeletingParams) error
 	GatewayMarkChatDeleting(ctx context.Context, arg GatewayMarkChatDeletingParams) (GatewayMarkChatDeletingRow, error)
 	// A turn the gateway starts shows in the mirror without a status reader, so
 	// GatewayAgentActivity always names its checkout.
@@ -198,6 +202,7 @@ type Querier interface {
 	GatewayNotifyChatInputs(ctx context.Context, arg GatewayNotifyChatInputsParams) error
 	GatewayNotifyChatSessionPolicy(ctx context.Context) error
 	GatewayNotifyCoding(ctx context.Context, arg GatewayNotifyCodingParams) error
+	GatewayOverdueAgentDeletions(ctx context.Context) ([]GatewayOverdueAgentDeletionsRow, error)
 	GatewayOwnedCodingDirectory(ctx context.Context, arg GatewayOwnedCodingDirectoryParams) (CodingWorktree, error)
 	GatewayPendingChatCleanup(ctx context.Context, afterKey string) ([]GatewayPendingChatCleanupRow, error)
 	GatewayPendingChatInputs(ctx context.Context, afterKey string) ([]ChatInput, error)
@@ -205,6 +210,11 @@ type Querier interface {
 	GatewayPruneCodingSnapshots(ctx context.Context) error
 	GatewayPruneDelegationSessions(ctx context.Context) error
 	GatewayPruneDelegationTransactions(ctx context.Context) error
+	GatewayPurgeAgentChatData(ctx context.Context, arg GatewayPurgeAgentChatDataParams) (bool, error)
+	GatewayPurgeAgentEvents(ctx context.Context, arg GatewayPurgeAgentEventsParams) (bool, error)
+	GatewayPurgeStepDeliveries(ctx context.Context, arg GatewayPurgeStepDeliveriesParams) (int64, error)
+	GatewayPurgeTraceChildren(ctx context.Context, arg GatewayPurgeTraceChildrenParams) (bool, error)
+	GatewayPurgeTraces(ctx context.Context, arg GatewayPurgeTracesParams) (int64, error)
 	GatewayReadyCodingWorktree(ctx context.Context, arg GatewayReadyCodingWorktreeParams) error
 	// A tentative inline claim wins over a continuation not sent yet, never over
 	// another tool call's claim. It returns the steps delivered some other way.
@@ -213,13 +223,13 @@ type Querier interface {
 	GatewayRecoverChatInputs(ctx context.Context, arg GatewayRecoverChatInputsParams) error
 	GatewayRefreshCodingConnection(ctx context.Context, arg GatewayRefreshCodingConnectionParams) error
 	GatewayRegisterCopilotStudioAgent(ctx context.Context, arg GatewayRegisterCopilotStudioAgentParams) (GatewayRegisterCopilotStudioAgentRow, error)
+	GatewayReleaseCleanupJob(ctx context.Context, arg GatewayReleaseCleanupJobParams) (int64, error)
 	GatewayRenameChatSession(ctx context.Context, arg GatewayRenameChatSessionParams) (int64, error)
 	GatewayRenameCodingProject(ctx context.Context, arg GatewayRenameCodingProjectParams) (int64, error)
 	GatewayResolveCodingSession(ctx context.Context, arg GatewayResolveCodingSessionParams) (GatewayResolveCodingSessionRow, error)
 	GatewayResolvePermissions(ctx context.Context, arg GatewayResolvePermissionsParams) ([]GatewayResolvePermissionsRow, error)
 	GatewayResolveWorkspaceSlug(ctx context.Context, arg GatewayResolveWorkspaceSlugParams) (GatewayResolveWorkspaceSlugRow, error)
 	GatewayResourceBusy(ctx context.Context, identity string) (bool, error)
-	GatewayRetryCleanupJob(ctx context.Context, arg GatewayRetryCleanupJobParams) (int64, error)
 	GatewayRetryWorkspaceProvisioning(ctx context.Context, arg GatewayRetryWorkspaceProvisioningParams) (int64, error)
 	GatewayRevokeScopedAPIKey(ctx context.Context, arg GatewayRevokeScopedAPIKeyParams) (int64, error)
 	GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx context.Context, arg GatewayRevokeWorkspaceCopilotStudioIntegrationsParams) error
@@ -229,7 +239,9 @@ type Querier interface {
 	GatewaySearchGroupedChatSessions(ctx context.Context, arg GatewaySearchGroupedChatSessionsParams) ([]GatewaySearchGroupedChatSessionsRow, error)
 	GatewaySeedCodingSnapshots(ctx context.Context) error
 	GatewaySessionMetadata(ctx context.Context, arg GatewaySessionMetadataParams) ([]GatewaySessionMetadataRow, error)
+	GatewaySetAgentUID(ctx context.Context, arg GatewaySetAgentUIDParams) error
 	GatewaySetChatSessionState(ctx context.Context, arg GatewaySetChatSessionStateParams) (interface{}, error)
+	GatewaySetPurgeLockTimeout(ctx context.Context) error
 	GatewaySettleChatTitle(ctx context.Context, arg GatewaySettleChatTitleParams) error
 	// Only the tool's recorded receipt confirms an inline delivery. Steps it does
 	// not list return to the continuation path.

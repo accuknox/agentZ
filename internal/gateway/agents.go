@@ -30,7 +30,6 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	workflowstore "github.com/accuknox/agentz/internal/gateway/workflow"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/tool"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -100,7 +99,9 @@ func requireAgentBoundAccess(s *Service) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			agentName := chi.URLParam(r, "agentName")
-			if agentName == "" {
+			// DeleteAgent checks both use and delete, including retries on a hidden agent.
+			deletingAgent := r.Method == http.MethodDelete && r.URL.Path == "/api/agent/"+agentName
+			if agentName == "" || deletingAgent {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -165,7 +166,7 @@ func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAcce
 	case authorization.OperationUpdateAgent:
 		return capability.Modify, nil
 	case authorization.OperationDeleteAgent:
-		return capability.Delete, nil
+		return capability.Use && capability.Delete, nil
 	case authorization.OperationShareAuthoredAgent,
 		authorization.OperationShareNonAuthoredAgent:
 		return capability.Share, nil
@@ -393,28 +394,31 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, mapKubeHTTPError("create agent", err))
 		return
 	}
-	err = createAgentEventTrail(r.Context(), q, agentEvent{
-		access: access,
-		name:   name,
-		action: "agent.create",
-		after: []gatewayapi.EventTrailField{
-			{Field: gatewayapi.EventTrailFieldName, Value: name},
-			{Field: gatewayapi.EventTrailFieldUserID, Value: access.userID},
-		},
+	err = q.GatewaySetAgentUID(r.Context(), gatewaydb.GatewaySetAgentUIDParams{
+		TenantNamespace: ns,
+		AgentName:       name,
+		Uid:             string(agt.UID),
 	})
+	if err == nil {
+		err = createAgentEventTrail(r.Context(), q, agentEvent{
+			access: access,
+			name:   name,
+			action: "agent.create",
+			after: []gatewayapi.EventTrailField{
+				{Field: gatewayapi.EventTrailFieldName, Value: name},
+				{Field: gatewayapi.EventTrailFieldUserID, Value: access.userID},
+			},
+		})
+	}
+	if err == nil {
+		if commitErr := tx.Commit(r.Context()); commitErr != nil {
+			err = fmt.Errorf("commit Agent creation: %w", commitErr)
+		}
+	}
 	if err != nil {
-		deleteErr := s.kube.client.Delete(r.Context(), agt)
+		deleteErr := s.kube.client.Delete(r.Context(), agt, client.Preconditions{UID: &agt.UID})
 		if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
 			err = fmt.Errorf("%w; rollback Kubernetes Agent: %v", err, deleteErr)
-		}
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	if commitErr := tx.Commit(r.Context()); commitErr != nil {
-		deleteErr := s.kube.client.Delete(r.Context(), agt)
-		err = fmt.Errorf("commit Agent creation: %w", commitErr)
-		if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
-			err = fmt.Errorf("commit Agent creation: %w; rollback Kubernetes Agent: %v", commitErr, deleteErr)
 		}
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -638,148 +642,6 @@ func (s *Service) restoreAgentSpec(ctx context.Context, before, updated *agentzv
 	if err != nil {
 		slog.ErrorContext(ctx, "failed to restore Agent after a failed update", "agent", key, "error", err)
 	}
-}
-
-// DeleteAgent handles DELETE /api/agent/{agentName}.
-func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	agentName, apiErr := validAgentName(agentName, "agentName")
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationDeleteAgent)
-	if apiErr != nil {
-		s.rejectResource(w, r, access, agentName, apiErr)
-		return
-	}
-	ns := access.namespace
-
-	tx, err := s.db.workflows.Begin(r.Context())
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin Agent deletion: %w", err)))
-		return
-	}
-	defer tx.Rollback(r.Context())
-
-	workflows, err := workflowstore.LockDefinitions(r.Context(), tx, ns, agentName, nil)
-	if err != nil {
-		apiutil.WriteError(w, r, workflowstore.MapMutationError(err))
-		return
-	}
-	if err := workflowstore.RequireUnlocked(workflows); err != nil {
-		apiutil.WriteError(w, r, workflowstore.MapMutationError(err))
-		return
-	}
-
-	q := gatewaydb.New(tx)
-	threads, err := q.GatewayLockAgentChatSessions(r.Context(), gatewaydb.GatewayLockAgentChatSessionsParams{
-		WorkspaceID: access.workspaceID,
-		AgentName:   agentName,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	if slices.Contains(threads, true) {
-		apiErr := apiutil.NewError(http.StatusConflict, "thread_locked", "Unlock this agent's chats before deleting it", nil)
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	_, err = q.GatewayLockAgentRow(r.Context(), gatewaydb.GatewayLockAgentRowParams{
-		TenantNamespace: ns,
-		AgentName:       agentName,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
-		return
-	}
-	owner, err := q.GatewayLockAgentOwner(r.Context(), gatewaydb.GatewayLockAgentOwnerParams{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-		AgentName:      agentName,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteError(w, r, agentNotFound(agentName))
-		return
-	}
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("lock Agent owner: %w", err)))
-		return
-	}
-	agt := &agentzv1alpha1.Agent{}
-	agt.Namespace, agt.Name = ns, agentName
-	err = s.kube.client.Delete(r.Context(), agt, client.PropagationPolicy(metav1.DeletePropagationBackground))
-	if err != nil && !apierrors.IsNotFound(err) {
-		apiutil.WriteError(w, r, mapKubeHTTPError("delete agent", err))
-		return
-	}
-
-	if err := s.deleteAgentSecretResources(r.Context(), ns, agentName); err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("delete agent secrets", err))
-		return
-	}
-
-	ownerRows, err := q.GatewayDeleteAgentOwner(r.Context(), gatewaydb.GatewayDeleteAgentOwnerParams{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-		AgentName:      agentName,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("delete agent owner", err))
-		return
-	}
-	if ownerRows != 1 {
-		apiutil.WriteError(w, r, agentNotFound(agentName))
-		return
-	}
-
-	rows, err := q.GatewayDeleteAgent(r.Context(), gatewaydb.GatewayDeleteAgentParams{
-		TenantNamespace: ns,
-		AgentName:       agentName,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("delete agent", err))
-		return
-	}
-	if rows == 0 {
-		apiutil.WriteError(w, r, apiutil.NotFound("agent not found", errAgentNotFound))
-		return
-	}
-	err = q.GatewayDeleteAgentChatSessions(r.Context(), gatewaydb.GatewayDeleteAgentChatSessionsParams{
-		WorkspaceID: access.workspaceID,
-		AgentName:   agentName,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("delete Agent chat sessions: %w", err)))
-		return
-	}
-	err = q.GatewayClearAgentChatPreferences(r.Context(), gatewaydb.GatewayClearAgentChatPreferencesParams{
-		WorkspaceID: access.workspaceID,
-		AgentName:   agentName,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("clear Agent chat preferences: %w", err)))
-		return
-	}
-	err = createAgentEventTrail(r.Context(), q, agentEvent{
-		access: access,
-		name:   agentName,
-		action: "agent.delete",
-		before: []gatewayapi.EventTrailField{
-			{Field: gatewayapi.EventTrailFieldName, Value: agentName},
-			{Field: gatewayapi.EventTrailFieldUserID, Value: owner.OwnerUserID},
-		},
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("commit Agent deletion: %w", err)))
-		return
-	}
-
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // GetAgentOwner handles GET /api/agent/{agentName}/owner.
@@ -1292,11 +1154,9 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 		agents := s.kube.resolver.agents.watch(r.Context(), access.namespace, func(agt *agentzv1alpha1.Agent) bool {
 			return len(agentNames) == 0 || slices.Contains(agentNames, agt.Name)
 		}, wake)
-		sent := sentItems[gatewayapi.Agent]{}
-		// A deletion alone does not relist: the Agent's row may outlive it
-		// until the deleting transaction commits.
-		relist := true
+		var sent sentItems[gatewayapi.Agent]
 		return &stream{update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+			relist := sent == nil
 			var deleted []gatewayapi.Agent
 			for _, c := range agents.take() {
 				if !c.deleted {
@@ -1317,30 +1177,28 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 			if !relist {
 				return 0, nil
 			}
-			relist = false
 			capabilities, err := s.agentCapabilityProjections(ctx, access, "")
 			if err != nil {
 				return 0, err
 			}
 			names := usableAgentNames(slices.Clone(agentNames), capabilities)
-			if len(names) == 0 {
-				return 0, nil
+			var items []gatewayapi.Agent
+			if len(names) > 0 {
+				items, _, err = s.listAgentItems(ctx, gatewaydb.GatewayListAgentsByNameParams{
+					TenantNamespace: access.namespace,
+					Column2:         names,
+					SortBy:          string(gatewayapi.ListAgentsParamsSortByResourceSortCreatedAt),
+					SortDesc:        true,
+					PageSize:        int32(len(names) + 1),
+				}, capabilities, 0)
+				if err != nil {
+					return 0, err
+				}
 			}
-			items, _, err := s.listAgentItems(ctx, gatewaydb.GatewayListAgentsByNameParams{
-				TenantNamespace: access.namespace,
-				Column2:         names,
-				SortBy:          string(gatewayapi.ListAgentsParamsSortByResourceSortCreatedAt),
-				SortDesc:        true,
-				PageSize:        201,
-			}, capabilities, 0)
-			if err != nil {
-				return 0, err
-			}
-			changed, err := sent.changed(items, func(item gatewayapi.Agent) string { return item.Name })
-			if err != nil || len(changed) == 0 {
-				return 0, err
-			}
-			return 0, out.send("", gatewayapi.WatchAgentsEvent{Agents: changed})
+			return 0, sent.sendChanges(out, items,
+				func(item gatewayapi.Agent) string { return item.Name },
+				func(rows []gatewayapi.Agent) any { return gatewayapi.WatchAgentsEvent{Agents: rows} },
+			)
 		}}, nil
 	})
 }
@@ -1368,10 +1226,11 @@ func (s *Service) resolveAgentUseAccess(ctx context.Context, access resourceAcce
 
 func (s *Service) agentRelationships(ctx context.Context, access resourceAccess, agentName string) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
 	rows, err := s.db.queries.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
-		UserID:         pgtype.Text{String: access.userID, Valid: true},
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-		AgentName:      pgtype.Text{String: agentName, Valid: agentName != ""},
+		IncludeDeleting: access.operation == authorization.OperationDeleteAgent,
+		UserID:          pgtype.Text{String: access.userID, Valid: true},
+		OrganizationID:  access.organizationID,
+		WorkspaceID:     access.workspaceID,
+		AgentName:       pgtype.Text{String: agentName, Valid: agentName != ""},
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list Agent authorization relationships: %w", err)

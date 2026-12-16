@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/tidwall/gjson"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 type dbStore struct {
@@ -31,7 +32,7 @@ type recordError struct {
 // Unwrap exposes the database error for SQLSTATE classification.
 func (e *recordError) Unwrap() error { return e.error }
 
-func (s *dbStore) insertBatch(ctx context.Context, b batch) error {
+func (s *dbStore) insertBatch(ctx context.Context, b *batch) error {
 	if b.count() == 0 {
 		return nil
 	}
@@ -42,6 +43,9 @@ func (s *dbStore) insertBatch(ctx context.Context, b batch) error {
 	}
 	defer tx.Rollback(ctx)
 	q := observerdb.New(tx)
+	if err := b.filterAgentEvents(ctx, q); err != nil {
+		return fmt.Errorf("lock active agents: %w", err)
+	}
 
 	if len(b.processes) > 0 {
 		if _, err := q.InsertProcessEvents(ctx, b.processes); err != nil {
@@ -147,6 +151,68 @@ func (s *dbStore) insertBatch(ctx context.Context, b batch) error {
 	if duplicateChanged {
 		slog.WarnContext(ctx, "guardrail replay changed existing evidence")
 	}
+	return nil
+}
+
+// Deletion takes FOR UPDATE before marking an agent. Lock all active agents
+// once per batch and compact in place so recordError indexes still match retries.
+func (b *batch) filterAgentEvents(ctx context.Context, q observerdb.Querier) error {
+	agents := make(map[types.NamespacedName]observerdb.LockActiveAgentsRow)
+	var keys observerdb.LockActiveAgentsParams
+	add := func(namespace, name string) {
+		key := types.NamespacedName{Namespace: namespace, Name: name}
+		if _, ok := agents[key]; ok {
+			return
+		}
+		agents[key] = observerdb.LockActiveAgentsRow{}
+		keys.Namespaces = append(keys.Namespaces, namespace)
+		keys.Names = append(keys.Names, name)
+	}
+	for _, event := range b.processes {
+		add(event.TenantNamespace, event.AgentName)
+	}
+	for _, event := range b.files {
+		add(event.TenantNamespace, event.AgentName)
+	}
+	for _, event := range b.networks {
+		add(event.TenantNamespace, event.AgentName)
+	}
+	for _, event := range b.traces {
+		add(event.span.TenantNamespace, event.span.AgentName)
+	}
+	if len(agents) == 0 {
+		return nil
+	}
+	rows, err := q.LockActiveAgents(ctx, keys)
+	if err != nil {
+		return err
+	}
+	for _, row := range rows {
+		agents[types.NamespacedName{Namespace: row.TenantNamespace, Name: row.AgentName}] = row
+	}
+	stale := func(namespace, name string, at time.Time) bool {
+		agent := agents[types.NamespacedName{Namespace: namespace, Name: name}]
+		return agent.AgentName == "" || at.Before(agent.CreatedAt)
+	}
+	b.processes = slices.DeleteFunc(b.processes, func(e observerdb.InsertProcessEventsParams) bool {
+		return stale(e.TenantNamespace, e.AgentName, e.EventTime)
+	})
+	b.files = slices.DeleteFunc(b.files, func(e observerdb.InsertFileEventsParams) bool {
+		return stale(e.TenantNamespace, e.AgentName, e.EventTime)
+	})
+	b.networks = slices.DeleteFunc(b.networks, func(e observerdb.InsertNetworkEventsParams) bool {
+		return stale(e.TenantNamespace, e.AgentName, e.EventTime)
+	})
+	b.traces = slices.DeleteFunc(b.traces, func(e traceSpanEvent) bool {
+		span := e.span
+		if stale(span.TenantNamespace, span.AgentName, span.StartTime) {
+			return true
+		}
+		// The separate gateway listener and agents predating UID capture
+		// do not provide a native agent generation.
+		agent := agents[types.NamespacedName{Namespace: span.TenantNamespace, Name: span.AgentName}]
+		return !e.mcpGateway && agent.KubernetesUid != "" && agent.KubernetesUid != e.agentUID
+	})
 	return nil
 }
 

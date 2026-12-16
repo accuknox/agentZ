@@ -705,3 +705,47 @@ WITH publish AS (
 )
 DELETE FROM dashboard_query_leases
 WHERE expires_at <= now();
+
+-- name: DashboardPurgeAgentRecords :one
+WITH widgets AS MATERIALIZED (
+  SELECT w.revision
+  FROM dashboards d
+  JOIN dashboard_widgets w ON w.dashboard_id = d.id AND w.tenant_namespace = d.tenant_namespace
+  WHERE d.tenant_namespace = @tenant_namespace AND d.workspace_id = @workspace_id AND d.agent_name = @agent_name
+  FOR UPDATE OF d
+), temporal AS (
+  DELETE FROM dashboard_temporal_records t
+  WHERE t.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM widgets w JOIN dashboard_temporal_records r ON r.widget_revision = w.revision
+    WHERE r.tenant_namespace = @tenant_namespace LIMIT @batch_size FOR UPDATE OF r
+  ))
+  RETURNING t.byte_size
+), latest AS (
+  DELETE FROM dashboard_latest_records l
+  WHERE l.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM widgets w JOIN dashboard_latest_records r ON r.widget_revision = w.revision
+    WHERE r.tenant_namespace = @tenant_namespace LIMIT @batch_size FOR UPDATE OF r
+  ))
+  RETURNING l.byte_size
+), tenant_usage AS (
+  UPDATE dashboard_tenant_usage
+  SET temporal_records = greatest(0, temporal_records - (SELECT count(*) FROM temporal)),
+      temporal_bytes = greatest(0, temporal_bytes - (SELECT sum(byte_size) FROM temporal)),
+      updated_at = now()
+  WHERE tenant_namespace = @tenant_namespace AND EXISTS (SELECT FROM temporal)
+), agent_usage AS (
+  UPDATE dashboard_agent_usage
+  SET latest_bytes = greatest(0, latest_bytes - (SELECT sum(byte_size) FROM latest)), updated_at = now()
+  WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND EXISTS (SELECT FROM latest)
+)
+SELECT (EXISTS (SELECT FROM temporal) OR EXISTS (SELECT FROM latest))::boolean;
+
+-- name: DashboardHasPurgeScopeMismatch :one
+-- Either the agent or its owner can cascade a dashboard deletion.
+SELECT EXISTS (
+  SELECT FROM dashboards d LEFT JOIN dashboard_widgets w ON w.dashboard_id = d.id
+  WHERE d.agent_name = @agent_name
+    AND (d.tenant_namespace = @tenant_namespace OR d.workspace_id = @workspace_id)
+    AND (d.tenant_namespace <> @tenant_namespace OR d.workspace_id <> @workspace_id
+      OR w.tenant_namespace <> d.tenant_namespace)
+);

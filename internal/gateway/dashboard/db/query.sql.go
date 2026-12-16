@@ -745,6 +745,30 @@ func (q *Queries) DashboardGetWidget(ctx context.Context, arg DashboardGetWidget
 	return i, err
 }
 
+const dashboardHasPurgeScopeMismatch = `-- name: DashboardHasPurgeScopeMismatch :one
+SELECT EXISTS (
+  SELECT FROM dashboards d LEFT JOIN dashboard_widgets w ON w.dashboard_id = d.id
+  WHERE d.agent_name = $1
+    AND (d.tenant_namespace = $2 OR d.workspace_id = $3)
+    AND (d.tenant_namespace <> $2 OR d.workspace_id <> $3
+      OR w.tenant_namespace <> d.tenant_namespace)
+)
+`
+
+type DashboardHasPurgeScopeMismatchParams struct {
+	AgentName       string `json:"agent_name"`
+	TenantNamespace string `json:"tenant_namespace"`
+	WorkspaceID     string `json:"workspace_id"`
+}
+
+// Either the agent or its owner can cascade a dashboard deletion.
+func (q *Queries) DashboardHasPurgeScopeMismatch(ctx context.Context, arg DashboardHasPurgeScopeMismatchParams) (bool, error) {
+	row := q.db.QueryRow(ctx, dashboardHasPurgeScopeMismatch, arg.AgentName, arg.TenantNamespace, arg.WorkspaceID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const dashboardInsertTemporalRecords = `-- name: DashboardInsertTemporalRecords :execrows
 INSERT INTO dashboard_temporal_records (
   tenant_namespace, widget_revision, recorded_at, payload, byte_size
@@ -1017,6 +1041,60 @@ func (q *Queries) DashboardLockWidget(ctx context.Context, arg DashboardLockWidg
 		&i.DashboardName,
 	)
 	return i, err
+}
+
+const dashboardPurgeAgentRecords = `-- name: DashboardPurgeAgentRecords :one
+WITH widgets AS MATERIALIZED (
+  SELECT w.revision
+  FROM dashboards d
+  JOIN dashboard_widgets w ON w.dashboard_id = d.id AND w.tenant_namespace = d.tenant_namespace
+  WHERE d.tenant_namespace = $1 AND d.workspace_id = $2 AND d.agent_name = $3
+  FOR UPDATE OF d
+), temporal AS (
+  DELETE FROM dashboard_temporal_records t
+  WHERE t.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM widgets w JOIN dashboard_temporal_records r ON r.widget_revision = w.revision
+    WHERE r.tenant_namespace = $1 LIMIT $4 FOR UPDATE OF r
+  ))
+  RETURNING t.byte_size
+), latest AS (
+  DELETE FROM dashboard_latest_records l
+  WHERE l.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM widgets w JOIN dashboard_latest_records r ON r.widget_revision = w.revision
+    WHERE r.tenant_namespace = $1 LIMIT $4 FOR UPDATE OF r
+  ))
+  RETURNING l.byte_size
+), tenant_usage AS (
+  UPDATE dashboard_tenant_usage
+  SET temporal_records = greatest(0, temporal_records - (SELECT count(*) FROM temporal)),
+      temporal_bytes = greatest(0, temporal_bytes - (SELECT sum(byte_size) FROM temporal)),
+      updated_at = now()
+  WHERE tenant_namespace = $1 AND EXISTS (SELECT FROM temporal)
+), agent_usage AS (
+  UPDATE dashboard_agent_usage
+  SET latest_bytes = greatest(0, latest_bytes - (SELECT sum(byte_size) FROM latest)), updated_at = now()
+  WHERE tenant_namespace = $1 AND agent_name = $3 AND EXISTS (SELECT FROM latest)
+)
+SELECT (EXISTS (SELECT FROM temporal) OR EXISTS (SELECT FROM latest))::boolean
+`
+
+type DashboardPurgeAgentRecordsParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	WorkspaceID     string `json:"workspace_id"`
+	AgentName       string `json:"agent_name"`
+	BatchSize       int32  `json:"batch_size"`
+}
+
+func (q *Queries) DashboardPurgeAgentRecords(ctx context.Context, arg DashboardPurgeAgentRecordsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, dashboardPurgeAgentRecords,
+		arg.TenantNamespace,
+		arg.WorkspaceID,
+		arg.AgentName,
+		arg.BatchSize,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const dashboardReadRecords = `-- name: DashboardReadRecords :many

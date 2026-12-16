@@ -1547,11 +1547,15 @@ func (q *Queries) GatewayDeleteAgent(ctx context.Context, arg GatewayDeleteAgent
 	return result.RowsAffected(), nil
 }
 
-const gatewayDeleteAgentChatSessions = `-- name: GatewayDeleteAgentChatSessions :exec
+const gatewayDeleteAgentChatSessions = `-- name: GatewayDeleteAgentChatSessions :execrows
 WITH changed AS (
 DELETE FROM chat_sessions
-WHERE chat_sessions.workspace_id = $1
-  AND chat_sessions.agent_name = $2
+WHERE chat_sessions.workspace_id = $1 AND chat_sessions.agent_name = $2
+  AND ($3::int = 0 OR chat_sessions.session_id = ANY(ARRAY(
+    SELECT s.session_id FROM chat_sessions s
+    WHERE s.workspace_id = $1 AND s.agent_name = $2
+    ORDER BY s.session_id LIMIT $3 FOR UPDATE
+  )))
 RETURNING chat_sessions.workspace_id, chat_sessions.agent_name, chat_sessions.session_id
 )
 SELECT pg_notify('agentz_chat_sessions', changed.workspace_id || COALESCE('/' || project.owner_id, ''))
@@ -1566,11 +1570,15 @@ GROUP BY changed.workspace_id, project.owner_id
 type GatewayDeleteAgentChatSessionsParams struct {
 	WorkspaceID string `json:"workspace_id"`
 	AgentName   string `json:"agent_name"`
+	BatchSize   int32  `json:"batch_size"`
 }
 
-func (q *Queries) GatewayDeleteAgentChatSessions(ctx context.Context, arg GatewayDeleteAgentChatSessionsParams) error {
-	_, err := q.db.Exec(ctx, gatewayDeleteAgentChatSessions, arg.WorkspaceID, arg.AgentName)
-	return err
+func (q *Queries) GatewayDeleteAgentChatSessions(ctx context.Context, arg GatewayDeleteAgentChatSessionsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, gatewayDeleteAgentChatSessions, arg.WorkspaceID, arg.AgentName, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const gatewayDeleteAgentOwner = `-- name: GatewayDeleteAgentOwner :execrows
@@ -3935,6 +3943,24 @@ func (q *Queries) GatewayGetWorkspaceChatPreference(ctx context.Context, arg Gat
 		&i.GroupBy,
 	)
 	return i, err
+}
+
+const gatewayHasAgentTraces = `-- name: GatewayHasAgentTraces :one
+SELECT (EXISTS (SELECT FROM observer_traces t WHERE t.tenant_namespace = $1 AND t.agent_name = $2)
+    OR EXISTS (SELECT FROM observer_trace_spans t WHERE t.tenant_namespace = $1 AND t.agent_name = $2)
+    OR EXISTS (SELECT FROM observer_trace_sessions t WHERE t.tenant_namespace = $1 AND t.agent_name = $2))::boolean
+`
+
+type GatewayHasAgentTracesParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+}
+
+func (q *Queries) GatewayHasAgentTraces(ctx context.Context, arg GatewayHasAgentTracesParams) (bool, error) {
+	row := q.db.QueryRow(ctx, gatewayHasAgentTraces, arg.TenantNamespace, arg.AgentName)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const gatewayHeadChatInput = `-- name: GatewayHeadChatInput :one
@@ -8306,6 +8332,79 @@ func (q *Queries) GatewayLockOrganization(ctx context.Context, organizationID st
 	return i, err
 }
 
+const gatewayLockPurgeAgent = `-- name: GatewayLockPurgeAgent :one
+SELECT coalesce(w.id, '')::text AS workspace_id, coalesce(w.organization_id, '')::text AS organization_id
+FROM agents a LEFT JOIN workspaces w ON w.namespace = a.tenant_namespace
+WHERE a.tenant_namespace = $1 AND a.agent_name = $2
+  AND a.created_at = $3
+FOR NO KEY UPDATE OF a
+`
+
+type GatewayLockPurgeAgentParams struct {
+	TenantNamespace string    `json:"tenant_namespace"`
+	AgentName       string    `json:"agent_name"`
+	CreatedAt       time.Time `json:"created_at"`
+}
+
+type GatewayLockPurgeAgentRow struct {
+	WorkspaceID    string `json:"workspace_id"`
+	OrganizationID string `json:"organization_id"`
+}
+
+func (q *Queries) GatewayLockPurgeAgent(ctx context.Context, arg GatewayLockPurgeAgentParams) (GatewayLockPurgeAgentRow, error) {
+	row := q.db.QueryRow(ctx, gatewayLockPurgeAgent, arg.TenantNamespace, arg.AgentName, arg.CreatedAt)
+	var i GatewayLockPurgeAgentRow
+	err := row.Scan(&i.WorkspaceID, &i.OrganizationID)
+	return i, err
+}
+
+const gatewayLockPurgeTraces = `-- name: GatewayLockPurgeTraces :many
+SELECT trace_id, started_at FROM observer_traces
+WHERE tenant_namespace = $1 AND agent_name = $2
+  AND (started_at, trace_id) < (coalesce($3::timestamptz, 'infinity'), $4::bytea)
+ORDER BY started_at DESC, trace_id DESC
+LIMIT $5 FOR UPDATE
+`
+
+type GatewayLockPurgeTracesParams struct {
+	TenantNamespace string             `json:"tenant_namespace"`
+	AgentName       string             `json:"agent_name"`
+	BeforeTime      pgtype.Timestamptz `json:"before_time"`
+	BeforeTrace     []byte             `json:"before_trace"`
+	BatchSize       int32              `json:"batch_size"`
+}
+
+type GatewayLockPurgeTracesRow struct {
+	TraceID   []byte    `json:"trace_id"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+func (q *Queries) GatewayLockPurgeTraces(ctx context.Context, arg GatewayLockPurgeTracesParams) ([]GatewayLockPurgeTracesRow, error) {
+	rows, err := q.db.Query(ctx, gatewayLockPurgeTraces,
+		arg.TenantNamespace,
+		arg.AgentName,
+		arg.BeforeTime,
+		arg.BeforeTrace,
+		arg.BatchSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GatewayLockPurgeTracesRow{}
+	for rows.Next() {
+		var i GatewayLockPurgeTracesRow
+		if err := rows.Scan(&i.TraceID, &i.StartedAt); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const gatewayLockResource = `-- name: GatewayLockResource :exec
 SELECT CASE WHEN $1::boolean
   THEN pg_advisory_lock_shared(hashtextextended($2::text, 0))
@@ -8725,6 +8824,201 @@ DELETE FROM delegation_transactions WHERE expires_at <= now()
 func (q *Queries) GatewayPruneDelegationTransactions(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, gatewayPruneDelegationTransactions)
 	return err
+}
+
+const gatewayPurgeAgentChatData = `-- name: GatewayPurgeAgentChatData :one
+WITH inputs AS (
+  DELETE FROM chat_inputs d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM chat_inputs r
+    WHERE r.workspace_id = $1 AND r.agent_name = $2
+    ORDER BY r.session_id LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+), participants AS (
+  DELETE FROM chat_session_participants d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM chat_session_participants r
+    WHERE r.workspace_id = $1 AND r.agent_name = $2
+    ORDER BY r.session_id, r.user_id LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+), shares AS (
+  DELETE FROM agent_shares d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM agent_shares r
+    WHERE r.workspace_id = $1 AND r.agent_name = $2
+    LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM inputs)
+    OR EXISTS (SELECT FROM participants)
+    OR EXISTS (SELECT FROM shares))::boolean
+`
+
+type GatewayPurgeAgentChatDataParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+	BatchSize   int32  `json:"batch_size"`
+}
+
+func (q *Queries) GatewayPurgeAgentChatData(ctx context.Context, arg GatewayPurgeAgentChatDataParams) (bool, error) {
+	row := q.db.QueryRow(ctx, gatewayPurgeAgentChatData, arg.WorkspaceID, arg.AgentName, arg.BatchSize)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const gatewayPurgeAgentEvents = `-- name: GatewayPurgeAgentEvents :one
+WITH process AS (
+  DELETE FROM observer_process_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_process_events r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.event_time DESC, r.id DESC LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+), file AS (
+  DELETE FROM observer_file_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_file_events r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.event_time DESC, r.id DESC LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+), network AS (
+  DELETE FROM observer_network_events d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_network_events r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.event_time DESC, r.id DESC LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+), invocations AS (
+  DELETE FROM observer_mcp_tool_invocations d
+  USING (
+    SELECT r.id, r.start_time FROM observer_mcp_tool_invocations r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.start_time DESC LIMIT $3 FOR UPDATE
+  ) batch
+  WHERE (d.id, d.start_time) = (batch.id, batch.start_time)
+  RETURNING 1
+), last_called AS (
+  DELETE FROM observer_mcp_tool_last_called d
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM observer_mcp_tool_last_called r
+    WHERE r.tenant_namespace = $1 AND r.agent_name = $2
+    ORDER BY r.mcp_connection_name, r.tool_name LIMIT $3 FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM process)
+    OR EXISTS (SELECT FROM file)
+    OR EXISTS (SELECT FROM network)
+    OR EXISTS (SELECT FROM invocations)
+    OR EXISTS (SELECT FROM last_called))::boolean
+`
+
+type GatewayPurgeAgentEventsParams struct {
+	TenantNamespace string `json:"tenant_namespace"`
+	AgentName       string `json:"agent_name"`
+	BatchSize       int32  `json:"batch_size"`
+}
+
+func (q *Queries) GatewayPurgeAgentEvents(ctx context.Context, arg GatewayPurgeAgentEventsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, gatewayPurgeAgentEvents, arg.TenantNamespace, arg.AgentName, arg.BatchSize)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const gatewayPurgeStepDeliveries = `-- name: GatewayPurgeStepDeliveries :execrows
+DELETE FROM chat_step_deliveries d
+WHERE d.ctid = ANY(ARRAY(
+  SELECT step.ctid FROM chat_inputs i JOIN chat_step_deliveries step ON step.input_id = i.id
+  WHERE i.workspace_id = $1 AND i.agent_name = $2
+  LIMIT $3 FOR UPDATE OF step
+))
+`
+
+type GatewayPurgeStepDeliveriesParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+	BatchSize   int32  `json:"batch_size"`
+}
+
+func (q *Queries) GatewayPurgeStepDeliveries(ctx context.Context, arg GatewayPurgeStepDeliveriesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, gatewayPurgeStepDeliveries, arg.WorkspaceID, arg.AgentName, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const gatewayPurgeTraceChildren = `-- name: GatewayPurgeTraceChildren :one
+WITH spans AS (
+  DELETE FROM observer_trace_spans sp
+  USING (
+    SELECT s.id, s.start_time FROM observer_trace_spans s
+    WHERE s.tenant_namespace = $1 AND s.agent_name = $2
+      AND s.trace_id = ANY($3::bytea[])
+    LIMIT $4 FOR UPDATE
+  ) batch
+  WHERE (sp.id, sp.start_time) = (batch.id, batch.start_time)
+  RETURNING 1
+), sessions AS (
+  DELETE FROM observer_trace_sessions
+  WHERE ctid = ANY(ARRAY(
+    SELECT s.ctid FROM observer_trace_sessions s
+    WHERE s.trace_id = ANY($3::bytea[])
+      AND s.tenant_namespace = $1 AND s.agent_name = $2
+    LIMIT $4 FOR UPDATE
+  ))
+  RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM spans) OR EXISTS (SELECT FROM sessions))::boolean
+`
+
+type GatewayPurgeTraceChildrenParams struct {
+	TenantNamespace string   `json:"tenant_namespace"`
+	AgentName       string   `json:"agent_name"`
+	Traces          [][]byte `json:"traces"`
+	BatchSize       int32    `json:"batch_size"`
+}
+
+func (q *Queries) GatewayPurgeTraceChildren(ctx context.Context, arg GatewayPurgeTraceChildrenParams) (bool, error) {
+	row := q.db.QueryRow(ctx, gatewayPurgeTraceChildren,
+		arg.TenantNamespace,
+		arg.AgentName,
+		arg.Traces,
+		arg.BatchSize,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const gatewayPurgeTraces = `-- name: GatewayPurgeTraces :execrows
+DELETE FROM observer_traces t
+WHERE t.tenant_namespace = $1 AND t.agent_name = $2
+  AND t.trace_id = ANY($3::bytea[])
+  AND NOT EXISTS (SELECT FROM observer_trace_spans s WHERE s.trace_id = t.trace_id)
+  AND NOT EXISTS (SELECT FROM observer_trace_sessions s WHERE s.trace_id = t.trace_id)
+`
+
+type GatewayPurgeTracesParams struct {
+	TenantNamespace string   `json:"tenant_namespace"`
+	AgentName       string   `json:"agent_name"`
+	Traces          [][]byte `json:"traces"`
+}
+
+func (q *Queries) GatewayPurgeTraces(ctx context.Context, arg GatewayPurgeTracesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, gatewayPurgeTraces, arg.TenantNamespace, arg.AgentName, arg.Traces)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const gatewayReadyCodingWorktree = `-- name: GatewayReadyCodingWorktree :exec
@@ -9886,6 +10180,15 @@ func (q *Queries) GatewaySetChatSessionState(ctx context.Context, arg GatewaySet
 	var pg_notify interface{}
 	err := row.Scan(&pg_notify)
 	return pg_notify, err
+}
+
+const gatewaySetPurgeLockTimeout = `-- name: GatewaySetPurgeLockTimeout :exec
+SET LOCAL lock_timeout = '250ms'
+`
+
+func (q *Queries) GatewaySetPurgeLockTimeout(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, gatewaySetPurgeLockTimeout)
+	return err
 }
 
 const gatewaySettleChatTitle = `-- name: GatewaySettleChatTitle :exec

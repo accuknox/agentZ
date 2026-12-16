@@ -37,6 +37,9 @@ type Querier interface {
 	WorkflowListSummaries(ctx context.Context, arg WorkflowListSummariesParams) ([]WorkflowListSummariesRow, error)
 	WorkflowLockAgent(ctx context.Context, arg WorkflowLockAgentParams) (string, error)
 	WorkflowLockDefinitions(ctx context.Context, arg WorkflowLockDefinitionsParams) ([]WorkflowLockDefinitionsRow, error)
+	WorkflowPurgeAgentData(ctx context.Context, arg WorkflowPurgeAgentDataParams) (bool, error)
+	WorkflowPurgeAgentDefinitions(ctx context.Context, arg WorkflowPurgeAgentDefinitionsParams) (int64, error)
+	WorkflowPurgeAgentNodes(ctx context.Context, arg WorkflowPurgeAgentNodesParams) (int64, error)
 	WorkflowSetLock(ctx context.Context, arg WorkflowSetLockParams) error
 }
 

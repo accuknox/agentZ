@@ -745,7 +745,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteError(w, r, apiutil.NotFound("agent not found", errAgentNotFound))
 		return
 	}
-	err = q.GatewayDeleteAgentChatSessions(r.Context(), gatewaydb.GatewayDeleteAgentChatSessionsParams{
+	_, err = q.GatewayDeleteAgentChatSessions(r.Context(), gatewaydb.GatewayDeleteAgentChatSessionsParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agentName,
 	})

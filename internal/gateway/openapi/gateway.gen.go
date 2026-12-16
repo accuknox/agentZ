@@ -15816,6 +15816,12 @@ type PreviewMutableSkillImportParams struct {
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
 }
 
+// DeleteAgentParams defines parameters for DeleteAgent.
+type DeleteAgentParams struct {
+	// CreatedAt Creation time of the Agent selected for deletion.
+	CreatedAt time.Time `form:"created_at" json:"created_at"`
+}
+
 // StreamBrowserParams defines parameters for StreamBrowser.
 type StreamBrowserParams struct {
 	Viewer *string `form:"viewer,omitempty" json:"viewer,omitempty"`

@@ -205,7 +205,7 @@ func TestAgentMutationDenialIsRecorded(t *testing.T) {
 				req.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
 				sandboxTestRouter(svc).ServeHTTP(rec, req)
 			case "agent.delete":
-				req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/agent/agent", nil)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/agent/agent?created_at=2026-01-01T00:00:00Z", nil)
 				req.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
 				gatewayapi.HandlerWithOptions(svc, gatewayapi.ChiServerOptions{
 					Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth, requireAgentBoundAccess(svc)},

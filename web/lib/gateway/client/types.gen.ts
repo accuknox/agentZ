@@ -7290,7 +7290,12 @@ export type DeleteAgentData = {
      */
     agentName: AgentName
   }
-  query?: never
+  query: {
+    /**
+     * Creation time of the Agent selected for deletion.
+     */
+    created_at: string
+  }
   url: "/api/agent/{agentName}"
 }
 
@@ -7305,7 +7310,7 @@ export type DeleteAgentErrors = {
    */
   404: Error
   /**
-   * An agent chat is locked. Unlock it before retrying.
+   * The agent was replaced or a chat is locked.
    */
   409: Error
   /**
@@ -10189,6 +10194,10 @@ export type DeleteSecretErrors = {
    *
    */
   404: Error
+  /**
+   * A secret is awaiting its cleanup finalizer. Retry shortly.
+   */
+  409: Error
   /**
    * The request Content-Type is not supported by this operation.
    */

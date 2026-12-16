@@ -11,13 +11,17 @@ import type {
   Skill,
   SortOrderQuery,
 } from "@/lib/gateway/client"
-import { agentColumns, agentLayout, AgentTableContext } from "./agent-columns"
+import {
+  agentColumns,
+  agentLayout,
+  AgentTableContext,
+  type DeleteAgentAction,
+} from "./agent-columns"
 import { AdminDataGrid, adminTableFeatures } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
 import { TokenTablePagination } from "@/components/table-pagination"
 import type { AgentActionScope } from "@/features/agents/actions"
-import type { FormState } from "@/data/types"
 import { useServerSorting } from "@/lib/use-token-pagination"
 
 export function AgentTable({
@@ -40,7 +44,7 @@ export function AgentTable({
   nextPageToken: string
   sortBy: ResourceSortByQuery
   sortOrder: SortOrderQuery
-  deleteAgentAction: (agentName: string, state: FormState, formData: FormData) => Promise<FormState>
+  deleteAgentAction: DeleteAgentAction
   actionScope: AgentActionScope
 }) {
   "use no memo"
@@ -68,7 +72,7 @@ export function AgentTable({
   const table = useTable({
     data: rows,
     columns: agentColumns,
-    getRowId: (agent) => agent.name,
+    getRowId: (agent) => `${agent.name}:${agent.created_at}`,
     features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,

@@ -1154,9 +1154,9 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 		agents := s.kube.resolver.agents.watch(r.Context(), access.namespace, func(agt *agentzv1alpha1.Agent) bool {
 			return len(agentNames) == 0 || slices.Contains(agentNames, agt.Name)
 		}, wake)
-		sent := sentItems[gatewayapi.Agent]{}
-		relist := true
+		var sent sentItems[gatewayapi.Agent]
 		return &stream{update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+			relist := sent == nil
 			var deleted []gatewayapi.Agent
 			for _, c := range agents.take() {
 				if !c.deleted {
@@ -1177,30 +1177,28 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 			if !relist {
 				return 0, nil
 			}
-			relist = false
 			capabilities, err := s.agentCapabilityProjections(ctx, access, "")
 			if err != nil {
 				return 0, err
 			}
 			names := usableAgentNames(slices.Clone(agentNames), capabilities)
-			if len(names) == 0 {
-				return 0, nil
+			var items []gatewayapi.Agent
+			if len(names) > 0 {
+				items, _, err = s.listAgentItems(ctx, gatewaydb.GatewayListAgentsByNameParams{
+					TenantNamespace: access.namespace,
+					Column2:         names,
+					SortBy:          string(gatewayapi.ListAgentsParamsSortByResourceSortCreatedAt),
+					SortDesc:        true,
+					PageSize:        int32(len(names) + 1),
+				}, capabilities, 0)
+				if err != nil {
+					return 0, err
+				}
 			}
-			items, _, err := s.listAgentItems(ctx, gatewaydb.GatewayListAgentsByNameParams{
-				TenantNamespace: access.namespace,
-				Column2:         names,
-				SortBy:          string(gatewayapi.ListAgentsParamsSortByResourceSortCreatedAt),
-				SortDesc:        true,
-				PageSize:        201,
-			}, capabilities, 0)
-			if err != nil {
-				return 0, err
-			}
-			changed, err := sent.changed(items, func(item gatewayapi.Agent) string { return item.Name })
-			if err != nil || len(changed) == 0 {
-				return 0, err
-			}
-			return 0, out.send("", gatewayapi.WatchAgentsEvent{Agents: changed})
+			return 0, sent.sendChanges(out, items,
+				func(item gatewayapi.Agent) string { return item.Name },
+				func(rows []gatewayapi.Agent) any { return gatewayapi.WatchAgentsEvent{Agents: rows} },
+			)
 		}}, nil
 	})
 }

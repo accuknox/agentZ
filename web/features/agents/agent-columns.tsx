@@ -28,8 +28,9 @@ import { cn } from "@/lib/utils"
 import type { AgentActionScope } from "@/features/agents/actions"
 import type { FormState } from "@/data/types"
 
-type DeleteAgentAction = (
+export type DeleteAgentAction = (
   agentName: string,
+  createdAt: string,
   state: FormState,
   formData: FormData
 ) => Promise<FormState>
@@ -160,8 +161,8 @@ function AgentActions({ row }: CellContext<AdminTableFeatures, Agent, unknown>) 
           onOpenChange={setDeleteOpen}
           title={`Delete ${agent.name}?`}
           description="Deleting this Agent permanently removes it with its chats, workflows, schedules and their run history, secrets and shares. You cannot undo this action."
-          action={deleteAgentAction.bind(null, agent.name)}
-          success="Agent deleted"
+          action={deleteAgentAction.bind(null, agent.name, agent.created_at)}
+          success="Agent deletion queued"
         />
       ) : null}
     </div>

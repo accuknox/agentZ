@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -25,7 +26,7 @@ import (
 )
 
 // DeleteAgent reserves the name until Kubernetes and PostgreSQL cleanup finish.
-func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
+func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.DeleteAgentParams) {
 	name, apiErr := validAgentName(agentName, "agentName")
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -37,7 +38,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		s.rejectResource(w, r, access, name, apiErr)
 		return
 	}
-	err := s.requestAgentDeletion(ctx, access, name)
+	err := s.requestAgentDeletion(ctx, access, name, params.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = errAgentNotFound
 	}
@@ -48,7 +49,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 	w.WriteHeader(http.StatusAccepted)
 }
 
-func (s *Service) requestAgentDeletion(ctx context.Context, access resourceAccess, name string) error {
+func (s *Service) requestAgentDeletion(ctx context.Context, access resourceAccess, name string, createdAt time.Time) error {
 	agent, err := s.agentDeletionTarget(ctx, access.namespace, name, false)
 	if err != nil {
 		return err
@@ -61,6 +62,9 @@ func (s *Service) requestAgentDeletion(ctx context.Context, access resourceAcces
 		}
 		if locked.WorkspaceID != access.workspaceID || locked.OrganizationID != access.organizationID {
 			return errAgentNotFound
+		}
+		if !locked.Agent.CreatedAt.Equal(createdAt) {
+			return apiutil.Conflict("Agent was replaced. Refresh before deleting it", nil)
 		}
 		if locked.Agent.DeletingAt.Valid {
 			return s.retryAgentDeletion(ctx, tx, locked.Agent)
@@ -272,7 +276,8 @@ func (s *Service) deleteAgentResources(ctx context.Context, namespace, name stri
 	for i := range secrets {
 		secret := &secrets[i]
 		pending = true
-		if !secret.DeletionTimestamp.IsZero() {
+		// Older Secrets need the controller to attach its OpenBao cleanup finalizer first.
+		if !secret.DeletionTimestamp.IsZero() || !slices.Contains(secret.Finalizers, agentzv1alpha1.SecretFinalizer) {
 			continue
 		}
 		err = s.kube.client.Delete(ctx, secret, client.Preconditions{UID: &secret.UID})

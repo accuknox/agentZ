@@ -187,6 +187,7 @@ CREATE TABLE chat_inputs (
     REFERENCES chat_sessions(workspace_id, agent_name, session_id) ON DELETE CASCADE
 );
 CREATE INDEX chat_inputs_pending_idx ON chat_inputs(state, sequence);
+CREATE INDEX chat_inputs_session_idx ON chat_inputs(workspace_id, agent_name, session_id);
 CREATE TABLE chat_input_sessions (
   workspace_id TEXT NOT NULL,
   agent_name TEXT NOT NULL,

@@ -36,6 +36,18 @@ INSERT INTO observer_guardrail_requests (trace_id, span_id, expires_at, body)
 VALUES (sqlc.arg(trace_id), sqlc.arg(span_id), sqlc.arg(expires_at), sqlc.arg(body))
 ON CONFLICT (trace_id, span_id) DO NOTHING;
 
+-- name: LockActiveAgents :many
+WITH requested AS (
+  SELECT unnest(@namespaces::text[]) AS tenant_namespace,
+         unnest(@names::text[]) AS agent_name
+)
+SELECT a.tenant_namespace, a.agent_name, a.created_at, a.kubernetes_uid
+FROM agents a JOIN requested r
+  ON a.tenant_namespace = r.tenant_namespace AND a.agent_name = r.agent_name
+WHERE a.deleting_at IS NULL
+ORDER BY a.tenant_namespace, a.agent_name
+FOR KEY SHARE OF a;
+
 -- name: InsertProcessEvents :copyfrom
 INSERT INTO observer_process_events(
   tenant_namespace,

@@ -81,10 +81,10 @@ func hubbleFlowEvent(ctx context.Context, item *flowpb.Flow, r *resolver, cache 
 		return event{}, false
 	}
 
-	ts := time.Now().UTC()
-	if timestamp := item.GetTime(); timestamp != nil {
-		ts = timestamp.AsTime().UTC()
+	if item.GetTime() == nil {
+		return event{}, false
 	}
+	ts := item.GetTime().AsTime().UTC()
 	observeDNSFlow(item, src, cache, ts)
 
 	if item.GetTrafficDirection() != flowpb.TrafficDirection_EGRESS {

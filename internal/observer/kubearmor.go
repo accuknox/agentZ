@@ -110,7 +110,7 @@ func eventTime(updated string, unix int64) time.Time {
 	if unix > 0 {
 		return time.Unix(unix, 0).UTC()
 	}
-	return time.Now().UTC()
+	return time.Time{}
 }
 
 func commandLine(primary, fallback string) string {

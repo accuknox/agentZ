@@ -540,6 +540,9 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) [
 // provider quirks. It carries no credential.
 func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) []corev1.EnvVar {
 	resourceAttributes := "agentz.agent_name=" + agt.Name + ",agentz.tenant_namespace=" + agt.Namespace
+	if agt.Spec.Telemetry.Enabled {
+		resourceAttributes += ",agentz.agent_uid=" + string(agt.UID)
+	}
 	env := append(
 		r.egressEnv(agt, envCfg.WorkspaceType),
 		corev1.EnvVar{

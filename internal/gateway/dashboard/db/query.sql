@@ -10,15 +10,19 @@ SELECT agent_name
 FROM agents
 WHERE tenant_namespace = sqlc.arg(tenant_namespace)
   AND agent_name = sqlc.arg(agent_name)
+  AND deleting_at IS NULL
 FOR UPDATE;
 
 -- name: DashboardCreate :one
 INSERT INTO dashboards (
   tenant_namespace, organization_id, workspace_id, agent_name, name, title
-) VALUES (
-  sqlc.arg(tenant_namespace), sqlc.arg(organization_id), sqlc.arg(workspace_id),
-  sqlc.arg(agent_name), sqlc.arg(name), sqlc.arg(title)
 )
+SELECT sqlc.arg(tenant_namespace), o.organization_id, o.workspace_id, o.agent_name, sqlc.arg(name), sqlc.arg(title)
+FROM agent_owners o
+WHERE o.organization_id = sqlc.arg(organization_id)
+  AND o.workspace_id = sqlc.arg(workspace_id)
+  AND o.agent_name = sqlc.arg(agent_name)
+FOR KEY SHARE
 RETURNING *;
 
 -- name: DashboardCreateWidgets :exec
@@ -39,12 +43,15 @@ FROM jsonb_to_recordset(sqlc.arg(widgets)::jsonb) AS input(
 );
 
 -- name: DashboardGet :one
-SELECT *
-FROM dashboards
-WHERE tenant_namespace = sqlc.arg(tenant_namespace)
-  AND workspace_id = sqlc.arg(workspace_id)
-  AND agent_name = sqlc.arg(agent_name)
-  AND name = sqlc.arg(name);
+SELECT d.*
+FROM dashboards d
+JOIN agent_owners o USING (workspace_id, organization_id, agent_name)
+JOIN agents a USING (tenant_namespace, agent_name)
+WHERE d.tenant_namespace = sqlc.arg(tenant_namespace)
+  AND d.workspace_id = sqlc.arg(workspace_id)
+  AND d.agent_name = sqlc.arg(agent_name)
+  AND d.name = sqlc.arg(name)
+  AND a.deleting_at IS NULL;
 
 -- name: DashboardList :many
 SELECT
@@ -55,11 +62,14 @@ SELECT
   d.created_at,
   count(w.revision)::integer AS widget_count
 FROM dashboards d
+JOIN agent_owners o USING (workspace_id, organization_id, agent_name)
+JOIN agents a USING (tenant_namespace, agent_name)
 LEFT JOIN dashboard_widgets w
   ON w.dashboard_id = d.id
  AND w.tenant_namespace = d.tenant_namespace
 WHERE d.tenant_namespace = sqlc.arg(tenant_namespace)
   AND d.workspace_id = sqlc.arg(workspace_id)
+  AND a.deleting_at IS NULL
   AND (
     sqlc.narg(agent_name)::text IS NULL OR
     d.agent_name = sqlc.narg(agent_name)::text
@@ -93,11 +103,14 @@ SELECT
   d.organization_id,
   d.agent_name,
   d.name AS dashboard_name
-FROM dashboard_widgets w
-JOIN dashboards d
-  ON d.id = w.dashboard_id
- AND d.tenant_namespace = w.tenant_namespace
+FROM dashboards d
+JOIN agent_owners o USING (workspace_id, organization_id, agent_name)
+JOIN agents a USING (tenant_namespace, agent_name)
+JOIN dashboard_widgets w
+  ON w.dashboard_id = d.id
+ AND w.tenant_namespace = d.tenant_namespace
 WHERE w.tenant_namespace = sqlc.arg(tenant_namespace)
+  AND a.deleting_at IS NULL
   AND d.workspace_id = sqlc.arg(workspace_id)
   AND d.agent_name = sqlc.arg(agent_name)
   AND d.name = sqlc.arg(dashboard_name)
@@ -110,24 +123,32 @@ SELECT
   d.organization_id,
   d.agent_name,
   d.name AS dashboard_name
-FROM dashboard_widgets w
-JOIN dashboards d
-  ON d.id = w.dashboard_id
- AND d.tenant_namespace = w.tenant_namespace
+FROM dashboards d
+JOIN agent_owners o USING (workspace_id, organization_id, agent_name)
+JOIN agents a USING (tenant_namespace, agent_name)
+JOIN dashboard_widgets w
+  ON w.dashboard_id = d.id
+ AND w.tenant_namespace = d.tenant_namespace
 WHERE w.tenant_namespace = sqlc.arg(tenant_namespace)
+  AND a.deleting_at IS NULL
   AND d.workspace_id = sqlc.arg(workspace_id)
   AND d.agent_name = sqlc.arg(agent_name)
   AND d.name = sqlc.arg(dashboard_name)
   AND w.name = sqlc.arg(widget_name)
+FOR KEY SHARE OF a, o
 FOR UPDATE OF d, w;
 
 -- name: DashboardDelete :one
-DELETE FROM dashboards
-WHERE tenant_namespace = sqlc.arg(tenant_namespace)
-  AND workspace_id = sqlc.arg(workspace_id)
-  AND agent_name = sqlc.arg(agent_name)
-  AND name = sqlc.arg(name)
-RETURNING id;
+DELETE FROM dashboards d
+USING agent_owners o, agents a
+WHERE d.tenant_namespace = sqlc.arg(tenant_namespace)
+  AND d.workspace_id = sqlc.arg(workspace_id)
+  AND d.agent_name = sqlc.arg(agent_name)
+  AND d.name = sqlc.arg(name)
+  AND (o.workspace_id, o.agent_name, o.organization_id) = (d.workspace_id, d.agent_name, d.organization_id)
+  AND (a.tenant_namespace, a.agent_name) = (d.tenant_namespace, d.agent_name)
+  AND a.deleting_at IS NULL
+RETURNING d.id;
 
 -- name: DashboardGetPublishReplay :one
 SELECT request_hash, received_at, accepted_records
@@ -741,11 +762,8 @@ WITH widgets AS MATERIALIZED (
 SELECT (EXISTS (SELECT FROM temporal) OR EXISTS (SELECT FROM latest))::boolean;
 
 -- name: DashboardHasPurgeScopeMismatch :one
--- Either the agent or its owner can cascade a dashboard deletion.
 SELECT EXISTS (
-  SELECT FROM dashboards d LEFT JOIN dashboard_widgets w ON w.dashboard_id = d.id
-  WHERE d.agent_name = @agent_name
-    AND (d.tenant_namespace = @tenant_namespace OR d.workspace_id = @workspace_id)
-    AND (d.tenant_namespace <> @tenant_namespace OR d.workspace_id <> @workspace_id
-      OR w.tenant_namespace <> d.tenant_namespace)
+  SELECT FROM dashboards d JOIN dashboard_widgets w ON w.dashboard_id = d.id
+  WHERE d.tenant_namespace = @tenant_namespace AND d.agent_name = @agent_name
+    AND w.tenant_namespace <> d.tenant_namespace
 );

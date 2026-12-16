@@ -42,6 +42,9 @@ func (s *Service) startCleanup(ctx context.Context) error {
 		RescueStuckJobsAfter: 2 * time.Minute,
 		SoftStopTimeout:      15 * time.Second,
 		Logger:               slog.Default(),
+		// Ownerless deletions still need their job ID for operator retries.
+		CancelledJobRetentionPeriod: -1,
+		DiscardedJobRetentionPeriod: -1,
 	})
 	if err != nil {
 		return err
@@ -50,27 +53,41 @@ func (s *Service) startCleanup(ctx context.Context) error {
 	return client.Start(ctx)
 }
 
-func (w *deleteAgentWorker) Work(ctx context.Context, job *river.Job[deleteAgentArgs]) error {
+func (w *deleteAgentWorker) preparePurge(ctx context.Context, job *river.Job[deleteAgentArgs]) (gatewaydb.Agent, error) {
 	s := w.service
-	agent, err := s.db.queries.GatewayGetDeletingAgent(ctx, gatewaydb.GatewayGetDeletingAgentParams{
+	key := agentSecretLock(job.Args.Namespace, job.Args.Name)
+	q, release, err := lockGatewayResource(ctx, s.db.locks, key, false)
+	if err != nil {
+		return gatewaydb.Agent{}, err
+	}
+	defer release()
+	agent, err := q.GatewayGetDeletingAgent(ctx, gatewaydb.GatewayGetDeletingAgentParams{
 		TenantNamespace: job.Args.Namespace,
 		AgentName:       job.Args.Name,
 		JobID:           job.ID,
 	})
+	if err != nil {
+		return gatewaydb.Agent{}, err
+	}
+	pending, err := s.deleteAgentResources(ctx, agent.TenantNamespace, agent.AgentName, types.UID(agent.KubernetesUid))
+	if err != nil {
+		return gatewaydb.Agent{}, err
+	}
+	if pending {
+		return gatewaydb.Agent{}, river.JobSnooze(2 * time.Second)
+	}
+	return agent, nil
+}
+
+func (w *deleteAgentWorker) Work(ctx context.Context, job *river.Job[deleteAgentArgs]) error {
+	agent, err := w.preparePurge(ctx, job)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	pending, err := s.deleteAgentResources(ctx, agent.TenantNamespace, agent.AgentName, types.UID(agent.KubernetesUid))
-	if err != nil {
-		return err
-	}
-	if pending {
-		return river.JobSnooze(2 * time.Second)
-	}
-
+	s := w.service
 	deadline := time.Now().Add(5 * time.Second)
 	// Seek past deleted index entries during this invocation. Committed
 	// deletes are the only progress a retry needs.
@@ -235,16 +252,12 @@ func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, sco
 	if remaining {
 		return errors.New("agent traces remain after purge")
 	}
-	mismatch, err := dashboarddb.New(tx).DashboardHasPurgeScopeMismatch(ctx, dashboarddb.DashboardHasPurgeScopeMismatchParams{
-		TenantNamespace: agent.TenantNamespace,
-		AgentName:       agent.AgentName,
-		WorkspaceID:     scope.WorkspaceID,
-	})
+	mismatch, err := dashboarddb.New(tx).DashboardHasPurgeScopeMismatch(ctx, dashboarddb.DashboardHasPurgeScopeMismatchParams(key))
 	if err != nil {
 		return err
 	}
 	if mismatch {
-		return errors.New("agent dashboard belongs to a different workspace")
+		return errors.New("dashboard widget belongs to a different tenant")
 	}
 	err = q.GatewayClearAgentChatPreferences(ctx, gatewaydb.GatewayClearAgentChatPreferencesParams{
 		WorkspaceID: scope.WorkspaceID,
@@ -253,7 +266,7 @@ func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, sco
 	if err != nil {
 		return err
 	}
-	_, err = q.GatewayDeleteAgentOwner(ctx, gatewaydb.GatewayDeleteAgentOwnerParams{
+	err = q.GatewayDeleteAgentOwner(ctx, gatewaydb.GatewayDeleteAgentOwnerParams{
 		OrganizationID: scope.OrganizationID,
 		WorkspaceID:    scope.WorkspaceID,
 		AgentName:      agent.AgentName,
@@ -261,24 +274,28 @@ func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, sco
 	if err != nil {
 		return err
 	}
-	_, err = q.GatewayDeleteAgent(ctx, gatewaydb.GatewayDeleteAgentParams(key))
+	err = q.GatewayDeleteAgent(ctx, gatewaydb.GatewayDeleteAgentParams(key))
 	if err != nil {
 		return err
 	}
+	return recordAgentCleanup(ctx, q, scope.OrganizationID, scope.WorkspaceID, agent.AgentName, "agent.delete")
+}
+
+func recordAgentCleanup(ctx context.Context, q *gatewaydb.Queries, organizationID, workspaceID, name, action string) error {
 	return recordChange(
 		ctx, q,
 		gatewaydb.GatewayCreateEventTrailEventParams{
-			OrganizationID: scope.OrganizationID,
-			WorkspaceID:    pgtype.Text{String: scope.WorkspaceID, Valid: true},
+			OrganizationID: organizationID,
+			WorkspaceID:    pgtype.Text{String: workspaceID, Valid: true},
 			ActorType:      gatewaydb.EventTrailActorSystem,
 			TargetType:     gatewaydb.EventTrailTargetAgent,
-			TargetID:       agent.AgentName,
+			TargetID:       name,
 			Category:       "agent",
-			Action:         "agent.delete",
+			Action:         action,
 			Result:         gatewaydb.EventTrailResultSucceeded,
 		},
 		[]gatewayapi.EventTrailField{{
-			Field: gatewayapi.EventTrailFieldName, Value: agent.AgentName,
+			Field: gatewayapi.EventTrailFieldName, Value: name,
 		}},
 		[]gatewayapi.EventTrailField{},
 	)

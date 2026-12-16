@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -191,37 +190,27 @@ func TestCreateAgentQuotaDenial(t *testing.T) {
 	}
 }
 
-type agentMutationDenialTest struct {
-	action string
-	handle func(*Service, http.ResponseWriter, *http.Request)
-}
-
 func TestAgentMutationDenialIsRecorded(t *testing.T) {
 	t.Parallel()
-	tests := []agentMutationDenialTest{
-		{
-			action: "agent.modify",
-			handle: func(s *Service, w http.ResponseWriter, r *http.Request) { s.UpdateAgent(w, r, "agent") },
-		},
-		{
-			action: "agent.delete",
-			handle: func(s *Service, w http.ResponseWriter, r *http.Request) { s.DeleteAgent(w, r, "agent") },
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.action, func(t *testing.T) {
+	for _, action := range []string{"agent.modify", "agent.delete"} {
+		t.Run(action, func(t *testing.T) {
 			t.Parallel()
 			queries := &sandboxQueries{}
 			svc := sandboxTestService(t, queries)
-			claims := gatewayClaims{
-				OrganizationID: testOrganizationID,
-				WorkspaceID:    testWorkspaceID,
-				UserID:         testUserID,
-			}
-			ctx := context.WithValue(t.Context(), authContextKey{}, requestAuth{claims: &claims})
 			rec := httptest.NewRecorder()
-			body := strings.NewReader(`{"browser":{"enabled":true}}`)
-			tt.handle(svc, rec, httptest.NewRequestWithContext(ctx, http.MethodPost, "/", body))
+			switch action {
+			case "agent.modify":
+				body := strings.NewReader(`{"browser":{"enabled":true}}`)
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodPut, "/api/agent/agent", body)
+				req.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
+				sandboxTestRouter(svc).ServeHTTP(rec, req)
+			case "agent.delete":
+				req := httptest.NewRequestWithContext(t.Context(), http.MethodDelete, "/api/agent/agent", nil)
+				req.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
+				gatewayapi.HandlerWithOptions(svc, gatewayapi.ChiServerOptions{
+					Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth, requireAgentBoundAccess(svc)},
+				}).ServeHTTP(rec, req)
+			}
 
 			if rec.Code != http.StatusForbidden {
 				t.Fatalf("status = %d, want 403: %s", rec.Code, rec.Body)
@@ -231,9 +220,9 @@ func TestAgentMutationDenialIsRecorded(t *testing.T) {
 			}
 			got := queries.events[0]
 			recorded := got.TargetType == gatewaydb.EventTrailTargetAgent && got.TargetID == "agent" &&
-				got.Action == tt.action && got.Result == gatewaydb.EventTrailResultDenied
+				got.Action == action && got.Result == gatewaydb.EventTrailResultDenied
 			if !recorded || got.WorkspaceID.String != testWorkspaceID {
-				t.Fatalf("event = %+v, want a denied %s of agent", got, tt.action)
+				t.Fatalf("event = %+v, want a denied %s of agent", got, action)
 			}
 		})
 	}

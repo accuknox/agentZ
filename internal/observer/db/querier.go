@@ -26,6 +26,7 @@ type Querier interface {
 	InsertProcessEvents(ctx context.Context, arg []InsertProcessEventsParams) (int64, error)
 	InsertTraceSpan(ctx context.Context, arg []InsertTraceSpanParams) *InsertTraceSpanBatchResults
 	InsertTraceSpanPayload(ctx context.Context, arg []InsertTraceSpanPayloadParams) *InsertTraceSpanPayloadBatchResults
+	LockActiveAgents(ctx context.Context, arg LockActiveAgentsParams) ([]LockActiveAgentsRow, error)
 	LockAppInvocationKeys(ctx context.Context, keys []string) error
 	RefreshAppRunCorrelations(ctx context.Context, invocations []byte) error
 	RefreshAppRunStatuses(ctx context.Context, arg RefreshAppRunStatusesParams) error

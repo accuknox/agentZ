@@ -109,12 +109,6 @@ func (q *benchmarkQueries) GatewayIsActiveOrganizationMember(context.Context, db
 	return true, nil
 }
 
-// GatewayListAgents counts a read and returns the fixture Agents.
-func (q *benchmarkQueries) GatewayListAgents(context.Context, db.GatewayListAgentsParams) ([]db.Agent, error) {
-	q.calls.Add(1)
-	return q.agents, nil
-}
-
 // GatewayListAgentRelationships counts a read and reports the fixture owner.
 func (q *benchmarkQueries) GatewayListAgentRelationships(context.Context, db.GatewayListAgentRelationshipsParams) ([]db.GatewayListAgentRelationshipsRow, error) {
 	q.calls.Add(1)

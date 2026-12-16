@@ -26,7 +26,6 @@ type Querier interface {
 	DashboardGet(ctx context.Context, arg DashboardGetParams) (Dashboard, error)
 	DashboardGetPublishReplay(ctx context.Context, arg DashboardGetPublishReplayParams) (DashboardGetPublishReplayRow, error)
 	DashboardGetWidget(ctx context.Context, arg DashboardGetWidgetParams) (DashboardGetWidgetRow, error)
-	// Either the agent or its owner can cascade a dashboard deletion.
 	DashboardHasPurgeScopeMismatch(ctx context.Context, arg DashboardHasPurgeScopeMismatchParams) (bool, error)
 	DashboardInsertTemporalRecords(ctx context.Context, arg DashboardInsertTemporalRecordsParams) (int64, error)
 	DashboardLatestBytes(ctx context.Context, arg DashboardLatestBytesParams) (int64, error)

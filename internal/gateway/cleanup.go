@@ -29,10 +29,13 @@ type cleanupAgent struct {
 	WorkspaceID string `json:"workspace_id"`
 }
 
-const cleanupMaxAttempts = 8
+const (
+	cleanupMaxAttempts = 8
+	cleanupInterval    = 15 * time.Second
+)
 
 func (s *Service) runCleanupJobs(ctx context.Context) {
-	ticker := time.NewTicker(15 * time.Second)
+	ticker := time.NewTicker(cleanupInterval)
 	defer ticker.Stop()
 
 	for {
@@ -62,50 +65,11 @@ func (s *Service) drainCleanupJobs(ctx context.Context) {
 			return
 		}
 
-		if err := s.processCleanupJob(ctx, job); err != nil {
-			now = time.Now()
-			if job.Attempts >= cleanupMaxAttempts {
-				updated, failErr := s.db.queries.GatewayFailCleanupJob(ctx, gatewaydb.GatewayFailCleanupJobParams{
-					FailedAt:   pgtype.Timestamptz{Time: now, Valid: true},
-					LastError:  pgtype.Text{String: err.Error(), Valid: true},
-					ID:         job.ID,
-					LeaseToken: job.LeaseToken,
-				})
-				if failErr != nil {
-					slog.ErrorContext(ctx, "fail cleanup job", slog.String("job_id", job.ID), slog.Any("err", failErr))
-					continue
-				}
-				if updated == 0 {
-					slog.WarnContext(ctx, "cleanup job lease lost", slog.String("job_id", job.ID))
-				}
-				continue
-			}
-
-			next := now.Add(time.Duration(job.Attempts) * time.Minute)
-			updated, retryErr := s.db.queries.GatewayRetryCleanupJob(ctx, gatewaydb.GatewayRetryCleanupJobParams{
-				NextAttemptAt: pgtype.Timestamptz{Time: next, Valid: true},
-				LastError:     pgtype.Text{String: err.Error(), Valid: true},
-				UpdatedAt:     pgtype.Timestamptz{Time: now, Valid: true},
-				ID:            job.ID,
-				LeaseToken:    job.LeaseToken,
-			})
-			if retryErr != nil {
-				slog.ErrorContext(ctx, "retry cleanup job", slog.String("job_id", job.ID), slog.Any("err", retryErr))
-				continue
-			}
-			if updated == 0 {
-				slog.WarnContext(ctx, "cleanup job lease lost", slog.String("job_id", job.ID))
-			}
-			continue
-		}
-
-		updated, err := s.db.queries.GatewayCompleteCleanupJob(ctx, gatewaydb.GatewayCompleteCleanupJobParams{
-			CompletedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
-			ID:          job.ID,
-			LeaseToken:  job.LeaseToken,
-		})
+		pending, err := s.processCleanupJob(ctx, job)
+		result := cleanupJobResult(job, pending, err, time.Now())
+		updated, err := s.db.queries.GatewayReleaseCleanupJob(ctx, result)
 		if err != nil {
-			slog.ErrorContext(ctx, "complete cleanup job", slog.String("job_id", job.ID), slog.Any("err", err))
+			slog.ErrorContext(ctx, "release cleanup job", slog.String("job_id", job.ID), slog.Any("err", err))
 			continue
 		}
 		if updated == 0 {
@@ -114,13 +78,42 @@ func (s *Service) drainCleanupJobs(ctx context.Context) {
 	}
 }
 
-func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJob) error {
+func cleanupJobResult(job gatewaydb.CleanupJob, pending bool, err error, now time.Time) gatewaydb.GatewayReleaseCleanupJobParams {
+	result := gatewaydb.GatewayReleaseCleanupJobParams{
+		ID:            job.ID,
+		LeaseToken:    job.LeaseToken,
+		Attempts:      job.Attempts,
+		NextAttemptAt: job.NextAttemptAt,
+		UpdatedAt:     pgtype.Timestamptz{Time: now, Valid: true},
+	}
+	switch {
+	case err != nil:
+		result.LastError = pgtype.Text{String: err.Error(), Valid: true}
+		result.State = gatewaydb.CleanupStateFailed
+		if job.Attempts < cleanupMaxAttempts {
+			result.State = gatewaydb.CleanupStateRetrying
+			next := now.Add(time.Duration(job.Attempts) * time.Minute)
+			result.NextAttemptAt = pgtype.Timestamptz{Time: next, Valid: true}
+		}
+	case pending:
+		// Claiming a job increments attempts. Waiting on children is not a failure.
+		result.Attempts--
+		result.State = gatewaydb.CleanupStatePending
+		result.NextAttemptAt = pgtype.Timestamptz{Time: now.Add(cleanupInterval), Valid: true}
+	default:
+		result.State = gatewaydb.CleanupStateSucceeded
+		result.CompletedAt = result.UpdatedAt
+	}
+	return result
+}
+
+func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJob) (bool, error) {
 	var payload cleanupJobPayload
 	if err := json.Unmarshal(job.Payload, &payload); err != nil {
-		return fmt.Errorf("decode cleanup payload: %w", err)
+		return false, fmt.Errorf("decode cleanup payload: %w", err)
 	}
 	if payload.Operation != job.Operation {
-		return fmt.Errorf("cleanup payload operation %q does not match job operation %q", payload.Operation, job.Operation)
+		return false, fmt.Errorf("cleanup payload operation %q does not match job operation %q", payload.Operation, job.Operation)
 	}
 	switch job.Operation {
 	case gatewaydb.DestructiveOperationWorkspaceDelete:
@@ -131,115 +124,40 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 		gatewaydb.DestructiveOperationRoleReduce,
 		gatewaydb.DestructiveOperationAccessRevoke:
 	default:
-		return fmt.Errorf("unsupported cleanup operation %q", job.Operation)
+		return false, fmt.Errorf("unsupported cleanup operation %q", job.Operation)
 	}
 
+	pending := false
 	for _, agent := range payload.OwnedAgents {
 		workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
 			ID:             agent.WorkspaceID,
 			OrganizationID: job.OrganizationID,
 		})
 		if err != nil {
-			return fmt.Errorf("get workspace %q for cleanup: %w", agent.WorkspaceID, err)
+			return false, fmt.Errorf("get workspace %q for cleanup: %w", agent.WorkspaceID, err)
 		}
-
-		inNamespace := ctrlclient.InNamespace(workspace.Namespace)
-		schedules := &agentzv1alpha1.WorkflowScheduleList{}
-		if err := s.kube.client.List(ctx, schedules, inNamespace); err != nil {
-			return fmt.Errorf("list Agent %q WorkflowSchedules: %w", agent.AgentName, err)
-		}
-		for i := range schedules.Items {
-			if schedules.Items[i].Spec.AgentName != agent.AgentName {
-				continue
-			}
-			err = s.kube.client.Delete(ctx, &schedules.Items[i], ctrlclient.PropagationPolicy(metav1.DeletePropagationBackground))
-			if err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete Agent %q WorkflowSchedule %q: %w", agent.AgentName, schedules.Items[i].Name, err)
-			}
-		}
-
-		runs := &agentzv1alpha1.WorkflowRunList{}
-		if err := s.kube.client.List(ctx, runs, inNamespace); err != nil {
-			return fmt.Errorf("list Agent %q WorkflowRuns: %w", agent.AgentName, err)
-		}
-		for i := range runs.Items {
-			if runs.Items[i].Spec.AgentName != agent.AgentName {
-				continue
-			}
-			err = s.kube.client.Delete(ctx, &runs.Items[i], ctrlclient.PropagationPolicy(metav1.DeletePropagationBackground))
-			if err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf("delete Agent %q WorkflowRun %q: %w", agent.AgentName, runs.Items[i].Name, err)
-			}
-		}
-
-		agentObject := &agentzv1alpha1.Agent{}
-		agentObject.Namespace, agentObject.Name = workspace.Namespace, agent.AgentName
-		err = s.kube.client.Delete(ctx, agentObject, ctrlclient.PropagationPolicy(metav1.DeletePropagationForeground))
-		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf("delete Agent %q: %w", agent.AgentName, err)
-		}
-		err = s.deleteAgentSecretResources(ctx, workspace.Namespace, agent.AgentName)
+		wait, err := s.requestAgentCleanup(ctx, workspace.Namespace, agent.AgentName, false, job.CreatedAt.Time)
 		if err != nil {
-			return fmt.Errorf("delete Agent %q secrets: %w", agent.AgentName, err)
+			return false, fmt.Errorf("queue Agent %q cleanup: %w", agent.AgentName, err)
 		}
-
-		schedules = &agentzv1alpha1.WorkflowScheduleList{}
-		if err := s.kube.client.List(ctx, schedules, inNamespace); err != nil {
-			return fmt.Errorf("confirm Agent %q WorkflowSchedule cleanup: %w", agent.AgentName, err)
-		}
-		for i := range schedules.Items {
-			if schedules.Items[i].Spec.AgentName == agent.AgentName {
-				return fmt.Errorf("agent %q WorkflowSchedule %q cleanup is pending", agent.AgentName, schedules.Items[i].Name)
-			}
-		}
-
-		runs = &agentzv1alpha1.WorkflowRunList{}
-		if err := s.kube.client.List(ctx, runs, inNamespace); err != nil {
-			return fmt.Errorf("confirm Agent %q WorkflowRun cleanup: %w", agent.AgentName, err)
-		}
-		for i := range runs.Items {
-			if runs.Items[i].Spec.AgentName == agent.AgentName {
-				return fmt.Errorf("agent %q WorkflowRun %q cleanup is pending", agent.AgentName, runs.Items[i].Name)
-			}
-		}
-
-		err = s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKeyFromObject(agentObject), agentObject)
-		if err == nil {
-			return fmt.Errorf("agent %q cleanup is pending", agent.AgentName)
-		}
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("confirm Agent %q cleanup: %w", agent.AgentName, err)
-		}
-
-		secrets, err := s.listAgentSecrets(ctx, workspace.Namespace, agent.AgentName)
-		if err != nil {
-			return fmt.Errorf("confirm Agent %q secret cleanup: %w", agent.AgentName, err)
-		}
-		if len(secrets) != 0 {
-			return fmt.Errorf("agent %q secret cleanup is pending", agent.AgentName)
-		}
-
-		_, err = s.db.queries.GatewayDeleteAgent(ctx, gatewaydb.GatewayDeleteAgentParams{
-			TenantNamespace: workspace.Namespace,
-			AgentName:       agent.AgentName,
-		})
-		if err != nil {
-			return fmt.Errorf("delete Agent %q row: %w", agent.AgentName, err)
-		}
+		pending = pending || wait
 	}
-	return nil
+	return pending, nil
 }
 
-func (s *Service) processWorkspaceCleanup(ctx context.Context, job gatewaydb.CleanupJob, payload cleanupJobPayload) error {
+func (s *Service) processWorkspaceCleanup(ctx context.Context, job gatewaydb.CleanupJob, payload cleanupJobPayload) (bool, error) {
 	if payload.WorkspaceID == "" || payload.WorkspaceID != job.TargetID {
-		return errors.New("workspace cleanup payload does not match its target")
+		return false, errors.New("workspace cleanup payload does not match its target")
 	}
 	workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
 		ID:             payload.WorkspaceID,
 		OrganizationID: job.OrganizationID,
 	})
 	if err != nil {
-		return fmt.Errorf("get Workspace %q for cleanup: %w", payload.WorkspaceID, err)
+		return false, fmt.Errorf("get Workspace %q for cleanup: %w", payload.WorkspaceID, err)
+	}
+	if !workspace.DeletedAt.Valid {
+		return false, errors.New("cannot clean up an active workspace")
 	}
 	revoke := gatewaydb.GatewayRevokeWorkspaceCopilotStudioIntegrationsParams{
 		WorkspaceID:    workspace.ID,
@@ -247,24 +165,49 @@ func (s *Service) processWorkspaceCleanup(ctx context.Context, job gatewaydb.Cle
 	}
 	err = s.db.queries.GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx, revoke)
 	if err != nil {
-		return fmt.Errorf("revoke Workspace %q integrations: %w", workspace.ID, err)
+		return false, fmt.Errorf("revoke Workspace %q integrations: %w", workspace.ID, err)
 	}
-	workspaceObject := &agentzv1alpha1.Workspace{}
-	workspaceObject.Name = workspace.Namespace
-	err = s.kube.client.Delete(ctx, workspaceObject, ctrlclient.PropagationPolicy(metav1.DeletePropagationForeground))
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("delete Workspace %q: %w", workspace.Namespace, err)
+
+	var object agentzv1alpha1.Workspace
+	err = s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKey{Name: workspace.Namespace}, &object)
+	missing := apierrors.IsNotFound(err)
+	if err != nil && !missing {
+		return false, fmt.Errorf("get Workspace %q: %w", workspace.Namespace, err)
 	}
-	err = s.kube.authorityReader().Get(ctx, ctrlclient.ObjectKeyFromObject(workspaceObject), workspaceObject)
-	if err == nil {
-		return fmt.Errorf("workspace %q cleanup is pending", workspace.Namespace)
+	if !missing && (object.Spec.WorkspaceID != workspace.ID || object.Spec.OrganizationID != workspace.OrganizationID) {
+		return false, errors.New("workspace resource identity conflicts with database state")
 	}
-	if !apierrors.IsNotFound(err) {
-		return fmt.Errorf("confirm Workspace %q cleanup: %w", workspace.Namespace, err)
-	}
-	_, err = s.db.queries.GatewayDeleteWorkspaceAgents(ctx, workspace.Namespace)
+
+	agents, err := s.db.queries.GatewayListCleanupAgents(ctx, workspace.Namespace)
 	if err != nil {
-		return fmt.Errorf("delete Workspace %q Agent rows: %w", workspace.Namespace, err)
+		return false, fmt.Errorf("list Workspace %q Agents: %w", workspace.Namespace, err)
 	}
-	return nil
+	for _, agent := range agents {
+		if agent.Deleting {
+			continue
+		}
+		_, err := s.requestAgentCleanup(ctx, workspace.Namespace, agent.AgentName, false, time.Time{})
+		if err != nil {
+			return false, fmt.Errorf("queue Agent %q cleanup: %w", agent.AgentName, err)
+		}
+	}
+	if len(agents) > 0 {
+		return true, nil
+	}
+
+	if missing {
+		return false, nil
+	}
+	if !object.DeletionTimestamp.IsZero() {
+		return true, nil
+	}
+	policy := ctrlclient.PropagationPolicy(metav1.DeletePropagationForeground)
+	err = s.kube.client.Delete(ctx, &object, ctrlclient.Preconditions{UID: &object.UID}, policy)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("delete Workspace %q: %w", workspace.Namespace, err)
+	}
+	return true, nil
 }

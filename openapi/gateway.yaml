@@ -24683,12 +24683,18 @@ paths:
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
       responses:
-        "204":
-          description: Agent was deleted.
+        "202":
+          description: Access revoked. The agent's name stays reserved until cleanup finishes.
         "400":
           $ref: '#/components/responses/BadRequest'
         "404":
           $ref: '#/components/responses/NotFound'
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: An agent chat is locked. Unlock it before retrying.
         "423":
           content:
             application/json:
@@ -24700,7 +24706,7 @@ paths:
       security:
       - GatewayBearer:
         - agent.use_shared
-      summary: Delete an Agent resource.
+      summary: Queue an Agent for deletion.
       tags:
       - agents
     put:

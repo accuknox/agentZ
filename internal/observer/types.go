@@ -23,6 +23,8 @@ type event struct {
 }
 
 type traceSpanEvent struct {
+	agentUID    string
+	mcpGateway  bool
 	span        observerdb.InsertTraceSpanParams
 	payload     observerdb.InsertTraceSpanPayloadParams
 	mcpToolCall *observerdb.InsertMCPToolInvocationParams

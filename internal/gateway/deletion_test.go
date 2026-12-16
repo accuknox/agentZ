@@ -29,7 +29,7 @@ func TestAgentDeletionWaitsForFinalizersAndProtectsReplacements(t *testing.T) {
 			Name:       "key",
 			Namespace:  "ws",
 			UID:        "secret",
-			Finalizers: []string{"agentz.accuknox.com/secret"},
+			Finalizers: []string{agentzv1alpha1.SecretFinalizer},
 		},
 		Spec: agentzv1alpha1.SecretSpec{AgentRef: agentzv1alpha1.SecretAgentRef{Name: "coder"}},
 	}

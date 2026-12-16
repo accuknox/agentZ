@@ -5508,11 +5508,6 @@ export const zRunBrowserResponse = zBrowserResult
 export const zUploadBrowserFileResponse = z.void()
 
 /**
- * Agent was deleted.
- */
-export const zDeleteAgentResponse = z.void()
-
-/**
  * Agent resource updated.
  */
 export const zUpdateAgentResponse = zAgent

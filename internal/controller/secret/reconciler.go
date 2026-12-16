@@ -32,8 +32,6 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const secretFinalizer = "agentz.accuknox.com/secret"
-
 // SecretReconciler reconciles Secret lifecycle and runtime status.
 type SecretReconciler struct {
 	client.Client
@@ -53,7 +51,7 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if secret.DeletionTimestamp.IsZero() {
-		if err := ctrlutil.AddFinalizer(ctx, r.Client, secret, secretFinalizer); err != nil {
+		if err := ctrlutil.AddFinalizer(ctx, r.Client, secret, agentzv1alpha1.SecretFinalizer); err != nil {
 			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.reconcileActive(ctx, secret)
@@ -62,7 +60,7 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.deleteRuntime(ctx, secret); err != nil {
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, secret, secretFinalizer)
+	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, secret, agentzv1alpha1.SecretFinalizer)
 }
 
 // SetupWithManager sets up the controller with the Manager.

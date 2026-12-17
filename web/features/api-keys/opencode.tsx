@@ -190,7 +190,8 @@ function OpenCodeSetup({
         <FieldLabel>2. Start a session</FieldLabel>
         <SetupCommand command={connect} label="Copy connect command" />
         <FieldDescription>
-          For scripts, use <code>opencode run --server {serverURL} &quot;…&quot;</code>.
+          For scripts, use{" "}
+          <code className="break-all">opencode run --server {serverURL} &quot;…&quot;</code>.
         </FieldDescription>
       </Field>
     </>

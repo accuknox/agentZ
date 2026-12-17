@@ -298,6 +298,17 @@ CREATE TABLE "oauth_client_origins" (
 	CONSTRAINT "oauth_client_origins_client_id_origin_pk" PRIMARY KEY("client_id","origin")
 );
 
+CREATE TABLE "opencode_pairings" (
+	"code_hash" text PRIMARY KEY NOT NULL,
+	"creator_user_id" text NOT NULL,
+	"organization_id" text NOT NULL,
+	"workspace_id" text NOT NULL,
+	"agent_name" text NOT NULL,
+	"key_name" text NOT NULL,
+	"expires_in_days" text NOT NULL,
+	"expires_at" timestamp with time zone NOT NULL
+);
+
 CREATE TABLE "organization_delegation" (
 	"organization_id" text PRIMARY KEY NOT NULL,
 	"enabled" boolean DEFAULT false NOT NULL
@@ -800,6 +811,8 @@ ALTER TABLE "last_accessible_contexts" ADD CONSTRAINT "last_accessible_contexts_
 ALTER TABLE "member_roles" ADD CONSTRAINT "member_roles_member_id_members_id_fk" FOREIGN KEY ("member_id") REFERENCES "public"."members"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "member_roles" ADD CONSTRAINT "member_roles_role_organization_fk" FOREIGN KEY ("role_id","organization_id") REFERENCES "public"."role_scopes"("role_id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "oauth_client_origins" ADD CONSTRAINT "oauth_client_origins_client_id_oauth_clients_client_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."oauth_clients"("client_id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "opencode_pairings" ADD CONSTRAINT "opencode_pairings_creator_user_id_users_id_fk" FOREIGN KEY ("creator_user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "opencode_pairings" ADD CONSTRAINT "opencode_pairings_agent_fk" FOREIGN KEY ("workspace_id","agent_name","organization_id") REFERENCES "public"."agent_owners"("workspace_id","agent_name","organization_id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "organization_delegation" ADD CONSTRAINT "organization_delegation_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "permission_grants" ADD CONSTRAINT "permission_grants_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "permission_grants" ADD CONSTRAINT "permission_grants_role_organization_fk" FOREIGN KEY ("role_id","organization_id") REFERENCES "public"."role_scopes"("role_id","organization_id") ON DELETE cascade ON UPDATE no action;
@@ -868,6 +881,7 @@ CREATE INDEX "external_agents_workspace_idx" ON "external_agents" USING btree ("
 CREATE INDEX "invitation_roles_role_organization_idx" ON "invitation_roles" USING btree ("role_id","organization_id");
 CREATE INDEX "member_roles_role_organization_idx" ON "member_roles" USING btree ("role_id","organization_id");
 CREATE INDEX "oauth_client_origins_origin_index" ON "oauth_client_origins" USING btree ("origin");
+CREATE INDEX "opencode_pairings_creator_expiry_idx" ON "opencode_pairings" USING btree ("creator_user_id","organization_id","expires_at");
 CREATE INDEX "permission_grants_scope_idx" ON "permission_grants" USING btree ("organization_id","workspace_id");
 CREATE UNIQUE INDEX "role_scopes_organization_name_uidx" ON "role_scopes" USING btree ("organization_id",lower(btrim("display_name"))) WHERE "role_scopes"."workspace_id" IS NULL;
 CREATE UNIQUE INDEX "role_scopes_workspace_name_uidx" ON "role_scopes" USING btree ("organization_id","workspace_id",lower(btrim("display_name"))) WHERE "role_scopes"."workspace_id" IS NOT NULL;

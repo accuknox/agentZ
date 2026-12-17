@@ -10,6 +10,7 @@ SQLiteSelectQueryBuilderBase.prototype.for = function () {
 
 const timestamp = (name) => integer(name, { mode: "timestamp_ms" })
 const schema = {
+  users: sqliteTable("users", { id: text("id"), name: text("name") }),
   workspaces: sqliteTable("workspaces", {
     id: text("id"),
     organizationId: text("organization_id"),
@@ -25,6 +26,16 @@ const schema = {
     organizationId: text("organization_id"),
     workspaceId: text("workspace_id"),
     agentName: text("agent_name"),
+  }),
+  openCodePairings: sqliteTable("opencode_pairings", {
+    codeHash: text("code_hash").primaryKey(),
+    creatorUserId: text("creator_user_id"),
+    organizationId: text("organization_id"),
+    workspaceId: text("workspace_id"),
+    agentName: text("agent_name"),
+    keyName: text("key_name"),
+    expiresInDays: text("expires_in_days"),
+    expiresAt: timestamp("expires_at"),
   }),
   apikeys: sqliteTable("apikeys", {
     id: text("id"),
@@ -69,9 +80,13 @@ const schema = {
 }
 const db = drizzle(":memory:")
 for (const statement of [
+  "CREATE TABLE users (id TEXT, name TEXT)",
   "CREATE TABLE workspaces (id TEXT, organization_id TEXT, deleted_at INTEGER)",
   "CREATE TABLE members (id TEXT, organization_id TEXT, user_id TEXT, disabled_at INTEGER)",
   "CREATE TABLE agent_owners (organization_id TEXT, workspace_id TEXT, agent_name TEXT)",
+  `CREATE TABLE opencode_pairings (code_hash TEXT PRIMARY KEY, creator_user_id TEXT,
+    organization_id TEXT, workspace_id TEXT, agent_name TEXT, key_name TEXT, expires_in_days TEXT,
+    expires_at INTEGER)`,
   `CREATE TABLE apikeys (id TEXT, config_id TEXT, name TEXT, start TEXT, reference_id TEXT,
     prefix TEXT, key TEXT, enabled INTEGER, rate_limit_enabled INTEGER, request_count INTEGER,
     expires_at INTEGER, created_at INTEGER, updated_at INTEGER)`,
@@ -102,8 +117,11 @@ globalThis.fetch = async (url, { headers }) => {
   return Response.json({ code: "not_found", message: "Not found" }, { status: 404 })
 }
 
+const env = { OPENCODE_BASE_URL: "https://opencode.test/" }
+mock.module("@/lib/env", () => ({ getEnv: () => env }))
 mock.module("server-only", () => ({}))
-mock.module("next/cache", () => ({ cacheTag() {}, cacheLife() {}, updateTag() {} }))
+const revalidateTag = mock()
+mock.module("next/cache", () => ({ cacheTag() {}, cacheLife() {}, updateTag() {}, revalidateTag }))
 mock.module("next/headers", () => ({ headers: async () => new Headers() }))
 mock.module("@/db", () => ({ getDB: () => db, schema }))
 mock.module("@/lib/auth", () => ({ getAuthSession: async () => ({ user: { id: "user" } }) }))
@@ -119,10 +137,13 @@ mock.module("@/lib/gateway/auth", () => ({
 }))
 
 const { createAPIKeyFormAction } = await import("@/features/api-keys/actions")
+const { createOpenCodePairingAction } = await import("@/features/api-keys/pairing")
+const { GET } = await import("@/app/auth/connect/[code]/route")
 const { createAPIKey } = await import("@/data/api-keys")
 
 beforeEach(() => {
   for (const table of Object.values(schema)) db.delete(table).run()
+  db.insert(schema.users).values({ id: "user", name: "User" }).run()
   db.insert(schema.workspaces).values({ id: "ws", organizationId: "org" }).run()
   db.insert(schema.members).values({ id: "member", organizationId: "org", userId: "user" }).run()
   db.insert(schema.agentOwners)
@@ -134,6 +155,7 @@ beforeEach(() => {
       }))
     )
     .run()
+  revalidateTag.mockClear()
   gatewayRequests.length = 0
 })
 
@@ -269,4 +291,156 @@ test("a creator without an active Membership gets no key, even without a session
   expect(new Set(gatewayRequests.map(([, authorization]) => authorization))).toEqual(
     new Set(["Bearer org-user-org", "Bearer org-user-ws"])
   )
+})
+
+function pairPhone(agentName = "alpha") {
+  return createOpenCodePairingAction(
+    { workspaceId: "ws" },
+    { agentName, name: "Phone", expiresInDays: "7" }
+  )
+}
+
+test("a mobile pairing links to the OpenCode origin and stores only a five-minute code hash", async () => {
+  const start = Date.now()
+  const { code, url } = await pairPhone()
+  expect(code).toMatch(/^[a-zA-Z0-9_-]{22}$/)
+  expect(url).toBe(`opencode://pair?code=${code}&url=https%3A%2F%2Fopencode.test&name=alpha`)
+  const [pending] = db.select().from(schema.openCodePairings).all()
+  expect(pending.codeHash).toBe(await defaultKeyHasher(code))
+  expect(pending.expiresAt.getTime()).toBeGreaterThanOrEqual(start + 300_000)
+  expect(pending.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 300_000)
+  expect(createdKeys().apikeys).toEqual([])
+})
+
+test("pairing requires OpenCode configuration and a valid, accessible Agent", async () => {
+  const baseURL = env.OPENCODE_BASE_URL
+  try {
+    env.OPENCODE_BASE_URL = undefined
+    expect((await pairPhone()).error.message).toContain("OPENCODE_BASE_URL")
+  } finally {
+    env.OPENCODE_BASE_URL = baseURL
+  }
+  expect((await pairPhone(" ")).error.code).toBe("INVALID_FORM")
+  expect((await pairPhone("gamma")).error.code).toBe("INVALID_FORM")
+  expect(db.select().from(schema.openCodePairings).all()).toEqual([])
+})
+
+test("creating a pairing clears only the member's expired pairings", async () => {
+  await pairPhone()
+  const pairings = schema.openCodePairings
+  db.update(pairings)
+    .set({ expiresAt: new Date(0) })
+    .run()
+  const [expired] = db.select().from(pairings).all()
+  db.insert(pairings)
+    .values([
+      { ...expired, codeHash: "other-user", creatorUserId: "other" },
+      { ...expired, codeHash: "other-org", organizationId: "other" },
+    ])
+    .run()
+
+  const first = await pairPhone()
+  const second = await pairPhone()
+  const hashes = db
+    .select()
+    .from(pairings)
+    .all()
+    .map((row) => row.codeHash)
+  expect(new Set(hashes)).toEqual(
+    new Set([
+      "other-user",
+      "other-org",
+      await defaultKeyHasher(first.code),
+      await defaultKeyHasher(second.code),
+    ])
+  )
+})
+
+function redeem(code, method = "GET", accept = "application/json") {
+  const request = new Request(`https://opencode.test/auth/connect/${code}`, {
+    method,
+    headers: { Accept: accept },
+  })
+  return GET(request, { params: Promise.resolve({ code }) })
+}
+
+test("a scan returns the secret of one OpenCode key for just the paired Agent", async () => {
+  const { code } = await pairPhone()
+  const response = await redeem(code)
+  expect(response.status).toBe(200)
+  expect(response.headers.get("Cache-Control")).toBe("no-store")
+  const { token } = await response.json()
+  expect(token).toMatch(/^opk_[A-Za-z]{64}$/)
+  const { apikeys, scopes, targets, events } = createdKeys()
+  expect(apikeys).toHaveLength(1)
+  const [key] = apikeys
+  expect(key).toMatchObject({
+    name: "Phone",
+    configId: "opencode",
+    key: await defaultKeyHasher(token),
+  })
+  expect(key.expiresAt - key.createdAt).toBe(7 * 86_400_000)
+  expect(scopes).toEqual([
+    { apiKeyId: key.id, creatorUserId: "user", workspaceId: "ws", organizationId: "org" },
+  ])
+  expect(targets).toEqual([
+    { apiKeyId: key.id, targetType: "agent", agentName: "alpha", workflowName: "" },
+  ])
+  expect(events).toEqual([
+    expect.objectContaining({ action: "api_key.create", actorId: "user", targetId: key.id }),
+  ])
+  expect(revalidateTag).toHaveBeenCalledWith("api-keys", { expire: 0 })
+})
+
+test("an expired code returns an empty 404 without issuing a key", async () => {
+  const { code } = await pairPhone()
+  db.update(schema.openCodePairings)
+    .set({ expiresAt: new Date(0) })
+    .run()
+  const response = await redeem(code)
+  expect(response.status).toBe(404)
+  expect(await response.text()).toBe("")
+  expect(createdKeys().apikeys).toEqual([])
+})
+
+test("only one concurrent scan succeeds and later scans return 404", async () => {
+  const { code } = await pairPhone()
+  const responses = await Promise.all([redeem(code), redeem(code)])
+  expect(responses.map((response) => response.status).sort()).toEqual([200, 404])
+  const retry = await redeem(code)
+  expect(retry.status).toBe(404)
+  expect(await retry.text()).toBe("")
+  expect(createdKeys().apikeys).toHaveLength(1)
+  expect(revalidateTag).toHaveBeenCalledTimes(1)
+})
+
+test("an unknown code returns an empty 404", async () => {
+  const response = await redeem("abcdefghijklmnopqrstuv")
+  expect(response.status).toBe(404)
+  expect(await response.text()).toBe("")
+  expect(createdKeys().apikeys).toEqual([])
+})
+
+for (const [reason, revoke] of [
+  ["Membership disabled", () => db.update(schema.members).set({ disabledAt: new Date() }).run()],
+  ["Agent removed", () => db.delete(schema.agentOwners).run()],
+  ["Workspace deleted", () => db.update(schema.workspaces).set({ deletedAt: new Date() }).run()],
+]) {
+  test(`a pairing issues no key or token after access changes (${reason})`, async () => {
+    const { code } = await pairPhone()
+    revoke()
+    const response = await redeem(code)
+    expect(response.status).toBe(404)
+    expect(await response.text()).toBe("")
+    expect(createdKeys().apikeys).toEqual([])
+    expect(revalidateTag).not.toHaveBeenCalled()
+  })
+}
+
+test("HEAD requests and HTML previews leave the pairing available for the app", async () => {
+  const { code } = await pairPhone()
+  expect((await redeem(code, "HEAD")).status).toBe(404)
+  expect((await redeem(code, "GET", "text/html")).status).toBe(404)
+  expect((await redeem(code)).status).toBe(200)
+  expect(createdKeys().apikeys).toHaveLength(1)
 })

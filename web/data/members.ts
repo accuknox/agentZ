@@ -17,6 +17,7 @@ import {
   eq,
   exists,
   gt,
+  gte,
   inArray,
   isNotNull,
   isNull,
@@ -32,6 +33,7 @@ import { cache } from "react"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
 import { withCleanup } from "@/data/cleanup"
+import { eventTrailCutoff } from "@/data/event-trail"
 import {
   assertActiveSuperadmin,
   lockOrganizationForSuperadmin,
@@ -529,7 +531,8 @@ export const getMemberActivity = cache(async (orgSlug: string, memberId: string)
     .where(
       and(
         eq(schema.eventTrailEvents.organizationId, organization.id),
-        eq(schema.eventTrailEvents.actorId, member.userId)
+        eq(schema.eventTrailEvents.actorId, member.userId),
+        gte(schema.eventTrailEvents.createdAt, eventTrailCutoff)
       )
     )
     .orderBy(desc(schema.eventTrailEvents.createdAt), desc(schema.eventTrailEvents.id))

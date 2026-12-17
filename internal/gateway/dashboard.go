@@ -25,6 +25,7 @@ import (
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
+	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -673,51 +674,69 @@ func mapDashboardStoreError(action string, err error) *apiutil.APIError {
 	return mapGatewayStoreError(action, err)
 }
 
-func (s *Service) runDashboardRetention(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
+func (s *Service) sweepDashboards(ctx context.Context) error {
+	const batchSize = 1000
+	now := time.Now().UTC()
+	deadline := now.Add(5 * time.Second)
+	q := s.db.dashboards
+	expired := dashboarddb.DashboardDeleteExpiredParams{
+		Cutoff:    now.Add(-dashboardRetention),
+		BatchSize: batchSize,
+	}
+	windows := dashboarddb.DashboardDeleteExpiredWindowsParams{
+		Cutoff:    now.Add(-48 * time.Hour),
+		BatchSize: batchSize,
+	}
 
-	for {
-		now := time.Now().UTC()
-		deadline := now.Add(5 * time.Second)
-		var deletedRecords, deletedBytes int64
-		for time.Now().Before(deadline) {
-			batchCtx, cancel := context.WithDeadline(ctx, deadline)
-			removed, err := s.db.dashboards.DashboardDeleteExpired(batchCtx, dashboarddb.DashboardDeleteExpiredParams{
-				Cutoff:    now.Add(-dashboardRetention),
-				BatchSize: 1000,
-			})
-			cancel()
+	// Finish the current round when the budget expires. The next scheduled sweep resumes the backlog.
+	moreKeys, moreWindows, moreRecords := true, true, true
+	var deletedRecords, deletedBytes int64
+	var failures []error
+	for moreKeys || moreWindows || moreRecords {
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			break
+		}
+		if moreKeys {
+			n, err := q.DashboardDeleteExpiredAccounting(ctx, dashboarddb.DashboardDeleteExpiredAccountingParams(expired))
+			moreKeys = err == nil && n == batchSize
 			if err != nil {
-				if ctx.Err() == nil {
-					slog.ErrorContext(ctx, "delete expired dashboard records", "error", err)
+				failures = append(failures, fmt.Errorf("delete expired dashboard idempotency records: %w", err))
+			}
+		}
+		if moreWindows && ctx.Err() == nil {
+			n, err := q.DashboardDeleteExpiredWindows(ctx, windows)
+			moreWindows = err == nil && n == batchSize
+			if err != nil {
+				failures = append(failures, fmt.Errorf("delete expired dashboard quota windows: %w", err))
+			}
+		}
+		if moreRecords && ctx.Err() == nil {
+			var removed dashboarddb.DashboardDeleteExpiredRow
+			err := pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
+				// SKIP LOCKED protects records, but accounting can still wait on a tenant's usage row.
+				if err := gatewaydb.New(tx).GatewaySetPurgeLockTimeout(ctx); err != nil {
+					return err
 				}
-				break
+				var err error
+				removed, err = dashboarddb.New(tx).DashboardDeleteExpired(ctx, expired)
+				return err
+			})
+			moreRecords = err == nil && removed.DeletedRecords == batchSize
+			if err != nil {
+				failures = append(failures, fmt.Errorf("delete expired dashboard records: %w", err))
+				continue
 			}
 			deletedRecords += removed.DeletedRecords
 			deletedBytes += removed.DeletedBytes
-			if removed.DeletedRecords < 1000 {
-				break
-			}
-		}
-		if deletedRecords > 0 {
-			slog.InfoContext(ctx, "deleted expired dashboard records", "records", deletedRecords, "bytes", deletedBytes)
-		}
-		err := s.db.dashboards.DashboardDeleteExpiredAccounting(ctx, now.Add(-dashboardRetention))
-		if err != nil && ctx.Err() == nil {
-			slog.ErrorContext(ctx, "delete expired dashboard idempotency records", "error", err)
-		}
-		err = s.db.dashboards.DashboardDeleteExpiredWindows(ctx, now.Add(-48*time.Hour))
-		if err != nil && ctx.Err() == nil {
-			slog.ErrorContext(ctx, "delete expired dashboard quota windows", "error", err)
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
 		}
 	}
+	if deletedRecords > 0 {
+		slog.InfoContext(ctx, "deleted expired dashboard records", "records", deletedRecords, "bytes", deletedBytes)
+	}
+	if err := ctx.Err(); err != nil {
+		failures = append(failures, err)
+	}
+	return errors.Join(failures...)
 }
 
 // QueryDashboard reads chart data for a dashboard over one time range.
@@ -1049,11 +1068,15 @@ func (s *Service) reserveDashboardQuery(ctx context.Context, auth requestAuth, q
 			cause:      err,
 		}
 	}
+	// Take the lock before the count so its snapshot includes the previous holder's commit.
+	if err := queries.DashboardLockQueryLeases(ctx, auth.tenantNamespace); err != nil {
+		return uuid.Nil, err
+	}
 	token := uuid.New()
 	_, err = queries.DashboardAcquireQueryLease(ctx, dashboarddb.DashboardAcquireQueryLeaseParams{
 		TenantNamespace: auth.tenantNamespace,
 		Token:           token,
-		ExpiresAt:       now.Add(quota.Query.Timeout.Duration + 5*time.Second),
+		LifetimeSeconds: (quota.Query.Timeout.Duration + 5*time.Second).Seconds(),
 		MaxConcurrent:   quota.Query.ConcurrentRequests,
 	})
 	if err != nil {

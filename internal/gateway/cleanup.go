@@ -19,13 +19,59 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+type dashboardRetentionArgs struct{}
+type eventTrailRetentionArgs struct{}
+
+// Kind identifies the minute dashboard sweep.
+func (dashboardRetentionArgs) Kind() string { return "dashboard_retention" }
+
+// Kind identifies the daily event trail sweep.
+func (eventTrailRetentionArgs) Kind() string { return "event_trail_retention" }
+
 func (s *Service) startCleanup(ctx context.Context) error {
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &deleteAgentWorker{service: s})
 	river.AddWorker(workers, &cleanupRequestWorker{service: s})
+	river.AddWorker(workers, river.WorkFunc(s.sweepStepFiles))
+	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[dashboardRetentionArgs]) error {
+		return s.sweepDashboards(ctx)
+	}))
+	river.AddWorker(workers, river.WorkFunc(s.runDailyRetention))
+
+	// A new sweep can replace a missed tick. Keep retries and snoozed work unique across leader changes.
+	retention := river.InsertOpts{
+		Queue:       "cleanup",
+		MaxAttempts: 5,
+		UniqueOpts: river.UniqueOpts{
+			ByState: []rivertype.JobState{
+				rivertype.JobStateAvailable,
+				rivertype.JobStatePending,
+				rivertype.JobStateRunning,
+				rivertype.JobStateRetryable,
+				rivertype.JobStateScheduled,
+			},
+		},
+	}
+	files := retention
+	files.Queue = "files"
+	onStart := &river.PeriodicJobOpts{RunOnStart: true}
 	client, err := river.NewClient(riverpgxv5.New(s.db.pool), &river.Config{
-		Workers:              workers,
-		Queues:               map[string]river.QueueConfig{"cleanup": {MaxWorkers: 1}},
+		Workers: workers,
+		Queues: map[string]river.QueueConfig{
+			"cleanup": {MaxWorkers: 1},
+			"files":   {MaxWorkers: 1},
+		},
+		PeriodicJobs: []*river.PeriodicJob{
+			river.NewPeriodicJob(river.PeriodicInterval(time.Minute), func() (river.JobArgs, *river.InsertOpts) {
+				return dashboardRetentionArgs{}, &retention
+			}, onStart),
+			river.NewPeriodicJob(river.PeriodicInterval(24*time.Hour), func() (river.JobArgs, *river.InsertOpts) {
+				return eventTrailRetentionArgs{}, &retention
+			}, onStart),
+			river.NewPeriodicJob(river.PeriodicInterval(time.Minute), func() (river.JobArgs, *river.InsertOpts) {
+				return stepFileArgs{}, &files
+			}, onStart),
+		},
 		JobTimeout:           30 * time.Second,
 		RescueStuckJobsAfter: 2 * time.Minute,
 		SoftStopTimeout:      15 * time.Second,
@@ -39,6 +85,18 @@ func (s *Service) startCleanup(ctx context.Context) error {
 	}
 	s.cleanup = client
 	return client.Start(ctx)
+}
+
+func (s *Service) runDailyRetention(ctx context.Context, _ *river.Job[eventTrailRetentionArgs]) error {
+	// Keep deletion jobs for operator retries. One batch covers a day of failed minute sweeps.
+	expired := river.NewJobDeleteManyParams().
+		Kinds(dashboardRetentionArgs{}.Kind(), eventTrailRetentionArgs{}.Kind(), stepFileArgs{}.Kind()).
+		States(rivertype.JobStateCancelled, rivertype.JobStateDiscarded).
+		Where("finalized_at < @cutoff", river.NamedArgs{"cutoff": time.Now().Add(-7 * 24 * time.Hour)}).
+		First(3000)
+	_, jobsErr := s.cleanup.JobDeleteMany(ctx, expired)
+	eventsErr := s.sweepEventTrail(ctx)
+	return errors.Join(jobsErr, eventsErr)
 }
 
 type cleanupRequestArgs struct {

@@ -21,10 +21,7 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
-const (
-	eventTrailRetention         = 30 * 24 * time.Hour
-	eventTrailRetentionInterval = 24 * time.Hour
-)
+const eventTrailRetention = 30 * 24 * time.Hour
 
 func recordChange(ctx context.Context, q gatewaydb.Querier, params gatewaydb.GatewayCreateEventTrailEventParams, before, after []gatewayapi.EventTrailField) error {
 	var err error
@@ -474,24 +471,23 @@ func eventTrailEventView(row gatewaydb.GatewayListEventTrailEventsRow) (gatewaya
 	return event, nil
 }
 
-func (s *Service) runEventTrailRetention(ctx context.Context) {
-	ticker := time.NewTicker(eventTrailRetentionInterval)
-	defer ticker.Stop()
-
-	for {
+func (s *Service) sweepEventTrail(ctx context.Context) error {
+	var deleted int64
+	err := pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
+		q := gatewaydb.New(tx)
+		if err := q.GatewaySetPurgeLockTimeout(ctx); err != nil {
+			return err
+		}
 		cutoff := pgtype.Timestamptz{Time: time.Now().Add(-eventTrailRetention), Valid: true}
-		deleted, err := s.db.queries.GatewayDeleteExpiredEventTrailEvents(ctx, cutoff)
-		switch {
-		case err != nil:
-			slog.ErrorContext(ctx, "delete expired event trail events", slog.Any("err", err))
-		case deleted > 0:
-			slog.InfoContext(ctx, "deleted expired event trail events", slog.Int64("count", deleted))
-		}
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+		var err error
+		deleted, err = q.GatewayDeleteExpiredEventTrailEvents(ctx, cutoff)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("delete expired event trail events: %w", err)
 	}
+	if deleted > 0 {
+		slog.InfoContext(ctx, "deleted expired event trail events", slog.Int64("count", deleted))
+	}
+	return nil
 }

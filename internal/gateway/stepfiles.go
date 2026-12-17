@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -23,12 +25,14 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	jwtrequest "github.com/golang-jwt/jwt/v5/request"
+	"github.com/riverqueue/river"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/validation"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -443,95 +447,202 @@ func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, a
 	apiutil.WriteJSON(w, http.StatusOK, url)
 }
 
-// runStepFileCleanup deletes the files of StepRuns that no longer
-// exist. Sweeping rather than reacting to deletions also removes the files
-// of runs deleted while no gateway ran, deleted with their namespace, or
-// written by a pod that outlived its run.
-func (s *Service) runStepFileCleanup(ctx context.Context) {
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-	for {
-		if err := s.sweepStepFiles(ctx); err != nil && ctx.Err() == nil {
-			slog.ErrorContext(ctx, "sweep step files", slog.Any("err", err))
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
-	}
+type stepFileArgs struct{}
+
+// Kind identifies the periodic sweep of files left by deleted StepRuns.
+func (stepFileArgs) Kind() string { return "step_file_cleanup" }
+
+type stepFileSweep struct {
+	After  string `json:"after"`
+	Failed int    `json:"failed"`
+
+	service  *Service
+	deadline time.Time
 }
 
-func (s *Service) sweepStepFiles(ctx context.Context) error {
-	tenants, err := s.subdirs(ctx, steps.RunsDir)
-	if err != nil {
-		return err
+// Leave room within the 30s job timeout for one descent through the
+// tenant, workspace and run listings, a live lookup and a prefix delete.
+const stepFileRequestTimeout = 3 * time.Second
+
+func (s *Service) sweepStepFiles(ctx context.Context, job *river.Job[stepFileArgs]) error {
+	sweep := stepFileSweep{service: s, deadline: time.Now().Add(10 * time.Second)}
+	if output := job.Output(); len(output) != 0 {
+		if err := json.Unmarshal(output, &sweep); err != nil {
+			return err
+		}
+		if sweep.After != "" && !validStepDir(sweep.After) {
+			return fmt.Errorf("invalid step file checkpoint %q", sweep.After)
+		}
 	}
-	for _, tenant := range tenants {
-		workspaces, err := s.subdirs(ctx, tenant)
+	// A checkpoint names the last directory visited, never an object to delete.
+	// Finish its siblings first, then resume at the next workspace and tenant.
+	for {
+		parent := steps.RunsDir
+		if sweep.After != "" {
+			parent, _ = path.Split(strings.TrimSuffix(sweep.After, "/"))
+		}
+		next, err := sweep.walk(ctx, parent, sweep.After)
 		if err != nil {
 			return err
 		}
-		for _, workspace := range workspaces {
-			// A run's files appear only after the run exists, so listing
-			// them first keeps a run created mid-sweep off the list.
-			prefixes, err := s.subdirs(ctx, workspace)
-			if err != nil {
+		if next == "" && parent != steps.RunsDir && time.Now().After(sweep.deadline) {
+			next = parent
+		}
+		if next != "" {
+			sweep.After = next
+			if err := river.RecordOutput(ctx, sweep); err != nil {
 				return err
 			}
-			runs := &agentzv1alpha1.StepRunList{}
-			namespace := strings.TrimSuffix(strings.TrimPrefix(workspace, tenant), "/")
-			if err := s.kube.client.List(ctx, runs, ctrlclient.InNamespace(namespace)); err != nil {
-				return fmt.Errorf("list StepRuns in %s: %w", namespace, err)
-			}
-			live := make(map[string]struct{}, len(runs.Items))
-			for i := range runs.Items {
-				live[workspace+string(runs.Items[i].UID)+"/"] = struct{}{}
-			}
-			for _, prefix := range prefixes {
-				if _, exists := live[prefix]; exists {
-					continue
-				}
-				if err := s.deletePrefix(ctx, prefix); err != nil {
-					return err
-				}
-				slog.InfoContext(ctx, "deleted files of a deleted StepRun", "prefix", prefix)
-			}
+			return river.JobSnooze(time.Second)
+		}
+		if parent == steps.RunsDir {
+			break
+		}
+		sweep.After = parent
+	}
+	if sweep.Failed == 0 {
+		return ctx.Err()
+	}
+	// A retry must revisit failures before the final checkpoint.
+	if sweep.After != "" {
+		if err := river.RecordOutput(ctx, nil); err != nil {
+			return err
 		}
 	}
-	return nil
+	return fmt.Errorf("failed to sweep %d step file prefixes", sweep.Failed)
 }
 
-func (s *Service) subdirs(ctx context.Context, prefix string) ([]string, error) {
-	var dirs []string
-	pages := s3.NewListObjectsV2Paginator(s.storage.files, &s3.ListObjectsV2Input{
-		Bucket:    aws.String(s.cfg.SkillStore.Bucket),
-		Prefix:    &prefix,
+func validStepDir(dir string) bool {
+	name, ok := strings.CutSuffix(dir, "/")
+	if !ok || !strings.HasPrefix(name, steps.RunsDir) || !fs.ValidPath(name) {
+		return false
+	}
+	parts := strings.Split(name, "/")
+	return len(parts) <= 4 && (len(parts) < 3 || len(validation.IsDNS1123Label(parts[2])) == 0)
+}
+
+// Let River retry without draining the SDK retry quota shared with foreground requests.
+func stepFileCleanupOptions(o *s3.Options) { o.RetryMaxAttempts = 1 }
+
+func (w *stepFileSweep) failed(ctx context.Context, prefix string, err error) {
+	if w.Failed == 0 {
+		slog.ErrorContext(ctx, "sweep step files", "prefix", prefix, "err", err)
+	}
+	w.Failed++
+}
+
+func (w *stepFileSweep) walk(ctx context.Context, parent, after string) (string, error) {
+	input := &s3.ListObjectsV2Input{
+		Bucket:    aws.String(w.service.cfg.SkillStore.Bucket),
+		Prefix:    &parent,
 		Delimiter: aws.String("/"),
-	})
+	}
+	if after != "" {
+		input.StartAfter = &after
+	}
+	pages := s3.NewListObjectsV2Paginator(w.service.storage.files, input)
+	workspace := strings.Count(parent, "/") == 3
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+		dirs, err := w.subdirs(ctx, parent, pages, workspace)
 		if err != nil {
-			return nil, fmt.Errorf("list %s: %w", prefix, err)
+			if parent == steps.RunsDir || ctx.Err() != nil {
+				return "", fmt.Errorf("list %s: %w", parent, err)
+			}
+			w.failed(ctx, parent, err)
+			return "", nil
 		}
-		for _, dir := range page.CommonPrefixes {
-			dirs = append(dirs, aws.ToString(dir.Prefix))
+		// Read files before the live list. A run created after that list
+		// cannot have files in this group of already discovered UIDs.
+		var live map[string]struct{}
+		if workspace && len(dirs) > 0 {
+			namespace := path.Base(parent)
+			runs := &agentzv1alpha1.StepRunList{}
+			listCtx, cancel := context.WithTimeout(ctx, stepFileRequestTimeout)
+			err := w.service.kube.client.List(listCtx, runs, ctrlclient.InNamespace(namespace))
+			cancel()
+			if err != nil {
+				w.failed(ctx, parent, err)
+				return "", ctx.Err()
+			}
+			live = make(map[string]struct{}, len(runs.Items))
+			for i := range runs.Items {
+				live[parent+string(runs.Items[i].UID)+"/"] = struct{}{}
+			}
+		}
+		for _, dir := range dirs {
+			if _, exists := live[dir]; exists {
+				continue
+			}
+			if workspace {
+				if err := w.service.deletePrefix(ctx, dir); err != nil {
+					w.failed(ctx, dir, err)
+				}
+			} else {
+				next, err := w.walk(ctx, dir, "")
+				if err != nil || next != "" {
+					return next, err
+				}
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			if time.Now().After(w.deadline) {
+				return dir, nil
+			}
+		}
+		if len(dirs) != 0 && pages.HasMorePages() && time.Now().After(w.deadline) {
+			return dirs[len(dirs)-1], nil
+		}
+	}
+	return "", nil
+}
+
+func (w *stepFileSweep) subdirs(ctx context.Context, parent string, pages *s3.ListObjectsV2Paginator, workspace bool) ([]string, error) {
+	var dirs []string
+	// Group run pages to amortize the live list without materializing an entire bucket.
+	for pages.HasMorePages() && len(dirs) < 10_000 {
+		pageCtx, cancel := context.WithTimeout(ctx, stepFileRequestTimeout)
+		page, err := pages.NextPage(pageCtx, stepFileCleanupOptions)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		for _, entry := range page.CommonPrefixes {
+			dir := aws.ToString(entry.Prefix)
+			base, _ := path.Split(strings.TrimSuffix(dir, "/"))
+			if base == parent && validStepDir(dir) {
+				dirs = append(dirs, dir)
+			}
+		}
+		if time.Now().After(w.deadline) {
+			if len(dirs) == 0 && pages.HasMorePages() {
+				return nil, errors.New("no step directories found before deadline")
+			}
+			break
+		}
+		if !workspace {
+			break
 		}
 	}
 	return dirs, nil
 }
 
 func (s *Service) deletePrefix(ctx context.Context, prefix string) error {
+	ctx, cancel := context.WithTimeout(ctx, stepFileRequestTimeout)
+	defer cancel()
 	bucket := aws.String(s.cfg.SkillStore.Bucket)
 	pages := s3.NewListObjectsV2Paginator(s.storage.files, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: &prefix})
 	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx)
+		page, err := pages.NextPage(ctx, stepFileCleanupOptions)
 		if err != nil {
 			return fmt.Errorf("list %s: %w", prefix, err)
 		}
 		for _, obj := range page.Contents {
-			_, err := s.storage.files.DeleteObject(ctx, &s3.DeleteObjectInput{Bucket: bucket, Key: obj.Key})
-			if err != nil {
+			if !strings.HasPrefix(aws.ToString(obj.Key), prefix) {
+				return fmt.Errorf("unexpected key outside %s", prefix)
+			}
+			input := &s3.DeleteObjectInput{Bucket: bucket, Key: obj.Key}
+			if _, err := s.storage.files.DeleteObject(ctx, input, stepFileCleanupOptions); err != nil {
 				return fmt.Errorf("delete %s: %w", aws.ToString(obj.Key), err)
 			}
 		}

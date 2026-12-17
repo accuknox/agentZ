@@ -8,7 +8,7 @@ import {
   roleOption,
   exactPattern,
 } from "./role-queries"
-import { ilike, isNotNull, and, asc, desc, eq, gt, inArray, isNull, ne, or } from "drizzle-orm"
+import { ilike, isNotNull, and, asc, desc, eq, gt, gte, inArray, isNull, ne, or } from "drizzle-orm"
 
 import { randomUUID } from "node:crypto"
 
@@ -16,6 +16,7 @@ import { cacheLife, cacheTag } from "next/cache"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
 import { withCleanup } from "@/data/cleanup"
+import { eventTrailCutoff } from "@/data/event-trail"
 import {
   assertActiveSuperadmin,
   isActiveSuperadmin,
@@ -806,7 +807,8 @@ export const getTeamActivity = cache(async (orgSlug: string, teamId: string) => 
       and(
         eq(schema.eventTrailEvents.organizationId, actor.organizationId),
         eq(schema.eventTrailEvents.targetType, "team"),
-        eq(schema.eventTrailEvents.targetId, teamId)
+        eq(schema.eventTrailEvents.targetId, teamId),
+        gte(schema.eventTrailEvents.createdAt, eventTrailCutoff)
       )
     )
     .orderBy(desc(schema.eventTrailEvents.createdAt), desc(schema.eventTrailEvents.id))

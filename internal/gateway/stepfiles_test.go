@@ -22,6 +22,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	s3types "github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/go-chi/chi/v5"
+	"github.com/riverqueue/river"
+	"github.com/riverqueue/river/rivertype"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -95,6 +97,7 @@ func (m *memFiles) DeleteObject(_ context.Context, in *s3.DeleteObjectInput, _ .
 	return &s3.DeleteObjectOutput{}, nil
 }
 
+// ListObjectsV2 lists keys and common prefixes in S3 order.
 func (m *memFiles) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -108,6 +111,9 @@ func (m *memFiles) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _
 		dir, _, nested := strings.Cut(rest, delimiter)
 		if delimiter != "" && nested {
 			dir = prefix + dir + delimiter
+			if dir <= aws.ToString(in.StartAfter) {
+				continue
+			}
 			listed := slices.ContainsFunc(out.CommonPrefixes, func(p s3types.CommonPrefix) bool {
 				return *p.Prefix == dir
 			})
@@ -116,7 +122,10 @@ func (m *memFiles) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _
 			}
 			continue
 		}
-		out.Contents = append(out.Contents, s3types.Object{Key: aws.String(key), Size: aws.Int64(int64(len(m.objects[key])))})
+		out.Contents = append(out.Contents, s3types.Object{
+			Key:  aws.String(key),
+			Size: aws.Int64(int64(len(m.objects[key]))),
+		})
 	}
 	return out, nil
 }
@@ -562,7 +571,8 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 			return nil
 		},
 	})
-	if err := g.svc.sweepStepFiles(ctx); err != nil {
+	job := &river.Job[stepFileArgs]{JobRow: &rivertype.JobRow{}}
+	if err := g.svc.sweepStepFiles(ctx, job); err != nil {
 		t.Fatal(err)
 	}
 	for _, key := range []string{keep, created, "org-x/immutable-skills/s/v1/SKILL.md"} {
@@ -574,6 +584,114 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 		if _, ok := files.read(key); ok {
 			t.Fatalf("%s of a deleted run survived", key)
 		}
+	}
+}
+
+// TestSweepStepFilesResumesAtSiblings skips the completed part of the walk,
+// including late uploads, then picks those up on the next full sweep.
+func TestSweepStepFilesResumesAtSiblings(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent)
+	files := newMemFiles()
+	g.svc.storage.files = files
+	late := []string{"runs/a/ws/old/x", "runs/b/aa/old/x", "runs/b/bb/first/x"}
+	remaining := []string{"runs/b/bb/second/x", "runs/b/cc/old/x", "runs/c/dd/old/x"}
+	for _, key := range slices.Concat(late, remaining) {
+		files.write(key, "x")
+	}
+	row := &rivertype.JobRow{
+		Metadata: []byte(`{"output":{"after":"runs/b/bb/first/"}}`),
+	}
+	job := &river.Job[stepFileArgs]{JobRow: row}
+	if err := g.svc.sweepStepFiles(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Sorted(maps.Keys(files.objects)); !slices.Equal(got, late) {
+		t.Fatalf("remaining after resume = %v, want %v", got, late)
+	}
+	row.Metadata = nil
+	if err := g.svc.sweepStepFiles(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(files.objects) != 0 {
+		t.Fatal("missed late uploads on the next sweep")
+	}
+}
+
+type badList struct{ *memFiles }
+
+// ListObjectsV2 simulates an incomplete listing and an object outside the requested run.
+func (m badList) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input, opts ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	out, err := m.memFiles.ListObjectsV2(ctx, in, opts...)
+	if err != nil {
+		return nil, err
+	}
+	switch aws.ToString(in.Prefix) {
+	case "runs/a/partial/":
+		if in.ContinuationToken != nil {
+			return nil, errors.New("page unavailable")
+		}
+		out.IsTruncated = new(true)
+		out.NextContinuationToken = aws.String("more")
+	case "runs/a/wrong/old/":
+		out.Contents = []s3types.Object{{Key: aws.String("org-b/immutable-skills/file")}}
+	}
+	return out, nil
+}
+
+// TestSweepStepFilesPartialFailure preserves unverified objects while letting
+// healthy workspaces and tenants make progress.
+func TestSweepStepFilesPartialFailure(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent)
+	files := newMemFiles()
+	g.svc.storage.files = badList{files}
+	keep := []string{
+		"org-b/immutable-skills/file",
+		"runs/a/blocked/unknown/x",
+		"runs/a/partial/unknown/x",
+		"runs/a/wrong/old/x",
+	}
+	healthy := []string{"runs/a/zzz/old/x", "runs/b/gone/old/x"}
+	for _, key := range slices.Concat(keep, healthy) {
+		files.write(key, "x")
+	}
+	g.svc.kube.client = interceptor.NewClient(g.k8s, interceptor.Funcs{
+		List: func(ctx context.Context, c ctrlclient.WithWatch, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
+			if (&ctrlclient.ListOptions{}).ApplyOptions(opts).Namespace == "blocked" {
+				return errors.New("list failed")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	job := &river.Job[stepFileArgs]{JobRow: &rivertype.JobRow{}}
+	if err := g.svc.sweepStepFiles(t.Context(), job); err == nil {
+		t.Fatal("partial sweep succeeded")
+	}
+	if got := slices.Sorted(maps.Keys(files.objects)); !slices.Equal(got, keep) {
+		t.Fatalf("remaining after partial sweep = %v, want %v", got, keep)
+	}
+	g.svc.storage.files = files
+	g.svc.kube.client = g.k8s
+	if err := g.svc.sweepStepFiles(t.Context(), job); err != nil {
+		t.Fatal(err)
+	}
+	if len(files.objects) != 1 || files.objects[keep[0]] == nil {
+		t.Fatalf("remaining after retry = %v, want only %s", files.objects, keep[0])
+	}
+}
+
+// TestSweepStepFilesRejectsInvalidCheckpoint prevents a stored cursor from
+// redirecting cleanup outside the run hierarchy.
+func TestSweepStepFilesRejectsInvalidCheckpoint(t *testing.T) {
+	t.Parallel()
+	s := &Service{}
+	row := &rivertype.JobRow{
+		Metadata: []byte(`{"output":{"after":"runs/../immutable-skills/version/"}}`),
+	}
+	job := &river.Job[stepFileArgs]{JobRow: row}
+	if err := s.sweepStepFiles(t.Context(), job); err == nil {
+		t.Fatal("accepted a cursor outside the run hierarchy")
 	}
 }
 

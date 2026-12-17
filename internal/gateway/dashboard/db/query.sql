@@ -271,27 +271,18 @@ WHERE dashboard_query_windows.calls + EXCLUDED.calls <= sqlc.arg(max_calls)
   AND dashboard_query_windows.cells + EXCLUDED.cells <= sqlc.arg(max_cells)
 RETURNING calls, cells;
 
+-- name: DashboardLockQueryLeases :exec
+SELECT pg_advisory_xact_lock(hashtextextended(@tenant_namespace::text, 0));
+
 -- name: DashboardAcquireQueryLease :one
-WITH locked AS MATERIALIZED (
-  SELECT
-    pg_advisory_xact_lock(hashtextextended(sqlc.arg(tenant_namespace), 0)),
-    sqlc.arg(tenant_namespace)::text AS tenant_namespace
-), expired AS (
-  DELETE FROM dashboard_query_leases
-  WHERE tenant_namespace = sqlc.arg(tenant_namespace)
-    AND expires_at <= now()
-), acquired AS (
-  INSERT INTO dashboard_query_leases (token, tenant_namespace, expires_at)
-  SELECT sqlc.arg(token), locked.tenant_namespace, sqlc.arg(expires_at)
-  FROM locked
-  WHERE (
-    SELECT count(*) FROM dashboard_query_leases leases
-    WHERE leases.tenant_namespace = locked.tenant_namespace
-      AND leases.expires_at > now()
-  ) < sqlc.arg(max_concurrent)::integer
-  RETURNING token
-)
-SELECT token FROM acquired;
+INSERT INTO dashboard_query_leases (token, tenant_namespace, expires_at)
+SELECT @token, @tenant_namespace, statement_timestamp() + make_interval(secs => @lifetime_seconds::double precision)
+WHERE (
+  SELECT count(*) FROM dashboard_query_leases
+  WHERE tenant_namespace = @tenant_namespace
+    AND expires_at > statement_timestamp()
+) < @max_concurrent::integer
+RETURNING token;
 
 -- name: DashboardReleaseQueryLease :execrows
 DELETE FROM dashboard_query_leases
@@ -685,17 +676,14 @@ LIMIT sqlc.arg(page_size)
 OFFSET sqlc.arg(page_offset);
 
 -- name: DashboardDeleteExpired :one
-WITH expired AS MATERIALIZED (
-  SELECT temporal.id, temporal.tenant_namespace, temporal.byte_size
-  FROM dashboard_temporal_records temporal
-  WHERE temporal.recorded_at < sqlc.arg(cutoff)
-  ORDER BY temporal.recorded_at, temporal.id
-  FOR UPDATE SKIP LOCKED
-  LIMIT sqlc.arg(batch_size)
-), removed AS (
+WITH removed AS (
   DELETE FROM dashboard_temporal_records r
-  USING expired
-  WHERE r.id = expired.id
+  WHERE r.ctid = ANY(ARRAY(
+    SELECT t.ctid FROM dashboard_temporal_records t
+    WHERE t.recorded_at < @cutoff
+    ORDER BY t.recorded_at, t.id
+    LIMIT @batch_size FOR UPDATE SKIP LOCKED
+  ))
   RETURNING r.tenant_namespace, r.byte_size
 ), totals AS (
   SELECT tenant_namespace, count(*)::bigint AS records, sum(byte_size)::bigint AS bytes
@@ -712,20 +700,41 @@ WITH expired AS MATERIALIZED (
 SELECT count(*)::bigint AS deleted_records, coalesce(sum(byte_size), 0)::bigint AS deleted_bytes
 FROM removed;
 
--- name: DashboardDeleteExpiredAccounting :exec
+-- name: DashboardDeleteExpiredAccounting :execrows
 DELETE FROM dashboard_publish_idempotency
-WHERE created_at < sqlc.arg(cutoff);
+WHERE ctid = ANY(ARRAY(
+  SELECT r.ctid FROM dashboard_publish_idempotency r
+  WHERE r.created_at < @cutoff
+  LIMIT @batch_size FOR UPDATE SKIP LOCKED
+));
 
--- name: DashboardDeleteExpiredWindows :exec
+-- name: DashboardDeleteExpiredWindows :one
 WITH publish AS (
-  DELETE FROM dashboard_publish_windows publish_windows
-  WHERE publish_windows.window_start < sqlc.arg(cutoff)
-), query AS (
-  DELETE FROM dashboard_query_windows query_windows
-  WHERE query_windows.window_start < sqlc.arg(cutoff)
+  DELETE FROM dashboard_publish_windows
+  WHERE ctid = ANY(ARRAY(
+    SELECT p.ctid FROM dashboard_publish_windows p
+    WHERE p.window_start < @cutoff
+    LIMIT @batch_size FOR UPDATE SKIP LOCKED
+  ))
+  RETURNING 1
+), queries AS (
+  DELETE FROM dashboard_query_windows
+  WHERE ctid = ANY(ARRAY(
+    SELECT q.ctid FROM dashboard_query_windows q
+    WHERE q.window_start < @cutoff
+    LIMIT @batch_size FOR UPDATE SKIP LOCKED
+  ))
+  RETURNING 1
+), leases AS (
+  DELETE FROM dashboard_query_leases
+  WHERE ctid = ANY(ARRAY(
+    SELECT l.ctid FROM dashboard_query_leases l
+    WHERE l.expires_at <= now()
+    LIMIT @batch_size FOR UPDATE SKIP LOCKED
+  ))
+  RETURNING 1
 )
-DELETE FROM dashboard_query_leases
-WHERE expires_at <= now();
+SELECT greatest((SELECT count(*) FROM publish), (SELECT count(*) FROM queries), (SELECT count(*) FROM leases))::bigint;
 
 -- name: DashboardPurgeAgentRecords :one
 WITH widgets AS MATERIALIZED (

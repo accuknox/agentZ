@@ -14,40 +14,28 @@ import (
 )
 
 const dashboardAcquireQueryLease = `-- name: DashboardAcquireQueryLease :one
-WITH locked AS MATERIALIZED (
-  SELECT
-    pg_advisory_xact_lock(hashtextextended($1, 0)),
-    $1::text AS tenant_namespace
-), expired AS (
-  DELETE FROM dashboard_query_leases
-  WHERE tenant_namespace = $1
-    AND expires_at <= now()
-), acquired AS (
-  INSERT INTO dashboard_query_leases (token, tenant_namespace, expires_at)
-  SELECT $2, locked.tenant_namespace, $3
-  FROM locked
-  WHERE (
-    SELECT count(*) FROM dashboard_query_leases leases
-    WHERE leases.tenant_namespace = locked.tenant_namespace
-      AND leases.expires_at > now()
-  ) < $4::integer
-  RETURNING token
-)
-SELECT token FROM acquired
+INSERT INTO dashboard_query_leases (token, tenant_namespace, expires_at)
+SELECT $1, $2, statement_timestamp() + make_interval(secs => $3::double precision)
+WHERE (
+  SELECT count(*) FROM dashboard_query_leases
+  WHERE tenant_namespace = $2
+    AND expires_at > statement_timestamp()
+) < $4::integer
+RETURNING token
 `
 
 type DashboardAcquireQueryLeaseParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
 	Token           uuid.UUID `json:"token"`
-	ExpiresAt       time.Time `json:"expires_at"`
+	TenantNamespace string    `json:"tenant_namespace"`
+	LifetimeSeconds float64   `json:"lifetime_seconds"`
 	MaxConcurrent   int32     `json:"max_concurrent"`
 }
 
 func (q *Queries) DashboardAcquireQueryLease(ctx context.Context, arg DashboardAcquireQueryLeaseParams) (uuid.UUID, error) {
 	row := q.db.QueryRow(ctx, dashboardAcquireQueryLease,
-		arg.TenantNamespace,
 		arg.Token,
-		arg.ExpiresAt,
+		arg.TenantNamespace,
+		arg.LifetimeSeconds,
 		arg.MaxConcurrent,
 	)
 	var token uuid.UUID
@@ -543,17 +531,14 @@ func (q *Queries) DashboardDelete(ctx context.Context, arg DashboardDeleteParams
 }
 
 const dashboardDeleteExpired = `-- name: DashboardDeleteExpired :one
-WITH expired AS MATERIALIZED (
-  SELECT temporal.id, temporal.tenant_namespace, temporal.byte_size
-  FROM dashboard_temporal_records temporal
-  WHERE temporal.recorded_at < $1
-  ORDER BY temporal.recorded_at, temporal.id
-  FOR UPDATE SKIP LOCKED
-  LIMIT $2
-), removed AS (
+WITH removed AS (
   DELETE FROM dashboard_temporal_records r
-  USING expired
-  WHERE r.id = expired.id
+  WHERE r.ctid = ANY(ARRAY(
+    SELECT t.ctid FROM dashboard_temporal_records t
+    WHERE t.recorded_at < $1
+    ORDER BY t.recorded_at, t.id
+    LIMIT $2 FOR UPDATE SKIP LOCKED
+  ))
   RETURNING r.tenant_namespace, r.byte_size
 ), totals AS (
   SELECT tenant_namespace, count(*)::bigint AS records, sum(byte_size)::bigint AS bytes
@@ -588,31 +573,67 @@ func (q *Queries) DashboardDeleteExpired(ctx context.Context, arg DashboardDelet
 	return i, err
 }
 
-const dashboardDeleteExpiredAccounting = `-- name: DashboardDeleteExpiredAccounting :exec
+const dashboardDeleteExpiredAccounting = `-- name: DashboardDeleteExpiredAccounting :execrows
 DELETE FROM dashboard_publish_idempotency
-WHERE created_at < $1
+WHERE ctid = ANY(ARRAY(
+  SELECT r.ctid FROM dashboard_publish_idempotency r
+  WHERE r.created_at < $1
+  LIMIT $2 FOR UPDATE SKIP LOCKED
+))
 `
 
-func (q *Queries) DashboardDeleteExpiredAccounting(ctx context.Context, cutoff time.Time) error {
-	_, err := q.db.Exec(ctx, dashboardDeleteExpiredAccounting, cutoff)
-	return err
+type DashboardDeleteExpiredAccountingParams struct {
+	Cutoff    time.Time `json:"cutoff"`
+	BatchSize int32     `json:"batch_size"`
 }
 
-const dashboardDeleteExpiredWindows = `-- name: DashboardDeleteExpiredWindows :exec
+func (q *Queries) DashboardDeleteExpiredAccounting(ctx context.Context, arg DashboardDeleteExpiredAccountingParams) (int64, error) {
+	result, err := q.db.Exec(ctx, dashboardDeleteExpiredAccounting, arg.Cutoff, arg.BatchSize)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const dashboardDeleteExpiredWindows = `-- name: DashboardDeleteExpiredWindows :one
 WITH publish AS (
-  DELETE FROM dashboard_publish_windows publish_windows
-  WHERE publish_windows.window_start < $1
-), query AS (
-  DELETE FROM dashboard_query_windows query_windows
-  WHERE query_windows.window_start < $1
+  DELETE FROM dashboard_publish_windows
+  WHERE ctid = ANY(ARRAY(
+    SELECT p.ctid FROM dashboard_publish_windows p
+    WHERE p.window_start < $1
+    LIMIT $2 FOR UPDATE SKIP LOCKED
+  ))
+  RETURNING 1
+), queries AS (
+  DELETE FROM dashboard_query_windows
+  WHERE ctid = ANY(ARRAY(
+    SELECT q.ctid FROM dashboard_query_windows q
+    WHERE q.window_start < $1
+    LIMIT $2 FOR UPDATE SKIP LOCKED
+  ))
+  RETURNING 1
+), leases AS (
+  DELETE FROM dashboard_query_leases
+  WHERE ctid = ANY(ARRAY(
+    SELECT l.ctid FROM dashboard_query_leases l
+    WHERE l.expires_at <= now()
+    LIMIT $2 FOR UPDATE SKIP LOCKED
+  ))
+  RETURNING 1
 )
-DELETE FROM dashboard_query_leases
-WHERE expires_at <= now()
+SELECT greatest((SELECT count(*) FROM publish), (SELECT count(*) FROM queries), (SELECT count(*) FROM leases))::bigint
 `
 
-func (q *Queries) DashboardDeleteExpiredWindows(ctx context.Context, cutoff time.Time) error {
-	_, err := q.db.Exec(ctx, dashboardDeleteExpiredWindows, cutoff)
-	return err
+type DashboardDeleteExpiredWindowsParams struct {
+	Cutoff    time.Time `json:"cutoff"`
+	BatchSize int32     `json:"batch_size"`
+}
+
+func (q *Queries) DashboardDeleteExpiredWindows(ctx context.Context, arg DashboardDeleteExpiredWindowsParams) (int64, error) {
+	row := q.db.QueryRow(ctx, dashboardDeleteExpiredWindows, arg.Cutoff, arg.BatchSize)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const dashboardGet = `-- name: DashboardGet :one
@@ -980,6 +1001,15 @@ func (q *Queries) DashboardLockAgent(ctx context.Context, arg DashboardLockAgent
 	var agent_name string
 	err := row.Scan(&agent_name)
 	return agent_name, err
+}
+
+const dashboardLockQueryLeases = `-- name: DashboardLockQueryLeases :exec
+SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
+`
+
+func (q *Queries) DashboardLockQueryLeases(ctx context.Context, tenantNamespace string) error {
+	_, err := q.db.Exec(ctx, dashboardLockQueryLeases, tenantNamespace)
+	return err
 }
 
 const dashboardLockWidget = `-- name: DashboardLockWidget :one

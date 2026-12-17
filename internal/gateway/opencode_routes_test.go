@@ -29,12 +29,14 @@ type openCodeKeyQueries struct {
 
 func (q *openCodeKeyQueries) GatewayGetAPIKeyByHash(_ context.Context, arg gatewaydb.GatewayGetAPIKeyByHashParams) (gatewaydb.GatewayGetAPIKeyByHashRow, error) {
 	hash := sha256.Sum256([]byte("client-key"))
-	if arg.ConfigID != "opencode" || arg.Key != base64.RawURLEncoding.EncodeToString(hash[:]) || !q.expires.After(arg.NowAt.Time) {
+	known := arg.ConfigID == "opencode" && arg.Key == base64.RawURLEncoding.EncodeToString(hash[:])
+	if !known || !q.expires.After(arg.NowAt.Time) {
 		return gatewaydb.GatewayGetAPIKeyByHashRow{}, pgx.ErrNoRows
 	}
 	return gatewaydb.GatewayGetAPIKeyByHashRow{
-		ID: q.scope.ApiKeyID, ReferenceID: q.scope.OrganizationID,
-		ExpiresAt: pgtype.Timestamp{Time: q.expires, Valid: true},
+		ID:          q.scope.ApiKeyID,
+		ReferenceID: q.scope.OrganizationID,
+		ExpiresAt:   pgtype.Timestamp{Time: q.expires, Valid: true},
 	}, nil
 }
 
@@ -52,7 +54,8 @@ func (q *openCodeKeyQueries) GatewayListAgentRelationships(_ context.Context, ar
 
 func TestOpenCodeRoutes(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if user, password, ok := r.BasicAuth(); !ok || user != "opencode" || password != "agent-password" {
+		user, password, ok := r.BasicAuth()
+		if !ok || user != "opencode" || password != "agent-password" {
 			t.Error("expected the coder Agent's own credential")
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/pty/") {
@@ -67,10 +70,17 @@ func TestOpenCodeRoutes(t *testing.T) {
 	s.kube.clientset = fake.NewClientset()
 	s.cfg.AllowedWebOrigins = []string{"https://app.example.com"}
 	org := api.ScopeNamespace(api.ResourceScopeOrganisation, testOrganizationID)
+	ready := metav1.Condition{Type: api.TenantConditionReady, Status: metav1.ConditionTrue}
 	tenant := &api.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: org, Labels: map[string]string{api.TenantOrganizationIDLabel: org}},
-		Spec:       api.TenantSpec{OrganizationID: testOrganizationID},
-		Status:     api.TenantStatus{Namespace: org, Conditions: []metav1.Condition{{Type: api.TenantConditionReady, Status: metav1.ConditionTrue}}},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   org,
+			Labels: map[string]string{api.TenantOrganizationIDLabel: org},
+		},
+		Spec: api.TenantSpec{OrganizationID: testOrganizationID},
+		Status: api.TenantStatus{
+			Namespace:  org,
+			Conditions: []metav1.Condition{ready},
+		},
 	}
 	if err := s.kube.client.Create(t.Context(), tenant); err != nil {
 		t.Fatal(err)
@@ -82,7 +92,10 @@ func TestOpenCodeRoutes(t *testing.T) {
 	s.openAPI = spec
 	q := &openCodeKeyQueries{
 		scope: gatewaydb.GatewayGetAPIKeyScopeByKeyRow{
-			ApiKeyID: "key-1", OrganizationID: testOrganizationID, WorkspaceID: testWorkspaceID, CreatorUserID: testUserID,
+			ApiKeyID:       "key-1",
+			OrganizationID: testOrganizationID,
+			WorkspaceID:    testWorkspaceID,
+			CreatorUserID:  testUserID,
 		},
 		expires: time.Now().Add(time.Hour),
 		targets: []gatewaydb.GatewayListAPIKeyTargetsRow{
@@ -90,7 +103,11 @@ func TestOpenCodeRoutes(t *testing.T) {
 			{TargetType: gatewaydb.ApiKeyTargetTypeAgent, AgentName: "coder"},
 		},
 	}
-	q.workspace = gatewaydb.Workspace{ID: testWorkspaceID, OrganizationID: testOrganizationID, Namespace: testWorkspaceNS}
+	q.workspace = gatewaydb.Workspace{
+		ID:             testWorkspaceID,
+		OrganizationID: testOrganizationID,
+		Namespace:      testWorkspaceNS,
+	}
 	q.permissions = []gatewaydb.GatewayResolvePermissionsRow{{Active: true, Superadmin: true}}
 	s.db.queries = q
 	main, mobile := s.routes(), s.openCodeRoutes()
@@ -153,17 +170,15 @@ func TestOpenCodeRoutes(t *testing.T) {
 	check(mobile, "/api/agent", "opencode", http.StatusUnauthorized, "missing or invalid credentials")
 }
 
+// On the OpenCode host, the ingress sends /auth/connect to web for pairing.
 func TestOpenCodeRoutesAvoidWebIngress(t *testing.T) {
-	web := []string{"github", "auth", "account", "gateway", "message-actors", "external-agents", "guardrail-assignment", "nix-packages"}
 	for _, route := range opencodeRoutes {
 		path, ok := strings.CutPrefix(route.Path, opencodeAgentPath)
 		if !ok {
 			t.Fatalf("unexpected OpenCode route prefix in %s", route.Path)
 		}
-		for _, prefix := range web {
-			if path == "/api/"+prefix || strings.HasPrefix(path, "/api/"+prefix+"/") {
-				t.Errorf("ingress routes OpenCode path %s to web", path)
-			}
+		if path == "/auth" || strings.HasPrefix(path, "/auth/") {
+			t.Errorf("ingress routes OpenCode path %s to web", path)
 		}
 	}
 }

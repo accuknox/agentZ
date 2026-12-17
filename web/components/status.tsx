@@ -201,6 +201,7 @@ export const statuses = {
     },
   },
   apiKey: {
+    expired: { status: "canceled", label: "Expired" },
     revoked: { status: "failed", label: "Revoked" },
   },
 } satisfies Record<string, Record<string, StatusEntry>>

@@ -12,6 +12,8 @@ import {
 } from "@/components/admin-data-grid"
 import { OpenCode } from "@/components/brand-logos/opencode"
 import { AgentAvatar } from "@/components/interior/agent-presence"
+import { useIsPast } from "@/components/relative-date-time"
+import { Status, statuses } from "@/components/status"
 import { UserIdentity } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -129,7 +131,7 @@ export function APIKeyTable({
         header: "Expires",
         cell: ({ row }) =>
           row.original.expiresAt ? (
-            <RelativeDateTime value={row.original.expiresAt} />
+            <KeyExpiry value={row.original.expiresAt} />
           ) : (
             <span className="text-muted-foreground">Never</span>
           ),
@@ -231,6 +233,11 @@ export function APIKeyMark({ kind }: { kind: APIKeyKind }) {
       <Icon aria-hidden className="size-4" />
     </span>
   )
+}
+
+function KeyExpiry({ value }: { value: Date }) {
+  const expired = useIsPast(value)
+  return expired ? <Status {...statuses.apiKey.expired} /> : <RelativeDateTime value={value} />
 }
 
 function LastTriggered({ value }: { value: APIKeyRow["lastTriggeredAt"] }) {

@@ -205,19 +205,24 @@ function reaches(key: APIKeyRow, agentName: string) {
 function KeySourceField({
   agentName,
   ownKeys,
-  value,
+  existing,
   onChange,
+  onOpen,
 }: {
   agentName: string
   ownKeys: APIKeyRow[]
-  value: string
+  existing?: APIKeyRow
   onChange: (value: string) => void
+  onOpen: () => void
 }) {
-  const existing = ownKeys.find((key) => key.id === value)
   return (
     <Field>
       <FieldLabel htmlFor="api-key-source">Key</FieldLabel>
-      <Select value={value} onValueChange={onChange}>
+      <Select
+        value={existing?.id ?? "new"}
+        onValueChange={onChange}
+        onOpenChange={(open) => open && onOpen()}
+      >
         <SelectTrigger id="api-key-source" className="w-full">
           <SelectValue />
         </SelectTrigger>
@@ -312,8 +317,11 @@ export function CreateOpenCodeKeySheet({
   const [source, setSource] = useState("new")
   const [state, setState] = useState<CreateSheetState>({ phase: "form" })
   const [pending, startTransition] = useTransition()
+  const [checkedAt, setCheckedAt] = useState(Date.now)
   const mobile = connectionType === "mobile"
-  const ownKeys = keys.filter((key) => key.owned)
+  const ownKeys = keys.filter(
+    (key) => key.owned && (!key.expiresAt || key.expiresAt.getTime() > checkedAt)
+  )
   const existing = mobile ? undefined : ownKeys.find((key) => key.id === source)
   const form = useForm<CreateAPIKeyFormValues>({
     resolver: zodResolver(createAPIKeyFormSchema),
@@ -441,8 +449,9 @@ export function CreateOpenCodeKeySheet({
                   <KeySourceField
                     agentName={agentName}
                     ownKeys={ownKeys}
-                    value={source}
+                    existing={existing}
                     onChange={setSource}
+                    onOpen={() => setCheckedAt(Date.now())}
                   />
                 )}
                 {existing ? null : (

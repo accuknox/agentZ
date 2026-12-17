@@ -23,7 +23,7 @@ import { parseTarget, targetValue } from "./targets"
 
 type Expiry = CreateAPIKeyFormValues["expiresInDays"]
 
-export const apiKeyExpiryOptions = [
+const apiKeyExpiryOptions = [
   { label: "No expiry", value: "none" },
   { label: "7 days", value: "7" },
   { label: "30 days", value: "30" },

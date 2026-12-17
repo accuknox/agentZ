@@ -9,7 +9,6 @@ import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config
 import { allPages } from "@/lib/gateway/call"
 import { listWorkflowWebhookTriggers } from "@/lib/gateway/client"
 import { privateGatewayAuthContext } from "@/lib/gateway/auth"
-import { dayjs } from "@/lib/format"
 
 type APIKeySummaryByID = Record<
   string,
@@ -19,34 +18,6 @@ type APIKeySummaryByID = Record<
     revoked: boolean
   }
 >
-
-type WorkspaceAPIKeyTarget = {
-  targetType: "agent" | "workflow"
-  agentName: string
-  workflowName: string
-}
-
-type WorkspaceAPIKey = {
-  id: string
-  name: string | null
-  prefix: string | null
-  expiresAt: Date | null
-  createdAt: Date
-  creatorUserId: string
-  creatorName: string
-  creatorEmail: string
-  enabled: boolean | null
-  expired: boolean
-  revokedAt: string | null
-  revokedReason: string | null
-  targets: WorkspaceAPIKeyTarget[]
-}
-
-export type UserAPIKey = WorkspaceAPIKey & {
-  workspaceId: string
-  workspaceName: string
-  workspaceSlug: string
-}
 
 export type APIKeyRow = {
   id: string
@@ -165,70 +136,6 @@ async function listAPIKeys(
       name: key.name ?? "API key",
       owned: ownerID === auth.userId,
       start: key.start ?? "",
-      targets: [target],
-    })
-  }
-  return [...keys.values()]
-}
-
-export async function listUserAPIKeysCachedQuery() {
-  "use cache: private"
-
-  cacheLife("minutes")
-  cacheTag(apiKeysTag)
-
-  const auth = await privateGatewayAuthContext()
-  const rows = await getDB()
-    .select({
-      id: schema.apikeys.id,
-      name: schema.apikeys.name,
-      prefix: schema.apikeys.prefix,
-      expiresAt: schema.apikeys.expiresAt,
-      createdAt: schema.apikeys.createdAt,
-      creatorUserId: schema.apiKeyScopes.creatorUserId,
-      creatorName: schema.users.name,
-      creatorEmail: schema.users.email,
-      enabled: schema.apikeys.enabled,
-      revokedAt: schema.apiKeyScopes.revokedAt,
-      revokedReason: schema.apiKeyScopes.revokedReason,
-      target: {
-        targetType: schema.apiKeyTargets.targetType,
-        agentName: schema.apiKeyTargets.agentName,
-        workflowName: schema.apiKeyTargets.workflowName,
-      },
-      workspaceId: schema.workspaces.id,
-      workspaceName: schema.workspaces.name,
-      workspaceSlug: schema.workspaces.slug,
-    })
-    .from(schema.apiKeyScopes)
-    .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
-    .innerJoin(schema.users, eq(schema.users.id, schema.apiKeyScopes.creatorUserId))
-    .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.apiKeyScopes.workspaceId))
-    .innerJoin(
-      schema.apiKeyTargets,
-      eq(schema.apiKeyTargets.apiKeyId, schema.apiKeyScopes.apiKeyId)
-    )
-    .where(
-      and(
-        eq(schema.apiKeyScopes.organizationId, auth.organizationId),
-        eq(schema.apiKeyScopes.creatorUserId, auth.userId),
-        inArray(schema.apikeys.configId, [agentAPIKeyConfigID, webhookAPIKeyConfigID])
-      )
-    )
-    .orderBy(desc(schema.apikeys.createdAt), desc(schema.apikeys.id))
-
-  const now = Date.now()
-  const keys = new Map<string, UserAPIKey>()
-  for (const { target, ...key } of rows) {
-    const existing = keys.get(key.id)
-    if (existing) {
-      existing.targets.push(target)
-      continue
-    }
-    keys.set(key.id, {
-      ...key,
-      expired: key.expiresAt !== null && key.expiresAt.getTime() <= now,
-      revokedAt: key.revokedAt ? dayjs(key.revokedAt).toISOString() : null,
       targets: [target],
     })
   }

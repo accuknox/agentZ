@@ -905,9 +905,6 @@ async function previewRole(
     ...effects.keys.map((key) => ({
       detail: `${key.workspace}; access to its creator or selected target is removed.`,
       group: "API keys",
-      href: {
-        pathname: "/settings/api-keys",
-      },
       id: `key:${key.id}`,
       label: key.name,
       severity: "critical" as const,

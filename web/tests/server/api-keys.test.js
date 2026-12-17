@@ -125,6 +125,25 @@ for (const statement of [
   db.run(statement)
 }
 
+// bun-sqlite commits an async transaction at its first await, so run each one to completion in
+// turn, as Postgres row locks would, and roll it back on failure.
+let transactions = Promise.resolve()
+db.transaction = (callback) => {
+  const run = transactions.then(async () => {
+    db.run("BEGIN")
+    try {
+      const result = await callback(db)
+      db.run("COMMIT")
+      return result
+    } catch (error) {
+      db.run("ROLLBACK")
+      throw error
+    }
+  })
+  transactions = run.catch(() => {})
+  return run
+}
+
 const creator = { organizationId: "org", userId: "user", userName: "User" }
 const gatewayRequests = []
 const webhookRuns = new Map()
@@ -520,6 +539,18 @@ test("only one concurrent scan succeeds and later scans return 404", async () =>
   expect(await retry.text()).toBe("")
   expect(createdKeys().apikeys).toHaveLength(1)
   expect(revalidateTag).toHaveBeenCalledTimes(1)
+})
+
+test("a redemption that fails after consuming the code leaves it usable", async () => {
+  const { code } = await pairPhone()
+  const owners = db.select().from(schema.agentOwners).all()
+  db.delete(schema.agentOwners).run()
+  expect((await redeem(code)).status).toBe(404)
+  expect(createdKeys().apikeys).toEqual([])
+
+  db.insert(schema.agentOwners).values(owners).run()
+  expect((await redeem(code)).status).toBe(200)
+  expect(createdKeys().apikeys).toHaveLength(1)
 })
 
 test("an unknown code returns an empty 404", async () => {

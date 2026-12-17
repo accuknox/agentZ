@@ -1,7 +1,7 @@
 import { defaultKeyHasher } from "@better-auth/api-key"
 import { and, eq, gt } from "drizzle-orm"
 import { revalidateTag } from "next/cache"
-import { createAPIKey } from "@/data/api-keys"
+import { checkAPIKeyTargets, insertAPIKey } from "@/data/api-keys"
 import { apiKeysTag } from "@/data/cache"
 import { getDB, schema } from "@/db"
 
@@ -10,35 +10,40 @@ const headers = { "Cache-Control": "no-store" }
 async function redeemPairing(code: string) {
   const db = getDB()
   const pairings = schema.openCodePairings
+  const unexpired = and(
+    eq(pairings.codeHash, await defaultKeyHasher(code)),
+    gt(pairings.expiresAt, new Date())
+  )
   const [pairing] = await db
-    .delete(pairings)
-    .where(
-      and(eq(pairings.codeHash, await defaultKeyHasher(code)), gt(pairings.expiresAt, new Date()))
-    )
-    .returning()
+    .select({
+      organizationId: pairings.organizationId,
+      workspaceId: pairings.workspaceId,
+      userId: pairings.creatorUserId,
+      userName: schema.users.name,
+      agentName: pairings.agentName,
+      name: pairings.keyName,
+      expiresInDays: pairings.expiresInDays,
+    })
+    .from(pairings)
+    .innerJoin(schema.users, eq(schema.users.id, pairings.creatorUserId))
+    .where(unexpired)
   if (!pairing) return null
 
-  const [creator] = await db
-    .select({ userName: schema.users.name })
-    .from(schema.users)
-    .where(eq(schema.users.id, pairing.creatorUserId))
-  if (!creator) return null
+  const { workspaceId, agentName, name, expiresInDays, ...creator } = pairing
+  const input = { type: "agent" as const, agentNames: [agentName], name, expiresInDays }
+  const checked = await checkAPIKeyTargets(creator, workspaceId, input)
+  if (checked.error) return null
 
-  const result = await createAPIKey(
-    {
-      organizationId: pairing.organizationId,
-      userId: pairing.creatorUserId,
-      userName: creator.userName,
-    },
-    pairing.workspaceId,
-    {
-      type: "agent",
-      agentNames: [pairing.agentName],
-      name: pairing.keyName,
-      expiresInDays: pairing.expiresInDays,
-    }
-  )
-  return result.error ? null : result.key.secret
+  try {
+    return await db.transaction(async (tx) => {
+      const consumed = await tx.delete(pairings).where(unexpired).returning()
+      if (!consumed.length) return null
+      const key = await insertAPIKey(tx, creator, workspaceId, input, checked.targets)
+      return key.secret
+    })
+  } catch {
+    return null
+  }
 }
 
 export async function GET(request: Request, context: RouteContext<"/auth/connect/[code]">) {

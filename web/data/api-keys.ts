@@ -155,17 +155,39 @@ async function lockTargetAccess(
   if (owners.length !== agentNames.length) throw new Error("API key target no longer exists")
 }
 
+type APIKeyInput = APIKeyTargetSelection & Pick<CreateAPIKeyFormValues, "name" | "expiresInDays">
+
 /** createAPIKey issues a key for the creator and returns its secret, which is never stored. */
 export async function createAPIKey(
   creator: APIKeyCreator,
   workspaceId: string,
-  input: APIKeyTargetSelection & Pick<CreateAPIKeyFormValues, "name" | "expiresInDays">
+  input: APIKeyInput
 ): Promise<
   { key: { id: string; name: string; secret: string }; error?: undefined } | { error: Error }
 > {
   const checked = await checkAPIKeyTargets(creator, workspaceId, input)
   if (checked.error) return { error: checked.error }
+  try {
+    const key = await getDB().transaction((tx) =>
+      insertAPIKey(tx, creator, workspaceId, input, checked.targets)
+    )
+    return { key }
+  } catch {
+    return { error: { code: "API_KEY_CREATE_FAILED", message: "Failed to create API key." } }
+  }
+}
 
+/**
+ * insertAPIKey writes a key for targets that checkAPIKeyTargets accepted, within the caller's
+ * transaction. It throws when the creator's access changed since the check.
+ */
+export async function insertAPIKey(
+  tx: Pick<ReturnType<typeof getDB>, "select" | "insert">,
+  creator: APIKeyCreator,
+  workspaceId: string,
+  input: APIKeyInput,
+  targets: APIKeyTarget[]
+) {
   const configId = input.type === "agent" ? agentAPIKeyConfigID : webhookAPIKeyConfigID
   const prefix = input.type === "agent" ? "opk_" : "whk_"
   const secret = `${prefix}${generateRandomString(64, "a-z", "A-Z")}`
@@ -173,58 +195,51 @@ export async function createAPIKey(
   const now = dayjs()
   const expiresAt =
     input.expiresInDays === "none" ? null : now.add(Number(input.expiresInDays), "day").toDate()
-  const targetAgents = [...new Set(checked.targets.map((target) => target.agentName))]
 
-  try {
-    const hash = await defaultKeyHasher(secret)
-    await getDB().transaction(async (tx) => {
-      await lockTargetAccess(tx, creator, workspaceId, targetAgents)
-      await tx.insert(schema.apikeys).values({
-        configId,
-        createdAt: now.toDate(),
-        enabled: true,
-        expiresAt,
-        id: keyID,
-        key: hash,
-        name: input.name,
-        prefix,
-        rateLimitEnabled: false,
-        referenceId: creator.organizationId,
-        requestCount: 0,
-        start: secret.slice(0, 10),
-        updatedAt: now.toDate(),
-      })
-      await tx.insert(schema.apiKeyScopes).values({
-        apiKeyId: keyID,
-        creatorUserId: creator.userId,
-        organizationId: creator.organizationId,
-        workspaceId,
-      })
-      await tx
-        .insert(schema.apiKeyTargets)
-        .values(checked.targets.map((target) => ({ ...target, apiKeyId: keyID })))
-      await tx.insert(schema.eventTrailEvents).values({
-        actorId: creator.userId,
-        actorType: "user",
-        action: "api_key.create",
-        after: [
-          { field: "name", value: input.name },
-          { field: "state", value: "active" },
-        ],
-        category: "api_key",
-        id: `event-trail-${randomUUID()}`,
-        organizationId: creator.organizationId,
-        result: "succeeded",
-        targetId: keyID,
-        targetType: "api_key",
-        workspaceId,
-      })
-    })
-  } catch {
-    return { error: { code: "API_KEY_CREATE_FAILED", message: "Failed to create API key." } }
-  }
-
-  return { key: { id: keyID, name: input.name, secret } }
+  await lockTargetAccess(tx, creator, workspaceId, [
+    ...new Set(targets.map((target) => target.agentName)),
+  ])
+  await tx.insert(schema.apikeys).values({
+    configId,
+    createdAt: now.toDate(),
+    enabled: true,
+    expiresAt,
+    id: keyID,
+    key: await defaultKeyHasher(secret),
+    name: input.name,
+    prefix,
+    rateLimitEnabled: false,
+    referenceId: creator.organizationId,
+    requestCount: 0,
+    start: secret.slice(0, 10),
+    updatedAt: now.toDate(),
+  })
+  await tx.insert(schema.apiKeyScopes).values({
+    apiKeyId: keyID,
+    creatorUserId: creator.userId,
+    organizationId: creator.organizationId,
+    workspaceId,
+  })
+  await tx
+    .insert(schema.apiKeyTargets)
+    .values(targets.map((target) => ({ ...target, apiKeyId: keyID })))
+  await tx.insert(schema.eventTrailEvents).values({
+    actorId: creator.userId,
+    actorType: "user",
+    action: "api_key.create",
+    after: [
+      { field: "name", value: input.name },
+      { field: "state", value: "active" },
+    ],
+    category: "api_key",
+    id: `event-trail-${randomUUID()}`,
+    organizationId: creator.organizationId,
+    result: "succeeded",
+    targetId: keyID,
+    targetType: "api_key",
+    workspaceId,
+  })
+  return { id: keyID, name: input.name, secret }
 }
 
 type APIKeyTargetInput = Pick<APIKeyTarget, "agentName" | "workflowName">

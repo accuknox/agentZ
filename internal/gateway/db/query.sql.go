@@ -8730,27 +8730,46 @@ func (q *Queries) GatewayOwnedCodingDirectory(ctx context.Context, arg GatewayOw
 }
 
 const gatewayPendingChatCleanup = `-- name: GatewayPendingChatCleanup :many
-SELECT s.pinned, s.locked, s.state_version, s.state_changed_by, s.state_changed_at, s.workspace_id, s.agent_name, s.session_id, s.parent_session_id, s.title, s.pending_title, s.archived_at, s.snoozed_until, s.resumed_at, s.woke_at, s.kind, s.status, s.source_created_at, s.source_updated_at, s.created_at, s.updated_at, s.deleting, s.cleanup_completed_at, s.generation, w.organization_id, w.namespace, COALESCE(o.owner_user_id, '')::text AS author_id
-FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
-JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name AND a.deleting_at IS NULL
+SELECT s.pinned, s.locked, s.state_version, s.state_changed_by, s.state_changed_at, s.workspace_id, s.agent_name, s.session_id, s.parent_session_id, s.title, s.pending_title, s.archived_at, s.snoozed_until, s.resumed_at, s.woke_at, s.kind, s.status, s.source_created_at, s.source_updated_at, s.created_at, s.updated_at, s.deleting, s.cleanup_completed_at, s.generation, w.organization_id, w.namespace, COALESCE(o.owner_user_id, '')::text AS author_id,
+  (a.tenant_namespace IS NOT NULL AND a.deleting_at IS NULL
+    AND s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL
+    AND (s.deleting OR s.pending_title IS NOT NULL OR (s.kind = 'chat' AND COALESCE(i.stopping, false))))::boolean AS pending
+FROM (
+  SELECT workspace_id, agent_name, session_id FROM chat_sessions
+  WHERE parent_session_id IS NULL AND cleanup_completed_at IS NULL AND (deleting OR pending_title IS NOT NULL)
+    AND (workspace_id, agent_name, session_id) > ($1::text, $2::text, $3::text)
+  UNION
+  SELECT workspace_id, agent_name, session_id FROM chat_input_sessions
+  WHERE stopping AND (workspace_id, agent_name, session_id) > ($1, $2, $3)
+  ORDER BY 1, 2, 3 LIMIT 128
+) p
+JOIN chat_sessions s ON s.workspace_id = p.workspace_id AND s.agent_name = p.agent_name AND s.session_id = p.session_id
+JOIN workspaces w ON w.id = s.workspace_id
+LEFT JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name
 LEFT JOIN agent_owners o ON o.workspace_id = s.workspace_id AND o.agent_name = s.agent_name
 LEFT JOIN chat_input_sessions i ON i.workspace_id = s.workspace_id
  AND i.agent_name = s.agent_name AND i.session_id = s.session_id
-WHERE s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL
- AND (s.deleting OR s.pending_title IS NOT NULL OR (s.kind = 'chat' AND i.stopping))
- AND (s.workspace_id || '/' || s.agent_name || '/' || s.session_id) > $1::text
-ORDER BY (s.workspace_id || '/' || s.agent_name || '/' || s.session_id) LIMIT 128
+ORDER BY p.workspace_id, p.agent_name, p.session_id
 `
+
+type GatewayPendingChatCleanupParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+	SessionID   string `json:"session_id"`
+}
 
 type GatewayPendingChatCleanupRow struct {
 	ChatSession    ChatSession `json:"chat_session"`
 	OrganizationID string      `json:"organization_id"`
 	Namespace      string      `json:"namespace"`
 	AuthorID       string      `json:"author_id"`
+	Pending        bool        `json:"pending"`
 }
 
-func (q *Queries) GatewayPendingChatCleanup(ctx context.Context, afterKey string) ([]GatewayPendingChatCleanupRow, error) {
-	rows, err := q.db.Query(ctx, gatewayPendingChatCleanup, afterKey)
+// The page limit applies to the partial-index walk, so a page costs the same at any backlog.
+// Candidates the joins rule out come back as not pending so the cursor still moves past them.
+func (q *Queries) GatewayPendingChatCleanup(ctx context.Context, arg GatewayPendingChatCleanupParams) ([]GatewayPendingChatCleanupRow, error) {
+	rows, err := q.db.Query(ctx, gatewayPendingChatCleanup, arg.WorkspaceID, arg.AgentName, arg.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -8786,6 +8805,7 @@ func (q *Queries) GatewayPendingChatCleanup(ctx context.Context, afterKey string
 			&i.OrganizationID,
 			&i.Namespace,
 			&i.AuthorID,
+			&i.Pending,
 		); err != nil {
 			return nil, err
 		}

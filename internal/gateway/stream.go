@@ -354,6 +354,8 @@ func (s *Service) listenForStreamNotifications(ctx context.Context) error {
 	s.streams.resetAuthority(ctx)
 	defer func() { s.streams.authority.Swap(nil).cancel() }()
 	nudge(s.delegation.wake)
+	s.chat.policiesDirty.Store(true)
+	nudge(s.chat.expiryWake)
 	for {
 		notification, err := conn.Conn().WaitForNotification(ctx)
 		if err != nil {
@@ -375,8 +377,8 @@ func (s *Service) listenForStreamNotifications(ctx context.Context) error {
 		case "agentz_chat_sessions":
 			if notification.Payload == "" {
 				s.chat.policiesDirty.Store(true)
+				nudge(s.chat.expiryWake)
 			}
-			nudge(s.chat.expiryWake)
 			s.streams.chat.publish(notification.Payload)
 		}
 	}

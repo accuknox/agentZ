@@ -865,6 +865,9 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "invalid_transition", message, nil))
 		return
 	}
+	if until.Valid {
+		nudge(s.chat.expiryWake)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

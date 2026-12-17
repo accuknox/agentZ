@@ -3927,16 +3927,28 @@ WITH changed AS (
 SELECT * FROM changed;
 
 -- name: GatewayPendingChatCleanup :many
-SELECT sqlc.embed(s), w.organization_id, w.namespace, COALESCE(o.owner_user_id, '')::text AS author_id
-FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
-JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name AND a.deleting_at IS NULL
+-- The page limit applies to the partial-index walk, so a page costs the same at any backlog.
+-- Candidates the joins rule out come back as not pending so the cursor still moves past them.
+SELECT sqlc.embed(s), w.organization_id, w.namespace, COALESCE(o.owner_user_id, '')::text AS author_id,
+  (a.tenant_namespace IS NOT NULL AND a.deleting_at IS NULL
+    AND s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL
+    AND (s.deleting OR s.pending_title IS NOT NULL OR (s.kind = 'chat' AND COALESCE(i.stopping, false))))::boolean AS pending
+FROM (
+  SELECT workspace_id, agent_name, session_id FROM chat_sessions
+  WHERE parent_session_id IS NULL AND cleanup_completed_at IS NULL AND (deleting OR pending_title IS NOT NULL)
+    AND (workspace_id, agent_name, session_id) > (@workspace_id::text, @agent_name::text, @session_id::text)
+  UNION
+  SELECT workspace_id, agent_name, session_id FROM chat_input_sessions
+  WHERE stopping AND (workspace_id, agent_name, session_id) > (@workspace_id, @agent_name, @session_id)
+  ORDER BY 1, 2, 3 LIMIT 128
+) p
+JOIN chat_sessions s ON s.workspace_id = p.workspace_id AND s.agent_name = p.agent_name AND s.session_id = p.session_id
+JOIN workspaces w ON w.id = s.workspace_id
+LEFT JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name
 LEFT JOIN agent_owners o ON o.workspace_id = s.workspace_id AND o.agent_name = s.agent_name
 LEFT JOIN chat_input_sessions i ON i.workspace_id = s.workspace_id
  AND i.agent_name = s.agent_name AND i.session_id = s.session_id
-WHERE s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL
- AND (s.deleting OR s.pending_title IS NOT NULL OR (s.kind = 'chat' AND i.stopping))
- AND (s.workspace_id || '/' || s.agent_name || '/' || s.session_id) > @after_key::text
-ORDER BY (s.workspace_id || '/' || s.agent_name || '/' || s.session_id) LIMIT 128;
+ORDER BY p.workspace_id, p.agent_name, p.session_id;
 
 -- name: GatewayFailBackgroundInput :one
 UPDATE chat_inputs SET completed_at = now(), outcome = 'failed', error = @error,

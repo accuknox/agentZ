@@ -200,6 +200,11 @@ CREATE TABLE chat_input_sessions (
   FOREIGN KEY (workspace_id, agent_name, session_id)
     REFERENCES chat_sessions(workspace_id, agent_name, session_id) ON DELETE CASCADE
 );
+CREATE INDEX chat_input_sessions_stopping_idx ON chat_input_sessions(workspace_id, agent_name, session_id)
+WHERE stopping;
+
+CREATE INDEX chat_sessions_cleanup_idx ON chat_sessions(workspace_id, agent_name, session_id)
+WHERE parent_session_id IS NULL AND cleanup_completed_at IS NULL AND (deleting OR pending_title IS NOT NULL);
 
 CREATE INDEX chat_sessions_wake_idx ON chat_sessions(snoozed_until)
 WHERE snoozed_until IS NOT NULL;

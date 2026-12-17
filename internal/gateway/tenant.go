@@ -314,12 +314,11 @@ func (s *Service) repairAgentRows(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, namespace := range namespaces {
-		if err := s.syncTenantAgentRows(ctx, namespace); err != nil {
-			return err
-		}
+		errs = append(errs, s.syncTenantAgentRows(ctx, namespace))
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Service) deleteMissingAgent(ctx context.Context, namespace, name string) error {
@@ -349,17 +348,17 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 		return fmt.Errorf("list tenant agent rows: %w", err)
 	}
 
+	var errs []error
 	for _, row := range rows {
 		if _, ok := live[row.AgentName]; ok || row.Deleting {
 			continue
 		}
 		err := s.deleteMissingAgent(ctx, namespace, row.AgentName)
 		if err != nil {
-			return fmt.Errorf("delete stale agent row %q: %w", row.AgentName, err)
+			errs = append(errs, fmt.Errorf("delete stale agent row %q: %w", row.AgentName, err))
 		}
 	}
-
-	return nil
+	return errors.Join(errs...)
 }
 
 func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {

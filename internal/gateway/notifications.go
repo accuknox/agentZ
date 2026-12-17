@@ -337,7 +337,7 @@ func (s *Service) authorizeWorkflowDelivery(ctx context.Context, access resource
 func (s *Service) runChatCleanup(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
-	cursor := ""
+	var cursor gatewaydb.GatewayPendingChatCleanupParams
 	for {
 		workCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		var err error
@@ -354,84 +354,88 @@ func (s *Service) runChatCleanup(ctx context.Context) {
 	}
 }
 
-func (s *Service) repairChats(ctx context.Context, cursor string) (string, error) {
+func (s *Service) repairChats(ctx context.Context, cursor gatewaydb.GatewayPendingChatCleanupParams) (gatewaydb.GatewayPendingChatCleanupParams, error) {
 	rows, err := s.db.queries.GatewayPendingChatCleanup(ctx, cursor)
 	if err != nil {
 		return cursor, err
 	}
 	if len(rows) == 0 {
-		return "", nil
+		return gatewaydb.GatewayPendingChatCleanupParams{}, nil
 	}
 	for _, row := range rows {
 		if ctx.Err() != nil {
-			return cursor, nil
+			break
 		}
 		root := row.ChatSession
-		cursor = root.WorkspaceID + "/" + root.AgentName + "/" + root.SessionID
-		access := resourceAccess{
-			workspaceID:    root.WorkspaceID,
-			organizationID: row.OrganizationID,
-			namespace:      row.Namespace,
-		}
-		if root.Deleting {
-			err = s.cleanChat(ctx, access, root)
-			if err != nil && !agentNotReady(err) {
-				slog.ErrorContext(ctx, "clean conversation", "session", root.SessionID, "error", err)
-			}
-			continue
-		}
-		access.userID = row.AuthorID
-		executionCtx := context.WithValue(ctx, authContextKey{}, requestAuth{
-			claims: &gatewayClaims{
-				UserID:         access.userID,
-				OrganizationID: access.organizationID,
-				WorkspaceID:    access.workspaceID,
-			},
-			userID:         access.userID,
-			actorID:        access.userID,
-			actorType:      requestActorUser,
-			organizationID: access.organizationID,
-			workspaceID:    access.workspaceID,
-		})
-		client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.agents.http)
-		if agentNotReady(err) {
-			continue
-		}
-		if err != nil {
-			return cursor, err
-		}
-		if root.PendingTitle.Valid {
-			err = s.syncChatTitle(executionCtx, access, root.AgentName, root.SessionID)
-			if err != nil {
-				slog.ErrorContext(ctx, "rename conversation on Agent", "session", root.SessionID, "error", err)
-			}
-		}
-		native, err := client.SessionGetWithResponse(executionCtx, root.AgentName, root.SessionID)
-		if err != nil {
-			return cursor, err
-		}
-		if native.JSON200 == nil {
-			continue
-		}
-		release, err := s.lockChatInputs(executionCtx, root.WorkspaceID, root.AgentName, root.SessionID, "")
-		if err != nil {
-			return cursor, err
-		}
-		stopping, err := s.db.queries.GatewayChatInputsStopping(executionCtx, gatewaydb.GatewayChatInputsStoppingParams{
+		cursor = gatewaydb.GatewayPendingChatCleanupParams{
 			WorkspaceID: root.WorkspaceID,
 			AgentName:   root.AgentName,
 			SessionID:   root.SessionID,
-		})
-		if err == nil && stopping {
-			directory := native.JSON200.Data.Location.Directory
-			_, err = s.settleChatStop(executionCtx, access, root.AgentName, root.SessionID, directory)
 		}
-		release()
-		if err != nil {
-			slog.ErrorContext(ctx, "recover conversation stop", "session", root.SessionID, "error", err)
+		if !row.Pending {
+			continue
+		}
+		err := s.repairChat(ctx, row)
+		if err != nil && !agentNotReady(err) {
+			slog.ErrorContext(ctx, "repair conversation", "session", root.SessionID, "error", err)
 		}
 	}
 	return cursor, nil
+}
+
+func (s *Service) repairChat(ctx context.Context, row gatewaydb.GatewayPendingChatCleanupRow) error {
+	root := row.ChatSession
+	access := resourceAccess{
+		workspaceID:    root.WorkspaceID,
+		organizationID: row.OrganizationID,
+		namespace:      row.Namespace,
+	}
+	if root.Deleting {
+		return s.cleanChat(ctx, access, root)
+	}
+	access.userID = row.AuthorID
+	executionCtx := context.WithValue(ctx, authContextKey{}, requestAuth{
+		claims: &gatewayClaims{
+			UserID:         access.userID,
+			OrganizationID: access.organizationID,
+			WorkspaceID:    access.workspaceID,
+		},
+		userID:         access.userID,
+		actorID:        access.userID,
+		actorType:      requestActorUser,
+		organizationID: access.organizationID,
+		workspaceID:    access.workspaceID,
+	})
+	client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.agents.http)
+	if err != nil {
+		return err
+	}
+	if root.PendingTitle.Valid {
+		err = s.syncChatTitle(executionCtx, access, root.AgentName, root.SessionID)
+		if err != nil {
+			slog.ErrorContext(ctx, "rename conversation on Agent", "session", root.SessionID, "error", err)
+		}
+	}
+	native, err := client.SessionGetWithResponse(executionCtx, root.AgentName, root.SessionID)
+	if err != nil || native.JSON200 == nil {
+		return err
+	}
+	release, err := s.lockChatInputs(executionCtx, root.WorkspaceID, root.AgentName, root.SessionID, "")
+	if err != nil {
+		return err
+	}
+	defer release()
+	stopping, err := s.db.queries.GatewayChatInputsStopping(executionCtx, gatewaydb.GatewayChatInputsStoppingParams{
+		WorkspaceID: root.WorkspaceID,
+		AgentName:   root.AgentName,
+		SessionID:   root.SessionID,
+	})
+	if err != nil || !stopping {
+		return err
+	}
+	directory := native.JSON200.Data.Location.Directory
+	_, err = s.settleChatStop(executionCtx, access, root.AgentName, root.SessionID, directory)
+	return err
 }
 
 func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gatewaydb.ChatSession) error {
@@ -440,11 +444,6 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		return err
 	}
 	defer release()
-	s.notifyChatInput(ctx, gatewaydb.ChatInput{
-		WorkspaceID: root.WorkspaceID,
-		AgentName:   root.AgentName,
-		SessionID:   root.SessionID,
-	})
 	schedules := &agentzv1alpha1.WorkflowScheduleList{}
 	err = s.kube.client.List(ctx, schedules, ctrlclient.InNamespace(access.namespace))
 	if err != nil {

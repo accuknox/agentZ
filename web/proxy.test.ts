@@ -22,8 +22,19 @@ test("only the OpenCode host permits pairing requests without a session", () => 
     const scan = (host: string) =>
       proxy(new NextRequest("http://web:3000/auth/connect/code", { headers: { host } }))
     assert.equal(scan("opencode.test").headers.get("x-middleware-next"), "1")
+    assert.equal(scan("OpenCode.test:443").headers.get("x-middleware-next"), "1")
+    assert.equal(scan("opencode.test:8443").status, 404)
+    assert.equal(scan("opencode.test:invalid").status, 404)
+    assert.equal(scan("web.test@opencode.test").status, 404)
     assert.equal(scan("web.test").status, 404)
     assert.equal(proxy(new NextRequest("https://opencode.test/auth/connection")).status, 307)
+    process.env.OPENCODE_BASE_URL = "https://opencode.test:8443"
+    assert.equal(scan("opencode.test:8443").headers.get("x-middleware-next"), "1")
+    assert.equal(scan("opencode.test").status, 404)
+    assert.equal(scan("opencode.test:443").status, 404)
+    process.env.OPENCODE_BASE_URL = "http://opencode.test"
+    assert.equal(scan("opencode.test:80").headers.get("x-middleware-next"), "1")
+    assert.equal(scan("opencode.test:443").status, 404)
     delete process.env.OPENCODE_BASE_URL
     assert.equal(scan("opencode.test").status, 404)
   } finally {

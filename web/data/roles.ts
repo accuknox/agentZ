@@ -9,6 +9,7 @@ import { cache } from "react"
 import { cacheLife, cacheTag } from "next/cache"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
+import { withCleanup } from "@/data/cleanup"
 import {
   assertActiveSuperadmin,
   isActiveSuperadmin,
@@ -939,7 +940,7 @@ async function saveRole(
   }
   const grants = expandPermissionGrants(input.grants)
 
-  return getDB().transaction(async (tx) => {
+  return withCleanup(async (tx, enqueueCleanup) => {
     await tx
       .select({ id: schema.organizations.id })
       .from(schema.organizations)
@@ -1177,11 +1178,9 @@ async function saveRole(
           )
         )
     }
-    const cleanupId = reduction ? `cleanup-${randomUUID()}` : undefined
-    if (cleanupId && cascade) {
-      await tx.insert(schema.cleanupJobs).values({
-        id: cleanupId,
-        operation: "role_reduce",
+    let cleanupId: string | undefined
+    if (reduction && cascade) {
+      cleanupId = await enqueueCleanup({
         organizationId: actor.organization.id,
         payload: {
           api_key_count: cascade.keys.length,

@@ -5,7 +5,6 @@ import {
   check,
   foreignKey,
   index,
-  integer,
   jsonb,
   pgEnum,
   pgTable,
@@ -186,13 +185,6 @@ export const eventTrailTarget = pgEnum("event_trail_target", [
   "guardrail_settings",
   "external_access_guardrails",
   "workflow",
-])
-export const cleanupState = pgEnum("cleanup_state", [
-  "pending",
-  "running",
-  "succeeded",
-  "failed",
-  "retrying",
 ])
 export const destructiveOperation = pgEnum("destructive_operation", [
   "membership_disable",
@@ -955,7 +947,7 @@ type CleanupImpact = {
   revokes_authorization_first: true
 }
 
-export type CleanupJobPayload = CleanupImpact &
+export type CleanupRequestPayload = CleanupImpact &
   (
     | {
         operation: "membership_disable" | "membership_remove"
@@ -967,8 +959,8 @@ export type CleanupJobPayload = CleanupImpact &
     | { operation: "access_revoke" | "workspace_delete"; workspace_id: string }
   )
 
-export const cleanupJobs = pgTable(
-  "cleanup_jobs",
+export const cleanupRequests = pgTable(
+  "cleanup_requests",
   {
     id: text("id").primaryKey(),
     organizationId: text("organization_id")
@@ -978,35 +970,23 @@ export const cleanupJobs = pgTable(
     operation: destructiveOperation("operation").notNull(),
     targetType: destructiveTarget("target_type").notNull(),
     targetId: text("target_id").notNull(),
-    state: cleanupState("state").default("pending").notNull(),
-    payload: jsonb("payload").$type<CleanupJobPayload>().notNull(),
-    attempts: integer("attempts").default(0).notNull(),
-    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
-    leaseToken: text("lease_token"),
-    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
-    lastError: text("last_error"),
+    payload: jsonb("payload").$type<CleanupRequestPayload>().notNull(),
+    jobId: bigint("job_id", { mode: "bigint" }).unique(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
-    updatedAt: timestamp("updated_at", { withTimezone: true })
-      .defaultNow()
-      .$onUpdate(() => dayjs().toDate())
-      .notNull(),
     completedAt: timestamp("completed_at", { withTimezone: true }),
   },
   (table) => [
-    unique("cleanup_jobs_id_organization_uidx").on(table.id, table.organizationId),
-    index("cleanup_jobs_due_idx").on(table.state, table.nextAttemptAt),
     foreignKey({
       columns: [table.workspaceId, table.organizationId],
       foreignColumns: [workspaces.id, workspaces.organizationId],
-      name: "cleanup_jobs_workspace_organization_fk",
+      name: "cleanup_requests_workspace_organization_fk",
     }).onDelete("restrict"),
     check(
-      "cleanup_jobs_lease_ck",
-      sql`(${table.state} = 'running') =
-        (${table.leaseToken} IS NOT NULL AND ${table.leaseExpiresAt} IS NOT NULL)`
+      "cleanup_requests_job_ck",
+      sql`${table.jobId} IS NOT NULL OR ${table.completedAt} IS NOT NULL`
     ),
     check(
-      "cleanup_jobs_operation_target_ck",
+      "cleanup_requests_operation_target_ck",
       sql`(${table.operation} IN ('membership_disable', 'membership_remove') AND
           ${table.targetType} = 'organization_membership') OR
         (${table.operation} = 'team_delete' AND ${table.targetType} = 'team') OR

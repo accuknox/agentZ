@@ -2277,62 +2277,47 @@ WHERE agent_share_grants.share_id = ANY(sqlc.arg(share_ids)::text[])
   AND agent_shares.workspace_id = sqlc.arg(workspace_id)
 ORDER BY agent_share_grants.capability;
 
--- name: GatewayClaimCleanupJob :one
-WITH next_job AS (
-  SELECT id
-  FROM cleanup_jobs
-  WHERE (
-      state IN ('pending', 'retrying')
-      AND next_attempt_at <= sqlc.arg(now_at)
-    ) OR (
-      state = 'running'
-      AND lease_expires_at <= sqlc.arg(now_at)
-    )
-  ORDER BY next_attempt_at, created_at, id
-  FOR UPDATE SKIP LOCKED
-  LIMIT 1
-)
-UPDATE cleanup_jobs
-SET
-  state = 'running',
-  attempts = attempts + 1,
-  lease_token = sqlc.arg(lease_token),
-  lease_expires_at = sqlc.arg(lease_expires_at),
-  updated_at = sqlc.arg(now_at)
-FROM next_job
-WHERE cleanup_jobs.id = next_job.id
-RETURNING
-  cleanup_jobs.id,
-  cleanup_jobs.organization_id,
-  cleanup_jobs.workspace_id,
-  cleanup_jobs.operation,
-  cleanup_jobs.target_type,
-  cleanup_jobs.target_id,
-  cleanup_jobs.state,
-  cleanup_jobs.payload,
-  cleanup_jobs.attempts,
-  cleanup_jobs.next_attempt_at,
-  cleanup_jobs.lease_token,
-  cleanup_jobs.lease_expires_at,
-  cleanup_jobs.last_error,
-  cleanup_jobs.created_at,
-  cleanup_jobs.updated_at,
-  cleanup_jobs.completed_at;
+-- name: GatewayGetCleanupRequest :one
+SELECT operation, target_id, created_at, completed_at
+FROM cleanup_requests
+WHERE id = @id AND organization_id = @organization_id AND job_id = @job_id::bigint
+  AND payload->>'operation' = operation::text
+  AND (operation <> 'workspace_delete' OR payload->>'workspace_id' = target_id);
 
--- name: GatewayReleaseCleanupJob :execrows
-UPDATE cleanup_jobs
-SET
-  state = sqlc.arg(state),
-  attempts = sqlc.arg(attempts),
-  next_attempt_at = sqlc.arg(next_attempt_at),
-  lease_token = NULL,
-  lease_expires_at = NULL,
-  last_error = sqlc.arg(last_error),
-  updated_at = sqlc.arg(updated_at),
-  completed_at = sqlc.arg(completed_at)
-WHERE id = sqlc.arg(id)
-  AND state = 'running'
-  AND lease_token = sqlc.arg(lease_token);
+-- name: GatewayListCleanupTargets :many
+WITH request AS (
+  SELECT * FROM cleanup_requests c
+  WHERE c.id = @id AND c.organization_id = @organization_id AND c.job_id = @job_id::bigint
+), targets AS (
+  SELECT a.tenant_namespace, a.agent_name, a.deletion_job_id
+  FROM request r
+  JOIN workspaces w ON w.id = r.target_id AND w.organization_id = r.organization_id
+  JOIN agents a ON a.tenant_namespace = w.namespace
+  WHERE r.operation = 'workspace_delete' AND w.deleted_at IS NOT NULL
+
+  UNION ALL
+
+  SELECT a.tenant_namespace, a.agent_name, a.deletion_job_id
+  FROM request r
+  CROSS JOIN LATERAL jsonb_to_recordset(r.payload->'owned_agents') AS owned(workspace_id text, agent_name text)
+  JOIN workspaces w ON w.id = owned.workspace_id AND w.organization_id = r.organization_id
+  JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = owned.agent_name
+  WHERE r.operation <> 'workspace_delete' AND a.created_at <= r.created_at
+    AND NOT EXISTS (
+      SELECT 1 FROM agent_owners o
+      WHERE o.organization_id = w.organization_id AND o.workspace_id = w.id AND o.agent_name = a.agent_name
+    )
+)
+SELECT tenant_namespace, agent_name, deletion_job_id
+FROM targets
+ORDER BY deletion_job_id NULLS FIRST
+LIMIT 100;
+
+-- name: GatewayCompleteCleanupRequest :one
+UPDATE cleanup_requests SET completed_at = now()
+WHERE id = @id AND organization_id = @organization_id AND job_id = @job_id::bigint
+  AND completed_at IS NULL
+RETURNING id;
 
 -- name: GatewayIsActiveSuperadmin :one
 SELECT EXISTS(

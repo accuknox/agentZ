@@ -28,7 +28,6 @@ type Querier interface {
 	GatewayChatSessionExists(ctx context.Context, arg GatewayChatSessionExistsParams) (bool, error)
 	GatewayCheckDelegationMCPSession(ctx context.Context, arg GatewayCheckDelegationMCPSessionParams) (bool, error)
 	GatewayCheckDelegationOrigin(ctx context.Context, origin string) (bool, error)
-	GatewayClaimCleanupJob(ctx context.Context, arg GatewayClaimCleanupJobParams) (CleanupJob, error)
 	GatewayClaimCodingOperation(ctx context.Context, leaseToken string) (CodingOperation, error)
 	GatewayClaimCodingSnapshot(ctx context.Context) (CodingSnapshot, error)
 	GatewayClearAgentChatPreferences(ctx context.Context, arg GatewayClearAgentChatPreferencesParams) error
@@ -39,6 +38,7 @@ type Querier interface {
 	GatewayCodingSessionsInDirectory(ctx context.Context, arg GatewayCodingSessionsInDirectoryParams) ([]string, error)
 	GatewayCodingWorktreeBound(ctx context.Context, worktreeID string) (bool, error)
 	GatewayCompleteBackgroundInput(ctx context.Context, arg GatewayCompleteBackgroundInputParams) (ChatInput, error)
+	GatewayCompleteCleanupRequest(ctx context.Context, arg GatewayCompleteCleanupRequestParams) (string, error)
 	GatewayContinuedSteps(ctx context.Context, inputID uuid.UUID) (GatewayContinuedStepsRow, error)
 	GatewayCopilotStudioRuntimeSubjects(ctx context.Context) ([]GatewayCopilotStudioRuntimeSubjectsRow, error)
 	GatewayCopilotStudioTenants(ctx context.Context) ([]string, error)
@@ -92,6 +92,7 @@ type Querier interface {
 	GatewayGetChatSession(ctx context.Context, arg GatewayGetChatSessionParams) (ChatSession, error)
 	GatewayGetChatSessionGroup(ctx context.Context, arg GatewayGetChatSessionGroupParams) (GatewayGetChatSessionGroupRow, error)
 	GatewayGetChatSessionState(ctx context.Context, arg GatewayGetChatSessionStateParams) (GatewayGetChatSessionStateRow, error)
+	GatewayGetCleanupRequest(ctx context.Context, arg GatewayGetCleanupRequestParams) (GatewayGetCleanupRequestRow, error)
 	GatewayGetClientGuardrails(ctx context.Context, arg GatewayGetClientGuardrailsParams) (GatewayGetClientGuardrailsRow, error)
 	GatewayGetCodingOperation(ctx context.Context, arg GatewayGetCodingOperationParams) (CodingOperation, error)
 	GatewayGetCodingProject(ctx context.Context, arg GatewayGetCodingProjectParams) (CodingProject, error)
@@ -141,6 +142,7 @@ type Querier interface {
 	GatewayListChatSessionFilterUsers(ctx context.Context, arg GatewayListChatSessionFilterUsersParams) ([]GatewayListChatSessionFilterUsersRow, error)
 	GatewayListChatSessions(ctx context.Context, arg GatewayListChatSessionsParams) ([]GatewayListChatSessionsRow, error)
 	GatewayListCleanupAgents(ctx context.Context, tenantNamespace string) ([]GatewayListCleanupAgentsRow, error)
+	GatewayListCleanupTargets(ctx context.Context, arg GatewayListCleanupTargetsParams) ([]GatewayListCleanupTargetsRow, error)
 	GatewayListCodingOperations(ctx context.Context, arg GatewayListCodingOperationsParams) ([]CodingOperation, error)
 	GatewayListCodingProjects(ctx context.Context, arg GatewayListCodingProjectsParams) ([]CodingProject, error)
 	GatewayListCodingThreads(ctx context.Context, arg GatewayListCodingThreadsParams) ([]GatewayListCodingThreadsRow, error)
@@ -223,7 +225,6 @@ type Querier interface {
 	GatewayRecoverChatInputs(ctx context.Context, arg GatewayRecoverChatInputsParams) error
 	GatewayRefreshCodingConnection(ctx context.Context, arg GatewayRefreshCodingConnectionParams) error
 	GatewayRegisterCopilotStudioAgent(ctx context.Context, arg GatewayRegisterCopilotStudioAgentParams) (GatewayRegisterCopilotStudioAgentRow, error)
-	GatewayReleaseCleanupJob(ctx context.Context, arg GatewayReleaseCleanupJobParams) (int64, error)
 	GatewayRenameChatSession(ctx context.Context, arg GatewayRenameChatSessionParams) (int64, error)
 	GatewayRenameCodingProject(ctx context.Context, arg GatewayRenameCodingProjectParams) (int64, error)
 	GatewayResolveCodingSession(ctx context.Context, arg GatewayResolveCodingSessionParams) (GatewayResolveCodingSessionRow, error)

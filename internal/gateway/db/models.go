@@ -362,51 +362,6 @@ func (ns NullChatStepDeliveryState) Value() (driver.Value, error) {
 	return string(ns.ChatStepDeliveryState), nil
 }
 
-type CleanupState string
-
-const (
-	CleanupStatePending   CleanupState = "pending"
-	CleanupStateRunning   CleanupState = "running"
-	CleanupStateSucceeded CleanupState = "succeeded"
-	CleanupStateFailed    CleanupState = "failed"
-	CleanupStateRetrying  CleanupState = "retrying"
-)
-
-func (e *CleanupState) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = CleanupState(s)
-	case string:
-		*e = CleanupState(s)
-	default:
-		return fmt.Errorf("unsupported scan type for CleanupState: %T", src)
-	}
-	return nil
-}
-
-type NullCleanupState struct {
-	CleanupState CleanupState `json:"cleanup_state"`
-	Valid        bool         `json:"valid"` // Valid is true if CleanupState is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullCleanupState) Scan(value interface{}) error {
-	if value == nil {
-		ns.CleanupState, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.CleanupState.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullCleanupState) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.CleanupState), nil
-}
-
 type DestructiveOperation string
 
 const (
@@ -451,51 +406,6 @@ func (ns NullDestructiveOperation) Value() (driver.Value, error) {
 		return nil, nil
 	}
 	return string(ns.DestructiveOperation), nil
-}
-
-type DestructiveTarget string
-
-const (
-	DestructiveTargetOrganizationMembership DestructiveTarget = "organization_membership"
-	DestructiveTargetTeam                   DestructiveTarget = "team"
-	DestructiveTargetRole                   DestructiveTarget = "role"
-	DestructiveTargetWorkspaceAccess        DestructiveTarget = "workspace_access"
-	DestructiveTargetWorkspace              DestructiveTarget = "workspace"
-)
-
-func (e *DestructiveTarget) Scan(src interface{}) error {
-	switch s := src.(type) {
-	case []byte:
-		*e = DestructiveTarget(s)
-	case string:
-		*e = DestructiveTarget(s)
-	default:
-		return fmt.Errorf("unsupported scan type for DestructiveTarget: %T", src)
-	}
-	return nil
-}
-
-type NullDestructiveTarget struct {
-	DestructiveTarget DestructiveTarget `json:"destructive_target"`
-	Valid             bool              `json:"valid"` // Valid is true if DestructiveTarget is not NULL
-}
-
-// Scan implements the Scanner interface.
-func (ns *NullDestructiveTarget) Scan(value interface{}) error {
-	if value == nil {
-		ns.DestructiveTarget, ns.Valid = "", false
-		return nil
-	}
-	ns.Valid = true
-	return ns.DestructiveTarget.Scan(value)
-}
-
-// Value implements the driver Valuer interface.
-func (ns NullDestructiveTarget) Value() (driver.Value, error) {
-	if !ns.Valid {
-		return nil, nil
-	}
-	return string(ns.DestructiveTarget), nil
 }
 
 type EventTrailActor string
@@ -1010,25 +920,6 @@ type ChatSession struct {
 	Deleting           bool               `json:"deleting"`
 	CleanupCompletedAt pgtype.Timestamptz `json:"cleanup_completed_at"`
 	Generation         int64              `json:"generation"`
-}
-
-type CleanupJob struct {
-	ID             string               `json:"id"`
-	OrganizationID string               `json:"organization_id"`
-	WorkspaceID    pgtype.Text          `json:"workspace_id"`
-	Operation      DestructiveOperation `json:"operation"`
-	TargetType     DestructiveTarget    `json:"target_type"`
-	TargetID       string               `json:"target_id"`
-	State          CleanupState         `json:"state"`
-	Payload        []byte               `json:"payload"`
-	Attempts       int32                `json:"attempts"`
-	NextAttemptAt  pgtype.Timestamptz   `json:"next_attempt_at"`
-	LeaseToken     pgtype.Text          `json:"lease_token"`
-	LeaseExpiresAt pgtype.Timestamptz   `json:"lease_expires_at"`
-	LastError      pgtype.Text          `json:"last_error"`
-	CreatedAt      pgtype.Timestamptz   `json:"created_at"`
-	UpdatedAt      pgtype.Timestamptz   `json:"updated_at"`
-	CompletedAt    pgtype.Timestamptz   `json:"completed_at"`
 }
 
 type CodingOperation struct {

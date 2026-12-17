@@ -1,6 +1,5 @@
 CREATE TYPE "public"."agent_share_capability" AS ENUM('share_non_authored', 'use_shared', 'read_shared_secret', 'write_shared_secret', 'delete_shared_secret');
 CREATE TYPE "public"."api_key_target_type" AS ENUM('agent', 'workflow');
-CREATE TYPE "public"."cleanup_state" AS ENUM('pending', 'running', 'succeeded', 'failed', 'retrying');
 CREATE TYPE "public"."destructive_operation" AS ENUM('membership_disable', 'membership_remove', 'team_delete', 'role_reduce', 'access_revoke', 'workspace_delete');
 CREATE TYPE "public"."destructive_target" AS ENUM('organization_membership', 'team', 'role', 'workspace_access', 'workspace');
 CREATE TYPE "public"."event_trail_actor" AS ENUM('user', 'api_key', 'system');
@@ -71,32 +70,25 @@ CREATE TABLE "application_guardrails" (
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 
-CREATE TABLE "cleanup_jobs" (
+CREATE TABLE "cleanup_requests" (
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
 	"workspace_id" text,
 	"operation" "destructive_operation" NOT NULL,
 	"target_type" "destructive_target" NOT NULL,
 	"target_id" text NOT NULL,
-	"state" "cleanup_state" DEFAULT 'pending' NOT NULL,
 	"payload" jsonb NOT NULL,
-	"attempts" integer DEFAULT 0 NOT NULL,
-	"next_attempt_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"lease_token" text,
-	"lease_expires_at" timestamp with time zone,
-	"last_error" text,
+	"job_id" bigint,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
-	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"completed_at" timestamp with time zone,
-	CONSTRAINT "cleanup_jobs_id_organization_uidx" UNIQUE("id","organization_id"),
-	CONSTRAINT "cleanup_jobs_lease_ck" CHECK (("cleanup_jobs"."state" = 'running') =
-        ("cleanup_jobs"."lease_token" IS NOT NULL AND "cleanup_jobs"."lease_expires_at" IS NOT NULL)),
-	CONSTRAINT "cleanup_jobs_operation_target_ck" CHECK (("cleanup_jobs"."operation" IN ('membership_disable', 'membership_remove') AND
-          "cleanup_jobs"."target_type" = 'organization_membership') OR
-        ("cleanup_jobs"."operation" = 'team_delete' AND "cleanup_jobs"."target_type" = 'team') OR
-        ("cleanup_jobs"."operation" = 'role_reduce' AND "cleanup_jobs"."target_type" = 'role') OR
-        ("cleanup_jobs"."operation" = 'access_revoke' AND "cleanup_jobs"."target_type" = 'workspace_access') OR
-        ("cleanup_jobs"."operation" = 'workspace_delete' AND "cleanup_jobs"."target_type" = 'workspace'))
+	CONSTRAINT "cleanup_requests_job_id_unique" UNIQUE("job_id"),
+	CONSTRAINT "cleanup_requests_job_ck" CHECK ("cleanup_requests"."job_id" IS NOT NULL OR "cleanup_requests"."completed_at" IS NOT NULL),
+	CONSTRAINT "cleanup_requests_operation_target_ck" CHECK (("cleanup_requests"."operation" IN ('membership_disable', 'membership_remove') AND
+          "cleanup_requests"."target_type" = 'organization_membership') OR
+        ("cleanup_requests"."operation" = 'team_delete' AND "cleanup_requests"."target_type" = 'team') OR
+        ("cleanup_requests"."operation" = 'role_reduce' AND "cleanup_requests"."target_type" = 'role') OR
+        ("cleanup_requests"."operation" = 'access_revoke' AND "cleanup_requests"."target_type" = 'workspace_access') OR
+        ("cleanup_requests"."operation" = 'workspace_delete' AND "cleanup_requests"."target_type" = 'workspace'))
 );
 
 CREATE TABLE "coding_projects" (
@@ -766,8 +758,8 @@ ALTER TABLE "api_key_scopes" ADD CONSTRAINT "api_key_scopes_creator_user_id_user
 ALTER TABLE "api_key_scopes" ADD CONSTRAINT "api_key_scopes_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "api_key_targets" ADD CONSTRAINT "api_key_targets_api_key_id_api_key_scopes_api_key_id_fk" FOREIGN KEY ("api_key_id") REFERENCES "public"."api_key_scopes"("api_key_id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "application_guardrails" ADD CONSTRAINT "application_guardrails_client_id_oauth_clients_client_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."oauth_clients"("client_id") ON DELETE cascade ON UPDATE no action;
-ALTER TABLE "cleanup_jobs" ADD CONSTRAINT "cleanup_jobs_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
-ALTER TABLE "cleanup_jobs" ADD CONSTRAINT "cleanup_jobs_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "cleanup_requests" ADD CONSTRAINT "cleanup_requests_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "cleanup_requests" ADD CONSTRAINT "cleanup_requests_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "coding_projects" ADD CONSTRAINT "coding_projects_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "coding_projects" ADD CONSTRAINT "coding_projects_owner_id_users_id_fk" FOREIGN KEY ("owner_id") REFERENCES "public"."users"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "coding_threads" ADD CONSTRAINT "coding_threads_workspace_id_agent_name_worktree_id_coding_worktrees_workspace_id_agent_name_id_fk" FOREIGN KEY ("workspace_id","agent_name","worktree_id") REFERENCES "public"."coding_worktrees"("workspace_id","agent_name","id") ON DELETE restrict ON UPDATE no action;
@@ -860,7 +852,6 @@ CREATE INDEX "api_key_scopes_workspace_idx" ON "api_key_scopes" USING btree ("or
 CREATE INDEX "api_key_scopes_creator_idx" ON "api_key_scopes" USING btree ("organization_id","creator_user_id");
 CREATE INDEX "api_key_scopes_revoked_idx" ON "api_key_scopes" USING btree ("organization_id","workspace_id","revoked_at");
 CREATE INDEX "api_key_targets_agent_idx" ON "api_key_targets" USING btree ("agent_name");
-CREATE INDEX "cleanup_jobs_due_idx" ON "cleanup_jobs" USING btree ("state","next_attempt_at");
 CREATE INDEX "coding_projects_owner_idx" ON "coding_projects" USING btree ("workspace_id","owner_id");
 CREATE INDEX "copilot_studio_integrations_workspace_idx" ON "copilot_studio_integrations" USING btree ("organization_id","workspace_id","id");
 CREATE INDEX "delegation_grants_user_client_idx" ON "delegation_grants" USING btree ("user_id","client_id");

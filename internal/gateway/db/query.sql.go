@@ -385,79 +385,6 @@ func (q *Queries) GatewayCheckDelegationOrigin(ctx context.Context, origin strin
 	return exists, err
 }
 
-const gatewayClaimCleanupJob = `-- name: GatewayClaimCleanupJob :one
-WITH next_job AS (
-  SELECT id
-  FROM cleanup_jobs
-  WHERE (
-      state IN ('pending', 'retrying')
-      AND next_attempt_at <= $3
-    ) OR (
-      state = 'running'
-      AND lease_expires_at <= $3
-    )
-  ORDER BY next_attempt_at, created_at, id
-  FOR UPDATE SKIP LOCKED
-  LIMIT 1
-)
-UPDATE cleanup_jobs
-SET
-  state = 'running',
-  attempts = attempts + 1,
-  lease_token = $1,
-  lease_expires_at = $2,
-  updated_at = $3
-FROM next_job
-WHERE cleanup_jobs.id = next_job.id
-RETURNING
-  cleanup_jobs.id,
-  cleanup_jobs.organization_id,
-  cleanup_jobs.workspace_id,
-  cleanup_jobs.operation,
-  cleanup_jobs.target_type,
-  cleanup_jobs.target_id,
-  cleanup_jobs.state,
-  cleanup_jobs.payload,
-  cleanup_jobs.attempts,
-  cleanup_jobs.next_attempt_at,
-  cleanup_jobs.lease_token,
-  cleanup_jobs.lease_expires_at,
-  cleanup_jobs.last_error,
-  cleanup_jobs.created_at,
-  cleanup_jobs.updated_at,
-  cleanup_jobs.completed_at
-`
-
-type GatewayClaimCleanupJobParams struct {
-	LeaseToken     pgtype.Text        `json:"lease_token"`
-	LeaseExpiresAt pgtype.Timestamptz `json:"lease_expires_at"`
-	NowAt          pgtype.Timestamptz `json:"now_at"`
-}
-
-func (q *Queries) GatewayClaimCleanupJob(ctx context.Context, arg GatewayClaimCleanupJobParams) (CleanupJob, error) {
-	row := q.db.QueryRow(ctx, gatewayClaimCleanupJob, arg.LeaseToken, arg.LeaseExpiresAt, arg.NowAt)
-	var i CleanupJob
-	err := row.Scan(
-		&i.ID,
-		&i.OrganizationID,
-		&i.WorkspaceID,
-		&i.Operation,
-		&i.TargetType,
-		&i.TargetID,
-		&i.State,
-		&i.Payload,
-		&i.Attempts,
-		&i.NextAttemptAt,
-		&i.LeaseToken,
-		&i.LeaseExpiresAt,
-		&i.LastError,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.CompletedAt,
-	)
-	return i, err
-}
-
 const gatewayClaimCodingOperation = `-- name: GatewayClaimCodingOperation :one
 UPDATE coding_operations SET lease_token = $1, lease_until = now() + interval '60 seconds',
 result = jsonb_set(result, '{state}', '"running"')
@@ -753,6 +680,26 @@ func (q *Queries) GatewayCompleteBackgroundInput(ctx context.Context, arg Gatewa
 		&i.Stopped,
 	)
 	return i, err
+}
+
+const gatewayCompleteCleanupRequest = `-- name: GatewayCompleteCleanupRequest :one
+UPDATE cleanup_requests SET completed_at = now()
+WHERE id = $1 AND organization_id = $2 AND job_id = $3::bigint
+  AND completed_at IS NULL
+RETURNING id
+`
+
+type GatewayCompleteCleanupRequestParams struct {
+	ID             string `json:"id"`
+	OrganizationID string `json:"organization_id"`
+	JobID          int64  `json:"job_id"`
+}
+
+func (q *Queries) GatewayCompleteCleanupRequest(ctx context.Context, arg GatewayCompleteCleanupRequestParams) (string, error) {
+	row := q.db.QueryRow(ctx, gatewayCompleteCleanupRequest, arg.ID, arg.OrganizationID, arg.JobID)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const gatewayContinuedSteps = `-- name: GatewayContinuedSteps :one
@@ -2942,6 +2889,39 @@ func (q *Queries) GatewayGetChatSessionState(ctx context.Context, arg GatewayGet
 		&i.StateChangedBy,
 		&i.StateChangedAt,
 		&i.IsParticipant,
+	)
+	return i, err
+}
+
+const gatewayGetCleanupRequest = `-- name: GatewayGetCleanupRequest :one
+SELECT operation, target_id, created_at, completed_at
+FROM cleanup_requests
+WHERE id = $1 AND organization_id = $2 AND job_id = $3::bigint
+  AND payload->>'operation' = operation::text
+  AND (operation <> 'workspace_delete' OR payload->>'workspace_id' = target_id)
+`
+
+type GatewayGetCleanupRequestParams struct {
+	ID             string `json:"id"`
+	OrganizationID string `json:"organization_id"`
+	JobID          int64  `json:"job_id"`
+}
+
+type GatewayGetCleanupRequestRow struct {
+	Operation   DestructiveOperation `json:"operation"`
+	TargetID    string               `json:"target_id"`
+	CreatedAt   pgtype.Timestamptz   `json:"created_at"`
+	CompletedAt pgtype.Timestamptz   `json:"completed_at"`
+}
+
+func (q *Queries) GatewayGetCleanupRequest(ctx context.Context, arg GatewayGetCleanupRequestParams) (GatewayGetCleanupRequestRow, error) {
+	row := q.db.QueryRow(ctx, gatewayGetCleanupRequest, arg.ID, arg.OrganizationID, arg.JobID)
+	var i GatewayGetCleanupRequestRow
+	err := row.Scan(
+		&i.Operation,
+		&i.TargetID,
+		&i.CreatedAt,
+		&i.CompletedAt,
 	)
 	return i, err
 }
@@ -5648,6 +5628,68 @@ func (q *Queries) GatewayListCleanupAgents(ctx context.Context, tenantNamespace 
 	for rows.Next() {
 		var i GatewayListCleanupAgentsRow
 		if err := rows.Scan(&i.AgentName, &i.Deleting); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const gatewayListCleanupTargets = `-- name: GatewayListCleanupTargets :many
+WITH request AS (
+  SELECT id, organization_id, workspace_id, operation, target_type, target_id, payload, job_id, created_at, completed_at FROM cleanup_requests c
+  WHERE c.id = $1 AND c.organization_id = $2 AND c.job_id = $3::bigint
+), targets AS (
+  SELECT a.tenant_namespace, a.agent_name, a.deletion_job_id
+  FROM request r
+  JOIN workspaces w ON w.id = r.target_id AND w.organization_id = r.organization_id
+  JOIN agents a ON a.tenant_namespace = w.namespace
+  WHERE r.operation = 'workspace_delete' AND w.deleted_at IS NOT NULL
+
+  UNION ALL
+
+  SELECT a.tenant_namespace, a.agent_name, a.deletion_job_id
+  FROM request r
+  CROSS JOIN LATERAL jsonb_to_recordset(r.payload->'owned_agents') AS owned(workspace_id text, agent_name text)
+  JOIN workspaces w ON w.id = owned.workspace_id AND w.organization_id = r.organization_id
+  JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = owned.agent_name
+  WHERE r.operation <> 'workspace_delete' AND a.created_at <= r.created_at
+    AND NOT EXISTS (
+      SELECT 1 FROM agent_owners o
+      WHERE o.organization_id = w.organization_id AND o.workspace_id = w.id AND o.agent_name = a.agent_name
+    )
+)
+SELECT tenant_namespace, agent_name, deletion_job_id
+FROM targets
+ORDER BY deletion_job_id NULLS FIRST
+LIMIT 100
+`
+
+type GatewayListCleanupTargetsParams struct {
+	ID             string `json:"id"`
+	OrganizationID string `json:"organization_id"`
+	JobID          int64  `json:"job_id"`
+}
+
+type GatewayListCleanupTargetsRow struct {
+	TenantNamespace string      `json:"tenant_namespace"`
+	AgentName       string      `json:"agent_name"`
+	DeletionJobID   pgtype.Int8 `json:"deletion_job_id"`
+}
+
+func (q *Queries) GatewayListCleanupTargets(ctx context.Context, arg GatewayListCleanupTargetsParams) ([]GatewayListCleanupTargetsRow, error) {
+	rows, err := q.db.Query(ctx, gatewayListCleanupTargets, arg.ID, arg.OrganizationID, arg.JobID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GatewayListCleanupTargetsRow{}
+	for rows.Next() {
+		var i GatewayListCleanupTargetsRow
+		if err := rows.Scan(&i.TenantNamespace, &i.AgentName, &i.DeletionJobID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -9288,50 +9330,6 @@ func (q *Queries) GatewayRegisterCopilotStudioAgent(ctx context.Context, arg Gat
 		&i.CreatedAt,
 	)
 	return i, err
-}
-
-const gatewayReleaseCleanupJob = `-- name: GatewayReleaseCleanupJob :execrows
-UPDATE cleanup_jobs
-SET
-  state = $1,
-  attempts = $2,
-  next_attempt_at = $3,
-  lease_token = NULL,
-  lease_expires_at = NULL,
-  last_error = $4,
-  updated_at = $5,
-  completed_at = $6
-WHERE id = $7
-  AND state = 'running'
-  AND lease_token = $8
-`
-
-type GatewayReleaseCleanupJobParams struct {
-	State         CleanupState       `json:"state"`
-	Attempts      int32              `json:"attempts"`
-	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
-	LastError     pgtype.Text        `json:"last_error"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
-	ID            string             `json:"id"`
-	LeaseToken    pgtype.Text        `json:"lease_token"`
-}
-
-func (q *Queries) GatewayReleaseCleanupJob(ctx context.Context, arg GatewayReleaseCleanupJobParams) (int64, error) {
-	result, err := q.db.Exec(ctx, gatewayReleaseCleanupJob,
-		arg.State,
-		arg.Attempts,
-		arg.NextAttemptAt,
-		arg.LastError,
-		arg.UpdatedAt,
-		arg.CompletedAt,
-		arg.ID,
-		arg.LeaseToken,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
 }
 
 const gatewayRenameChatSession = `-- name: GatewayRenameChatSession :execrows

@@ -1,4 +1,4 @@
-FROM oven/bun:1 AS deps
+FROM oven/bun:1.4.5 AS deps
 
 WORKDIR /app
 
@@ -15,7 +15,7 @@ RUN --network=none bun pm pkg set --json 'files=["package.json"]' \
     bun pm pack --ignore-scripts --filename /migrations.tgz && \
     mkdir /migrations && tar -xzf /migrations.tgz -C /migrations --strip-components=1
 
-FROM oven/bun:1 AS builder
+FROM oven/bun:1.4.5 AS builder
 
 WORKDIR /app
 
@@ -26,7 +26,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV NODE_ENV=production
 RUN bun run build
 
-FROM oven/bun:1-slim AS runner
+FROM oven/bun:1.4.5-slim AS runner
 
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 

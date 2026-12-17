@@ -170,19 +170,19 @@ func lockDeletionTarget(ctx context.Context, q *gatewaydb.Queries, agent gateway
 	})
 }
 
-func (s *Service) requestAgentCleanup(ctx context.Context, namespace, name string, missingOnly bool, notAfter time.Time) (bool, error) {
+func (s *Service) requestAgentCleanup(ctx context.Context, namespace, name string, missingOnly bool, notAfter time.Time) error {
 	agent, err := s.agentDeletionTarget(ctx, namespace, name, missingOnly)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
 	if !notAfter.IsZero() && agent.CreatedAt.After(notAfter) {
-		return false, nil
+		return nil
 	}
 	if agent.DeletingAt.Valid {
-		return true, nil
+		return nil
 	}
 	err = pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
 		q := gatewaydb.New(tx)
@@ -210,9 +210,9 @@ func (s *Service) requestAgentCleanup(ctx context.Context, namespace, name strin
 		return recordAgentCleanup(ctx, q, locked.OrganizationID, locked.WorkspaceID, name, "agent.delete_requested")
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return nil
 	}
-	return err == nil, err
+	return err
 }
 
 func (s *Service) enqueueAgentDeletion(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent) error {

@@ -325,8 +325,7 @@ func (s *Service) repairAgentRows(ctx context.Context) error {
 func (s *Service) deleteMissingAgent(ctx context.Context, namespace, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	_, err := s.requestAgentCleanup(ctx, namespace, name, true, time.Time{})
-	return err
+	return s.requestAgentCleanup(ctx, namespace, name, true, time.Time{})
 }
 
 func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) error {

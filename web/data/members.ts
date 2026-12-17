@@ -31,6 +31,7 @@ import { headers } from "next/headers"
 import { cache } from "react"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
+import { withCleanup } from "@/data/cleanup"
 import {
   assertActiveSuperadmin,
   lockOrganizationForSuperadmin,
@@ -918,7 +919,7 @@ export async function removeMembership(
     targetType: "organization_membership",
   }
 
-  return getDB().transaction(async (tx) => {
+  return withCleanup(async (tx, enqueueCleanup) => {
     const authorized = await lockOrganizationForSuperadmin(tx, actor.organization.id, actor.userId)
     if (!authorized) return { error: "forbidden" as const }
 
@@ -1159,9 +1160,7 @@ export async function removeMembership(
         )
       )
 
-    await tx.insert(schema.cleanupJobs).values({
-      id: `cleanup-${randomUUID()}`,
-      operation,
+    await enqueueCleanup({
       organizationId: actor.organization.id,
       payload: {
         api_key_count: revokedKeys.length,

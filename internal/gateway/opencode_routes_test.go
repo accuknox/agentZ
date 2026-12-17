@@ -132,6 +132,14 @@ func TestOpenCodeRoutes(t *testing.T) {
 	check(main, "/api/opencode/coder/api/agent", "coder", http.StatusUnauthorized, "missing or invalid credentials")
 	check(main, "/api/opencode/unknown/api/agent", "opencode", http.StatusUnauthorized, "missing or invalid credentials")
 
+	other, coder := q.targets[0], q.targets[1]
+	q.targets = []gatewaydb.GatewayListAPIKeyTargetsRow{other}
+	check(main, "/api/opencode/coder/api/agent", "opencode", http.StatusUnauthorized, "missing or invalid credentials")
+	check(mobile, "/api/agent", "coder", http.StatusUnauthorized, "missing or invalid credentials")
+	q.targets = []gatewaydb.GatewayListAPIKeyTargetsRow{other, coder}
+	check(main, "/api/opencode/coder/api/agent", "opencode", http.StatusOK, "/api/agent")
+	check(mobile, "/api/agent", "coder", http.StatusOK, "/api/agent")
+
 	q.targets = q.targets[1:]
 	check(mobile, "/api/agent", "opencode", http.StatusOK, "/api/agent")
 	check(mobile, "/api/agent", "other", http.StatusUnauthorized, "missing or invalid credentials")

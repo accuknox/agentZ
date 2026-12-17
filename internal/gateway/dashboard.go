@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/riverqueue/river"
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -674,9 +675,9 @@ func mapDashboardStoreError(action string, err error) *apiutil.APIError {
 	return mapGatewayStoreError(action, err)
 }
 
-func (s *Service) sweepDashboards(ctx context.Context) error {
+func (s *Service) sweepDashboards(ctx context.Context, _ *river.Job[dashboardRetentionArgs]) error {
 	const batchSize = 1000
-	now := time.Now().UTC()
+	now := time.Now()
 	deadline := now.Add(5 * time.Second)
 	q := s.db.dashboards
 	expired := dashboarddb.DashboardDeleteExpiredParams{
@@ -691,7 +692,7 @@ func (s *Service) sweepDashboards(ctx context.Context) error {
 	// Finish the current round when the budget expires. The next scheduled sweep resumes the backlog.
 	moreKeys, moreWindows, moreRecords := true, true, true
 	var deletedRecords, deletedBytes int64
-	var failures []error
+	var keysErr, windowsErr, recordsErr error
 	for moreKeys || moreWindows || moreRecords {
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			break
@@ -700,14 +701,14 @@ func (s *Service) sweepDashboards(ctx context.Context) error {
 			n, err := q.DashboardDeleteExpiredAccounting(ctx, dashboarddb.DashboardDeleteExpiredAccountingParams(expired))
 			moreKeys = err == nil && n == batchSize
 			if err != nil {
-				failures = append(failures, fmt.Errorf("delete expired dashboard idempotency records: %w", err))
+				keysErr = fmt.Errorf("delete expired dashboard idempotency records: %w", err)
 			}
 		}
 		if moreWindows && ctx.Err() == nil {
 			n, err := q.DashboardDeleteExpiredWindows(ctx, windows)
 			moreWindows = err == nil && n == batchSize
 			if err != nil {
-				failures = append(failures, fmt.Errorf("delete expired dashboard quota windows: %w", err))
+				windowsErr = fmt.Errorf("delete expired dashboard quota windows: %w", err)
 			}
 		}
 		if moreRecords && ctx.Err() == nil {
@@ -723,7 +724,7 @@ func (s *Service) sweepDashboards(ctx context.Context) error {
 			})
 			moreRecords = err == nil && removed.DeletedRecords == batchSize
 			if err != nil {
-				failures = append(failures, fmt.Errorf("delete expired dashboard records: %w", err))
+				recordsErr = fmt.Errorf("delete expired dashboard records: %w", err)
 				continue
 			}
 			deletedRecords += removed.DeletedRecords
@@ -733,10 +734,7 @@ func (s *Service) sweepDashboards(ctx context.Context) error {
 	if deletedRecords > 0 {
 		slog.InfoContext(ctx, "deleted expired dashboard records", "records", deletedRecords, "bytes", deletedBytes)
 	}
-	if err := ctx.Err(); err != nil {
-		failures = append(failures, err)
-	}
-	return errors.Join(failures...)
+	return errors.Join(keysErr, windowsErr, recordsErr, ctx.Err())
 }
 
 // QueryDashboard reads chart data for a dashboard over one time range.

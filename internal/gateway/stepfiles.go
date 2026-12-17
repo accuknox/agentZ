@@ -543,17 +543,16 @@ func (w *stepFileSweep) walk(ctx context.Context, parent, after string) (string,
 	pages := s3.NewListObjectsV2Paginator(w.service.storage.files, input)
 	workspace := strings.Count(parent, "/") == 3
 	for pages.HasMorePages() {
-		dirs, err := w.subdirs(ctx, parent, pages, workspace)
-		if err != nil {
+		dirs, listErr := w.subdirs(ctx, parent, pages, workspace)
+		if listErr != nil {
 			if parent == steps.RunsDir || ctx.Err() != nil {
-				return "", fmt.Errorf("list %s: %w", parent, err)
+				return "", fmt.Errorf("list %s: %w", parent, listErr)
 			}
-			w.failed(ctx, parent, err)
-			return "", nil
+			w.failed(ctx, parent, listErr)
 		}
 		// Read files before the live list. A run created after that list
 		// cannot have files in this group of already discovered UIDs.
-		var live map[string]struct{}
+		var live map[string]bool
 		if workspace && len(dirs) > 0 {
 			namespace := path.Base(parent)
 			runs := &agentzv1alpha1.StepRunList{}
@@ -564,24 +563,25 @@ func (w *stepFileSweep) walk(ctx context.Context, parent, after string) (string,
 				w.failed(ctx, parent, err)
 				return "", ctx.Err()
 			}
-			live = make(map[string]struct{}, len(runs.Items))
+			live = make(map[string]bool, len(runs.Items))
 			for i := range runs.Items {
-				live[parent+string(runs.Items[i].UID)+"/"] = struct{}{}
+				live[parent+string(runs.Items[i].UID)+"/"] = true
 			}
 		}
-		for _, dir := range dirs {
-			if _, exists := live[dir]; exists {
-				continue
-			}
-			if workspace {
-				if err := w.service.deletePrefix(ctx, dir); err != nil {
-					w.failed(ctx, dir, err)
-				}
-			} else {
+		for i, dir := range dirs {
+			switch {
+			case !workspace:
 				next, err := w.walk(ctx, dir, "")
 				if err != nil || next != "" {
 					return next, err
 				}
+			case !live[dir]:
+				if err := w.service.deletePrefix(ctx, dir); err != nil {
+					w.failed(ctx, dir, err)
+				}
+			case i+1 < len(dirs):
+				// Skip live runs together so a slow listing still advances a full page.
+				continue
 			}
 			if err := ctx.Err(); err != nil {
 				return "", err
@@ -590,8 +590,8 @@ func (w *stepFileSweep) walk(ctx context.Context, parent, after string) (string,
 				return dir, nil
 			}
 		}
-		if len(dirs) != 0 && pages.HasMorePages() && time.Now().After(w.deadline) {
-			return dirs[len(dirs)-1], nil
+		if listErr != nil {
+			break
 		}
 	}
 	return "", nil
@@ -605,7 +605,7 @@ func (w *stepFileSweep) subdirs(ctx context.Context, parent string, pages *s3.Li
 		page, err := pages.NextPage(pageCtx, stepFileCleanupOptions)
 		cancel()
 		if err != nil {
-			return nil, err
+			return dirs, err
 		}
 		for _, entry := range page.CommonPrefixes {
 			dir := aws.ToString(entry.Prefix)
@@ -628,12 +628,16 @@ func (w *stepFileSweep) subdirs(ctx context.Context, parent string, pages *s3.Li
 }
 
 func (s *Service) deletePrefix(ctx context.Context, prefix string) error {
-	ctx, cancel := context.WithTimeout(ctx, stepFileRequestTimeout)
-	defer cancel()
 	bucket := aws.String(s.cfg.SkillStore.Bucket)
 	pages := s3.NewListObjectsV2Paginator(s.storage.files, &s3.ListObjectsV2Input{Bucket: bucket, Prefix: &prefix})
-	for pages.HasMorePages() {
-		page, err := pages.NextPage(ctx, stepFileCleanupOptions)
+	listCtx, cancel := context.WithTimeout(ctx, stepFileRequestTimeout)
+	page, err := pages.NextPage(listCtx, stepFileCleanupOptions)
+	cancel()
+
+	// A slow first LIST must leave time for at least one DELETE on every retry.
+	ctx, cancel = context.WithTimeout(ctx, stepFileRequestTimeout)
+	defer cancel()
+	for {
 		if err != nil {
 			return fmt.Errorf("list %s: %w", prefix, err)
 		}
@@ -646,6 +650,9 @@ func (s *Service) deletePrefix(ctx context.Context, prefix string) error {
 				return fmt.Errorf("delete %s: %w", aws.ToString(obj.Key), err)
 			}
 		}
+		if !pages.HasMorePages() {
+			return nil
+		}
+		page, err = pages.NextPage(ctx, stepFileCleanupOptions)
 	}
-	return nil
 }

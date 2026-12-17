@@ -33,9 +33,7 @@ func (s *Service) startCleanup(ctx context.Context) error {
 	river.AddWorker(workers, &deleteAgentWorker{service: s})
 	river.AddWorker(workers, &cleanupRequestWorker{service: s})
 	river.AddWorker(workers, river.WorkFunc(s.sweepStepFiles))
-	river.AddWorker(workers, river.WorkFunc(func(ctx context.Context, _ *river.Job[dashboardRetentionArgs]) error {
-		return s.sweepDashboards(ctx)
-	}))
+	river.AddWorker(workers, river.WorkFunc(s.sweepDashboards))
 	river.AddWorker(workers, river.WorkFunc(s.runDailyRetention))
 
 	// A new sweep can replace a missed tick. Keep retries and snoozed work unique across leader changes.

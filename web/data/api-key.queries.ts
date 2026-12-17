@@ -1,9 +1,10 @@
 import "server-only"
 
 import { cacheLife, cacheTag } from "next/cache"
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm"
 import { apiKeysTag, workflowRunsTag, workspaceWorkflowRunsTag } from "@/data/cache"
 import { privateCall } from "@/data/gateway"
+import { isActiveSuperadmin } from "@/data/organizations"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
 import { allPages } from "@/lib/gateway/call"
@@ -31,16 +32,23 @@ export type APIKeyRow = {
   targets: Array<{ agentName: string; workflowName: string }>
 }
 
-/** The viewer's unrevoked OpenCode keys in the Workspace, each with every Agent it reaches. */
-export async function listOpenCodeAPIKeysCachedQuery(workspaceId: string): Promise<APIKeyRow[]> {
+/**
+ * The viewer's unrevoked OpenCode keys in the Workspace, each with every Agent it reaches. A
+ * superadmin also sees everyone else's keys that reach agentName.
+ */
+export async function listOpenCodeAPIKeysCachedQuery(
+  workspaceId: string,
+  agentName: string
+): Promise<APIKeyRow[]> {
   "use cache: private"
 
   cacheLife("minutes")
   cacheTag(apiKeysTag)
 
-  return listAPIKeys(workspaceId)
+  return listAPIKeys(workspaceId, agentAPIKeyConfigID, { agentName, workflowName: "" })
 }
 
+/** The viewer's unrevoked webhook keys that can start the workflow, or everyone's for a superadmin. */
 export async function listWebhookAPIKeysCachedQuery(
   workspaceId: string,
   agentName: string,
@@ -51,7 +59,7 @@ export async function listWebhookAPIKeysCachedQuery(
   cacheLife("minutes")
   cacheTag(apiKeysTag, workflowRunsTag, workspaceWorkflowRunsTag(workspaceId))
 
-  const keys = await listAPIKeys(workspaceId, { agentName, workflowName })
+  const keys = await listAPIKeys(workspaceId, webhookAPIKeyConfigID, { agentName, workflowName })
   if (!keys.length) return keys
 
   const call = privateCall(workspaceId)
@@ -71,21 +79,25 @@ export async function listWebhookAPIKeysCachedQuery(
 
 async function listAPIKeys(
   workspaceId: string,
-  workflow?: { agentName: string; workflowName: string }
+  configId: typeof agentAPIKeyConfigID | typeof webhookAPIKeyConfigID,
+  resource: { agentName: string; workflowName: string }
 ) {
   const auth = await privateGatewayAuthContext()
   const db = getDB()
-  const matchingKeys =
-    workflow &&
+  const superadmin = await isActiveSuperadmin(db, auth.organizationId, auth.userId)
+  const mine = eq(schema.apiKeyScopes.creatorUserId, auth.userId)
+  const reaching = inArray(
+    schema.apiKeyScopes.apiKeyId,
     db
       .select({ id: schema.apiKeyTargets.apiKeyId })
       .from(schema.apiKeyTargets)
       .where(
         and(
-          eq(schema.apiKeyTargets.agentName, workflow.agentName),
-          eq(schema.apiKeyTargets.workflowName, workflow.workflowName)
+          eq(schema.apiKeyTargets.agentName, resource.agentName),
+          eq(schema.apiKeyTargets.workflowName, resource.workflowName)
         )
       )
+  )
   const rows = await db
     .select({
       id: schema.apikeys.id,
@@ -111,10 +123,11 @@ async function listAPIKeys(
       and(
         eq(schema.apiKeyScopes.organizationId, auth.organizationId),
         eq(schema.apiKeyScopes.workspaceId, workspaceId),
-        eq(schema.apiKeyScopes.creatorUserId, auth.userId),
         isNull(schema.apiKeyScopes.revokedAt),
-        eq(schema.apikeys.configId, workflow ? webhookAPIKeyConfigID : agentAPIKeyConfigID),
-        matchingKeys && inArray(schema.apiKeyScopes.apiKeyId, matchingKeys)
+        eq(schema.apikeys.configId, configId),
+        superadmin ? or(mine, reaching) : mine,
+        // The OpenCode create sheet offers the viewer's keys that don't reach the Agent yet.
+        configId === webhookAPIKeyConfigID ? reaching : undefined
       )
     )
     .orderBy(

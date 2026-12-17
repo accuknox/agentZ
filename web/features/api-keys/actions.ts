@@ -9,6 +9,7 @@ import { redirect } from "next/navigation"
 import * as z from "zod"
 import { createAPIKeyFormSchema, type CreateAPIKeyFormValues } from "@/lib/validation/api-key"
 import { apiKeysTag } from "@/data/cache"
+import { isActiveSuperadmin } from "@/data/organizations"
 import type { CreateAPIKeyFormState, FormState } from "@/data/types"
 import { getDB, schema } from "@/db"
 import { getAuthSession } from "@/lib/auth"
@@ -94,6 +95,7 @@ export async function setAPIKeyTargetsAction(
   return { success: true }
 }
 
+/** revokeAPIKeyFormAction ends a key for its owner or a superadmin of its organization. */
 export async function revokeAPIKeyFormAction(_: FormState, formData: FormData): Promise<FormState> {
   const parsed = revokeAPIKeyFormSchema.safeParse(Object.fromEntries(formData))
   if (!parsed.success) {
@@ -108,6 +110,7 @@ export async function revokeAPIKeyFormAction(_: FormState, formData: FormData): 
       .select({
         workspaceId: schema.apiKeyScopes.workspaceId,
         name: schema.apikeys.name,
+        creatorUserId: schema.apiKeyScopes.creatorUserId,
         revokedAt: schema.apiKeyScopes.revokedAt,
       })
       .from(schema.apiKeyScopes)
@@ -115,13 +118,16 @@ export async function revokeAPIKeyFormAction(_: FormState, formData: FormData): 
       .where(
         and(
           eq(schema.apiKeyScopes.apiKeyId, parsed.data.keyID),
-          eq(schema.apiKeyScopes.organizationId, authContext.organizationId),
-          eq(schema.apiKeyScopes.creatorUserId, authContext.userId)
+          eq(schema.apiKeyScopes.organizationId, authContext.organizationId)
         )
       )
       .for("update")
       .limit(1)
-    if (!key) {
+    const owned = key?.creatorUserId === authContext.userId
+    if (
+      !key ||
+      (!owned && !(await isActiveSuperadmin(tx, authContext.organizationId, authContext.userId)))
+    ) {
       return "not-found" as const
     }
     if (key.revokedAt) {
@@ -133,7 +139,7 @@ export async function revokeAPIKeyFormAction(_: FormState, formData: FormData): 
       .update(schema.apiKeyScopes)
       .set({
         revokedAt: now,
-        revokedReason: "Revoked by its owner.",
+        revokedReason: owned ? "Revoked by its owner." : "Revoked by an administrator.",
       })
       .where(eq(schema.apiKeyScopes.apiKeyId, parsed.data.keyID))
     await tx

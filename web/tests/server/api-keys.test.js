@@ -28,6 +28,18 @@ const schema = {
     userId: text("user_id"),
     disabledAt: timestamp("disabled_at"),
   }),
+  memberRoleAssignments: sqliteTable("member_role_assignments", {
+    memberId: text("member_id"),
+    organizationId: text("organization_id"),
+    roleId: text("role_id"),
+  }),
+  roleScopes: sqliteTable("role_scopes", {
+    roleId: text("role_id"),
+    organizationId: text("organization_id"),
+    workspaceId: text("workspace_id"),
+    systemRole: text("system_role"),
+    immutable: integer("immutable", { mode: "boolean" }),
+  }),
   agentOwners: sqliteTable("agent_owners", {
     organizationId: text("organization_id"),
     workspaceId: text("workspace_id"),
@@ -92,6 +104,9 @@ for (const statement of [
   "CREATE TABLE users (id TEXT, name TEXT, email TEXT, image TEXT)",
   "CREATE TABLE workspaces (id TEXT, organization_id TEXT, deleted_at INTEGER)",
   "CREATE TABLE members (id TEXT, organization_id TEXT, user_id TEXT, disabled_at INTEGER)",
+  "CREATE TABLE member_role_assignments (member_id TEXT, organization_id TEXT, role_id TEXT)",
+  `CREATE TABLE role_scopes (role_id TEXT, organization_id TEXT, workspace_id TEXT, system_role TEXT,
+    immutable INTEGER)`,
   "CREATE TABLE agent_owners (organization_id TEXT, workspace_id TEXT, agent_name TEXT)",
   `CREATE TABLE opencode_pairings (code_hash TEXT PRIMARY KEY, creator_user_id TEXT,
     organization_id TEXT, workspace_id TEXT, agent_name TEXT, key_name TEXT, expires_in_days TEXT,
@@ -143,7 +158,10 @@ const revalidateTag = mock()
 mock.module("next/cache", () => ({ cacheTag() {}, cacheLife() {}, updateTag() {}, revalidateTag }))
 mock.module("next/headers", () => ({ headers: async () => new Headers() }))
 mock.module("@/db", () => ({ getDB: () => db, schema }))
-mock.module("@/lib/auth", () => ({ getAuthSession: async () => ({ user: { id: "user" } }) }))
+mock.module("@/lib/auth", () => ({
+  getAuth: () => ({}),
+  getAuthSession: async () => ({ user: { id: "user" } }),
+}))
 mock.module("@/lib/gateway/server-base-url", () => ({
   serverGatewayBaseURL: () => "https://gateway.test",
 }))
@@ -173,7 +191,12 @@ beforeEach(() => {
     ])
     .run()
   db.insert(schema.workspaces).values({ id: "ws", organizationId: "org" }).run()
-  db.insert(schema.members).values({ id: "member", organizationId: "org", userId: "user" }).run()
+  db.insert(schema.members)
+    .values([
+      { id: "member", organizationId: "org", userId: "user" },
+      { id: "other-member", organizationId: "org", userId: "other" },
+    ])
+    .run()
   db.insert(schema.agentOwners)
     .values(
       ["alpha", "beta"].map((agentName) => ({
@@ -202,6 +225,24 @@ function revoke(keyID) {
   const formData = new FormData()
   formData.set("keyID", keyID)
   return revokeAPIKeyFormAction({}, formData)
+}
+
+function makeSuperadmin(memberId = "member", organizationId = "org") {
+  db.insert(schema.roleScopes)
+    .values({ roleId: "superadmin", organizationId, systemRole: "superadmin", immutable: true })
+    .run()
+  db.insert(schema.memberRoleAssignments)
+    .values({ memberId, organizationId, roleId: "superadmin" })
+    .run()
+}
+
+async function createKeyFor(userID, input) {
+  const key = await createKey(input)
+  db.update(schema.apiKeyScopes)
+    .set({ creatorUserId: userID })
+    .where(eq(schema.apiKeyScopes.apiKeyId, key.id))
+    .run()
+  return key
 }
 
 function createdKeys() {
@@ -528,7 +569,7 @@ test("a Workspace lists the viewer's active OpenCode keys, each with all its Age
     .where(eq(schema.apiKeyScopes.apiKeyId, others.id))
     .run()
 
-  const keys = await listOpenCodeAPIKeysCachedQuery("ws")
+  const keys = await listOpenCodeAPIKeysCachedQuery("ws", "alpha")
 
   expect(keys.map((key) => key.name).toSorted()).toEqual(["Elsewhere", "Laptop"])
   expect(keys.find((key) => key.id === laptop.id)).toEqual({
@@ -605,7 +646,7 @@ test("the owner revokes a key for every Agent it reaches and the event trail rec
       { field: "state", value: "revoked" },
     ],
   })
-  expect(await listOpenCodeAPIKeysCachedQuery("ws")).toEqual([])
+  expect(await listOpenCodeAPIKeysCachedQuery("ws", "alpha")).toEqual([])
 })
 
 test("a member cannot revoke someone else's key", async () => {
@@ -616,6 +657,100 @@ test("a member cannot revoke someone else's key", async () => {
     error: { code: "INVALID_FORM", message: "Invalid API key." },
   })
   expect(createdKeys().scopes[0].revokedAt).toBeNull()
+})
+
+test("a superadmin lists every member's keys that reach the Agent, with owners", async () => {
+  makeSuperadmin()
+  const mine = await createKey({ type: "agent", name: "Mine", agentNames: ["beta"] })
+  const theirs = await createKeyFor("other", {
+    type: "agent",
+    name: "Theirs",
+    agentNames: ["alpha"],
+  })
+  await createKeyFor("other", { type: "agent", name: "Elsewhere", agentNames: ["beta"] })
+  const revoked = await createKeyFor("other", { type: "agent", agentNames: ["alpha"] })
+  await revoke(revoked.id)
+
+  const keys = await listOpenCodeAPIKeysCachedQuery("ws", "alpha")
+
+  expect(keys.map(({ id, owned, owner }) => [id, owned, owner.name]).toSorted()).toEqual(
+    [
+      [mine.id, true, "User"],
+      [theirs.id, false, "Other"],
+    ].toSorted()
+  )
+})
+
+test("a superadmin lists every member's webhook keys that can start the workflow", async () => {
+  makeSuperadmin()
+  const build = { agentName: "alpha", workflowName: "build" }
+  const deploy = { agentName: "beta", workflowName: "deploy" }
+  const theirs = await createKeyFor("other", { type: "webhook", workflows: [build] })
+  await createKeyFor("other", { type: "webhook", workflows: [deploy] })
+  await createKey({ type: "webhook", workflows: [deploy] })
+
+  const keys = await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")
+
+  expect(keys).toMatchObject([{ id: theirs.id, owned: false, owner: { name: "Other" } }])
+  expect(keys).toHaveLength(1)
+})
+
+test("a superadmin revokes another member's key and the event trail records the superadmin", async () => {
+  makeSuperadmin()
+  const key = await createKeyFor("other", { type: "agent", agentNames: ["alpha", "beta"] })
+
+  expect(await revoke(key.id)).toEqual({ success: true })
+
+  const { apikeys, scopes, events } = createdKeys()
+  expect(apikeys[0].enabled).toBe(false)
+  expect(scopes[0].revokedAt).toBeInstanceOf(Date)
+  expect(scopes[0].revokedReason).toBe("Revoked by an administrator.")
+  expect(events.at(-1)).toMatchObject({
+    action: "api_key.revoke",
+    actorId: "user",
+    actorType: "user",
+    result: "succeeded",
+    targetId: key.id,
+    after: [
+      { field: "name", value: "Laptop" },
+      { field: "state", value: "revoked" },
+    ],
+  })
+  expect(await listOpenCodeAPIKeysCachedQuery("ws", "alpha")).toEqual([])
+})
+
+test("a disabled superadmin cannot revoke someone else's key", async () => {
+  makeSuperadmin()
+  const key = await createKeyFor("other", { type: "agent", agentNames: ["alpha"] })
+  db.update(schema.members)
+    .set({ disabledAt: new Date() })
+    .where(eq(schema.members.id, "member"))
+    .run()
+
+  expect(await revoke(key.id)).toEqual({
+    error: { code: "INVALID_FORM", message: "Invalid API key." },
+  })
+  expect(createdKeys().scopes[0].revokedAt).toBeNull()
+})
+
+test("another Organisation's keys are never listed or revocable, even by a superadmin", async () => {
+  makeSuperadmin()
+  makeSuperadmin("member", "elsewhere")
+  const agent = await createKeyFor("other", { type: "agent", agentNames: ["alpha"] })
+  const webhook = await createKeyFor("other", {
+    type: "webhook",
+    workflows: [{ agentName: "alpha", workflowName: "build" }],
+  })
+  db.update(schema.apiKeyScopes).set({ organizationId: "elsewhere" }).run()
+
+  expect(await listOpenCodeAPIKeysCachedQuery("ws", "alpha")).toEqual([])
+  expect(await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")).toEqual([])
+  for (const key of [agent, webhook]) {
+    expect(await revoke(key.id)).toEqual({
+      error: { code: "INVALID_FORM", message: "Invalid API key." },
+    })
+  }
+  expect(createdKeys().scopes.map((scope) => scope.revokedAt)).toEqual([null, null])
 })
 
 function setTargets(keyID, targets, previous = savedTargets(keyID)) {
@@ -688,7 +823,7 @@ test("adding the current Agent to an existing key keeps the key and its secret",
 
   expect(await setTargets(key.id, agents("beta", "alpha"))).toEqual({ success: true })
 
-  const [listed] = await listOpenCodeAPIKeysCachedQuery("ws")
+  const [listed] = await listOpenCodeAPIKeysCachedQuery("ws", "alpha")
   expect(listed).toMatchObject({ id: key.id, start: key.secret.slice(0, 10) })
   expect(listed.targets).toEqual(agents("alpha", "beta"))
   expect(createdKeys().apikeys[0].key).toBe(await defaultKeyHasher(key.secret))
@@ -715,8 +850,8 @@ test("targets the owner cannot reach are refused and the key keeps its targets",
 })
 
 test("only the owner can change a key's targets, even as a superadmin", async () => {
-  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
-  db.update(schema.apiKeyScopes).set({ creatorUserId: "other" }).run()
+  makeSuperadmin()
+  const key = await createKeyFor("other", { type: "agent", agentNames: ["alpha"] })
 
   expect(await setTargets(key.id, agents("alpha", "beta"))).toEqual({
     error: { code: "INVALID_FORM", message: "Invalid API key." },

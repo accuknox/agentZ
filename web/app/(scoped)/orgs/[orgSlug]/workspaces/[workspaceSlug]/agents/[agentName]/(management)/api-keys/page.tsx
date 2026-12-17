@@ -32,7 +32,7 @@ async function AgentAPIKeysContent({ params }: Props) {
   const [agent, agents, keys] = await Promise.all([
     getWorkspaceAgent(workspaceId, agentName),
     listAllAgentsCachedQuery(workspaceId),
-    listOpenCodeAPIKeysCachedQuery(workspaceId),
+    listOpenCodeAPIKeysCachedQuery(workspaceId, agentName),
   ])
   if (agent?.error) return <RequestError title="Could not load this agent" error={agent.error} />
   if (!agent) return missingRoute()

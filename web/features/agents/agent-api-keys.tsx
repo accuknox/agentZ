@@ -6,7 +6,7 @@ import { targetOption } from "@/features/api-keys/targets"
 import { CreateOpenCodeKeySheet, OpenCodeKeySetup } from "@/features/api-keys/opencode"
 import type { Agent } from "@/lib/gateway/client"
 
-/** AgentAPIKeys lists the viewer's OpenCode keys that reach one Agent and shows how to connect with them. */
+/** AgentAPIKeys lists the OpenCode keys that reach one Agent and shows how to connect with them. */
 export function AgentAPIKeys({
   workspaceId,
   agentName,

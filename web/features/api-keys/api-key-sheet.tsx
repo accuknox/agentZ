@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useTransition, type ReactNode } from "react"
+import { useState, useTransition, type ComponentProps, type ReactNode } from "react"
 import { CalendarDays, Clock3, Trash2, UserRound } from "lucide-react"
 import { toast } from "sonner"
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
@@ -174,12 +174,12 @@ export function APIKeySheet({
             {children}
           </FieldGroup>
         </SheetBody>
-        {apiKey.owned ? (
-          <SheetFooter className="flex-row justify-between">
-            <Button variant="destructive" disabled={pending} onClick={onRevoke}>
-              <Trash2 data-icon="inline-start" />
-              Revoke
-            </Button>
+        <SheetFooter className="flex-row justify-between">
+          <Button variant="destructive" disabled={pending} onClick={onRevoke}>
+            <Trash2 data-icon="inline-start" />
+            Revoke
+          </Button>
+          {apiKey.owned ? (
             <LoadingButton
               pending={pending}
               disabled={!selected.length || unchanged}
@@ -187,8 +187,8 @@ export function APIKeySheet({
             >
               Save
             </LoadingButton>
-          </SheetFooter>
-        ) : null}
+          ) : null}
+        </SheetFooter>
       </SheetContent>
     </Sheet>
   )
@@ -197,15 +197,16 @@ export function APIKeySheet({
 export function RevokeAPIKeyDialog({
   kind,
   apiKey,
+  targetCount,
   onClose,
 }: {
   kind: APIKeyKind
-  apiKey: APIKeyRow
+  apiKey: Pick<APIKeyRow, "id" | "name">
+  targetCount: number
   onClose: () => void
 }) {
   const target = kind === "webhook" ? "workflow" : "Agent"
-  const reach =
-    apiKey.targets.length === 1 ? `the ${target}` : `all ${apiKey.targets.length} ${target}s`
+  const reach = targetCount === 1 ? `the ${target}` : `all ${targetCount} ${target}s`
   return (
     <ConfirmDeleteDialog
       open
@@ -222,5 +223,19 @@ export function RevokeAPIKeyDialog({
         </>
       }
     />
+  )
+}
+
+export function RevokeAPIKeyButton(
+  props: Omit<ComponentProps<typeof RevokeAPIKeyDialog>, "onClose">
+) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+        Revoke
+      </Button>
+      {open ? <RevokeAPIKeyDialog {...props} onClose={() => setOpen(false)} /> : null}
+    </>
   )
 }

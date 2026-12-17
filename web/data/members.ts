@@ -32,6 +32,7 @@ import { headers } from "next/headers"
 import { cache } from "react"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
+import { webhookAPIKeyConfigID } from "@/lib/api-key-config"
 import { withCleanup } from "@/data/cleanup"
 import { eventTrailCutoff } from "@/data/event-trail"
 import {
@@ -498,8 +499,13 @@ export const getMemberApiKeys = cache(async (orgSlug: string, memberId: string) 
     .select({
       createdAt: schema.apiKeyScopes.createdAt,
       id: schema.apiKeyScopes.apiKeyId,
+      configId: schema.apikeys.configId,
       name: schema.apikeys.name,
       revokedAt: schema.apiKeyScopes.revokedAt,
+      targetCount: getDB().$count(
+        schema.apiKeyTargets,
+        eq(schema.apiKeyTargets.apiKeyId, schema.apiKeyScopes.apiKeyId)
+      ),
       workspace: schema.workspaces.name,
       workspaceSlug: schema.workspaces.slug,
     })
@@ -520,8 +526,9 @@ export const getMemberApiKeys = cache(async (orgSlug: string, memberId: string) 
     )
     .orderBy(desc(schema.apiKeyScopes.createdAt), desc(schema.apiKeyScopes.apiKeyId))
     .limit(500)
-  return apiKeys.map(({ createdAt, revokedAt, ...key }) => ({
+  return apiKeys.map(({ configId, createdAt, revokedAt, ...key }) => ({
     ...key,
+    kind: configId === webhookAPIKeyConfigID ? ("webhook" as const) : ("opencode" as const),
     name: key.name ?? "Unnamed API key",
     createdAt: dayjs(createdAt).toISOString(),
     revokedAt: revokedAt ? dayjs(revokedAt).toISOString() : null,

@@ -85,6 +85,7 @@ export function APIKeysSection({
         <RevokeAPIKeyDialog
           kind={kind}
           apiKey={revoking}
+          targetCount={revoking.targets.length}
           onClose={() => setRevokingID(undefined)}
         />
       ) : null}

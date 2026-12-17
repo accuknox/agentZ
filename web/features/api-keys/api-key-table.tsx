@@ -12,6 +12,7 @@ import {
 } from "@/components/admin-data-grid"
 import { OpenCode } from "@/components/brand-logos/opencode"
 import { AgentAvatar } from "@/components/interior/agent-presence"
+import { UserIdentity } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -31,6 +32,7 @@ export type APIKeyKind = "opencode" | "webhook"
 
 const layout = {
   name: { minWidth: 240, contentMaxWidth: 320, lines: 2 },
+  owner: { minWidth: 160, contentMaxWidth: 224, hiddenBelow: "@4xl" },
   targets: { minWidth: 192, contentMaxWidth: 280, hiddenBelow: "@lg" },
   triggered: { minWidth: 152, width: 152, hiddenBelow: "@2xl", fold: true },
   created: { minWidth: 120, width: 120, hiddenBelow: "@5xl" },
@@ -76,6 +78,11 @@ export function APIKeyTable({
             </div>
           </div>
         ),
+      },
+      {
+        id: "owner",
+        header: "Owner",
+        cell: ({ row }) => <UserIdentity {...row.original.owner} />,
       },
       {
         id: "targets",
@@ -124,12 +131,10 @@ export function APIKeyTable({
                     {key.owned ? <Pencil aria-hidden /> : <Eye aria-hidden />}
                     {key.owned ? "Edit access" : "View access"}
                   </DropdownMenuItem>
-                  {key.owned ? (
-                    <DropdownMenuItem variant="destructive" onSelect={() => onRevoke(key)}>
-                      <Trash2 aria-hidden />
-                      Revoke
-                    </DropdownMenuItem>
-                  ) : null}
+                  <DropdownMenuItem variant="destructive" onSelect={() => onRevoke(key)}>
+                    <Trash2 aria-hidden />
+                    Revoke
+                  </DropdownMenuItem>
                 </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -144,7 +149,10 @@ export function APIKeyTable({
     columns,
     getRowId: (key) => key.id,
     features: adminTableFeatures,
-    state: { columnVisibility: { triggered: kind === "webhook" } },
+    state: {
+      // Only a superadmin is shown keys they don't own.
+      columnVisibility: { owner: keys.some((key) => !key.owned), triggered: kind === "webhook" },
+    },
   })
 
   return (

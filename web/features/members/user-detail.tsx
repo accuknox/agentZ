@@ -29,6 +29,7 @@ import {
   getMemberActivity,
 } from "@/data/members"
 import { getDestructiveImpact } from "@/data/operations"
+import { RevokeAPIKeyButton } from "@/features/api-keys/api-key-sheet"
 import { AccessDetailView } from "./access-detail-view"
 import { RestoreMembershipButton } from "./member-actions"
 import { ActivityTable } from "@/features/event-trail/event-trail-event"
@@ -290,6 +291,7 @@ const keyColumns = {
   workspace: "hidden w-48 @md:table-cell",
   status: "w-28",
   created: "hidden w-40 @lg:table-cell",
+  revoke: "w-28 text-right",
 }
 
 function KeysTable({ children, label }: { children: ReactNode; label: string }) {
@@ -302,6 +304,9 @@ function KeysTable({ children, label }: { children: ReactNode; label: string }) 
             <TableHead className={keyColumns.workspace}>Workspace</TableHead>
             <TableHead className={keyColumns.status}>Status</TableHead>
             <TableHead className={keyColumns.created}>Created</TableHead>
+            <TableHead className={keyColumns.revoke}>
+              <span className="sr-only">Actions</span>
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>{children}</TableBody>
@@ -334,6 +339,11 @@ async function APIKeys({ data, orgSlug }: TabProps) {
           <TableCell className={keyColumns.created}>
             <RelativeDateTime value={key.createdAt} />
           </TableCell>
+          <TableCell className={keyColumns.revoke}>
+            {key.revokedAt ? null : (
+              <RevokeAPIKeyButton kind={key.kind} apiKey={key} targetCount={key.targetCount} />
+            )}
+          </TableCell>
         </TableRow>
       ))}
     </KeysTable>
@@ -354,6 +364,7 @@ const tabs = {
 
 const cellSkeletons: Record<string, ReactNode> = {
   ownership: <Skeleton className="ml-auto h-7 w-20" />,
+  revoke: <Skeleton className="ml-auto h-7 w-17" />,
   status: <Skeleton className="h-5 w-16 rounded-full" />,
 }
 

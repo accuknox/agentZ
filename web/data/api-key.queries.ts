@@ -141,7 +141,14 @@ async function listAPIKeys(
   for (const { target, ownerID, ...key } of rows) {
     const existing = keys.get(key.id)
     if (existing) {
-      existing.targets.push(target)
+      if (
+        target.agentName === resource.agentName &&
+        target.workflowName === resource.workflowName
+      ) {
+        existing.targets.unshift(target)
+      } else {
+        existing.targets.push(target)
+      }
       continue
     }
     keys.set(key.id, {

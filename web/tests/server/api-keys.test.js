@@ -374,6 +374,11 @@ test("a webhook key can start workflows on several Agents", async () => {
   const deploy = await listWebhookAPIKeysCachedQuery("ws", "beta", "deploy")
   expect(build[0]).toMatchObject({ id: result.key.id, lastTriggeredAt: null })
   expect(deploy[0]).toMatchObject({ id: result.key.id, lastTriggeredAt })
+  expect(deploy[0].targets).toEqual([
+    { agentName: "beta", workflowName: "deploy" },
+    { agentName: "alpha", workflowName: "build" },
+    { agentName: "beta", workflowName: "test" },
+  ])
 })
 
 test("targets the creator cannot reach are refused without creating a key", async () => {
@@ -844,7 +849,9 @@ test("the owner changes which workflows a webhook key can start", async () => {
   })
   const keys = await listWebhookAPIKeysCachedQuery("ws", "beta", "test")
   expect(keys[0].id).toBe(key.id)
-  expect(await setTargets(key.id, [keys[0].targets[0]], keys[0].targets)).toEqual({ success: true })
+  const [current, other] = keys[0].targets
+  expect(current).toEqual({ agentName: "beta", workflowName: "test" })
+  expect(await setTargets(key.id, [other], keys[0].targets)).toEqual({ success: true })
   expect(await listWebhookAPIKeysCachedQuery("ws", "beta", "test")).toEqual([])
 })
 
@@ -856,6 +863,8 @@ test("adding the current Agent to an existing key keeps the key and its secret",
   const [listed] = await listOpenCodeAPIKeysCachedQuery("ws", "alpha")
   expect(listed).toMatchObject({ id: key.id, start: key.secret.slice(0, 10) })
   expect(listed.targets).toEqual(agents("alpha", "beta"))
+  const [onBeta] = await listOpenCodeAPIKeysCachedQuery("ws", "beta")
+  expect(onBeta.targets).toEqual(agents("beta", "alpha"))
   expect(createdKeys().apikeys[0].key).toBe(await defaultKeyHasher(key.secret))
 })
 

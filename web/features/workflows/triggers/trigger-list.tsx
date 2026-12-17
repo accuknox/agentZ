@@ -75,6 +75,12 @@ export async function TriggerList({
       (item) => item.agentName === agentName && item.workflowName === workflowName
     )
     if (!current) return missingRoute()
+    targets.sort((a, b) => {
+      if (a.agentName === b.agentName) return 0
+      if (a.agentName === agentName) return -1
+      if (b.agentName === agentName) return 1
+      return a.agentName.localeCompare(b.agentName)
+    })
     return (
       <div className="pt-5">
         <WorkflowWebhookKeys

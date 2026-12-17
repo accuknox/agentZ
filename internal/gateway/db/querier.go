@@ -206,7 +206,9 @@ type Querier interface {
 	GatewayNotifyCoding(ctx context.Context, arg GatewayNotifyCodingParams) error
 	GatewayOverdueAgentDeletions(ctx context.Context) ([]GatewayOverdueAgentDeletionsRow, error)
 	GatewayOwnedCodingDirectory(ctx context.Context, arg GatewayOwnedCodingDirectoryParams) (CodingWorktree, error)
-	GatewayPendingChatCleanup(ctx context.Context, afterKey string) ([]GatewayPendingChatCleanupRow, error)
+	// The page limit applies to the partial-index walk, so a page costs the same at any backlog.
+	// Candidates the joins rule out come back as not pending so the cursor still moves past them.
+	GatewayPendingChatCleanup(ctx context.Context, arg GatewayPendingChatCleanupParams) ([]GatewayPendingChatCleanupRow, error)
 	GatewayPendingChatInputs(ctx context.Context, afterKey string) ([]ChatInput, error)
 	GatewayProjectMemberRoleTransports(ctx context.Context, arg GatewayProjectMemberRoleTransportsParams) (int64, error)
 	GatewayPruneCodingSnapshots(ctx context.Context) error

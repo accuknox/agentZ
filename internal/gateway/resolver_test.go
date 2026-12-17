@@ -62,6 +62,7 @@ type readinessQueries struct {
 	pendingTitle pgtype.Text
 	deleting     bool
 	cleaned      bool
+	orphaned     bool
 }
 
 // GatewayRenameChatSession records the title awaiting the Agent.
@@ -128,8 +129,8 @@ func (*readinessQueries) GatewayResolveCodingSession(context.Context, gatewaydb.
 }
 
 // GatewayPendingChatCleanup returns the conversation until its cleanup finishes.
-func (q *readinessQueries) GatewayPendingChatCleanup(_ context.Context, cursor string) ([]gatewaydb.GatewayPendingChatCleanupRow, error) {
-	if cursor != "" || q.cleaned {
+func (q *readinessQueries) GatewayPendingChatCleanup(_ context.Context, cursor gatewaydb.GatewayPendingChatCleanupParams) ([]gatewaydb.GatewayPendingChatCleanupRow, error) {
+	if cursor.SessionID != "" || q.cleaned {
 		return nil, nil
 	}
 	chat := readinessChat()
@@ -140,8 +141,15 @@ func (q *readinessQueries) GatewayPendingChatCleanup(_ context.Context, cursor s
 		OrganizationID: testOrganizationID,
 		Namespace:      testWorkspaceNS,
 		AuthorID:       testUserID,
+		Pending:        true,
 	}
-	return []gatewaydb.GatewayPendingChatCleanupRow{row}, nil
+	if !q.orphaned {
+		return []gatewaydb.GatewayPendingChatCleanupRow{row}, nil
+	}
+	orphan := row
+	orphan.ChatSession.AgentName = "missing"
+	orphan.ChatSession.PendingTitle = pgtype.Text{String: "Lost", Valid: true}
+	return []gatewaydb.GatewayPendingChatCleanupRow{orphan, row}, nil
 }
 
 // GatewayCreateChatInput stores the queued input.
@@ -595,7 +603,7 @@ func TestRenameChat(t *testing.T) {
 	slept := renewedAt(t, svc)
 
 	renameChat(t, svc, "Launch plan")
-	if _, err := svc.repairChats(ctx, ""); err != nil {
+	if _, err := svc.repairChats(ctx, gatewaydb.GatewayPendingChatCleanupParams{}); err != nil {
 		t.Fatalf("repairChats() error = %v", err)
 	}
 	if upstream.hits.Load() != 0 || !renewedAt(t, svc).Equal(slept) {
@@ -606,16 +614,32 @@ func TestRenameChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := svc.repairChats(ctx, ""); err != nil {
+		if _, err := svc.repairChats(ctx, gatewaydb.GatewayPendingChatCleanupParams{}); err != nil {
 			t.Fatalf("repairChats() error = %v", err)
 		}
 	}
 	renameChat(t, svc, "Launch review")
-	if _, err := svc.repairChats(ctx, ""); err != nil {
+	if _, err := svc.repairChats(ctx, gatewaydb.GatewayPendingChatCleanupParams{}); err != nil {
 		t.Fatalf("repairChats() error = %v", err)
 	}
 	want := []string{"Launch plan", "Launch review"}
 	if got := upstream.renames(); !slices.Equal(got, want) {
+		t.Fatalf("Agent received titles %q, want %q", got, want)
+	}
+}
+
+// TestRenameChatAfterFailedChat keeps repairing the rest of a pass after a
+// chat whose Agent cannot be reached.
+func TestRenameChatAfterFailedChat(t *testing.T) {
+	upstream := newReadinessUpstream(t)
+	svc, readiness, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	readiness.orphaned = true
+
+	renameChat(t, svc, "Launch plan")
+	if _, err := svc.repairChats(readinessUserContext(t.Context()), gatewaydb.GatewayPendingChatCleanupParams{}); err != nil {
+		t.Fatalf("repairChats() error = %v", err)
+	}
+	if got, want := upstream.renames(), []string{"Launch plan"}; !slices.Equal(got, want) {
 		t.Fatalf("Agent received titles %q, want %q", got, want)
 	}
 }
@@ -638,7 +662,7 @@ func TestDeleteChatWhileAsleep(t *testing.T) {
 		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
 	}
 	ctx := readinessUserContext(t.Context())
-	if _, err := svc.repairChats(ctx, ""); err != nil {
+	if _, err := svc.repairChats(ctx, gatewaydb.GatewayPendingChatCleanupParams{}); err != nil {
 		t.Fatalf("repairChats() error = %v", err)
 	}
 	if upstream.hits.Load() != 0 || !renewedAt(t, svc).Equal(slept) {
@@ -648,7 +672,7 @@ func TestDeleteChatWhileAsleep(t *testing.T) {
 	if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.repairChats(ctx, ""); err != nil {
+	if _, err := svc.repairChats(ctx, gatewaydb.GatewayPendingChatCleanupParams{}); err != nil {
 		t.Fatalf("repairChats() error = %v", err)
 	}
 	removed := upstream.removed.Load()

@@ -282,17 +282,16 @@ export async function setAPIKeyTargets(
   owner: APIKeyCreator,
   workspaceId: string,
   keyID: string,
-  targets: APIKeyTargetInput[]
+  { previous, targets }: { previous: APIKeyTargetInput[]; targets: APIKeyTargetInput[] }
 ): Promise<{ error?: Error }> {
   const key = await findOwnKey(getDB(), owner, workspaceId, keyID)
   if (!key) return { error: invalidKey }
 
-  const desired = new Map(
-    targets.map(({ agentName, workflowName }) => {
-      const target = { agentName, workflowName: key.type === "agent" ? "" : workflowName }
-      return [targetLabel(target), target]
-    })
-  )
+  const normalize = ({ agentName, workflowName }: APIKeyTargetInput) => ({
+    agentName,
+    workflowName: key.type === "agent" ? "" : workflowName,
+  })
+  const desired = new Map(targets.map(normalize).map((target) => [targetLabel(target), target]))
   if (desired.size === 0) {
     return {
       error: {
@@ -303,6 +302,15 @@ export async function setAPIKeyTargets(
   }
   const after = [...desired.keys()].toSorted()
   if (after.join() === key.targets.join()) return {}
+  const seen = [...new Set(previous.map(normalize).map(targetLabel))].toSorted()
+  if (seen.join() !== key.targets.join()) {
+    return {
+      error: {
+        code: "API_KEY_CHANGED",
+        message: "This key changed since you opened it. Refresh and try again.",
+      },
+    }
+  }
 
   const current = new Set(key.targets)
   const added = [...desired].filter(([label]) => !current.has(label)).map(([, target]) => target)

@@ -325,6 +325,7 @@ export function CreateOpenCodeKeySheet({
         { workspaceId },
         {
           keyID: key.id,
+          previous: key.targets,
           targets: [...agentNames].map((name) => ({ agentName: name, workflowName: "" })),
         }
       )

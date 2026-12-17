@@ -21,16 +21,19 @@ const revokeAPIKeyFormSchema = z.object({
   keyID: z.string({ error: "API key ID is required" }).min(1, "API key ID is required"),
 })
 
+const apiKeyTargetsSchema = z
+  .array(
+    z.object({
+      agentName: z.string().trim().min(1, "Agent name is required"),
+      workflowName: z.string().trim(),
+    })
+  )
+  .max(500, "Select at most 500 targets.")
+
 const setAPIKeyTargetsSchema = z.object({
   keyID: revokeAPIKeyFormSchema.shape.keyID,
-  targets: z
-    .array(
-      z.object({
-        agentName: z.string().trim().min(1, "Agent name is required"),
-        workflowName: z.string().trim(),
-      })
-    )
-    .max(500, "Select at most 500 targets."),
+  previous: apiKeyTargetsSchema,
+  targets: apiKeyTargetsSchema,
 })
 
 type APIKeyActionScope = {
@@ -84,7 +87,7 @@ export async function setAPIKeyTargetsAction(
     await currentGatewayAuthContext(),
     scope.workspaceId,
     parsed.data.keyID,
-    parsed.data.targets
+    parsed.data
   )
   if (result.error) return { error: result.error }
   updateTag(apiKeysTag)

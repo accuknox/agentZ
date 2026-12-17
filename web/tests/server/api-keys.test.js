@@ -559,8 +559,14 @@ test("a member cannot revoke someone else's key", async () => {
   expect(createdKeys().scopes[0].revokedAt).toBeNull()
 })
 
-function setTargets(keyID, targets) {
-  return setAPIKeyTargetsAction({ workspaceId: "ws" }, { keyID, targets })
+function setTargets(keyID, targets, previous = savedTargets(keyID)) {
+  return setAPIKeyTargetsAction({ workspaceId: "ws" }, { keyID, previous, targets })
+}
+
+function savedTargets(keyID) {
+  return createdKeys()
+    .targets.filter((target) => target.apiKeyId === keyID)
+    .map(({ agentName, workflowName }) => ({ agentName, workflowName }))
 }
 
 const agents = (...names) => names.map((agentName) => ({ agentName, workflowName: "" }))
@@ -692,4 +698,31 @@ test("removing a target needs no access check for the Agents that stay", async (
   expect(await setTargets(key.id, agents("alpha"))).toEqual({ success: true })
 
   expect(storedTargets()).toEqual([["alpha", "agent", ""]])
+})
+
+test("an edit based on targets that changed since the page loaded is refused", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
+  const loaded = savedTargets(key.id)
+  expect(await setTargets(key.id, agents("alpha", "beta"))).toEqual({ success: true })
+
+  expect(await setTargets(key.id, agents("alpha", "gamma"), loaded)).toEqual({
+    error: {
+      code: "API_KEY_CHANGED",
+      message: "This key changed since you opened it. Refresh and try again.",
+    },
+  })
+  expect(storedTargets()).toEqual([
+    ["alpha", "agent", ""],
+    ["beta", "agent", ""],
+  ])
+})
+
+test("retrying an edit that already landed succeeds without another change", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
+  const loaded = savedTargets(key.id)
+  expect(await setTargets(key.id, agents("alpha", "beta"), loaded)).toEqual({ success: true })
+  const events = createdKeys().events.length
+
+  expect(await setTargets(key.id, agents("alpha", "beta"), loaded)).toEqual({ success: true })
+  expect(createdKeys().events).toHaveLength(events)
 })

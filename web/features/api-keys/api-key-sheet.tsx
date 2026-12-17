@@ -67,6 +67,7 @@ export function APIKeySheet({
         { workspaceId },
         {
           keyID: apiKey.id,
+          previous: apiKey.targets,
           targets: agentNames.map((agentName) => ({ agentName, workflowName: "" })),
         }
       )

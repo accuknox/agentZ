@@ -195,7 +195,8 @@ mock.module("@/lib/gateway/auth", () => ({
 
 const { createAPIKeyFormAction, revokeAPIKeyFormAction, setAPIKeyTargetsAction } =
   await import("@/features/api-keys/actions")
-const { createOpenCodePairingAction } = await import("@/features/api-keys/pairing")
+const { createOpenCodePairingAction, openCodePairingRedeemedAction } =
+  await import("@/features/api-keys/pairing")
 const { GET } = await import("@/app/auth/connect/[code]/route")
 const { createAPIKey } = await import("@/data/api-keys")
 const { listOpenCodeAPIKeysCachedQuery, listWebhookAPIKeysCachedQuery } =
@@ -507,6 +508,14 @@ test("a scan returns the secret of one OpenCode key for just the paired Agent", 
     expect.objectContaining({ action: "api_key.create", actorId: "user", targetId: key.id }),
   ])
   expect(revalidateTag).toHaveBeenCalledWith("api-keys", { expire: 0 })
+})
+
+test("the QR view learns when its code has been used, and not before", async () => {
+  const { code } = await pairPhone()
+  await pairPhone()
+  expect(await openCodePairingRedeemedAction(code)).toBe(false)
+  await redeem(code)
+  expect(await openCodePairingRedeemedAction(code)).toBe(true)
 })
 
 test("an expired code returns an empty 404 without issuing a key", async () => {

@@ -31,6 +31,7 @@ import {
 } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { APIKeyRow } from "@/data/api-key.queries"
+import { openCodePairingMinutes } from "@/lib/api-key-config"
 import { createAPIKeyFormSchema, type CreateAPIKeyFormValues } from "@/lib/validation/api-key"
 import { createAPIKeyFormAction, setAPIKeyTargetsAction } from "./actions"
 import { CopyField, CreateKeyFields, NewSecret } from "./fields"
@@ -303,7 +304,10 @@ export function CreateOpenCodeKeySheet({
           form.setError("root", { message: result.error.message })
           return
         }
-        setState({ phase: "pairing", pairing: { name, startedAt, url: result.url } })
+        setState({
+          phase: "pairing",
+          pairing: { code: result.code, url: result.url, name, startedAt },
+        })
         return
       }
       const result = await createAPIKeyFormAction({ workspaceId }, values)
@@ -341,7 +345,7 @@ export function CreateOpenCodeKeySheet({
   let description = `Chat with ${agentName} from OpenCode.`
   if (state.phase === "pairing") {
     title = "Scan with OpenCode"
-    description = "The code works once and expires in 5 minutes. Your key never appears on screen."
+    description = `The code works once and expires in ${openCodePairingMinutes} minutes. Your key never appears on screen.`
   }
   if (state.phase === "done" && state.secret) {
     title = "Copy your key"
@@ -363,7 +367,6 @@ export function CreateOpenCodeKeySheet({
           <MobilePairing
             key={state.pairing.startedAt}
             pairing={state.pairing}
-            keys={keys}
             pending={pending}
             onRenew={create}
             onClose={onClose}

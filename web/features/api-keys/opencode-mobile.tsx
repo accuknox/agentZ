@@ -6,9 +6,9 @@ import { LoadingButton } from "@/components/interior/loading-button"
 import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { SheetBody } from "@/components/ui/sheet"
-import type { APIKeyRow } from "@/data/api-key.queries"
+import { openCodePairingMinutes } from "@/lib/api-key-config"
 import { CopyField } from "./fields"
-import { pairingCountdown } from "./pairing-countdown"
+import { openCodePairingRedeemedAction } from "./pairing"
 
 function InstallOpenCodeMobile() {
   return (
@@ -60,50 +60,53 @@ export function MobileKeySetup({ mobileURL, agentName }: { mobileURL: string; ag
   )
 }
 
-export type Pairing = { url: string; name: string; startedAt: number }
+export type Pairing = { code: string; url: string; name: string; startedAt: number }
 
 const PairingCode = lazy(() => import("react-qr-code"))
 
 export function MobilePairing({
-  pairing: { url, name, startedAt },
-  keys,
+  pairing: { code, url, name, startedAt },
   pending,
   onRenew,
   onClose,
 }: {
   pairing: Pairing
-  keys: APIKeyRow[]
   pending: boolean
   onRenew: () => void
   onClose: () => void
 }) {
   const router = useRouter()
-  const [knownIDs] = useState(() => new Set(keys.map((key) => key.id)))
-  const [countdown, setCountdown] = useState(() => pairingCountdown(startedAt, Date.now()))
+  const deadline = startedAt + openCodePairingMinutes * 60_000
+  const [seconds, setSeconds] = useState(() => Math.ceil((deadline - Date.now()) / 1000))
 
   useEffect(() => {
-    let lastRefresh = Date.now()
+    let checking = false
+    let closed = false
     const timer = window.setInterval(() => {
-      const now = Date.now()
-      const remaining = pairingCountdown(startedAt, now)
-      setCountdown(remaining)
-      if (!remaining) window.clearInterval(timer)
-      if (!remaining || (!document.hidden && now - lastRefresh >= 5000)) {
-        lastRefresh = now
-        router.refresh()
-      }
-    }, 1000)
-    return () => window.clearInterval(timer)
-  }, [router, startedAt])
+      const left = Math.ceil((deadline - Date.now()) / 1000)
+      setSeconds(left)
+      if (left <= 0) window.clearInterval(timer)
+      if (checking || document.hidden || left % 2 !== 0) return
 
-  useEffect(() => {
-    if (
-      keys.some((key) => key.name === name && key.targets.length === 1 && !knownIDs.has(key.id))
-    ) {
-      toast.success(`${name} connected`)
-      onClose()
+      checking = true
+      openCodePairingRedeemedAction(code)
+        .then((redeemed) => {
+          if (!redeemed || closed) return
+          window.clearInterval(timer)
+          toast.success(`${name} connected`)
+          router.refresh()
+          onClose()
+        })
+        .catch(() => {})
+        .finally(() => {
+          checking = false
+        })
+    }, 1000)
+    return () => {
+      closed = true
+      window.clearInterval(timer)
     }
-  }, [keys, knownIDs, name, onClose])
+  }, [code, deadline, name, onClose, router])
 
   return (
     <SheetBody>
@@ -112,7 +115,7 @@ export function MobilePairing({
         <Field>
           <FieldLabel>2. Scan this code</FieldLabel>
           <div className="flex flex-col items-center gap-5 rounded-lg border-2 border-dashed border-muted-foreground/50 p-4 sm:flex-row">
-            {countdown ? (
+            {seconds > 0 ? (
               <>
                 <div className="rounded-md bg-white p-4 shadow-xs ring-1 ring-border">
                   <PairingCode size={148} value={url} title="OpenCode pairing code" />
@@ -124,7 +127,7 @@ export function MobilePairing({
                   </span>
                   <span className="text-muted-foreground">Tap Add server, then Scan QR code.</span>
                   <span className="text-xs text-muted-foreground tabular-nums">
-                    Expires in {countdown}
+                    Expires in {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
                   </span>
                 </div>
               </>

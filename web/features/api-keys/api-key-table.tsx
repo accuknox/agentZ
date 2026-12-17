@@ -2,7 +2,7 @@
 
 import { useMemo, type ReactNode } from "react"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
-import { Eye, MoreHorizontal, Trash2 } from "lucide-react"
+import { Eye, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 import {
   AdminDataGrid,
   type AdminColumnLayout,
@@ -104,8 +104,8 @@ export function APIKeyTable({
               <DropdownMenuContent align="end">
                 <DropdownMenuGroup>
                   <DropdownMenuItem onSelect={() => onOpen(key)}>
-                    <Eye aria-hidden />
-                    View access
+                    {key.owned ? <Pencil aria-hidden /> : <Eye aria-hidden />}
+                    {key.owned ? "Edit access" : "View access"}
                   </DropdownMenuItem>
                   <DropdownMenuItem variant="destructive" onSelect={() => onRevoke(key)}>
                     <Trash2 aria-hidden />

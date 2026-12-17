@@ -12,7 +12,7 @@ import { APIKeyTable, APIKeyTableSkeleton } from "@/features/api-keys/api-key-ta
 import { CreateOpenCodeKeySheet, OpenCodeKeySetup } from "@/features/api-keys/opencode"
 import type { Agent } from "@/lib/gateway/client"
 
-/** AgentAPIKeys lists the viewer's OpenCode keys for one Agent and shows how to connect with them. */
+/** AgentAPIKeys lists the viewer's OpenCode keys that reach one Agent and shows how to connect with them. */
 export function AgentAPIKeys({
   workspaceId,
   agentName,
@@ -32,6 +32,14 @@ export function AgentAPIKeys({
   const [openID, setOpenID] = useState<string>()
   const [revokingID, setRevokingID] = useState<string>()
   const appearances = new Map(agents.map((agent) => [agent.name, agent.appearance]))
+  const agentOptions = agents.map((agent) => ({
+    iconElement: <AgentAvatar appearance={agent.appearance} />,
+    label: agent.name,
+    value: agent.name,
+  }))
+  const reaching = keys.filter((key) =>
+    key.targets.some((target) => target.agentName === agentName)
+  )
   const opened = keys.find((key) => key.id === openID)
   const revoking = keys.find((key) => key.id === revokingID)
   const open = (key: APIKeyRow) => setOpenID(key.id)
@@ -47,7 +55,7 @@ export function AgentAPIKeys({
       }
     >
       <APIKeyTable
-        keys={keys}
+        keys={reaching}
         appearances={appearances}
         onOpen={open}
         onRevoke={revoke}
@@ -66,11 +74,7 @@ export function AgentAPIKeys({
         <CreateOpenCodeKeySheet
           workspaceId={workspaceId}
           agentName={agentName}
-          agentOptions={agents.map((agent) => ({
-            iconElement: <AgentAvatar appearance={agent.appearance} />,
-            label: agent.name,
-            value: agent.name,
-          }))}
+          agentOptions={agentOptions}
           keys={keys}
           mobileURL={mobileURL}
           serverURL={serverURL}
@@ -79,8 +83,11 @@ export function AgentAPIKeys({
       ) : null}
       {opened ? (
         <APIKeySheet
+          key={opened.id}
+          workspaceId={workspaceId}
           apiKey={opened}
           appearances={appearances}
+          agentOptions={agentOptions}
           onClose={() => setOpenID(undefined)}
           onRevoke={() => revoke(opened)}
         >

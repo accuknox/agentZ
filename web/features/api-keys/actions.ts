@@ -13,12 +13,24 @@ import type { CreateAPIKeyFormState, FormState } from "@/data/types"
 import { getDB, schema } from "@/db"
 import { getAuthSession } from "@/lib/auth"
 import { currentGatewayAuthContext } from "@/lib/gateway/auth"
-import { createAPIKey } from "@/data/api-keys"
+import { createAPIKey, setAPIKeyTargets } from "@/data/api-keys"
 import { dayjs } from "@/lib/format"
 import { signInURL } from "@/lib/sign-in-redirect"
 
 const revokeAPIKeyFormSchema = z.object({
   keyID: z.string({ error: "API key ID is required" }).min(1, "API key ID is required"),
+})
+
+const setAPIKeyTargetsSchema = z.object({
+  keyID: revokeAPIKeyFormSchema.shape.keyID,
+  targets: z
+    .array(
+      z.object({
+        agentName: z.string().trim().min(1, "Agent name is required"),
+        workflowName: z.string().trim(),
+      })
+    )
+    .max(500, "Select at most 500 targets."),
 })
 
 type APIKeyActionScope = {
@@ -49,6 +61,34 @@ export async function createAPIKeyFormAction(
   if (result.error) return { error: result.error }
   updateTag(apiKeysTag)
   return result
+}
+
+/** setAPIKeyTargetsAction replaces the Agents or workflows the viewer's own key reaches. */
+export async function setAPIKeyTargetsAction(
+  scope: APIKeyActionScope,
+  input: z.input<typeof setAPIKeyTargetsSchema>
+): Promise<FormState> {
+  if (!(await getAuthSession())) redirect(signInURL({ error: "session_expired" }))
+
+  const parsed = setAPIKeyTargetsSchema.safeParse(input)
+  if (!parsed.success) {
+    return {
+      error: {
+        code: "INVALID_FORM",
+        message: parsed.error.issues[0]?.message ?? "Invalid API key targets.",
+      },
+    }
+  }
+
+  const result = await setAPIKeyTargets(
+    await currentGatewayAuthContext(),
+    scope.workspaceId,
+    parsed.data.keyID,
+    parsed.data.targets
+  )
+  if (result.error) return { error: result.error }
+  updateTag(apiKeysTag)
+  return { success: true }
 }
 
 export async function revokeAPIKeyFormAction(_: FormState, formData: FormData): Promise<FormState> {

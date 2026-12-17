@@ -103,6 +103,58 @@ export async function checkAPIKeyTargets(
   return { targets }
 }
 
+/** lockTargetAccess locks the Workspace, Membership and target Agents, so access can't change before commit. */
+async function lockTargetAccess(
+  tx: Pick<ReturnType<typeof getDB>, "select">,
+  creator: APIKeyCreator,
+  workspaceId: string,
+  agentNames: string[]
+) {
+  const [workspace] = await tx
+    .select({ id: schema.workspaces.id })
+    .from(schema.workspaces)
+    .where(
+      and(
+        eq(schema.workspaces.id, workspaceId),
+        eq(schema.workspaces.organizationId, creator.organizationId),
+        isNull(schema.workspaces.deletedAt)
+      )
+    )
+    .for("update")
+    .limit(1)
+  if (!workspace) throw new Error("active Workspace is required")
+
+  const [member] = await tx
+    .select({ id: schema.members.id })
+    .from(schema.members)
+    .where(
+      and(
+        eq(schema.members.organizationId, creator.organizationId),
+        eq(schema.members.userId, creator.userId),
+        isNull(schema.members.disabledAt)
+      )
+    )
+    .for("update")
+    .limit(1)
+  if (!member) throw new Error("active Membership is required")
+  const currentAccess = await getWorkspace({ ...creatorCall(creator), path: { workspaceId } })
+  if (currentAccess.error) throw new Error("Workspace access was revoked")
+  if (agentNames.length === 0) return
+
+  const owners = await tx
+    .select({ agentName: schema.agentOwners.agentName })
+    .from(schema.agentOwners)
+    .where(
+      and(
+        eq(schema.agentOwners.organizationId, creator.organizationId),
+        eq(schema.agentOwners.workspaceId, workspaceId),
+        inArray(schema.agentOwners.agentName, agentNames)
+      )
+    )
+    .for("share")
+  if (owners.length !== agentNames.length) throw new Error("API key target no longer exists")
+}
+
 /** createAPIKey issues a key for the creator and returns its secret, which is never stored. */
 export async function createAPIKey(
   creator: APIKeyCreator,
@@ -126,49 +178,7 @@ export async function createAPIKey(
   try {
     const hash = await defaultKeyHasher(secret)
     await getDB().transaction(async (tx) => {
-      const [workspace] = await tx
-        .select({ id: schema.workspaces.id })
-        .from(schema.workspaces)
-        .where(
-          and(
-            eq(schema.workspaces.id, workspaceId),
-            eq(schema.workspaces.organizationId, creator.organizationId),
-            isNull(schema.workspaces.deletedAt)
-          )
-        )
-        .for("update")
-        .limit(1)
-      if (!workspace) throw new Error("active Workspace is required")
-
-      const [member] = await tx
-        .select({ id: schema.members.id })
-        .from(schema.members)
-        .where(
-          and(
-            eq(schema.members.organizationId, creator.organizationId),
-            eq(schema.members.userId, creator.userId),
-            isNull(schema.members.disabledAt)
-          )
-        )
-        .for("update")
-        .limit(1)
-      if (!member) throw new Error("active Membership is required")
-      const currentAccess = await getWorkspace({ ...creatorCall(creator), path: { workspaceId } })
-      if (currentAccess.error) throw new Error("Workspace access was revoked")
-
-      const owners = await tx
-        .select({ agentName: schema.agentOwners.agentName })
-        .from(schema.agentOwners)
-        .where(
-          and(
-            eq(schema.agentOwners.organizationId, creator.organizationId),
-            eq(schema.agentOwners.workspaceId, workspaceId),
-            inArray(schema.agentOwners.agentName, targetAgents)
-          )
-        )
-        .for("share")
-      if (owners.length !== targetAgents.length) throw new Error("API key target no longer exists")
-
+      await lockTargetAccess(tx, creator, workspaceId, targetAgents)
       await tx.insert(schema.apikeys).values({
         configId,
         createdAt: now.toDate(),
@@ -215,4 +225,132 @@ export async function createAPIKey(
   }
 
   return { key: { id: keyID, name: input.name, secret } }
+}
+
+type APIKeyTargetInput = Pick<APIKeyTarget, "agentName" | "workflowName">
+
+const invalidKey = { code: "INVALID_FORM", message: "Invalid API key." }
+
+function targetLabel({ agentName, workflowName }: APIKeyTargetInput) {
+  return workflowName ? `${agentName}/${workflowName}` : agentName
+}
+
+/** findOwnKey reads an unrevoked OpenCode or webhook key of the owner, with its targets' labels sorted. */
+async function findOwnKey(
+  db: Pick<ReturnType<typeof getDB>, "select">,
+  owner: APIKeyCreator,
+  workspaceId: string,
+  keyID: string,
+  lock?: "update"
+) {
+  const query = db
+    .select({ configId: schema.apikeys.configId })
+    .from(schema.apiKeyScopes)
+    .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
+    .where(
+      and(
+        eq(schema.apiKeyScopes.apiKeyId, keyID),
+        eq(schema.apiKeyScopes.organizationId, owner.organizationId),
+        eq(schema.apiKeyScopes.workspaceId, workspaceId),
+        eq(schema.apiKeyScopes.creatorUserId, owner.userId),
+        isNull(schema.apiKeyScopes.revokedAt),
+        inArray(schema.apikeys.configId, [agentAPIKeyConfigID, webhookAPIKeyConfigID])
+      )
+    )
+    .limit(1)
+  const [key] = await (lock ? query.for(lock) : query)
+  if (!key) return
+
+  const targets = await db
+    .select({
+      agentName: schema.apiKeyTargets.agentName,
+      workflowName: schema.apiKeyTargets.workflowName,
+    })
+    .from(schema.apiKeyTargets)
+    .where(eq(schema.apiKeyTargets.apiKeyId, keyID))
+  return {
+    type: key.configId === agentAPIKeyConfigID ? ("agent" as const) : ("webhook" as const),
+    targets: targets.map(targetLabel).toSorted(),
+  }
+}
+
+/**
+ * setAPIKeyTargets replaces what the owner's key reaches. Only additions are checked, so the owner
+ * can always drop a target they no longer have access to.
+ */
+export async function setAPIKeyTargets(
+  owner: APIKeyCreator,
+  workspaceId: string,
+  keyID: string,
+  targets: APIKeyTargetInput[]
+): Promise<{ error?: Error }> {
+  const key = await findOwnKey(getDB(), owner, workspaceId, keyID)
+  if (!key) return { error: invalidKey }
+
+  const desired = new Map(
+    targets.map(({ agentName, workflowName }) => {
+      const target = { agentName, workflowName: key.type === "agent" ? "" : workflowName }
+      return [targetLabel(target), target]
+    })
+  )
+  if (desired.size === 0) {
+    return {
+      error: {
+        code: "INVALID_FORM",
+        message: "A key must reach at least one target. Revoke it instead.",
+      },
+    }
+  }
+  const after = [...desired.keys()].toSorted()
+  if (after.join() === key.targets.join()) return {}
+
+  const current = new Set(key.targets)
+  const added = [...desired].filter(([label]) => !current.has(label)).map(([, target]) => target)
+  if (added.length) {
+    const checked = await checkAPIKeyTargets(
+      owner,
+      workspaceId,
+      key.type === "agent"
+        ? { type: "agent", agentNames: added.map((target) => target.agentName) }
+        : { type: "webhook", workflows: added }
+    )
+    if (checked.error) return { error: checked.error }
+  }
+  const targetType: APIKeyTarget["targetType"] = key.type === "agent" ? "agent" : "workflow"
+  const addedAgents = [...new Set(added.map((target) => target.agentName))]
+
+  try {
+    await getDB().transaction(async (tx) => {
+      await lockTargetAccess(tx, owner, workspaceId, addedAgents)
+      const locked = await findOwnKey(tx, owner, workspaceId, keyID, "update")
+      if (!locked) throw new Error("API key is no longer active")
+      if (locked.targets.join() !== key.targets.join()) throw new Error("API key changed")
+
+      await tx.delete(schema.apiKeyTargets).where(eq(schema.apiKeyTargets.apiKeyId, keyID))
+      await tx
+        .insert(schema.apiKeyTargets)
+        .values([...desired.values()].map((target) => ({ ...target, apiKeyId: keyID, targetType })))
+      await tx
+        .update(schema.apikeys)
+        .set({ updatedAt: dayjs().toDate() })
+        .where(eq(schema.apikeys.id, keyID))
+      await tx.insert(schema.eventTrailEvents).values({
+        actorId: owner.userId,
+        actorType: "user",
+        action: "api_key.update",
+        before: [{ field: "targets", value: key.targets.join(", ") }],
+        after: [{ field: "targets", value: after.join(", ") }],
+        category: "api_key",
+        id: `event-trail-${randomUUID()}`,
+        organizationId: owner.organizationId,
+        result: "succeeded",
+        targetId: keyID,
+        targetType: "api_key",
+        workspaceId,
+      })
+    })
+  } catch {
+    return { error: { code: "API_KEY_UPDATE_FAILED", message: "Failed to update API key." } }
+  }
+  return {}
 }

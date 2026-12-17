@@ -51,38 +51,27 @@ export type APIKeyRow = {
   start: string
   createdAt: Date
   expiresAt: Date | null
+  owned: boolean
   owner: { name: string; email: string; image: string | null }
   targets: Array<{ agentName: string; workflowName: string }>
 }
 
-/** The viewer's unrevoked OpenCode keys that reach the Agent, each with every Agent it reaches. */
-export async function listAgentAPIKeysCachedQuery(
-  workspaceId: string,
-  agentName: string
-): Promise<APIKeyRow[]> {
+/** The viewer's unrevoked OpenCode keys in the Workspace, each with every Agent it reaches. */
+export async function listOpenCodeAPIKeysCachedQuery(workspaceId: string): Promise<APIKeyRow[]> {
   "use cache: private"
 
   cacheLife("minutes")
   cacheTag(apiKeysTag)
 
   const auth = await privateGatewayAuthContext()
-  const db = getDB()
-  const reachingAgent = db
-    .select({ id: schema.apiKeyTargets.apiKeyId })
-    .from(schema.apiKeyTargets)
-    .where(
-      and(
-        eq(schema.apiKeyTargets.agentName, agentName),
-        eq(schema.apiKeyTargets.targetType, "agent")
-      )
-    )
-  const rows = await db
+  const rows = await getDB()
     .select({
       id: schema.apikeys.id,
       name: schema.apikeys.name,
       start: schema.apikeys.start,
       createdAt: schema.apikeys.createdAt,
       expiresAt: schema.apikeys.expiresAt,
+      ownerID: schema.apiKeyScopes.creatorUserId,
       owner: { name: schema.users.name, email: schema.users.email, image: schema.users.image },
       target: {
         agentName: schema.apiKeyTargets.agentName,
@@ -102,8 +91,7 @@ export async function listAgentAPIKeysCachedQuery(
         eq(schema.apiKeyScopes.workspaceId, workspaceId),
         eq(schema.apiKeyScopes.creatorUserId, auth.userId),
         isNull(schema.apiKeyScopes.revokedAt),
-        eq(schema.apikeys.configId, agentAPIKeyConfigID),
-        inArray(schema.apiKeyScopes.apiKeyId, reachingAgent)
+        eq(schema.apikeys.configId, agentAPIKeyConfigID)
       )
     )
     .orderBy(
@@ -113,7 +101,7 @@ export async function listAgentAPIKeysCachedQuery(
     )
 
   const keys = new Map<string, APIKeyRow>()
-  for (const { target, ...key } of rows) {
+  for (const { target, ownerID, ...key } of rows) {
     const existing = keys.get(key.id)
     if (existing) {
       existing.targets.push(target)
@@ -122,6 +110,7 @@ export async function listAgentAPIKeysCachedQuery(
     keys.set(key.id, {
       ...key,
       name: key.name ?? "API key",
+      owned: ownerID === auth.userId,
       start: key.start ?? "",
       targets: [target],
     })

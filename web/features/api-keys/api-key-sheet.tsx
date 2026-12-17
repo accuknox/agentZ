@@ -1,12 +1,18 @@
 "use client"
 
-import type { ReactNode } from "react"
+import { useState, useTransition, type ReactNode } from "react"
 import { CalendarDays, Clock3, Trash2, UserRound } from "lucide-react"
+import { toast } from "sonner"
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog"
 import { AgentAvatar } from "@/components/interior/agent-presence"
+import { LoadingButton } from "@/components/interior/loading-button"
 import { UserIdentity } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
+import {
+  MultiSelectDropdown,
+  type MultiSelectDropdownOption,
+} from "@/components/ui/multi-select-dropdown"
 import {
   Sheet,
   SheetBody,
@@ -18,22 +24,57 @@ import {
 } from "@/components/ui/sheet"
 import { RelativeDateTime } from "@/components/ui/table"
 import type { APIKeyRow } from "@/data/api-key.queries"
-import { revokeAPIKeyFormAction } from "./actions"
+import { revokeAPIKeyFormAction, setAPIKeyTargetsAction } from "./actions"
 import { APIKeyMark, targetLabel, type AgentAppearances } from "./api-key-table"
 
 export function APIKeySheet({
+  workspaceId,
   apiKey,
   appearances,
+  agentOptions,
   onClose,
   onRevoke,
   children,
 }: {
+  workspaceId: string
   apiKey: APIKeyRow
   appearances: AgentAppearances
+  agentOptions: MultiSelectDropdownOption[]
   onClose: () => void
   onRevoke: () => void
   children: ReactNode
 }) {
+  const saved = apiKey.targets.map((target) => target.agentName)
+  // Keep Agents the owner can no longer use in the list, so they can still be removed.
+  const options = [
+    ...agentOptions,
+    ...saved
+      .filter((name) => !agentOptions.some((option) => option.value === name))
+      .map((name) => ({
+        iconElement: <AgentAvatar appearance={appearances.get(name)} />,
+        label: name,
+        value: name,
+      })),
+  ]
+  const [agentNames, setAgentNames] = useState(saved)
+  const [error, setError] = useState<string>()
+  const [pending, startTransition] = useTransition()
+  const unchanged =
+    agentNames.length === saved.length && agentNames.every((name) => saved.includes(name))
+  const save = () =>
+    startTransition(async () => {
+      const result = await setAPIKeyTargetsAction(
+        { workspaceId },
+        {
+          keyID: apiKey.id,
+          targets: agentNames.map((agentName) => ({ agentName, workflowName: "" })),
+        }
+      )
+      if (result.error) return setError(result.error.message)
+      toast.success("Access updated")
+      onClose()
+    })
+
   return (
     <Sheet open onOpenChange={(open) => !open && onClose()}>
       <SheetContent
@@ -82,25 +123,61 @@ export function APIKeySheet({
                 </FieldDescription>
               </Field>
             </FieldGroup>
-            <Field>
-              <FieldLabel>Agents</FieldLabel>
-              <ul className="flex flex-col gap-2">
-                {apiKey.targets.map((target) => (
-                  <li key={targetLabel(target)} className="flex min-w-0 items-center gap-2">
-                    <AgentAvatar appearance={appearances.get(target.agentName)} />
-                    <span className="truncate">{targetLabel(target)}</span>
-                  </li>
-                ))}
-              </ul>
-            </Field>
+            {apiKey.owned ? (
+              <Field data-invalid={!agentNames.length || Boolean(error)}>
+                <FieldLabel htmlFor="api-key-targets">Agents</FieldLabel>
+                <MultiSelectDropdown
+                  id="api-key-targets"
+                  invalid={!agentNames.length || Boolean(error)}
+                  onValueChangeAction={(next) => {
+                    setAgentNames(next)
+                    setError(undefined)
+                  }}
+                  options={options}
+                  placeholder="Select Agents"
+                  searchPlaceholder="Search agents…"
+                  value={agentNames}
+                />
+                <FieldDescription>
+                  {agentNames.length
+                    ? "Changes apply right away. The key stays the same."
+                    : "A key must reach at least one Agent. Revoke it instead."}
+                </FieldDescription>
+                <FieldError errors={[error ? { message: error } : undefined]} />
+              </Field>
+            ) : (
+              <Field>
+                <FieldLabel>Agents</FieldLabel>
+                <ul className="flex flex-col gap-2">
+                  {apiKey.targets.map((target) => (
+                    <li key={targetLabel(target)} className="flex min-w-0 items-center gap-2">
+                      <AgentAvatar appearance={appearances.get(target.agentName)} />
+                      <span className="truncate">{targetLabel(target)}</span>
+                    </li>
+                  ))}
+                </ul>
+                <FieldDescription>
+                  Only the owner can change what this key reaches.
+                </FieldDescription>
+              </Field>
+            )}
             {children}
           </FieldGroup>
         </SheetBody>
-        <SheetFooter className="flex-row">
+        <SheetFooter className="flex-row justify-between">
           <Button variant="destructive" onClick={onRevoke}>
             <Trash2 data-icon="inline-start" />
             Revoke
           </Button>
+          {apiKey.owned ? (
+            <LoadingButton
+              pending={pending}
+              disabled={!agentNames.length || unchanged}
+              onClick={save}
+            >
+              Save
+            </LoadingButton>
+          ) : null}
         </SheetFooter>
       </SheetContent>
     </Sheet>

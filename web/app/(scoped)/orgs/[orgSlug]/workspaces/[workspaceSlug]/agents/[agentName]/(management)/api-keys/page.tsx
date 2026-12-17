@@ -2,7 +2,7 @@ import { Suspense } from "react"
 import { AdministrationState } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
 import { getWorkspaceAgent, listAllAgentsCachedQuery } from "@/data/agent.queries"
-import { listAgentAPIKeysCachedQuery } from "@/data/api-key.queries"
+import { listOpenCodeAPIKeysCachedQuery } from "@/data/api-key.queries"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { resolveWorkspace } from "@/data/workspaces"
 import { AgentAPIKeys, AgentAPIKeysSkeleton } from "@/features/agents/agent-api-keys"
@@ -32,7 +32,7 @@ async function AgentAPIKeysContent({ params }: Props) {
   const [agent, agents, keys] = await Promise.all([
     getWorkspaceAgent(workspaceId, agentName),
     listAllAgentsCachedQuery(workspaceId),
-    listAgentAPIKeysCachedQuery(workspaceId, agentName),
+    listOpenCodeAPIKeysCachedQuery(workspaceId),
   ])
   if (agent?.error) return <RequestError title="Could not load this agent" error={agent.error} />
   if (!agent) return missingRoute()

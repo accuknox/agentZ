@@ -146,12 +146,12 @@ mock.module("@/lib/gateway/auth", () => ({
     `${organizationId}-${userId}-${workspace ?? "org"}`,
 }))
 
-const { createAPIKeyFormAction, revokeAPIKeyFormAction } =
+const { createAPIKeyFormAction, revokeAPIKeyFormAction, setAPIKeyTargetsAction } =
   await import("@/features/api-keys/actions")
 const { createOpenCodePairingAction } = await import("@/features/api-keys/pairing")
 const { GET } = await import("@/app/auth/connect/[code]/route")
 const { createAPIKey } = await import("@/data/api-keys")
-const { listAgentAPIKeysCachedQuery } = await import("@/data/api-key.queries")
+const { listOpenCodeAPIKeysCachedQuery } = await import("@/data/api-key.queries")
 
 beforeEach(() => {
   for (const table of Object.values(schema)) db.delete(table).run()
@@ -490,7 +490,7 @@ test("HEAD requests and HTML previews leave the pairing available for the app", 
   expect(createdKeys().apikeys).toHaveLength(1)
 })
 
-test("an Agent lists only the viewer's active OpenCode keys that reach it, with all their Agents", async () => {
+test("a Workspace lists the viewer's active OpenCode keys, each with all its Agents", async () => {
   const laptop = await createKey({ type: "agent", name: "Laptop", agentNames: ["beta", "alpha"] })
   await createKey({ type: "agent", name: "Elsewhere", agentNames: ["beta"] })
   await createKey({
@@ -506,22 +506,22 @@ test("an Agent lists only the viewer's active OpenCode keys that reach it, with 
     .where(eq(schema.apiKeyScopes.apiKeyId, others.id))
     .run()
 
-  const keys = await listAgentAPIKeysCachedQuery("ws", "alpha")
+  const keys = await listOpenCodeAPIKeysCachedQuery("ws")
 
-  expect(keys).toEqual([
-    {
-      id: laptop.id,
-      name: "Laptop",
-      start: laptop.secret.slice(0, 10),
-      createdAt: expect.any(Date),
-      expiresAt: null,
-      owner: { name: "User", email: "user@example.com", image: null },
-      targets: [
-        { agentName: "alpha", workflowName: "" },
-        { agentName: "beta", workflowName: "" },
-      ],
-    },
-  ])
+  expect(keys.map((key) => key.name).toSorted()).toEqual(["Elsewhere", "Laptop"])
+  expect(keys.find((key) => key.id === laptop.id)).toEqual({
+    id: laptop.id,
+    name: "Laptop",
+    start: laptop.secret.slice(0, 10),
+    createdAt: expect.any(Date),
+    expiresAt: null,
+    owned: true,
+    owner: { name: "User", email: "user@example.com", image: null },
+    targets: [
+      { agentName: "alpha", workflowName: "" },
+      { agentName: "beta", workflowName: "" },
+    ],
+  })
 })
 
 test("the owner revokes a key for every Agent it reaches and the event trail records it", async () => {
@@ -546,7 +546,7 @@ test("the owner revokes a key for every Agent it reaches and the event trail rec
       { field: "state", value: "revoked" },
     ],
   })
-  expect(await listAgentAPIKeysCachedQuery("ws", "beta")).toEqual([])
+  expect(await listOpenCodeAPIKeysCachedQuery("ws")).toEqual([])
 })
 
 test("a member cannot revoke someone else's key", async () => {
@@ -557,4 +557,139 @@ test("a member cannot revoke someone else's key", async () => {
     error: { code: "INVALID_FORM", message: "Invalid API key." },
   })
   expect(createdKeys().scopes[0].revokedAt).toBeNull()
+})
+
+function setTargets(keyID, targets) {
+  return setAPIKeyTargetsAction({ workspaceId: "ws" }, { keyID, targets })
+}
+
+const agents = (...names) => names.map((agentName) => ({ agentName, workflowName: "" }))
+
+function storedTargets() {
+  return createdKeys()
+    .targets.map(({ agentName, targetType, workflowName }) => [agentName, targetType, workflowName])
+    .toSorted()
+}
+
+test("the owner changes which Agents a key reaches and the event trail records both lists", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
+
+  expect(await setTargets(key.id, agents("beta"))).toEqual({ success: true })
+
+  expect(storedTargets()).toEqual([["beta", "agent", ""]])
+  expect(createdKeys().events.at(-1)).toMatchObject({
+    action: "api_key.update",
+    actorId: "user",
+    actorType: "user",
+    category: "api_key",
+    result: "succeeded",
+    targetId: key.id,
+    targetType: "api_key",
+    workspaceId: "ws",
+    before: [{ field: "targets", value: "alpha" }],
+    after: [{ field: "targets", value: "beta" }],
+  })
+})
+
+test("the owner changes which workflows a webhook key can start", async () => {
+  const key = await createKey({
+    type: "webhook",
+    workflows: [{ agentName: "alpha", workflowName: "build" }],
+  })
+
+  const result = await setTargets(key.id, [
+    { agentName: "beta", workflowName: "test" },
+    { agentName: "alpha", workflowName: "build" },
+  ])
+
+  expect(result).toEqual({ success: true })
+  expect(storedTargets()).toEqual([
+    ["alpha", "workflow", "build"],
+    ["beta", "workflow", "test"],
+  ])
+  expect(createdKeys().events.at(-1)).toMatchObject({
+    action: "api_key.update",
+    before: [{ field: "targets", value: "alpha/build" }],
+    after: [{ field: "targets", value: "alpha/build, beta/test" }],
+  })
+})
+
+test("adding the current Agent to an existing key keeps the key and its secret", async () => {
+  const key = await createKey({ type: "agent", name: "CLI", agentNames: ["beta"] })
+
+  expect(await setTargets(key.id, agents("beta", "alpha"))).toEqual({ success: true })
+
+  const [listed] = await listOpenCodeAPIKeysCachedQuery("ws")
+  expect(listed).toMatchObject({ id: key.id, start: key.secret.slice(0, 10) })
+  expect(listed.targets).toEqual(agents("alpha", "beta"))
+  expect(createdKeys().apikeys[0].key).toBe(await defaultKeyHasher(key.secret))
+})
+
+test("targets the owner cannot reach are refused and the key keeps its targets", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
+  const webhook = await createKey({
+    type: "webhook",
+    workflows: [{ agentName: "alpha", workflowName: "build" }],
+  })
+
+  expect(await setTargets(key.id, agents("alpha", "gamma"))).toEqual({
+    error: { code: "INVALID_FORM", message: "Agent gamma is not accessible." },
+  })
+  expect(await setTargets(webhook.id, [{ agentName: "alpha", workflowName: "deploy" }])).toEqual({
+    error: { code: "INVALID_FORM", message: "Workflow alpha/deploy is not accessible." },
+  })
+  expect(storedTargets()).toEqual([
+    ["alpha", "agent", ""],
+    ["alpha", "workflow", "build"],
+  ])
+  expect(createdKeys().events.map((event) => event.action)).not.toContain("api_key.update")
+})
+
+test("only the owner can change a key's targets, even as a superadmin", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
+  db.update(schema.apiKeyScopes).set({ creatorUserId: "other" }).run()
+
+  expect(await setTargets(key.id, agents("alpha", "beta"))).toEqual({
+    error: { code: "INVALID_FORM", message: "Invalid API key." },
+  })
+  expect(storedTargets()).toEqual([["alpha", "agent", ""]])
+})
+
+test("a revoked key's targets can't be changed", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
+  await revoke(key.id)
+
+  expect(await setTargets(key.id, agents("beta"))).toEqual({
+    error: { code: "INVALID_FORM", message: "Invalid API key." },
+  })
+  expect(storedTargets()).toEqual([["alpha", "agent", ""]])
+})
+
+test("removing every target is refused, because the key should be revoked instead", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
+
+  const result = await setTargets(key.id, [])
+
+  expect(result.error.code).toBe("INVALID_FORM")
+  expect(result.error.message).toContain("Revoke")
+  expect(storedTargets()).toEqual([["alpha", "agent", ""]])
+})
+
+test("setting the targets a key already has changes nothing and records nothing", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha", "beta"] })
+  gatewayRequests.length = 0
+
+  expect(await setTargets(key.id, agents("beta", "alpha", "beta"))).toEqual({ success: true })
+
+  expect(createdKeys().events.map((event) => event.action)).toEqual(["api_key.create"])
+  expect(gatewayRequests).toEqual([])
+})
+
+test("removing a target needs no access check for the Agents that stay", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha", "beta"] })
+  db.delete(schema.agentOwners).where(eq(schema.agentOwners.agentName, "beta")).run()
+
+  expect(await setTargets(key.id, agents("alpha"))).toEqual({ success: true })
+
+  expect(storedTargets()).toEqual([["alpha", "agent", ""]])
 })

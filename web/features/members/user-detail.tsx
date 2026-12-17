@@ -332,9 +332,7 @@ async function APIKeys({ data, orgSlug }: TabProps) {
           </TableCell>
           <TableCell className={keyColumns.workspace}>{key.workspace}</TableCell>
           <TableCell className={keyColumns.status}>
-            <Badge variant={key.revokedAt ? "destructive" : "success"}>
-              {key.revokedAt ? "Revoked" : "Active"}
-            </Badge>
+            <APIKeyState revoked={!!key.revokedAt} expired={key.expired} />
           </TableCell>
           <TableCell className={keyColumns.created}>
             <RelativeDateTime value={key.createdAt} />
@@ -423,3 +421,9 @@ const skeletons = {
   keys: <KeysTable label="Loading API keys">{skeletonRows(keyColumns)}</KeysTable>,
   activity: <ActivityTable label="Loading activity" />,
 } satisfies Record<Tab, ReactNode>
+
+function APIKeyState({ revoked, expired }: { revoked: boolean; expired: boolean }) {
+  if (revoked) return <Badge variant="destructive">Revoked</Badge>
+  if (expired) return <Badge variant="pending">Expired</Badge>
+  return <Badge variant="success">Active</Badge>
+}

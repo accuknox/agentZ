@@ -52,7 +52,9 @@ export function MobileKeySetup({ mobileURL, agentName }: { mobileURL: string; ag
           <CopyField id="opencode-username" label="Username" value={agentName} />
           <Field>
             <FieldLabel>Password</FieldLabel>
-            <FieldDescription>Use the API key you saved when you created it.</FieldDescription>
+            <FieldDescription>
+              An API key that reaches this Agent. Phones paired by QR code already have one.
+            </FieldDescription>
           </Field>
         </FieldGroup>
       </Field>

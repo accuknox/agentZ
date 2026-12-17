@@ -502,6 +502,7 @@ export const getMemberApiKeys = cache(async (orgSlug: string, memberId: string) 
       configId: schema.apikeys.configId,
       name: schema.apikeys.name,
       revokedAt: schema.apiKeyScopes.revokedAt,
+      expiresAt: schema.apikeys.expiresAt,
       targetCount: getDB().$count(
         schema.apiKeyTargets,
         eq(schema.apiKeyTargets.apiKeyId, schema.apiKeyScopes.apiKeyId)
@@ -526,12 +527,13 @@ export const getMemberApiKeys = cache(async (orgSlug: string, memberId: string) 
     )
     .orderBy(desc(schema.apiKeyScopes.createdAt), desc(schema.apiKeyScopes.apiKeyId))
     .limit(500)
-  return apiKeys.map(({ configId, createdAt, revokedAt, ...key }) => ({
+  return apiKeys.map(({ configId, createdAt, revokedAt, expiresAt, ...key }) => ({
     ...key,
     kind: configId === webhookAPIKeyConfigID ? ("webhook" as const) : ("opencode" as const),
     name: key.name ?? "Unnamed API key",
     createdAt: dayjs(createdAt).toISOString(),
     revokedAt: revokedAt ? dayjs(revokedAt).toISOString() : null,
+    expired: !!expiresAt && dayjs(expiresAt).isBefore(dayjs()),
   }))
 })
 

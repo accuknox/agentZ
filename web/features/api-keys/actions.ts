@@ -17,7 +17,7 @@ import { createAPIKey } from "@/data/api-keys"
 import { dayjs } from "@/lib/format"
 import { signInURL } from "@/lib/sign-in-redirect"
 
-const deleteAPIKeyFormSchema = z.object({
+const revokeAPIKeyFormSchema = z.object({
   keyID: z.string({ error: "API key ID is required" }).min(1, "API key ID is required"),
 })
 
@@ -51,11 +51,8 @@ export async function createAPIKeyFormAction(
   return result
 }
 
-export async function deleteUserAPIKeyFormAction(
-  _: FormState,
-  formData: FormData
-): Promise<FormState> {
-  const parsed = deleteAPIKeyFormSchema.safeParse(Object.fromEntries(formData))
+export async function revokeAPIKeyFormAction(_: FormState, formData: FormData): Promise<FormState> {
+  const parsed = revokeAPIKeyFormSchema.safeParse(Object.fromEntries(formData))
   if (!parsed.success) {
     return { error: { code: "INVALID_FORM", message: "Invalid API key." } }
   }
@@ -93,7 +90,7 @@ export async function deleteUserAPIKeyFormAction(
       .update(schema.apiKeyScopes)
       .set({
         revokedAt: now,
-        revokedReason: "Revoked from personal API key settings.",
+        revokedReason: "Revoked by its owner.",
       })
       .where(eq(schema.apiKeyScopes.apiKeyId, parsed.data.keyID))
     await tx

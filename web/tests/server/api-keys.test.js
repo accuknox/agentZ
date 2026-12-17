@@ -1,5 +1,6 @@
 import { beforeEach, expect, mock, test } from "bun:test"
 import { defaultKeyHasher } from "@better-auth/api-key"
+import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { integer, SQLiteSelectQueryBuilderBase, sqliteTable, text } from "drizzle-orm/sqlite-core"
 
@@ -10,7 +11,12 @@ SQLiteSelectQueryBuilderBase.prototype.for = function () {
 
 const timestamp = (name) => integer(name, { mode: "timestamp_ms" })
 const schema = {
-  users: sqliteTable("users", { id: text("id"), name: text("name") }),
+  users: sqliteTable("users", {
+    id: text("id"),
+    name: text("name"),
+    email: text("email"),
+    image: text("image"),
+  }),
   workspaces: sqliteTable("workspaces", {
     id: text("id"),
     organizationId: text("organization_id"),
@@ -57,6 +63,8 @@ const schema = {
     organizationId: text("organization_id"),
     workspaceId: text("workspace_id"),
     creatorUserId: text("creator_user_id"),
+    revokedAt: timestamp("revoked_at"),
+    revokedReason: text("revoked_reason"),
   }),
   apiKeyTargets: sqliteTable("api_key_targets", {
     apiKeyId: text("api_key_id"),
@@ -75,12 +83,13 @@ const schema = {
     category: text("category"),
     action: text("action"),
     result: text("result"),
+    before: text("before", { mode: "json" }),
     after: text("after", { mode: "json" }),
   }),
 }
 const db = drizzle(":memory:")
 for (const statement of [
-  "CREATE TABLE users (id TEXT, name TEXT)",
+  "CREATE TABLE users (id TEXT, name TEXT, email TEXT, image TEXT)",
   "CREATE TABLE workspaces (id TEXT, organization_id TEXT, deleted_at INTEGER)",
   "CREATE TABLE members (id TEXT, organization_id TEXT, user_id TEXT, disabled_at INTEGER)",
   "CREATE TABLE agent_owners (organization_id TEXT, workspace_id TEXT, agent_name TEXT)",
@@ -91,12 +100,12 @@ for (const statement of [
     prefix TEXT, key TEXT, enabled INTEGER, rate_limit_enabled INTEGER, request_count INTEGER,
     expires_at INTEGER, created_at INTEGER, updated_at INTEGER)`,
   `CREATE TABLE api_key_scopes (api_key_id TEXT, organization_id TEXT, workspace_id TEXT,
-    creator_user_id TEXT)`,
+    creator_user_id TEXT, revoked_at INTEGER, revoked_reason TEXT)`,
   `CREATE TABLE api_key_targets (api_key_id TEXT, target_type TEXT, agent_name TEXT,
     workflow_name TEXT)`,
   `CREATE TABLE event_trail_events (id TEXT, organization_id TEXT, workspace_id TEXT,
     actor_type TEXT, actor_id TEXT, target_type TEXT, target_id TEXT, category TEXT, action TEXT,
-    result TEXT, after TEXT)`,
+    result TEXT, before TEXT, after TEXT)`,
 ]) {
   db.run(statement)
 }
@@ -130,20 +139,28 @@ mock.module("@/lib/gateway/server-base-url", () => ({
 }))
 mock.module("@/lib/gateway/auth", () => ({
   currentGatewayAuthContext: async () => ({ ...creator, sessionId: "session" }),
+  privateGatewayAuthContext: async () => creator,
   currentGatewayAuthToken: async (workspace) => `session-${workspace ?? "org"}`,
   privateGatewayAuthToken: async (workspace) => `private-${workspace ?? "org"}`,
   getGatewayAuthToken: async (organizationId, userId, _, workspace) =>
     `${organizationId}-${userId}-${workspace ?? "org"}`,
 }))
 
-const { createAPIKeyFormAction } = await import("@/features/api-keys/actions")
+const { createAPIKeyFormAction, revokeAPIKeyFormAction } =
+  await import("@/features/api-keys/actions")
 const { createOpenCodePairingAction } = await import("@/features/api-keys/pairing")
 const { GET } = await import("@/app/auth/connect/[code]/route")
 const { createAPIKey } = await import("@/data/api-keys")
+const { listAgentAPIKeysCachedQuery } = await import("@/data/api-key.queries")
 
 beforeEach(() => {
   for (const table of Object.values(schema)) db.delete(table).run()
-  db.insert(schema.users).values({ id: "user", name: "User" }).run()
+  db.insert(schema.users)
+    .values([
+      { id: "user", name: "User", email: "user@example.com" },
+      { id: "other", name: "Other", email: "other@example.com" },
+    ])
+    .run()
   db.insert(schema.workspaces).values({ id: "ws", organizationId: "org" }).run()
   db.insert(schema.members).values({ id: "member", organizationId: "org", userId: "user" }).run()
   db.insert(schema.agentOwners)
@@ -158,6 +175,22 @@ beforeEach(() => {
   revalidateTag.mockClear()
   gatewayRequests.length = 0
 })
+
+async function createKey(input) {
+  const result = await createAPIKey(creator, "ws", {
+    name: "Laptop",
+    expiresInDays: "none",
+    ...input,
+  })
+  if (result.error) throw new Error(result.error.message)
+  return result.key
+}
+
+function revoke(keyID) {
+  const formData = new FormData()
+  formData.set("keyID", keyID)
+  return revokeAPIKeyFormAction({}, formData)
+}
 
 function createdKeys() {
   return {
@@ -197,7 +230,14 @@ test("an OpenCode key covering several Agents stores only the hash and records t
     }),
   ])
   expect(scopes).toEqual([
-    { apiKeyId: result.key.id, organizationId: "org", workspaceId: "ws", creatorUserId: "user" },
+    {
+      apiKeyId: result.key.id,
+      organizationId: "org",
+      workspaceId: "ws",
+      creatorUserId: "user",
+      revokedAt: null,
+      revokedReason: null,
+    },
   ])
   expect(
     targets
@@ -381,7 +421,12 @@ test("a scan returns the secret of one OpenCode key for just the paired Agent", 
   })
   expect(key.expiresAt - key.createdAt).toBe(7 * 86_400_000)
   expect(scopes).toEqual([
-    { apiKeyId: key.id, creatorUserId: "user", workspaceId: "ws", organizationId: "org" },
+    expect.objectContaining({
+      apiKeyId: key.id,
+      creatorUserId: "user",
+      workspaceId: "ws",
+      organizationId: "org",
+    }),
   ])
   expect(targets).toEqual([
     { apiKeyId: key.id, targetType: "agent", agentName: "alpha", workflowName: "" },
@@ -443,4 +488,73 @@ test("HEAD requests and HTML previews leave the pairing available for the app", 
   expect((await redeem(code, "GET", "text/html")).status).toBe(404)
   expect((await redeem(code)).status).toBe(200)
   expect(createdKeys().apikeys).toHaveLength(1)
+})
+
+test("an Agent lists only the viewer's active OpenCode keys that reach it, with all their Agents", async () => {
+  const laptop = await createKey({ type: "agent", name: "Laptop", agentNames: ["beta", "alpha"] })
+  await createKey({ type: "agent", name: "Elsewhere", agentNames: ["beta"] })
+  await createKey({
+    type: "webhook",
+    name: "CI",
+    workflows: [{ agentName: "alpha", workflowName: "build" }],
+  })
+  const revoked = await createKey({ type: "agent", name: "Revoked", agentNames: ["alpha"] })
+  await revoke(revoked.id)
+  const others = await createKey({ type: "agent", name: "Others", agentNames: ["alpha"] })
+  db.update(schema.apiKeyScopes)
+    .set({ creatorUserId: "other" })
+    .where(eq(schema.apiKeyScopes.apiKeyId, others.id))
+    .run()
+
+  const keys = await listAgentAPIKeysCachedQuery("ws", "alpha")
+
+  expect(keys).toEqual([
+    {
+      id: laptop.id,
+      name: "Laptop",
+      start: laptop.secret.slice(0, 10),
+      createdAt: expect.any(Date),
+      expiresAt: null,
+      owner: { name: "User", email: "user@example.com", image: null },
+      targets: [
+        { agentName: "alpha", workflowName: "" },
+        { agentName: "beta", workflowName: "" },
+      ],
+    },
+  ])
+})
+
+test("the owner revokes a key for every Agent it reaches and the event trail records it", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha", "beta"] })
+
+  expect(await revoke(key.id)).toEqual({ success: true })
+
+  const { apikeys, scopes, events } = createdKeys()
+  expect(apikeys[0].enabled).toBe(false)
+  expect(scopes[0].revokedAt).toBeInstanceOf(Date)
+  expect(scopes[0].revokedReason).toBe("Revoked by its owner.")
+  expect(events.at(-1)).toMatchObject({
+    action: "api_key.revoke",
+    actorId: "user",
+    targetId: key.id,
+    before: [
+      { field: "name", value: "Laptop" },
+      { field: "state", value: "active" },
+    ],
+    after: [
+      { field: "name", value: "Laptop" },
+      { field: "state", value: "revoked" },
+    ],
+  })
+  expect(await listAgentAPIKeysCachedQuery("ws", "beta")).toEqual([])
+})
+
+test("a member cannot revoke someone else's key", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
+  db.update(schema.apiKeyScopes).set({ creatorUserId: "other" }).run()
+
+  expect(await revoke(key.id)).toEqual({
+    error: { code: "INVALID_FORM", message: "Invalid API key." },
+  })
+  expect(createdKeys().scopes[0].revokedAt).toBeNull()
 })

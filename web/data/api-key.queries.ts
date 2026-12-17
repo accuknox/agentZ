@@ -1,7 +1,7 @@
 import "server-only"
 
 import { cacheLife, cacheTag } from "next/cache"
-import { and, desc, eq, inArray } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm"
 import { apiKeysTag } from "@/data/cache"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
@@ -43,6 +43,90 @@ export type UserAPIKey = WorkspaceAPIKey & {
   workspaceId: string
   workspaceName: string
   workspaceSlug: string
+}
+
+export type APIKeyRow = {
+  id: string
+  name: string
+  start: string
+  createdAt: Date
+  expiresAt: Date | null
+  owner: { name: string; email: string; image: string | null }
+  targets: Array<{ agentName: string; workflowName: string }>
+}
+
+/** The viewer's unrevoked OpenCode keys that reach the Agent, each with every Agent it reaches. */
+export async function listAgentAPIKeysCachedQuery(
+  workspaceId: string,
+  agentName: string
+): Promise<APIKeyRow[]> {
+  "use cache: private"
+
+  cacheLife("minutes")
+  cacheTag(apiKeysTag)
+
+  const auth = await privateGatewayAuthContext()
+  const db = getDB()
+  const reachingAgent = db
+    .select({ id: schema.apiKeyTargets.apiKeyId })
+    .from(schema.apiKeyTargets)
+    .where(
+      and(
+        eq(schema.apiKeyTargets.agentName, agentName),
+        eq(schema.apiKeyTargets.targetType, "agent")
+      )
+    )
+  const rows = await db
+    .select({
+      id: schema.apikeys.id,
+      name: schema.apikeys.name,
+      start: schema.apikeys.start,
+      createdAt: schema.apikeys.createdAt,
+      expiresAt: schema.apikeys.expiresAt,
+      owner: { name: schema.users.name, email: schema.users.email, image: schema.users.image },
+      target: {
+        agentName: schema.apiKeyTargets.agentName,
+        workflowName: schema.apiKeyTargets.workflowName,
+      },
+    })
+    .from(schema.apiKeyScopes)
+    .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
+    .innerJoin(schema.users, eq(schema.users.id, schema.apiKeyScopes.creatorUserId))
+    .innerJoin(
+      schema.apiKeyTargets,
+      eq(schema.apiKeyTargets.apiKeyId, schema.apiKeyScopes.apiKeyId)
+    )
+    .where(
+      and(
+        eq(schema.apiKeyScopes.organizationId, auth.organizationId),
+        eq(schema.apiKeyScopes.workspaceId, workspaceId),
+        eq(schema.apiKeyScopes.creatorUserId, auth.userId),
+        isNull(schema.apiKeyScopes.revokedAt),
+        eq(schema.apikeys.configId, agentAPIKeyConfigID),
+        inArray(schema.apiKeyScopes.apiKeyId, reachingAgent)
+      )
+    )
+    .orderBy(
+      desc(schema.apikeys.createdAt),
+      desc(schema.apikeys.id),
+      asc(schema.apiKeyTargets.agentName)
+    )
+
+  const keys = new Map<string, APIKeyRow>()
+  for (const { target, ...key } of rows) {
+    const existing = keys.get(key.id)
+    if (existing) {
+      existing.targets.push(target)
+      continue
+    }
+    keys.set(key.id, {
+      ...key,
+      name: key.name ?? "API key",
+      start: key.start ?? "",
+      targets: [target],
+    })
+  }
+  return [...keys.values()]
 }
 
 export async function listUserAPIKeysCachedQuery() {

@@ -47,6 +47,7 @@ import {
 } from "@/components/ui/select"
 import type { Agent, WorkflowSummary } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
+import { apiKeyExpiryOptions } from "./fields"
 
 type WorkflowGroup = {
   agentName: string
@@ -54,16 +55,6 @@ type WorkflowGroup = {
 }
 
 type WorkflowTarget = CreateAPIKeyFormValues["workflows"][number]
-const apiKeyExpiryOptions = [
-  { label: "No expiry", value: "none" },
-  { label: "7 days", value: "7" },
-  { label: "30 days", value: "30" },
-  { label: "90 days", value: "90" },
-  { label: "365 days", value: "365" },
-] satisfies Array<{
-  label: string
-  value: CreateAPIKeyFormValues["expiresInDays"]
-}>
 
 type CreateAPIKeyDialogProps = {
   agents: Agent[]

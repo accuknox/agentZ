@@ -4,7 +4,7 @@ import { cache, Suspense } from "react"
 import { AdministrationPageHeader } from "@/components/administration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
-import { createAPIKeyFormAction, deleteUserAPIKeyFormAction } from "@/features/api-keys/actions"
+import { createAPIKeyFormAction, revokeAPIKeyFormAction } from "@/features/api-keys/actions"
 import { listUserAPIKeysCachedQuery } from "@/data/api-key.queries"
 import { getOrganizationSession } from "@/data/organizations"
 import { listWorkflowSummariesCachedQuery } from "@/data/workflow.queries"
@@ -31,12 +31,7 @@ export default function APIKeysPage({ searchParams }: PageProps<"/settings/api-k
       </Suspense>
       <Suspense
         fallback={
-          <APIKeysTable
-            canDelete
-            deleteAPIKeyAction={deleteUserAPIKeyFormAction}
-            keys={[]}
-            loading
-          />
+          <APIKeysTable canDelete deleteAPIKeyAction={revokeAPIKeyFormAction} keys={[]} loading />
         }
       >
         <PersonalAPIKeys />
@@ -120,5 +115,5 @@ async function CreateDialog({ workspace }: { workspace: { id: string; name: stri
 async function PersonalAPIKeys() {
   if (!(await getAuthSession())) return null
   const keys = await listUserAPIKeysCachedQuery()
-  return <APIKeysTable canDelete deleteAPIKeyAction={deleteUserAPIKeyFormAction} keys={keys} />
+  return <APIKeysTable canDelete deleteAPIKeyAction={revokeAPIKeyFormAction} keys={keys} />
 }

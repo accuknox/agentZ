@@ -20,6 +20,7 @@ import { UserAvatar } from "@/components/ui/avatar"
 import { TruncatedText } from "@/components/ui/tooltip"
 import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/interior/copy-button"
+import { SetupCommand } from "@/components/interior/setup-command"
 import { RequestError } from "@/components/request-error"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
@@ -422,17 +423,6 @@ export function ExternalAgentEditor({
         </div>
       </SheetContent>
     </Sheet>
-  )
-}
-
-function SetupCommand({ command, label }: { command: string; label: string }) {
-  return (
-    <div className="flex min-w-0 items-start gap-2 rounded-md border bg-muted/40 p-3">
-      <pre className="min-w-0 flex-1 overflow-x-auto font-mono text-xs leading-relaxed wrap-break-word whitespace-pre-wrap">
-        {command}
-      </pre>
-      <CopyButton content={command} label={label} />
-    </div>
   )
 }
 

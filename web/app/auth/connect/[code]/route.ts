@@ -42,6 +42,7 @@ async function redeemPairing(code: string) {
 }
 
 export async function GET(request: Request, context: RouteContext<"/auth/connect/[code]">) {
+  // Next also routes HEAD here; previews and probes must not consume a single-use code.
   if (
     request.method !== "GET" ||
     !request.headers.get("accept")?.toLowerCase().includes("application/json")

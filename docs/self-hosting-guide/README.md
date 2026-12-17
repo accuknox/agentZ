@@ -668,6 +668,10 @@ The values below enable email and password sign-in for `ADMIN_EMAIL` only. For G
 
 ## Install AgentZ
 
+To enable OpenCode mobile (optional), add a CNAME from `opencode.agentz.example.com` to
+`agentz.example.com` and set `ingress.opencodeHost` to `opencode.agentz.example.com` in the
+values below. The chart adds this hostname to the first TLS certificate.
+
 ```bash
 cat > agentz-values.yaml <<YAML
 manager:

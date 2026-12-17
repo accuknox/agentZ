@@ -51,6 +51,7 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "className": { "type": "string" },
+        "opencodeHost": { "type": "string" },
         "annotations": { "type": "object" },
         "hosts": {
           "type": "array",

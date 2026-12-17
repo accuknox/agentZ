@@ -44,6 +44,7 @@ type requestAuth struct {
 	authority       *streamAuthority
 	claims          *gatewayClaims
 	apiKeyID        string
+	apiKeyAgent     string
 	apiKeyExpiry    time.Time
 	userID          string
 	userName        string
@@ -154,8 +155,14 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 	}, nil
 }
 
-func requireGatewayAuth(s *Service) func(http.Handler) http.Handler {
+func requireTenantRequest(s *Service) func(http.Handler) http.Handler {
+	return s.tenantRequestWithAuth(s.resolveRequestAuth)
+}
+
+func (s *Service) tenantRequestWithAuth(resolve func(*http.Request) (requestAuth, error)) func(http.Handler) http.Handler {
+	tenant := loadTenant(s)
 	return func(next http.Handler) http.Handler {
+		next = s.requireWorkspaceFeatures(tenant(requireTenantReady(next)))
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodOptions {
 				next.ServeHTTP(w, r)
@@ -163,7 +170,7 @@ func requireGatewayAuth(s *Service) func(http.Handler) http.Handler {
 			}
 
 			authority := s.streams.authority.Load()
-			auth, err := s.resolveRequestAuth(r)
+			auth, err := resolve(r)
 			auth.authority = authority
 			if err != nil {
 				apiErr, ok := err.(*apiutil.APIError)
@@ -194,14 +201,6 @@ func requireExplicitCapability(next http.Handler) http.Handler {
 		cause := errors.New("generated operation capability mapping is missing or ambiguous")
 		apiutil.WriteError(w, r, apiutil.Forbidden("operation has no unambiguous capability mapping", cause))
 	})
-}
-
-func requireTenantRequest(s *Service) func(http.Handler) http.Handler {
-	auth := requireGatewayAuth(s)
-	tenant := loadTenant(s)
-	return func(next http.Handler) http.Handler {
-		return auth(s.requireWorkspaceFeatures(tenant(requireTenantReady(next))))
-	}
 }
 
 func loadTenant(s *Service) func(http.Handler) http.Handler {
@@ -356,7 +355,7 @@ func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {
 	}
 	if _, ok := r.Context().Value(gatewayapi.GatewayBearerScopes).([]string); !ok {
 		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		if strings.HasPrefix(strings.ToLower(authHeader), "basic ") {
+		if strings.HasPrefix(strings.ToLower(authHeader), "basic ") && chi.URLParam(r, "agentName") != "" {
 			return s.resolveOpenCodeAPIKeyAuth(r)
 		}
 	}

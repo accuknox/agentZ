@@ -1,3 +1,8 @@
+{{- if .Chart.IsRoot }}
+{{- include "web.deployment" . }}
+{{- end }}
+
+{{- define "web.deployment" }}
 {{- if .Values.enabled }}
 {{- $secretName := required "global.secretName is required" .Values.global.secretName }}
 {{- $controlPlane := .Values.global.controlPlane | default dict }}
@@ -76,6 +81,10 @@ spec:
                   key: BETTER_AUTH_SECRET
             - name: GATEWAY_BASE_URL
               value: {{ required "web.env.gatewayBaseURL is required" .Values.env.gatewayBaseURL | quote }}
+            {{- with .OpenCodeBaseURL }}
+            - name: OPENCODE_BASE_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: GATEWAY_JWT_AUDIENCE
               value: {{ .Values.env.gatewayJWTAudience | quote }}
             - name: MCP_OAUTH_COOKIE_SECRET
@@ -232,4 +241,5 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+{{- end }}
 {{- end }}

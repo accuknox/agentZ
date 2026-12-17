@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	baoapi "github.com/openbao/openbao/api/v2"
 	"github.com/riverqueue/river"
+	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
@@ -58,6 +59,7 @@ type Config struct {
 	GatewayServiceAccountNamespace string
 	DelegationGatewayURL           string
 	Addr                           string
+	OpenCodeAddr                   string
 	PostgresDSN                    string
 	ExternalJWTJWKSURL             string
 	ExternalJWTIssuer              string
@@ -376,29 +378,29 @@ func Serve(ctx context.Context, cfg Config) error {
 		}
 	}
 
-	srv := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           svc.routes(),
-		ReadHeaderTimeout: 10 * time.Second,
+	servers := []*http.Server{{Addr: cfg.Addr, Handler: svc.routes()}}
+	if cfg.OpenCodeAddr != "" {
+		servers = append(servers, &http.Server{Addr: cfg.OpenCodeAddr, Handler: svc.openCodeRoutes()})
+	}
+	serving, servingCtx := errgroup.WithContext(ctx)
+	for _, srv := range servers {
+		srv.ReadHeaderTimeout = 10 * time.Second
+		serving.Go(func() error {
+			slog.InfoContext(
+				ctx,
+				"starting agent gateway HTTP server",
+				slog.String("addr", srv.Addr),
+				slog.String("target_override", cfg.TargetOverride),
+			)
+			if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				return err
+			}
+			return nil
+		})
 	}
 
-	errCh := make(chan error, 1)
-	go func() {
-		slog.InfoContext(
-			ctx,
-			"starting agent gateway HTTP server",
-			slog.String("addr", cfg.Addr),
-			slog.String("target_override", cfg.TargetOverride),
-		)
-		errCh <- srv.ListenAndServe()
-	}()
-
-	var serverStopped bool
-
 	select {
-	case <-ctx.Done():
-	case err = <-errCh:
-		serverStopped = true
+	case <-servingCtx.Done():
 	case cacheErr := <-cacheErrCh:
 		if ctx.Err() != nil && (cacheErr == nil || errors.Is(cacheErr, context.Canceled)) {
 			break
@@ -410,23 +412,22 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 
 	stopRun()
-	if !serverStopped {
-		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		shutdownErr := srv.Shutdown(shutdownCtx)
-		cancel()
-		if shutdownErr != nil {
-			shutdownErr = errors.Join(shutdownErr, srv.Close())
-			err = errors.Join(err, fmt.Errorf("shutdown http server: %w", shutdownErr))
-		}
-		serveErr := <-errCh
-		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
-			err = errors.Join(err, serveErr)
-		}
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	var shutdown errgroup.Group
+	for _, srv := range servers {
+		shutdown.Go(func() error {
+			if err := srv.Shutdown(shutdownCtx); err != nil {
+				return fmt.Errorf("shutdown http server: %w", errors.Join(err, srv.Close()))
+			}
+			return nil
+		})
 	}
+	err = errors.Join(err, shutdown.Wait(), serving.Wait())
+	cancel()
 	<-svc.cleanup.Stopped()
 	workers.Wait()
 
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err != nil {
 		return fmt.Errorf("serve http: %w", err)
 	}
 	return nil

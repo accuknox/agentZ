@@ -75,15 +75,18 @@ packages your agents have access to.
 There are dozens of AI agents out there. We did not want to reinvent our own. We believe
 meta-harness is the right way to go.
 
-The Gateway's OpenCode API is interoperable with the OpenCode v2 client. Create an OpenCode API key
-for the agent, then point the client at the agent's gateway URL. OpenCode sends the key as its
-server password:
+For OpenCode v2 Desktop and CLI, use `https://<host>/api/opencode/<agent>` as the server URL
+and an OpenCode API key for that Agent as the password.
 
 ```
 export OPENCODE_PASSWORD={API_KEY}
 opencode --server https://agentzharness.ai/api/opencode/{AGENT_NAME}
 opencode run --server https://agentzharness.ai/api/opencode/{AGENT_NAME} "Summarize the open tasks"
 ```
+
+The mobile app drops the path from the server URL, so it needs a
+[dedicated OpenCode hostname](docs/self-hosting-guide/README.md#install-agentz). Use the Agent's
+name as the username and the API key as the password.
 
 Conversations run in the agent's home directory, whatever directory you start the client in.
 

@@ -1,0 +1,8 @@
+{{- if .Values.web.enabled }}
+{{- $url := "" }}
+{{- if and .Values.ingress.enabled .Values.ingress.opencodeHost }}
+{{- $scheme := ternary "https" "http" (not (empty .Values.ingress.tls)) }}
+{{- $url = printf "%s://%s" $scheme .Values.ingress.opencodeHost }}
+{{- end }}
+{{- include "web.deployment" (merge (dict "OpenCodeBaseURL" $url) .Subcharts.web) }}
+{{- end }}

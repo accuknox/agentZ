@@ -29,10 +29,8 @@ const (
 
 func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error) {
 	username, password, ok := r.BasicAuth()
-	if !ok {
-		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
-	}
-	if username != "opencode" || strings.TrimSpace(password) == "" {
+	agentName := chi.URLParam(r, "agentName")
+	if !ok || strings.TrimSpace(password) == "" || (agentName != "" && username != opencodeUser) {
 		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
 	}
 
@@ -46,9 +44,14 @@ func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error
 		return requestAuth{}, invalidAPIKeyAuthError(err)
 	}
 
-	agentName := strings.TrimSpace(chi.URLParam(r, "agentName"))
 	if agentName == "" {
-		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
+		agentName = username
+		if username == opencodeUser {
+			if len(targets) != 1 {
+				return requestAuth{}, apiutil.BadRequest("This key reaches several Agents. Please set the username to the Agent's name.", nil)
+			}
+			agentName = targets[0].AgentName
+		}
 	}
 	allowed := slices.ContainsFunc(targets, func(target gatewaydb.GatewayListAPIKeyTargetsRow) bool {
 		return target.AgentName == agentName
@@ -62,6 +65,7 @@ func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error
 	}
 	return requestAuth{
 		apiKeyID:        key.ID,
+		apiKeyAgent:     agentName,
 		apiKeyExpiry:    key.ExpiresAt.Time,
 		userID:          scope.CreatorUserID,
 		userName:        scope.CreatorUserName,

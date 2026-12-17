@@ -193,20 +193,6 @@ func (c Config) StoragePath(namespace, name string, version int64) string {
 	return "s3://" + c.Bucket + "/" + VersionPrefix(namespace, name, version)
 }
 
-// ParseStoragePath splits an S3 storage URI into its bucket and object prefix.
-func ParseStoragePath(storagePath string) (string, string, error) {
-	rest, ok := strings.CutPrefix(storagePath, "s3://")
-	if !ok {
-		return "", "", errors.New("skill storage path must be an s3 URI")
-	}
-	bucket, prefix, ok := strings.Cut(rest, "/")
-	prefix = strings.TrimSuffix(prefix, "/")
-	if !ok || bucket == "" || prefix == "" || !fs.ValidPath(prefix) {
-		return "", "", errors.New("skill storage path must contain a safe bucket and prefix")
-	}
-	return bucket, prefix + "/", nil
-}
-
 // DeleteImmutableSkill deletes every stored version of one immutable skill.
 func (c *Client) DeleteImmutableSkill(ctx context.Context, namespace, name string) error {
 	return c.deletePrefix(ctx, immutableSkillPrefix(namespace, name))

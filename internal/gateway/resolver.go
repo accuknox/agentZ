@@ -186,7 +186,7 @@ func (r *resolver) agentTarget(agt *agentzv1alpha1.Agent) string {
 	return fmt.Sprintf("%s.%s.svc.cluster.local:%d", svcName, agt.Namespace, 4096)
 }
 
-// agentStatus reports an Agent's API status and the message explaining it.
+// agentStatus reports an Agent's API status.
 func agentStatus(agt *agentzv1alpha1.Agent) gatewayapi.AgentStatus {
 	conditions := agt.Status.Conditions
 	ready := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeReady.String())

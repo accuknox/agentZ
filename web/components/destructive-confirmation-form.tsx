@@ -73,8 +73,8 @@ export function DestructiveConfirmationForm({
     }
     return result
   }, {})
-  const impact = [...Map.groupBy(state.items ?? items, ({ group }) => group)]
-  const total = impact.reduce((count, [, groupItems]) => count + groupItems.length, 0)
+  const impactItems = state.items ?? items
+  const impact = [...Map.groupBy(impactItems, ({ group }) => group)]
 
   return (
     <form action={formAction} className="contents">
@@ -98,7 +98,7 @@ export function DestructiveConfirmationForm({
               What changes
             </h3>
             <span className="text-xs text-muted-foreground tabular-nums">
-              {total} {total === 1 ? "item" : "items"}
+              {impactItems.length} {impactItems.length === 1 ? "item" : "items"}
             </span>
           </div>
           <div className="max-h-80 divide-y overflow-y-auto overscroll-contain">

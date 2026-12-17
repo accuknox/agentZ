@@ -65,21 +65,25 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	var projectErr error
+	err = guardrails.ValidateConnection(connection.Spec)
+	if err == nil {
+		bundle := &guardrails.Bundle{Connections: []*api.GuardrailConnection{connection}}
+		_, projectErr = bundle.ProjectConnections(ctx, r.Client, connection.Namespace, r.StoreName)
+	}
 	status := api.GuardrailResourceStatus{
 		ObservedGeneration: connection.Generation,
 		State:              "Ready",
 		Message:            guardrailAccepted,
 	}
-	if err := guardrails.ValidateConnection(connection.Spec); err != nil {
+	switch {
+	case err != nil:
 		status.State = "Error"
 		status.Message = err.Error()
-	} else {
-		bundle := &guardrails.Bundle{Connections: []*api.GuardrailConnection{connection}}
-		_, err := bundle.ProjectConnections(ctx, r.Client, connection.Namespace, r.StoreName)
-		if err != nil {
-			status.State = "Error"
-			status.Message = guardrailMessage(ctx, err)
-		}
+	case projectErr != nil:
+		slog.ErrorContext(ctx, "project guardrail connection", slog.Any("error", projectErr))
+		status.State = "Error"
+		status.Message = guardrailRetrying
 	}
 	data, marshalErr := json.Marshal(connection.Spec)
 	if marshalErr != nil {
@@ -162,18 +166,10 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, connection, api.GuardrailConnectionFinalizer)
 }
 
-const guardrailAccepted = "Configuration accepted. Workloads report enforcement rollout separately."
-
-// guardrailMessage keeps validation errors, which users can correct, and hides
-// infrastructure failures, which are retried.
-func guardrailMessage(ctx context.Context, err error) string {
-	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
-		return err.Error()
-	}
-	slog.ErrorContext(ctx, "apply guardrail configuration", slog.Any("error", err))
-	return "Configuration could not be applied. It is retried automatically."
-}
+const (
+	guardrailAccepted = "Configuration accepted. Workloads report enforcement rollout separately."
+	guardrailRetrying = "Configuration could not be applied. It is retried automatically."
+)
 
 // SetupWithManager registers detector connection reconciliation.
 func (r *ConnectionReconciler) SetupWithManager(manager ctrl.Manager) error {
@@ -198,10 +194,15 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 		State:              "Ready",
 		Message:            guardrailAccepted,
 	}
+	var apiErr apierrors.APIStatus
 	switch {
+	case errors.As(err, &apiErr):
+		slog.ErrorContext(ctx, "compile guardrail policy", slog.Any("error", err))
+		status.State = "Error"
+		status.Message = guardrailRetrying
 	case err != nil:
 		status.State = "Error"
-		status.Message = guardrailMessage(ctx, err)
+		status.Message = err.Error()
 	default:
 		status.Revision = bundle.Revision
 	}

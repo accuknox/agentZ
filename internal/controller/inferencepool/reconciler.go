@@ -113,8 +113,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	return ctrl.Result{}, r.updateStatus(ctx, pool, definition, backend, nil)
 }
 
+// invalidPoolError is a configuration problem users can correct, so its message
+// is safe to show. Other reconcile errors stay internal.
 type invalidPoolError string
 
+// Error describes the invalid pool configuration.
 func (e invalidPoolError) Error() string {
 	return "Pool configuration is invalid: " + string(e)
 }

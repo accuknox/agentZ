@@ -219,10 +219,11 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 	workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
 	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
 	reader := scope.Snapshot(s.kube.client)
-	for _, resourceScope := range []agentzv1alpha1.ResourceScope{agentzv1alpha1.ResourceScopeWorkspace, agentzv1alpha1.ResourceScopeOrganisation} {
-		namespace := workspaceNamespace
-		if resourceScope == agentzv1alpha1.ResourceScopeOrganisation {
-			namespace = organizationNamespace
+	namespaces := []string{workspaceNamespace, organizationNamespace}
+	for _, namespace := range namespaces {
+		resourceScope := agentzv1alpha1.ResourceScopeWorkspace
+		if namespace == organizationNamespace {
+			resourceScope = agentzv1alpha1.ResourceScopeOrganisation
 		}
 		if effective.CanDelegate(selectedScope, gatewaydb.PermissionResourceInferenceProvider) {
 			providers := &agentzv1alpha1.InferenceProviderList{}
@@ -442,7 +443,8 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 		if !ok {
 			return ctrlclient.ObjectKey{}, errors.New("resource delegation is no longer allowed")
 		}
-		namespace, err := scope.SelectedNamespace(ctx, reader, agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID), scope.Selection{
+		workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
+		namespace, err := scope.SelectedNamespace(ctx, reader, workspaceNamespace, scope.Selection{
 			Scope: agentzv1alpha1.ResourceScope(resourceScope),
 			Kind:  kind,
 			Name:  name,

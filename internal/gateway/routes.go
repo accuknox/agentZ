@@ -81,20 +81,10 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
-func (s *Service) managementCORS() func(http.Handler) http.Handler {
-	return cors.Handler(cors.Options{
-		AllowedOrigins:   s.cfg.AllowedWebOrigins,
-		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowedHeaders:   []string{"*"},
-		ExposedHeaders:   []string{"X-Next-Cursor"},
-		AllowCredentials: false,
-		MaxAge:           300,
-	})
-}
-
+// openCodeRoutes serves native OpenCode clients, which authenticate with Basic auth only.
 func (s *Service) openCodeRoutes() http.Handler {
 	r := chi.NewRouter()
-	r.Use(requestLog, s.managementCORS(), s.ptyWebsocketAuth, s.tenantRequestWithAuth(s.resolveOpenCodeAPIKeyAuth))
+	r.Use(requestLog, s.tenantRequestWithAuth(s.resolveOpenCodeAPIKeyAuth))
 	r.HandleFunc("/*", s.handleOpenCodeProxy)
 	return r
 }
@@ -126,7 +116,14 @@ func (s *Service) routes() http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	})
-	managementCORS := s.managementCORS()
+	managementCORS := cors.Handler(cors.Options{
+		AllowedOrigins:   s.cfg.AllowedWebOrigins,
+		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowedHeaders:   []string{"*"},
+		ExposedHeaders:   []string{"X-Next-Cursor"},
+		AllowCredentials: false,
+		MaxAge:           300,
+	})
 	openCode := r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s))
 	openCode.HandleFunc(opencodeAgentPath, s.handleOpenCodeProxy)
 	openCode.HandleFunc(opencodeAgentPath+"/*", s.handleOpenCodeProxy)

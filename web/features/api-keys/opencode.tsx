@@ -1,7 +1,7 @@
 "use client"
 
 import { useState, useTransition, type FormEvent } from "react"
-import { Controller, useForm } from "react-hook-form"
+import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { ArrowUpRight, CircleAlert, KeyRound, Plus, ScanLine } from "lucide-react"
 import { OpenCode } from "@/components/brand-logos/opencode"
@@ -9,12 +9,8 @@ import { LoadingButton } from "@/components/interior/loading-button"
 import { SetupCommand } from "@/components/interior/setup-command"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
-import {
-  MultiSelectDropdown,
-  type MultiSelectDropdownOption,
-} from "@/components/ui/multi-select-dropdown"
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
+import type { MultiSelectDropdownOption } from "@/components/ui/multi-select-dropdown"
 import {
   Select,
   SelectContent,
@@ -37,7 +33,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { APIKeyRow } from "@/data/api-key.queries"
 import { createAPIKeyFormSchema, type CreateAPIKeyFormValues } from "@/lib/validation/api-key"
 import { createAPIKeyFormAction, setAPIKeyTargetsAction } from "./actions"
-import { CopyField, ExpiryField, NewSecret } from "./fields"
+import { CopyField, CreateKeyFields, NewSecret } from "./fields"
 import { MobileKeySetup, MobilePairing, type Pairing } from "./opencode-mobile"
 import { createOpenCodePairingAction } from "./pairing"
 
@@ -412,65 +408,16 @@ export function CreateOpenCodeKeySheet({
                   />
                 )}
                 {existing ? null : (
-                  <>
-                    <Controller
-                      name="name"
-                      control={form.control}
-                      render={({ field, fieldState }) => (
-                        <Field data-invalid={fieldState.invalid}>
-                          <FieldLabel htmlFor="api-key-name" required>
-                            Name
-                          </FieldLabel>
-                          <Input
-                            id="api-key-name"
-                            {...field}
-                            aria-invalid={fieldState.invalid}
-                            autoComplete="off"
-                            maxLength={32}
-                            placeholder={connectionTypes[connectionType].placeholder}
-                          />
-                          {mobile ? (
-                            <FieldDescription>
-                              Each phone gets its own key for {agentName}, so you can revoke it
-                              separately.
-                            </FieldDescription>
-                          ) : null}
-                          <FieldError errors={[fieldState.error]} />
-                        </Field>
-                      )}
-                    />
-                    {mobile ? null : (
-                      <Controller
-                        name="agentNames"
-                        control={form.control}
-                        render={({ field, fieldState }) => (
-                          <Field data-invalid={fieldState.invalid}>
-                            <FieldLabel htmlFor="api-key-agents" required>
-                              Agents
-                            </FieldLabel>
-                            <MultiSelectDropdown
-                              id="api-key-agents"
-                              invalid={fieldState.invalid}
-                              onBlurAction={field.onBlur}
-                              onValueChangeAction={field.onChange}
-                              options={agentOptions}
-                              placeholder="Select Agents"
-                              searchPlaceholder="Search agents…"
-                              value={field.value}
-                            />
-                            <FieldError errors={[fieldState.error]} />
-                          </Field>
-                        )}
-                      />
-                    )}
-                    <Controller
-                      name="expiresInDays"
-                      control={form.control}
-                      render={({ field }) => (
-                        <ExpiryField value={field.value} onChange={field.onChange} />
-                      )}
-                    />
-                  </>
+                  <CreateKeyFields
+                    control={form.control}
+                    placeholder={connectionTypes[connectionType].placeholder}
+                    options={mobile ? undefined : agentOptions}
+                    description={
+                      mobile
+                        ? `Each phone gets its own key for ${agentName}, so you can revoke it separately.`
+                        : undefined
+                    }
+                  />
                 )}
                 {form.formState.errors.root ? (
                   <Alert variant="destructive">

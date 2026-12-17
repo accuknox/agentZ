@@ -2,9 +2,12 @@ import "server-only"
 
 import { cacheLife, cacheTag } from "next/cache"
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm"
-import { apiKeysTag } from "@/data/cache"
+import { apiKeysTag, workflowRunsTag, workspaceWorkflowRunsTag } from "@/data/cache"
+import { privateCall } from "@/data/gateway"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
+import { allPages } from "@/lib/gateway/call"
+import { listWorkflowWebhookTriggers } from "@/lib/gateway/client"
 import { privateGatewayAuthContext } from "@/lib/gateway/auth"
 import { dayjs } from "@/lib/format"
 
@@ -51,6 +54,7 @@ export type APIKeyRow = {
   start: string
   createdAt: Date
   expiresAt: Date | null
+  lastTriggeredAt?: string | null
   owned: boolean
   owner: { name: string; email: string; image: string | null }
   targets: Array<{ agentName: string; workflowName: string }>
@@ -63,8 +67,55 @@ export async function listOpenCodeAPIKeysCachedQuery(workspaceId: string): Promi
   cacheLife("minutes")
   cacheTag(apiKeysTag)
 
+  return listAPIKeys(workspaceId)
+}
+
+export async function listWebhookAPIKeysCachedQuery(
+  workspaceId: string,
+  agentName: string,
+  workflowName: string
+): Promise<APIKeyRow[]> {
+  "use cache: private"
+
+  cacheLife("minutes")
+  cacheTag(apiKeysTag, workflowRunsTag, workspaceWorkflowRunsTag(workspaceId))
+
+  const keys = await listAPIKeys(workspaceId, { agentName, workflowName })
+  if (!keys.length) return keys
+
+  const call = privateCall(workspaceId)
+  const { data, error } = await allPages(
+    (query) =>
+      listWorkflowWebhookTriggers({
+        ...call,
+        path: { agentName },
+        query: { ...query, workflow_name: workflowName },
+      }),
+    (page) => page.webhook_triggers
+  )
+  if (error) return keys
+  const lastTriggered = new Map(data.map((row) => [row.api_key_id, row.last_triggered_at]))
+  return keys.map((key) => ({ ...key, lastTriggeredAt: lastTriggered.get(key.id) ?? null }))
+}
+
+async function listAPIKeys(
+  workspaceId: string,
+  workflow?: { agentName: string; workflowName: string }
+) {
   const auth = await privateGatewayAuthContext()
-  const rows = await getDB()
+  const db = getDB()
+  const matchingKeys =
+    workflow &&
+    db
+      .select({ id: schema.apiKeyTargets.apiKeyId })
+      .from(schema.apiKeyTargets)
+      .where(
+        and(
+          eq(schema.apiKeyTargets.agentName, workflow.agentName),
+          eq(schema.apiKeyTargets.workflowName, workflow.workflowName)
+        )
+      )
+  const rows = await db
     .select({
       id: schema.apikeys.id,
       name: schema.apikeys.name,
@@ -91,13 +142,15 @@ export async function listOpenCodeAPIKeysCachedQuery(workspaceId: string): Promi
         eq(schema.apiKeyScopes.workspaceId, workspaceId),
         eq(schema.apiKeyScopes.creatorUserId, auth.userId),
         isNull(schema.apiKeyScopes.revokedAt),
-        eq(schema.apikeys.configId, agentAPIKeyConfigID)
+        eq(schema.apikeys.configId, workflow ? webhookAPIKeyConfigID : agentAPIKeyConfigID),
+        matchingKeys && inArray(schema.apiKeyScopes.apiKeyId, matchingKeys)
       )
     )
     .orderBy(
       desc(schema.apikeys.createdAt),
       desc(schema.apikeys.id),
-      asc(schema.apiKeyTargets.agentName)
+      asc(schema.apiKeyTargets.agentName),
+      asc(schema.apiKeyTargets.workflowName)
     )
 
   const keys = new Map<string, APIKeyRow>()

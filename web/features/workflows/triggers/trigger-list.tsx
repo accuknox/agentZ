@@ -1,5 +1,13 @@
 import { RequestError } from "@/components/request-error"
-import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
+import { listAllAgentsCachedQuery } from "@/data/agent.queries"
+import { APIKeysSectionSkeleton } from "@/features/api-keys/api-keys-section"
+import { WorkflowWebhookKeys } from "@/features/api-keys/webhook"
+import { gatewayBaseURL } from "@/lib/gateway/base-url"
+import { missingRoute } from "@/data/route-memory"
+import {
+  listWebhookAPIKeysCachedQuery,
+  listWebhookAPIKeyDisplaysCachedQuery,
+} from "@/data/api-key.queries"
 import type { WorkflowActionScope } from "@/data/types"
 import { triggerWorkflowRunAction } from "@/features/workflows/runs/actions"
 import {
@@ -12,7 +20,11 @@ import {
   listWorkflowSchedulesCachedQuery,
 } from "@/data/workflow-schedule.queries"
 import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.queries"
-import { getWorkflowCachedQuery, listWorkflowSummariesCachedQuery } from "@/data/workflow.queries"
+import {
+  getWorkflowCachedQuery,
+  listWorkflowSummariesCachedQuery,
+  listWorkspaceWorkflowsCachedQuery,
+} from "@/data/workflow.queries"
 import type {
   SortOrderQuery,
   WorkflowScheduleSortByQuery,
@@ -45,10 +57,41 @@ export async function TriggerList({
 }) {
   const { basePath, workspaceId } = actionScope
 
+  if (type === "webhook" && workflowName) {
+    const [agents, workflows, keys] = await Promise.all([
+      listAllAgentsCachedQuery(workspaceId),
+      listWorkspaceWorkflowsCachedQuery(workspaceId, {}),
+      listWebhookAPIKeysCachedQuery(workspaceId, agentName, workflowName),
+    ])
+    if (agents.error) return <RequestError title="Could not load agents" error={agents.error} />
+    if (workflows.error)
+      return <RequestError title="Could not load workflows" error={workflows.error} />
+
+    const targets = workflows.workflows.map(({ agent_name, workflow }) => ({
+      agentName: agent_name,
+      workflowName: workflow.workflow_name,
+    }))
+    const current = targets.find(
+      (item) => item.agentName === agentName && item.workflowName === workflowName
+    )
+    if (!current) return missingRoute()
+    return (
+      <div className="pt-5">
+        <WorkflowWebhookKeys
+          workspaceId={workspaceId}
+          current={current}
+          workflows={targets}
+          agents={agents.agents.map(({ name, appearance }) => ({ name, appearance }))}
+          keys={keys}
+          origin={gatewayBaseURL()}
+        />
+      </div>
+    )
+  }
+
   if (type === "webhook") {
     const [triggers, keys] = await Promise.all([
       listWorkflowWebhookTriggersCachedQuery(agentName, workspaceId, {
-        workflow_name: workflowName,
         limit: 50,
         page_token: pageToken,
       }),
@@ -61,7 +104,6 @@ export async function TriggerList({
         agentName={agentName}
         basePath={basePath}
         nextPageToken={triggers.nextPageToken}
-        scoped={workflowName !== undefined}
         rows={triggers.webhookTriggers.map((trigger) => ({
           apiKeyID: trigger.api_key_id,
           apiKey: keys[trigger.api_key_id],
@@ -107,7 +149,13 @@ export function TriggerListSkeleton({ type, scoped }: { type: TriggerType; scope
   return (
     <div role="status" aria-label="Loading triggers">
       {type === "webhook" ? (
-        <WebhookTriggersTableSkeleton scoped={scoped} />
+        scoped ? (
+          <div className="pt-5">
+            <APIKeysSectionSkeleton kind="webhook" />
+          </div>
+        ) : (
+          <WebhookTriggersTableSkeleton />
+        )
       ) : (
         <ScheduleTriggersTableSkeleton scoped={scoped} />
       )}

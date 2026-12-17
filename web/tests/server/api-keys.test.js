@@ -112,12 +112,22 @@ for (const statement of [
 
 const creator = { organizationId: "org", userId: "user", userName: "User" }
 const gatewayRequests = []
+const webhookRuns = new Map()
 globalThis.fetch = async (url, { headers }) => {
-  const { pathname } = new URL(url)
+  const { pathname, searchParams } = new URL(url)
   gatewayRequests.push([pathname, headers.get("Authorization")])
   if (pathname === "/api/workspace/ws") return Response.json({ id: "ws" })
   if (pathname === "/api/agent") {
     return Response.json({ agents: [{ name: "alpha" }, { name: "beta" }], next_page_token: "" })
+  }
+  if (pathname.endsWith("/webhook")) {
+    const runs = webhookRuns.get(`${pathname}/${searchParams.get("workflow_name")}`) ?? []
+    if (runs instanceof Response) return runs
+    const offset = Number(searchParams.get("page_token"))
+    return Response.json({
+      webhook_triggers: runs.slice(offset, offset + 1),
+      next_page_token: offset + 1 < runs.length ? String(offset + 1) : "",
+    })
   }
   if (pathname === "/api/workflow/alpha") return Response.json([{ workflow_name: "build" }])
   if (pathname === "/api/workflow/beta") {
@@ -151,7 +161,8 @@ const { createAPIKeyFormAction, revokeAPIKeyFormAction, setAPIKeyTargetsAction }
 const { createOpenCodePairingAction } = await import("@/features/api-keys/pairing")
 const { GET } = await import("@/app/auth/connect/[code]/route")
 const { createAPIKey } = await import("@/data/api-keys")
-const { listOpenCodeAPIKeysCachedQuery } = await import("@/data/api-key.queries")
+const { listOpenCodeAPIKeysCachedQuery, listWebhookAPIKeysCachedQuery } =
+  await import("@/data/api-key.queries")
 
 beforeEach(() => {
   for (const table of Object.values(schema)) db.delete(table).run()
@@ -172,6 +183,7 @@ beforeEach(() => {
       }))
     )
     .run()
+  webhookRuns.clear()
   revalidateTag.mockClear()
   gatewayRequests.length = 0
 })
@@ -291,6 +303,16 @@ test("a webhook key can start workflows on several Agents", async () => {
     ["beta", "workflow", "deploy"],
     ["beta", "workflow", "test"],
   ])
+
+  const lastTriggeredAt = "2026-03-30T12:23:00Z"
+  webhookRuns.set("/api/workflow/beta/webhook/deploy", [
+    { workflow_name: "deploy", api_key_id: "deleted", last_triggered_at: "2026-03-31T12:23:00Z" },
+    { workflow_name: "deploy", api_key_id: result.key.id, last_triggered_at: lastTriggeredAt },
+  ])
+  const build = await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")
+  const deploy = await listWebhookAPIKeysCachedQuery("ws", "beta", "deploy")
+  expect(build[0]).toMatchObject({ id: result.key.id, lastTriggeredAt: null })
+  expect(deploy[0]).toMatchObject({ id: result.key.id, lastTriggeredAt })
 })
 
 test("targets the creator cannot reach are refused without creating a key", async () => {
@@ -524,6 +546,43 @@ test("a Workspace lists the viewer's active OpenCode keys, each with all its Age
   })
 })
 
+test("a workflow lists only the viewer's unrevoked webhook keys with all their targets", async () => {
+  const build = { agentName: "alpha", workflowName: "build" }
+  const deploy = { agentName: "beta", workflowName: "deploy" }
+  const create = (workflows) => createKey({ type: "webhook", workflows })
+  const shared = await create([deploy, build])
+  await create([deploy])
+  await createKey({ type: "agent", agentNames: ["alpha"] })
+  const revoked = await create([build])
+  await revoke(revoked.id)
+  const other = await create([build])
+  db.update(schema.apiKeyScopes)
+    .set({ creatorUserId: "other" })
+    .where(eq(schema.apiKeyScopes.apiKeyId, other.id))
+    .run()
+
+  const keys = await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")
+  expect(keys).toMatchObject([
+    { id: shared.id, owned: true, start: shared.secret.slice(0, 10), targets: [build, deploy] },
+  ])
+  expect(keys).toHaveLength(1)
+})
+
+test("webhook keys stay visible when the trigger history is unavailable", async () => {
+  const key = await createKey({
+    type: "webhook",
+    workflows: [{ agentName: "alpha", workflowName: "build" }],
+  })
+  webhookRuns.set(
+    "/api/workflow/alpha/webhook/build",
+    Response.json({ code: "internal", message: "Unavailable" }, { status: 500 })
+  )
+
+  const keys = await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")
+  expect(keys).toMatchObject([{ id: key.id }])
+  expect(keys[0].lastTriggeredAt).toBeUndefined()
+})
+
 test("the owner revokes a key for every Agent it reaches and the event trail records it", async () => {
   const key = await createKey({ type: "agent", agentNames: ["alpha", "beta"] })
 
@@ -618,6 +677,10 @@ test("the owner changes which workflows a webhook key can start", async () => {
     before: [{ field: "targets", value: "alpha/build" }],
     after: [{ field: "targets", value: "alpha/build, beta/test" }],
   })
+  const keys = await listWebhookAPIKeysCachedQuery("ws", "beta", "test")
+  expect(keys[0].id).toBe(key.id)
+  expect(await setTargets(key.id, [keys[0].targets[0]], keys[0].targets)).toEqual({ success: true })
+  expect(await listWebhookAPIKeysCachedQuery("ws", "beta", "test")).toEqual([])
 })
 
 test("adding the current Agent to an existing key keeps the key and its secret", async () => {

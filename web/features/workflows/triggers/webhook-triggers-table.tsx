@@ -37,14 +37,11 @@ export function WebhookTriggersTable({
   basePath,
   nextPageToken,
   rows,
-  scoped,
 }: {
   agentName: string
   basePath: string
   nextPageToken: string
   rows: WebhookTriggerRow[]
-  /** Lists one workflow's webhooks, so the workflow column is redundant. */
-  scoped: boolean
 }) {
   "use no memo"
 
@@ -68,16 +65,14 @@ export function WebhookTriggersTable({
             ) : (
               <span className="text-muted-foreground">Deleted key</span>
             )}
-            {scoped ? null : (
-              <span
-                className={cn(
-                  "truncate font-mono text-xs text-muted-foreground",
-                  whileHidden(layout.workflow_name)
-                )}
-              >
-                {original.workflowName}
-              </span>
-            )}
+            <span
+              className={cn(
+                "truncate font-mono text-xs text-muted-foreground",
+                whileHidden(layout.workflow_name)
+              )}
+            >
+              {original.workflowName}
+            </span>
           </div>
         ),
       },
@@ -94,13 +89,12 @@ export function WebhookTriggersTable({
         cell: ({ row }) => <RelativeDateTime value={row.original.lastTriggeredAt} />,
       },
     ],
-    [scoped]
+    []
   )
   const table = useTable({
     data: rows,
     columns,
     features: adminTableFeatures,
-    state: { columnVisibility: { workflow_name: !scoped } },
   })
 
   return (
@@ -130,14 +124,13 @@ const skeletonColumns: ColumnDef<AdminTableFeatures, WebhookTriggerRow>[] = [
   { id: "last_triggered", header: "Last triggered" },
 ]
 
-export function WebhookTriggersTableSkeleton({ scoped }: { scoped: boolean }) {
+export function WebhookTriggersTableSkeleton() {
   "use no memo"
 
   const table = useTable({
     data: [],
     columns: skeletonColumns,
     features: adminTableFeatures,
-    state: { columnVisibility: { workflow_name: !scoped } },
   })
   return (
     <AdminDataGrid

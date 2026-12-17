@@ -25,50 +25,58 @@ import {
 import { RelativeDateTime } from "@/components/ui/table"
 import type { APIKeyRow } from "@/data/api-key.queries"
 import { revokeAPIKeyFormAction, setAPIKeyTargetsAction } from "./actions"
-import { APIKeyMark, targetLabel, type AgentAppearances } from "./api-key-table"
+import { APIKeyMark, type APIKeyKind } from "./api-key-table"
+import {
+  targetLabel,
+  type AgentAppearances,
+  parseTarget,
+  targetOption,
+  targetValue,
+} from "./targets"
 
 export function APIKeySheet({
+  kind,
   workspaceId,
   apiKey,
   appearances,
-  agentOptions,
+  targetOptions,
   onClose,
   onRevoke,
   children,
 }: {
+  kind: APIKeyKind
   workspaceId: string
   apiKey: APIKeyRow
   appearances: AgentAppearances
-  agentOptions: MultiSelectDropdownOption[]
+  targetOptions: MultiSelectDropdownOption[]
   onClose: () => void
   onRevoke: () => void
   children: ReactNode
 }) {
-  const saved = apiKey.targets.map((target) => target.agentName)
-  // Keep Agents the owner can no longer use in the list, so they can still be removed.
+  const webhook = kind === "webhook"
+  const label = webhook ? "Workflows" : "Agents"
+  const [previous] = useState(apiKey.targets)
+  const saved = new Set(previous.map(targetValue))
+  // Keep inaccessible targets selectable so their owner can still remove them.
+  const available = new Set(targetOptions.map((option) => option.value))
   const options = [
-    ...agentOptions,
-    ...saved
-      .filter((name) => !agentOptions.some((option) => option.value === name))
-      .map((name) => ({
-        iconElement: <AgentAvatar appearance={appearances.get(name)} />,
-        label: name,
-        value: name,
-      })),
+    ...targetOptions,
+    ...previous
+      .filter((target) => !available.has(targetValue(target)))
+      .map((target) => targetOption(target, appearances)),
   ]
-  const [agentNames, setAgentNames] = useState(saved)
+  const [selected, setSelected] = useState([...saved])
   const [error, setError] = useState<string>()
   const [pending, startTransition] = useTransition()
-  const unchanged =
-    agentNames.length === saved.length && agentNames.every((name) => saved.includes(name))
+  const unchanged = selected.length === saved.size && selected.every((value) => saved.has(value))
   const save = () =>
     startTransition(async () => {
       const result = await setAPIKeyTargetsAction(
         { workspaceId },
         {
           keyID: apiKey.id,
-          previous: apiKey.targets,
-          targets: agentNames.map((agentName) => ({ agentName, workflowName: "" })),
+          previous,
+          targets: selected.map(parseTarget),
         }
       )
       if (result.error) return setError(result.error.message)
@@ -88,11 +96,11 @@ export function APIKeySheet({
       >
         <SheetHeader>
           <SheetTitle className="flex min-w-0 items-center gap-3">
-            <APIKeyMark />
+            <APIKeyMark kind={kind} />
             <span className="truncate">{apiKey.name}</span>
           </SheetTitle>
           <SheetDescription>
-            OpenCode key · <code>{apiKey.start}…</code>
+            {webhook ? "Webhook" : "OpenCode"} key · <code>{apiKey.start}…</code>
           </SheetDescription>
         </SheetHeader>
         <SheetBody>
@@ -125,30 +133,31 @@ export function APIKeySheet({
               </Field>
             </FieldGroup>
             {apiKey.owned ? (
-              <Field data-invalid={!agentNames.length || Boolean(error)}>
-                <FieldLabel htmlFor="api-key-targets">Agents</FieldLabel>
+              <Field data-invalid={!selected.length || Boolean(error)}>
+                <FieldLabel htmlFor="api-key-targets">{label}</FieldLabel>
                 <MultiSelectDropdown
                   id="api-key-targets"
-                  invalid={!agentNames.length || Boolean(error)}
+                  disabled={pending}
+                  invalid={!selected.length || Boolean(error)}
                   onValueChangeAction={(next) => {
-                    setAgentNames(next)
+                    setSelected(next)
                     setError(undefined)
                   }}
                   options={options}
-                  placeholder="Select Agents"
-                  searchPlaceholder="Search agents…"
-                  value={agentNames}
+                  placeholder={webhook ? "Select workflows" : "Select Agents"}
+                  searchPlaceholder={webhook ? "Search workflows…" : "Search agents…"}
+                  value={selected}
                 />
                 <FieldDescription>
-                  {agentNames.length
+                  {selected.length
                     ? "Changes apply right away. The key stays the same."
-                    : "A key must reach at least one Agent. Revoke it instead."}
+                    : `A key must reach at least one ${webhook ? "workflow" : "Agent"}. Revoke it instead.`}
                 </FieldDescription>
                 <FieldError errors={[error ? { message: error } : undefined]} />
               </Field>
             ) : (
               <Field>
-                <FieldLabel>Agents</FieldLabel>
+                <FieldLabel>{label}</FieldLabel>
                 <ul className="flex flex-col gap-2">
                   {apiKey.targets.map((target) => (
                     <li key={targetLabel(target)} className="flex min-w-0 items-center gap-2">
@@ -165,34 +174,38 @@ export function APIKeySheet({
             {children}
           </FieldGroup>
         </SheetBody>
-        <SheetFooter className="flex-row justify-between">
-          <Button variant="destructive" onClick={onRevoke}>
-            <Trash2 data-icon="inline-start" />
-            Revoke
-          </Button>
-          {apiKey.owned ? (
+        {apiKey.owned ? (
+          <SheetFooter className="flex-row justify-between">
+            <Button variant="destructive" disabled={pending} onClick={onRevoke}>
+              <Trash2 data-icon="inline-start" />
+              Revoke
+            </Button>
             <LoadingButton
               pending={pending}
-              disabled={!agentNames.length || unchanged}
+              disabled={!selected.length || unchanged}
               onClick={save}
             >
               Save
             </LoadingButton>
-          ) : null}
-        </SheetFooter>
+          </SheetFooter>
+        ) : null}
       </SheetContent>
     </Sheet>
   )
 }
 
 export function RevokeAPIKeyDialog({
+  kind,
   apiKey,
   onClose,
 }: {
+  kind: APIKeyKind
   apiKey: APIKeyRow
   onClose: () => void
 }) {
-  const reach = apiKey.targets.length === 1 ? "the Agent" : `all ${apiKey.targets.length} Agents`
+  const target = kind === "webhook" ? "workflow" : "Agent"
+  const reach =
+    apiKey.targets.length === 1 ? `the ${target}` : `all ${apiKey.targets.length} ${target}s`
   return (
     <ConfirmDeleteDialog
       open

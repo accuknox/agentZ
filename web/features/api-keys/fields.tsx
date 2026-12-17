@@ -1,9 +1,14 @@
 "use client"
 
+import { Controller, type Control, useWatch } from "react-hook-form"
 import { CircleAlert, Clock3, KeyRound, type LucideIcon } from "lucide-react"
 import { CopyButton } from "@/components/interior/copy-button"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Field, FieldLabel } from "@/components/ui/field"
+import { Field, FieldLabel, FieldDescription, FieldError } from "@/components/ui/field"
+import {
+  MultiSelectDropdown,
+  type MultiSelectDropdownOption,
+} from "@/components/ui/multi-select-dropdown"
 import { Input } from "@/components/ui/input"
 import {
   Select,
@@ -14,6 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import type { CreateAPIKeyFormValues } from "@/lib/validation/api-key"
+import { parseTarget, targetValue } from "./targets"
 
 type Expiry = CreateAPIKeyFormValues["expiresInDays"]
 
@@ -90,6 +96,78 @@ export function NewSecret({ secret }: { secret: string }) {
         </AlertDescription>
       </Alert>
       <CopyField id="api-key-secret" label="API key" value={secret} icon={KeyRound} />
+    </>
+  )
+}
+
+export function CreateKeyFields({
+  control,
+  placeholder,
+  description,
+  options,
+}: {
+  control: Control<CreateAPIKeyFormValues>
+  placeholder: string
+  description?: string
+  options?: MultiSelectDropdownOption[]
+}) {
+  const webhook = useWatch({ control, name: "type" }) === "webhook"
+  return (
+    <>
+      <Controller
+        name="name"
+        control={control}
+        render={({ field, fieldState }) => (
+          <Field data-invalid={fieldState.invalid}>
+            <FieldLabel htmlFor="api-key-name" required>
+              Name
+            </FieldLabel>
+            <Input
+              id="api-key-name"
+              {...field}
+              aria-invalid={fieldState.invalid}
+              autoComplete="off"
+              maxLength={32}
+              placeholder={placeholder}
+            />
+            {description ? <FieldDescription>{description}</FieldDescription> : null}
+            <FieldError errors={[fieldState.error]} />
+          </Field>
+        )}
+      />
+      {options ? (
+        <Controller
+          name={webhook ? "workflows" : "agentNames"}
+          control={control}
+          render={({ field, fieldState }) => (
+            <Field data-invalid={fieldState.invalid}>
+              <FieldLabel htmlFor="api-key-targets" required>
+                {webhook ? "Workflows" : "Agents"}
+              </FieldLabel>
+              <MultiSelectDropdown
+                id="api-key-targets"
+                invalid={fieldState.invalid}
+                onBlurAction={field.onBlur}
+                onValueChangeAction={(values) =>
+                  field.onChange(webhook ? values.map(parseTarget) : values)
+                }
+                options={options}
+                placeholder={webhook ? "Select workflows" : "Select Agents"}
+                searchPlaceholder={webhook ? "Search workflows…" : "Search agents…"}
+                value={field.value.map((target) =>
+                  typeof target === "string" ? target : targetValue(target)
+                )}
+              />
+              <FieldError errors={[fieldState.error]} />
+            </Field>
+          )}
+        />
+      ) : null}
+      <Controller
+        name="expiresInDays"
+        control={control}
+        render={({ field }) => <ExpiryField value={field.value} onChange={field.onChange} />}
+      />
     </>
   )
 }

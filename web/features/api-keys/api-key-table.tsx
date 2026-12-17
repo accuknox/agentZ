@@ -2,12 +2,13 @@
 
 import { useMemo, type ReactNode } from "react"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
-import { Eye, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
+import { Eye, MoreHorizontal, Pencil, Trash2, Webhook } from "lucide-react"
 import {
   AdminDataGrid,
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
 import { OpenCode } from "@/components/brand-logos/opencode"
 import { AgentAvatar } from "@/components/interior/agent-presence"
@@ -22,26 +23,30 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { cn } from "@/lib/utils"
 import type { APIKeyRow } from "@/data/api-key.queries"
-import type { AgentAppearance } from "@/lib/gateway/client"
+import { targetLabel, type AgentAppearances } from "./targets"
 
-export type AgentAppearances = ReadonlyMap<string, AgentAppearance | undefined>
+export type APIKeyKind = "opencode" | "webhook"
 
 const layout = {
-  name: { minWidth: 240, contentMaxWidth: 320 },
+  name: { minWidth: 240, contentMaxWidth: 320, lines: 2 },
   targets: { minWidth: 192, contentMaxWidth: 280, hiddenBelow: "@lg" },
+  triggered: { minWidth: 152, width: 152, hiddenBelow: "@2xl", fold: true },
   created: { minWidth: 120, width: 120, hiddenBelow: "@5xl" },
   expires: { minWidth: 120, width: 120, hiddenBelow: "@3xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
 export function APIKeyTable({
+  kind,
   keys,
   appearances,
   onOpen,
   onRevoke,
   emptyState,
 }: {
+  kind: APIKeyKind
   keys: APIKeyRow[]
   appearances: AgentAppearances
   onOpen: (key: APIKeyRow) => void
@@ -57,20 +62,32 @@ export function APIKeyTable({
         header: "Key",
         cell: ({ row: { original: key } }) => (
           <div className="flex min-w-0 items-center gap-3">
-            <APIKeyMark />
+            <APIKeyMark kind={kind} />
             <div className="flex min-w-0 flex-col gap-0.5">
               <span className="truncate font-medium">{key.name}</span>
               <code className="truncate text-xs text-muted-foreground">{key.start}…</code>
+              {kind === "webhook" ? (
+                <span
+                  className={cn("text-xs text-muted-foreground", whileHidden(layout.triggered))}
+                >
+                  Last triggered · <LastTriggered value={key.lastTriggeredAt} />
+                </span>
+              ) : null}
             </div>
           </div>
         ),
       },
       {
         id: "targets",
-        header: "Agents",
+        header: kind === "webhook" ? "Workflows" : "Agents",
         cell: ({ row }) => (
           <APIKeyTargets targets={row.original.targets} appearances={appearances} />
         ),
+      },
+      {
+        id: "triggered",
+        header: "Last triggered",
+        cell: ({ row }) => <LastTriggered value={row.original.lastTriggeredAt} />,
       },
       {
         id: "created",
@@ -107,10 +124,12 @@ export function APIKeyTable({
                     {key.owned ? <Pencil aria-hidden /> : <Eye aria-hidden />}
                     {key.owned ? "Edit access" : "View access"}
                   </DropdownMenuItem>
-                  <DropdownMenuItem variant="destructive" onSelect={() => onRevoke(key)}>
-                    <Trash2 aria-hidden />
-                    Revoke
-                  </DropdownMenuItem>
+                  {key.owned ? (
+                    <DropdownMenuItem variant="destructive" onSelect={() => onRevoke(key)}>
+                      <Trash2 aria-hidden />
+                      Revoke
+                    </DropdownMenuItem>
+                  ) : null}
                 </DropdownMenuGroup>
               </DropdownMenuContent>
             </DropdownMenu>
@@ -118,13 +137,14 @@ export function APIKeyTable({
         ),
       },
     ],
-    [appearances, onOpen, onRevoke]
+    [kind, appearances, onOpen, onRevoke]
   )
   const table = useTable({
     data: keys,
     columns,
     getRowId: (key) => key.id,
     features: adminTableFeatures,
+    state: { columnVisibility: { triggered: kind === "webhook" } },
   })
 
   return (
@@ -141,18 +161,24 @@ export function APIKeyTable({
   )
 }
 
-const skeletonColumns: ColumnDef<AdminTableFeatures, APIKeyRow>[] = [
-  { id: "name", header: "Key" },
-  { id: "targets", header: "Agents" },
-  { id: "created", header: "Created" },
-  { id: "expires", header: "Expires" },
-  { id: "actions" },
-]
-
-export function APIKeyTableSkeleton() {
+export function APIKeyTableSkeleton({ kind }: { kind: APIKeyKind }) {
   "use no memo"
 
-  const table = useTable({ data: [], columns: skeletonColumns, features: adminTableFeatures })
+  const columns: ColumnDef<AdminTableFeatures, APIKeyRow>[] = [
+    { id: "name", header: "Key" },
+    { id: "targets", header: kind === "webhook" ? "Workflows" : "Agents" },
+    { id: "triggered", header: "Last triggered" },
+    { id: "created", header: "Created" },
+    { id: "expires", header: "Expires" },
+    { id: "actions" },
+  ]
+
+  const table = useTable({
+    data: [],
+    columns,
+    features: adminTableFeatures,
+    state: { columnVisibility: { triggered: kind === "webhook" } },
+  })
   return (
     <AdminDataGrid
       ariaLabel="API keys"
@@ -167,16 +193,18 @@ export function APIKeyTableSkeleton() {
   )
 }
 
-export function APIKeyMark() {
+export function APIKeyMark({ kind }: { kind: APIKeyKind }) {
+  const Icon = kind === "webhook" ? Webhook : OpenCode
   return (
     <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
-      <OpenCode aria-hidden className="size-4" />
+      <Icon aria-hidden className="size-4" />
     </span>
   )
 }
 
-export function targetLabel({ agentName, workflowName }: APIKeyRow["targets"][number]) {
-  return workflowName ? `${agentName} / ${workflowName}` : agentName
+function LastTriggered({ value }: { value: APIKeyRow["lastTriggeredAt"] }) {
+  if (value) return <RelativeDateTime value={value} />
+  return <span className="text-muted-foreground">{value === null ? "Never" : "Unavailable"}</span>
 }
 
 function APIKeyTargets({

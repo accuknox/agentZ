@@ -24,15 +24,10 @@ import {
 } from "@/components/ui/sheet"
 import { RelativeDateTime } from "@/components/ui/table"
 import type { APIKeyRow } from "@/data/api-key.queries"
+import { parseTarget, targetKey } from "@/lib/validation/api-key"
 import { revokeAPIKeyFormAction, setAPIKeyTargetsAction } from "./actions"
 import { APIKeyMark, type APIKeyKind } from "./api-key-table"
-import {
-  targetLabel,
-  type AgentAppearances,
-  parseTarget,
-  targetOption,
-  targetValue,
-} from "./targets"
+import { targetLabel, type AgentAppearances, targetOption } from "./targets"
 
 export function APIKeySheet({
   kind,
@@ -56,13 +51,13 @@ export function APIKeySheet({
   const webhook = kind === "webhook"
   const label = webhook ? "Workflows" : "Agents"
   const [previous] = useState(apiKey.targets)
-  const saved = new Set(previous.map(targetValue))
+  const saved = new Set(previous.map(targetKey))
   // Keep inaccessible targets selectable so their owner can still remove them.
   const available = new Set(targetOptions.map((option) => option.value))
   const options = [
     ...targetOptions,
     ...previous
-      .filter((target) => !available.has(targetValue(target)))
+      .filter((target) => !available.has(targetKey(target)))
       .map((target) => targetOption(target, appearances)),
   ]
   const [selected, setSelected] = useState([...saved])

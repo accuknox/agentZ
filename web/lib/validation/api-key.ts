@@ -37,3 +37,16 @@ export const createAPIKeyFormSchema = z
   })
 
 export type CreateAPIKeyFormValues = z.infer<typeof createAPIKeyFormSchema>
+
+type APIKeyTarget = CreateAPIKeyFormValues["workflows"][number]
+
+/** targetKey identifies a key's target: an Agent, or Agent/workflow for a webhook key. */
+export function targetKey({ agentName, workflowName }: APIKeyTarget) {
+  return workflowName ? `${agentName}/${workflowName}` : agentName
+}
+
+/** parseTarget reverses targetKey. */
+export function parseTarget(key: string): APIKeyTarget {
+  const [agentName = "", workflowName = ""] = key.split("/")
+  return { agentName, workflowName }
+}

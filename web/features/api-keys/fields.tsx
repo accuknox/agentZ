@@ -18,8 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import type { CreateAPIKeyFormValues } from "@/lib/validation/api-key"
-import { parseTarget, targetValue } from "./targets"
+import { parseTarget, targetKey, type CreateAPIKeyFormValues } from "@/lib/validation/api-key"
 
 type Expiry = CreateAPIKeyFormValues["expiresInDays"]
 
@@ -111,7 +110,11 @@ export function CreateKeyFields({
   description?: string
   options?: MultiSelectDropdownOption[]
 }) {
-  const webhook = useWatch({ control, name: "type" }) === "webhook"
+  const [type, agentNames, workflows] = useWatch({
+    control,
+    name: ["type", "agentNames", "workflows"],
+  })
+  const webhook = type === "webhook"
   return (
     <>
       <Controller
@@ -154,9 +157,7 @@ export function CreateKeyFields({
                 options={options}
                 placeholder={webhook ? "Select workflows" : "Select Agents"}
                 searchPlaceholder={webhook ? "Search workflows…" : "Search agents…"}
-                value={field.value.map((target) =>
-                  typeof target === "string" ? target : targetValue(target)
-                )}
+                value={webhook ? workflows.map(targetKey) : agentNames}
               />
               <FieldError errors={[fieldState.error]} />
             </Field>

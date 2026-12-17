@@ -10,7 +10,7 @@ import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config
 import { dayjs } from "@/lib/format"
 import { getGatewayAuthToken } from "@/lib/gateway/auth"
 import { getWorkspace, listAgents, listWorkflowSummaries, type Error } from "@/lib/gateway/client"
-import type { CreateAPIKeyFormValues } from "@/lib/validation/api-key"
+import { targetKey, type CreateAPIKeyFormValues } from "@/lib/validation/api-key"
 
 type APIKeyCreator = { organizationId: string; userId: string; userName: string }
 
@@ -246,11 +246,7 @@ type APIKeyTargetInput = Pick<APIKeyTarget, "agentName" | "workflowName">
 
 const invalidKey = { code: "INVALID_FORM", message: "Invalid API key." }
 
-function targetLabel({ agentName, workflowName }: APIKeyTargetInput) {
-  return workflowName ? `${agentName}/${workflowName}` : agentName
-}
-
-/** findOwnKey reads an unrevoked OpenCode or webhook key of the owner, with its targets' labels sorted. */
+/** findOwnKey reads an unrevoked OpenCode or webhook key of the owner, with its target keys sorted. */
 async function findOwnKey(
   db: Pick<ReturnType<typeof getDB>, "select">,
   owner: APIKeyCreator,
@@ -285,7 +281,7 @@ async function findOwnKey(
     .where(eq(schema.apiKeyTargets.apiKeyId, keyID))
   return {
     type: key.configId === agentAPIKeyConfigID ? ("agent" as const) : ("webhook" as const),
-    targets: targets.map(targetLabel).toSorted(),
+    targets: targets.map(targetKey).toSorted(),
   }
 }
 
@@ -302,11 +298,11 @@ export async function setAPIKeyTargets(
   const key = await findOwnKey(getDB(), owner, workspaceId, keyID)
   if (!key) return { error: invalidKey }
 
-  const normalize = ({ agentName, workflowName }: APIKeyTargetInput) => ({
-    agentName,
-    workflowName: key.type === "agent" ? "" : workflowName,
-  })
-  const desired = new Map(targets.map(normalize).map((target) => [targetLabel(target), target]))
+  const webhook = key.type === "webhook"
+  if ([...previous, ...targets].some((target) => Boolean(target.workflowName) !== webhook)) {
+    return { error: { code: "INVALID_FORM", message: "Invalid API key targets." } }
+  }
+  const desired = new Map(targets.map((target) => [targetKey(target), target]))
   if (desired.size === 0) {
     return {
       error: {
@@ -317,7 +313,7 @@ export async function setAPIKeyTargets(
   }
   const after = [...desired.keys()].toSorted()
   if (after.join() === key.targets.join()) return {}
-  const seen = [...new Set(previous.map(normalize).map(targetLabel))].toSorted()
+  const seen = [...new Set(previous.map(targetKey))].toSorted()
   if (seen.join() !== key.targets.join()) {
     return {
       error: {

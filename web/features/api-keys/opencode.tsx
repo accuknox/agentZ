@@ -256,6 +256,40 @@ function KeySourceField({
   )
 }
 
+function SubmitLabel({
+  mobile,
+  existing,
+  agentName,
+}: {
+  mobile: boolean
+  existing?: APIKeyRow
+  agentName: string
+}) {
+  if (mobile) {
+    return (
+      <>
+        <ScanLine data-icon="inline-start" />
+        Show QR code
+      </>
+    )
+  }
+  if (!existing) {
+    return (
+      <>
+        <KeyRound data-icon="inline-start" />
+        Create key
+      </>
+    )
+  }
+  if (reaches(existing, agentName)) return "Show setup steps"
+  return (
+    <>
+      <Plus data-icon="inline-start" />
+      Add {agentName}
+    </>
+  )
+}
+
 export function CreateOpenCodeKeySheet({
   workspaceId,
   agentName,
@@ -432,24 +466,7 @@ export function CreateOpenCodeKeySheet({
             </SheetBody>
             <SheetFooter>
               <LoadingButton pending={pending} type="submit">
-                {mobile ? (
-                  <>
-                    <ScanLine data-icon="inline-start" />
-                    Show QR code
-                  </>
-                ) : !existing ? (
-                  <>
-                    <KeyRound data-icon="inline-start" />
-                    Create key
-                  </>
-                ) : reaches(existing, agentName) ? (
-                  "Show setup steps"
-                ) : (
-                  <>
-                    <Plus data-icon="inline-start" />
-                    Add {agentName}
-                  </>
-                )}
+                <SubmitLabel mobile={mobile} existing={existing} agentName={agentName} />
               </LoadingButton>
             </SheetFooter>
           </form>

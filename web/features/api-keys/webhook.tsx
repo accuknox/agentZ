@@ -31,12 +31,16 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { APIKeyRow } from "@/data/api-key.queries"
 import type { Agent } from "@/lib/gateway/client"
-import { createAPIKeyFormSchema, type CreateAPIKeyFormValues } from "@/lib/validation/api-key"
+import {
+  createAPIKeyFormSchema,
+  targetKey,
+  type CreateAPIKeyFormValues,
+} from "@/lib/validation/api-key"
 import { createAPIKeyFormAction } from "./actions"
 import { APIKeyMark } from "./api-key-table"
 import { APIKeysSection } from "./api-keys-section"
 import { CopyField, CreateKeyFields, NewSecret } from "./fields"
-import { targetLabel, targetOption, targetValue, type AgentAppearances } from "./targets"
+import { targetLabel, targetOption, type AgentAppearances } from "./targets"
 
 type Workflow = CreateAPIKeyFormValues["workflows"][number]
 
@@ -214,8 +218,8 @@ function WebhookSnippets({
   origin: string
   appearances: AgentAppearances
 }) {
-  const [selected, setSelected] = useState(targetValue(current))
-  const workflow = workflows.find((item) => targetValue(item) === selected) ?? workflows[0]
+  const [selected, setSelected] = useState(targetKey(current))
+  const workflow = workflows.find((item) => targetKey(item) === selected) ?? workflows[0]
   if (!workflow) return null
   const url = webhookURL(origin, workflow)
   const commands = {
@@ -240,14 +244,14 @@ requests.post(
     <Field>
       <FieldLabel>Trigger a run</FieldLabel>
       {workflows.length > 1 ? (
-        <Select value={targetValue(workflow)} onValueChange={setSelected}>
+        <Select value={targetKey(workflow)} onValueChange={setSelected}>
           <SelectTrigger aria-label="Workflow" className="w-full">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
             <SelectGroup>
               {workflows.map((item) => (
-                <SelectItem key={targetValue(item)} value={targetValue(item)}>
+                <SelectItem key={targetKey(item)} value={targetKey(item)}>
                   <AgentAvatar appearance={appearances.get(item.agentName)} />
                   {targetLabel(item)}
                 </SelectItem>

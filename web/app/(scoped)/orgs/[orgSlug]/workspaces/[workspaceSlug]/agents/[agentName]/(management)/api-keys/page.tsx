@@ -6,6 +6,7 @@ import { listAgentAPIKeysCachedQuery } from "@/data/api-key.queries"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { resolveWorkspace } from "@/data/workspaces"
 import { AgentAPIKeys, AgentAPIKeysSkeleton } from "@/features/agents/agent-api-keys"
+import { getEnv } from "@/lib/env"
 import { gatewayBaseURL } from "@/lib/gateway/base-url"
 
 export const metadata = { title: "API keys" }
@@ -38,6 +39,7 @@ async function AgentAPIKeysContent({ params }: Props) {
   if (!agent.data.capabilities.use) return <AdministrationState kind="forbidden" />
   if (agents.error) return <RequestError title="Could not load agents" error={agents.error} />
 
+  const mobileURL = getEnv().OPENCODE_BASE_URL
   return (
     <>
       <RememberRoute />
@@ -48,6 +50,7 @@ async function AgentAPIKeysContent({ params }: Props) {
           .filter((item) => item.capabilities.use)
           .map(({ name, appearance }) => ({ name, appearance }))}
         keys={keys}
+        mobileURL={mobileURL && new URL(mobileURL).origin}
         serverURL={`${gatewayBaseURL()}/api/opencode/${encodeURIComponent(agentName)}`}
       />
     </>

@@ -19,12 +19,14 @@ export function AgentAPIKeys({
   agents,
   keys,
   serverURL,
+  mobileURL,
 }: {
   workspaceId: string
   agentName: string
   agents: Pick<Agent, "name" | "appearance">[]
   keys: APIKeyRow[]
   serverURL: string
+  mobileURL?: string
 }) {
   const [creating, setCreating] = useState(false)
   const [openID, setOpenID] = useState<string>()
@@ -55,7 +57,7 @@ export function AgentAPIKeys({
               kind="welcome"
               icon={KeyRound}
               title="No API keys"
-              description={`Create a key to chat with ${agentName} from OpenCode on your desktop or terminal.`}
+              description={`Create a key to chat with ${agentName} from OpenCode.`}
             />
           </div>
         }
@@ -69,6 +71,8 @@ export function AgentAPIKeys({
             label: agent.name,
             value: agent.name,
           }))}
+          keys={keys}
+          mobileURL={mobileURL}
           serverURL={serverURL}
           onClose={() => setCreating(false)}
         />
@@ -80,7 +84,7 @@ export function AgentAPIKeys({
           onClose={() => setOpenID(undefined)}
           onRevoke={() => revoke(opened)}
         >
-          <OpenCodeKeySetup serverURL={serverURL} />
+          <OpenCodeKeySetup serverURL={serverURL} mobileURL={mobileURL} agentName={agentName} />
         </APIKeySheet>
       ) : null}
       {revoking ? (
@@ -110,8 +114,7 @@ function APIKeysSection({ action, children }: { action: ReactNode; children: Rea
             API keys
           </h2>
           <p className="max-w-lg text-sm text-muted-foreground">
-            Chat with this Agent from OpenCode on your desktop or terminal. One key can reach
-            several Agents.
+            Chat with this Agent from OpenCode. One key can reach several Agents.
           </p>
         </div>
         {action}

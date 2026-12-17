@@ -3,7 +3,7 @@
 import { useState, useTransition } from "react"
 import { Controller, useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { ArrowUpRight, CircleAlert, KeyRound } from "lucide-react"
+import { ArrowUpRight, CircleAlert, KeyRound, ScanLine } from "lucide-react"
 import { OpenCode } from "@/components/brand-logos/opencode"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { SetupCommand } from "@/components/interior/setup-command"
@@ -33,54 +33,93 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import type { APIKeyRow } from "@/data/api-key.queries"
 import { createAPIKeyFormSchema, type CreateAPIKeyFormValues } from "@/lib/validation/api-key"
 import { createAPIKeyFormAction } from "./actions"
 import { CopyField, ExpiryField, NewSecret } from "./fields"
+import { MobileKeySetup, MobilePairing, type Pairing } from "./opencode-mobile"
+import { createOpenCodePairingAction } from "./pairing"
 
 const connectionTypes = {
-  desktop: { label: "OpenCode desktop", hint: "macOS, Windows and Linux" },
-  cli: { label: "OpenCode CLI", hint: "Terminal, TUI and scripts" },
+  mobile: { label: "OpenCode mobile", hint: "iOS and Android", placeholder: "e.g. Work phone" },
+  desktop: {
+    label: "OpenCode desktop",
+    hint: "macOS, Windows and Linux",
+    placeholder: "e.g. Work laptop",
+  },
+  cli: { label: "OpenCode CLI", hint: "Terminal, TUI and scripts", placeholder: "e.g. CI" },
 }
 
 type ConnectionType = keyof typeof connectionTypes
 
 function ConnectionTypeField({
   value,
+  disabled,
+  mobileURL,
   onChange,
 }: {
   value: ConnectionType
+  disabled?: boolean
+  mobileURL?: string
   onChange: (value: ConnectionType) => void
 }) {
   return (
     <Field>
       <FieldLabel htmlFor="opencode-connection-type">Connection type</FieldLabel>
-      <Select value={value} onValueChange={(next) => onChange(next as ConnectionType)}>
+      <Select
+        disabled={disabled}
+        value={value}
+        onValueChange={(next) => onChange(next as ConnectionType)}
+      >
         <SelectTrigger id="opencode-connection-type" className="w-full">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
-            {Object.entries(connectionTypes).map(([type, { label, hint }]) => (
-              <SelectItem key={type} value={type}>
-                <OpenCode aria-hidden className="size-4 shrink-0" />
-                {label}
-                <span className="text-muted-foreground">{hint}</span>
-              </SelectItem>
-            ))}
+            {Object.entries(connectionTypes)
+              .filter(([type]) => type !== "mobile" || mobileURL)
+              .map(([type, { label, hint }]) => (
+                <SelectItem key={type} value={type}>
+                  <OpenCode aria-hidden className="size-4 shrink-0" />
+                  {label}
+                  <span className="text-muted-foreground">{hint}</span>
+                </SelectItem>
+              ))}
           </SelectGroup>
         </SelectContent>
       </Select>
+      {!mobileURL ? (
+        <FieldDescription>
+          Mobile needs an OpenCode hostname. Ask an administrator to set one up.
+        </FieldDescription>
+      ) : null}
     </Field>
   )
 }
 
 /** OpenCodeKeySetup repeats the setup steps for a key whose secret is no longer shown. */
-export function OpenCodeKeySetup({ serverURL }: { serverURL: string }) {
+export function OpenCodeKeySetup({
+  serverURL,
+  mobileURL,
+  agentName,
+}: {
+  serverURL: string
+  mobileURL?: string
+  agentName: string
+}) {
   const [connectionType, setConnectionType] = useState<ConnectionType>("desktop")
   return (
     <>
-      <ConnectionTypeField value={connectionType} onChange={setConnectionType} />
-      <OpenCodeSetup connectionType={connectionType} serverURL={serverURL} />
+      <ConnectionTypeField
+        value={connectionType}
+        mobileURL={mobileURL}
+        onChange={setConnectionType}
+      />
+      {connectionType === "mobile" && mobileURL ? (
+        <MobileKeySetup mobileURL={mobileURL} agentName={agentName} />
+      ) : (
+        <OpenCodeSetup connectionType={connectionType} serverURL={serverURL} />
+      )}
     </>
   )
 }
@@ -159,16 +198,22 @@ export function CreateOpenCodeKeySheet({
   workspaceId,
   agentName,
   agentOptions,
+  keys,
+  mobileURL,
   serverURL,
   onClose,
 }: {
   workspaceId: string
   agentName: string
   agentOptions: MultiSelectDropdownOption[]
+  keys: APIKeyRow[]
+  mobileURL?: string
   serverURL: string
   onClose: () => void
 }) {
   const [connectionType, setConnectionType] = useState<ConnectionType>("desktop")
+  const mobile = connectionType === "mobile"
+  const [pairing, setPairing] = useState<Pairing>()
   const [secret, setSecret] = useState<string>()
   const [pending, startTransition] = useTransition()
   const form = useForm<CreateAPIKeyFormValues>({
@@ -183,6 +228,21 @@ export function CreateOpenCodeKeySheet({
   })
   const submit = form.handleSubmit((values) =>
     startTransition(async () => {
+      if (mobile) {
+        const { name, expiresInDays } = values
+        const startedAt = Date.now()
+        const result = await createOpenCodePairingAction(
+          { workspaceId },
+          { agentName, name, expiresInDays }
+        )
+        if (result.error) {
+          setPairing(undefined)
+          form.setError("root", { message: result.error.message })
+          return
+        }
+        setPairing({ name, startedAt, url: result.url })
+        return
+      }
       const result = await createAPIKeyFormAction({ workspaceId }, values)
       if (!result.key) {
         form.setError("root", { message: result.error?.message })
@@ -196,14 +256,27 @@ export function CreateOpenCodeKeySheet({
     <Sheet open onOpenChange={(open) => !open && !pending && onClose()}>
       <SheetContent size="md">
         <SheetHeader>
-          <SheetTitle>{secret ? "Copy your key" : "Create API key"}</SheetTitle>
+          <SheetTitle>
+            {pairing ? "Scan with OpenCode" : secret ? "Copy your key" : "Create API key"}
+          </SheetTitle>
           <SheetDescription>
-            {secret
-              ? "This key is shown once. Store it in your password manager."
-              : `Chat with ${agentName} from OpenCode on your desktop or terminal.`}
+            {pairing
+              ? "The code works once and expires in 5 minutes. Your key never appears on screen."
+              : secret
+                ? "This key is shown once. Store it in your password manager."
+                : `Chat with ${agentName} from OpenCode.`}
           </SheetDescription>
         </SheetHeader>
-        {secret ? (
+        {pairing ? (
+          <MobilePairing
+            key={pairing.startedAt}
+            pairing={pairing}
+            keys={keys}
+            pending={pending}
+            onRenew={submit}
+            onClose={onClose}
+          />
+        ) : secret ? (
           <>
             <SheetBody>
               <FieldGroup>
@@ -225,7 +298,15 @@ export function CreateOpenCodeKeySheet({
           <form className="flex min-h-0 flex-1 flex-col" onSubmit={submit} noValidate>
             <SheetBody>
               <FieldGroup>
-                <ConnectionTypeField value={connectionType} onChange={setConnectionType} />
+                <ConnectionTypeField
+                  value={connectionType}
+                  disabled={pending}
+                  mobileURL={mobileURL}
+                  onChange={(next) => {
+                    if (next === "mobile") form.setValue("agentNames", [agentName])
+                    setConnectionType(next)
+                  }}
+                />
                 <Controller
                   name="name"
                   control={form.control}
@@ -240,34 +321,42 @@ export function CreateOpenCodeKeySheet({
                         aria-invalid={fieldState.invalid}
                         autoComplete="off"
                         maxLength={32}
-                        placeholder={connectionType === "cli" ? "e.g. CI" : "e.g. Work laptop"}
+                        placeholder={connectionTypes[connectionType].placeholder}
                       />
+                      {mobile ? (
+                        <FieldDescription>
+                          Each phone gets its own key for {agentName}, so you can revoke it
+                          separately.
+                        </FieldDescription>
+                      ) : null}
                       <FieldError errors={[fieldState.error]} />
                     </Field>
                   )}
                 />
-                <Controller
-                  name="agentNames"
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <Field data-invalid={fieldState.invalid}>
-                      <FieldLabel htmlFor="api-key-agents" required>
-                        Agents
-                      </FieldLabel>
-                      <MultiSelectDropdown
-                        id="api-key-agents"
-                        invalid={fieldState.invalid}
-                        onBlurAction={field.onBlur}
-                        onValueChangeAction={field.onChange}
-                        options={agentOptions}
-                        placeholder="Select Agents"
-                        searchPlaceholder="Search agents…"
-                        value={field.value}
-                      />
-                      <FieldError errors={[fieldState.error]} />
-                    </Field>
-                  )}
-                />
+                {!mobile ? (
+                  <Controller
+                    name="agentNames"
+                    control={form.control}
+                    render={({ field, fieldState }) => (
+                      <Field data-invalid={fieldState.invalid}>
+                        <FieldLabel htmlFor="api-key-agents" required>
+                          Agents
+                        </FieldLabel>
+                        <MultiSelectDropdown
+                          id="api-key-agents"
+                          invalid={fieldState.invalid}
+                          onBlurAction={field.onBlur}
+                          onValueChangeAction={field.onChange}
+                          options={agentOptions}
+                          placeholder="Select Agents"
+                          searchPlaceholder="Search agents…"
+                          value={field.value}
+                        />
+                        <FieldError errors={[fieldState.error]} />
+                      </Field>
+                    )}
+                  />
+                ) : null}
                 <Controller
                   name="expiresInDays"
                   control={form.control}
@@ -285,8 +374,12 @@ export function CreateOpenCodeKeySheet({
             </SheetBody>
             <SheetFooter>
               <LoadingButton pending={pending} type="submit">
-                <KeyRound data-icon="inline-start" />
-                Create key
+                {mobile ? (
+                  <ScanLine data-icon="inline-start" />
+                ) : (
+                  <KeyRound data-icon="inline-start" />
+                )}
+                {mobile ? "Show QR code" : "Create key"}
               </LoadingButton>
             </SheetFooter>
           </form>

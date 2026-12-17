@@ -63,7 +63,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, pool, definition, nil, err))
 	}
 	if len(issues) > 0 {
-		err := fmt.Errorf("pool configuration is invalid: %s", issues[0].Message)
+		err := invalidPoolError(issues[0].Message)
 		cleanupErr := r.reconcileCredentialProjections(ctx, pool, inference.PoolDefinition{})
 		if cleanupErr != nil {
 			return ctrl.Result{}, errors.Join(err, cleanupErr, r.updateStatus(ctx, pool, definition, nil, err))
@@ -111,6 +111,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, pool, definition, backend, err))
 	}
 	return ctrl.Result{}, r.updateStatus(ctx, pool, definition, backend, nil)
+}
+
+type invalidPoolError string
+
+func (e invalidPoolError) Error() string {
+	return "Pool configuration is invalid: " + string(e)
 }
 
 // SetupWithManager registers Pool watches and owned backends.
@@ -405,26 +411,32 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 
 		acceptedStatus := metav1.ConditionTrue
 		acceptedReason := "Accepted"
-		acceptedMessage := "pool configuration is valid"
-		if reconcileErr != nil {
+		acceptedMessage := "Pool configuration is valid"
+		var invalid invalidPoolError
+		switch {
+		case errors.As(reconcileErr, &invalid):
+			acceptedStatus = metav1.ConditionFalse
+			acceptedReason = "Invalid"
+			acceptedMessage = invalid.Error()
+		case reconcileErr != nil:
 			acceptedStatus = metav1.ConditionFalse
 			acceptedReason = "ReconcileFailed"
-			acceptedMessage = reconcileErr.Error()
+			acceptedMessage = "Pool configuration could not be applied. It is retried automatically."
 		}
 		generation := current.Generation
 		acceptedType := string(agentzv1alpha1.InferencePoolConditionAccepted)
 		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(generation, acceptedType, acceptedStatus, acceptedReason, acceptedMessage))
 		backendStatus := metav1.ConditionFalse
 		backendReason := "BackendPending"
-		backendMessage := "waiting for AgentGateway to accept the backend"
+		backendMessage := "Model routing is being prepared"
 		switch {
 		case accepted:
 			backendStatus = metav1.ConditionTrue
 			backendReason = "BackendAccepted"
-			backendMessage = "AgentGateway accepted the backend"
+			backendMessage = "Model routing is ready"
 		case backendRejected:
 			backendReason = "BackendRejected"
-			backendMessage = "AgentGateway rejected the backend"
+			backendMessage = "Model routing could not be configured"
 		}
 		backendType := string(agentzv1alpha1.InferencePoolConditionBackendReady)
 		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(generation, backendType, backendStatus, backendReason, backendMessage))

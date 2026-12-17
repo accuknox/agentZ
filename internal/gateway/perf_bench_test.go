@@ -328,8 +328,10 @@ func (benchmarkUpstream) RoundTrip(req *http.Request) (*http.Response, error) {
 func (g *benchmarkGateway) seedDelegation(b *testing.B, inherited, guarded bool) string {
 	b.Helper()
 	ns := g.sql.workspace.Namespace
+	scope := gatewayapi.ResourceScopeWorkspace
 	if inherited {
 		ns = api.ScopeNamespace(api.ResourceScopeOrganisation, testOrganizationID)
+		scope = gatewayapi.ResourceScopeOrganisation
 	}
 	provider := &api.InferenceProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "selected", Namespace: ns, UID: "original"},
@@ -343,11 +345,10 @@ func (g *benchmarkGateway) seedDelegation(b *testing.B, inherited, guarded bool)
 		b.Fatal(err)
 	}
 	model := gatewayapi.DelegationModel{
-		Id:          testWorkspaceID + "/original/model",
+		Id:          delegationModelID(testWorkspaceID, provider.UID, "model"),
 		WorkspaceId: testWorkspaceID,
 		Provider:    provider.Name,
-		Namespace:   ns,
-		Uid:         string(provider.UID),
+		Scope:       scope,
 		Model:       "model",
 	}
 	selection, err := json.Marshal(gatewayapi.DelegationCatalog{Models: []gatewayapi.DelegationModel{model}})

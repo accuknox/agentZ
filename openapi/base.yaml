@@ -1166,9 +1166,9 @@ paths:
       operationId: createWorkspace
       summary: Create a Workspace.
       description: >
-        Creates the complete relational Workspace aggregate and starts
-        cluster provisioning. Only an active Superadmin may create a
-        Workspace or assign its initial Workspace Admins.
+        Creates the Workspace and starts provisioning it. Only an active
+        Superadmin may create a Workspace or assign its initial Workspace
+        Admins.
       tags: [workspaces]
       requestBody:
         required: true
@@ -2156,7 +2156,7 @@ paths:
     get:
       operationId: getAgentActivity
       summary: Report whether anything is in flight for an Agent.
-      description: Internal to the Agent controller, which keeps an Agent awake while this reports work.
+      description: Used to keep an Agent awake while it reports work.
       tags: [agents]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -2180,7 +2180,7 @@ paths:
     post:
       operationId: wakeAgent
       summary: Wake a sleeping Agent.
-      description: Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+      description: Records Agent activity, at most once a minute, so a sleeping Agent starts and an awake one stays up.
       tags: [agents]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -3151,8 +3151,7 @@ paths:
       summary: Create a secret for an agent.
       description: >
         Creates a static or OAuth-backed secret for the agent. Secret values
-        are stored only in OpenBao. OAuth secrets keep refresh lifecycle state
-        in the Secret CRD status.
+        are write-only and never returned by the API.
       tags: [secrets]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -3246,7 +3245,7 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: A secret is awaiting its cleanup finalizer. Retry shortly.
+          description: A previous version of this secret is still being removed. Retry shortly.
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Error'}
@@ -3376,8 +3375,8 @@ paths:
       operationId: createInferenceProviderOAuthTicket
       summary: Store subscription credentials and return a single-use provider ticket.
       description: >
-        Credential material is written directly to OpenBao and is never
-        included in this or any later API response.
+        Credential material is stored securely and is never included in this
+        or any later API response.
       tags: [inference]
       security:
       - GatewayBearer: [inference_provider.create]
@@ -3411,8 +3410,8 @@ paths:
       operationId: reauthenticateInferenceProviderOAuthTicket
       summary: Store subscription credentials and return a single-use provider ticket.
       description: >
-        Credential material is written directly to OpenBao and is never
-        included in this or any later API response.
+        Credential material is stored securely and is never included in this
+        or any later API response.
       tags: [inference]
       security:
       - GatewayBearer: [inference_provider.modify]
@@ -4425,8 +4424,7 @@ paths:
       operationId: createWorkflowSchedule
       summary: Create a workflow schedule.
       description: >
-        Creates a WorkflowSchedule resource for an agent-workflow pair. The
-        gateway forwards schedule validation to the existing Kubernetes webhook.
+        Creates a WorkflowSchedule for an agent-workflow pair.
       tags: [workflow-schedules]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -5086,7 +5084,7 @@ paths:
       - {name: workflowName, in: path, required: true, schema: {type: string}}
       - {name: runName, in: path, required: true, schema: {type: string}}
       responses:
-        '204': {description: The delivery binding or completion receipt is reconciled.}
+        '204': {description: The delivery binding or completion receipt is recorded.}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
@@ -5199,7 +5197,7 @@ paths:
     post:
       operationId: submitSteps
       summary: Submit a set of steps.
-      description: Validate the whole request and submit independent connected components as separate Argo Workflows. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
+      description: Validate the whole request and submit independent connected components as separate batches. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -5278,7 +5276,7 @@ paths:
     get:
       operationId: getSteps
       summary: Inspect step attempts.
-      description: Read batches, attempts and admission state from Argo and Kueue. Request detail to inspect definitions.
+      description: Read batches, attempts and queue state. Request detail to inspect definitions.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -7164,8 +7162,7 @@ components:
         state: {type: string, enum: [Pending, Ready, Error]}
         revision: {type: string}
         message: {type: string}
-        observedGeneration: {type: integer, format: int64}
-      required: [state, revision, message, observedGeneration]
+      required: [state, revision, message]
     GuardrailConnectionInput:
       type: object
       additionalProperties: false
@@ -7506,11 +7503,7 @@ components:
           description: API key that authenticated the request, or empty for OAuth access.
         user_id:
           type: string
-        resource_namespace:
-          type: string
         resource_name:
-          type: string
-        resource_uid:
           type: string
         resource_kind:
           type: string
@@ -7548,9 +7541,7 @@ components:
       - grant_id
       - api_key_id
       - user_id
-      - resource_namespace
       - resource_name
-      - resource_uid
       - resource_kind
       - target_id
       - reasoning_tokens
@@ -7680,7 +7671,7 @@ components:
     DelegationModel:
       type: object
       additionalProperties: false
-      required: [id, workspace_id, namespace, provider, provider_display_name, uid, model, model_display_name]
+      required: [id, workspace_id, scope, provider, provider_display_name, model, model_display_name]
       properties:
         provider_kind:
           $ref: '#/components/schemas/InferenceProviderKind'
@@ -7692,22 +7683,20 @@ components:
             $ref: '#/components/schemas/DelegationAPICompatibility'
         id: {type: string, minLength: 1}
         workspace_id: {type: string, minLength: 1}
-        namespace: {type: string, minLength: 1}
+        scope: {$ref: '#/components/schemas/ResourceScope'}
         provider: {type: string, minLength: 1}
         provider_display_name: {type: string}
-        uid: {type: string, minLength: 1}
         model: {type: string, minLength: 1}
         model_display_name: {type: string}
     DelegationMCP:
       type: object
       additionalProperties: false
-      required: [id, workspace_id, namespace, connection, uid, tools, prompts, resources]
+      required: [id, workspace_id, scope, connection, tools, prompts, resources]
       properties:
         id: {type: string, minLength: 1}
         workspace_id: {type: string, minLength: 1}
-        namespace: {type: string, minLength: 1}
+        scope: {$ref: '#/components/schemas/ResourceScope'}
         connection: {type: string, minLength: 1}
-        uid: {type: string, minLength: 1}
         tools: {type: array, uniqueItems: true, items: {type: string, minLength: 1}}
         prompts: {type: array, uniqueItems: true, items: {type: string, minLength: 1}}
         resources: {type: array, uniqueItems: true, items: {type: string, minLength: 1}}
@@ -8302,20 +8291,6 @@ components:
       type: string
       enum: [BOOTSTRAPPING, READY, FAILED]
 
-    TenantCondition:
-      type: object
-      required: [type, status, reason, message]
-      properties:
-        type:
-          type: string
-        status:
-          type: string
-          enum: ['True', 'False', 'Unknown']
-        reason:
-          type: string
-        message:
-          type: string
-
     ResourceCapabilities:
       type: object
       additionalProperties: false
@@ -8372,7 +8347,7 @@ components:
 
     Tenant:
       type: object
-      required: [organization_id, namespace, ready, phase, conditions, skill_capabilities, mcp_connection_capabilities, sandbox_capabilities, inference_provider_capabilities, inference_pool_capabilities, guardrail_connection_capabilities, guardrail_policy_capabilities, guardrail_event_capabilities]
+      required: [organization_id, ready, phase, skill_capabilities, mcp_connection_capabilities, sandbox_capabilities, inference_provider_capabilities, inference_pool_capabilities, guardrail_connection_capabilities, guardrail_policy_capabilities, guardrail_event_capabilities]
       properties:
         allow_claude_subscription:
           type: boolean
@@ -8385,16 +8360,10 @@ components:
           $ref: '#/components/schemas/ResourceCapabilities'
         organization_id:
           type: string
-        namespace:
-          type: string
         ready:
           type: boolean
         phase:
           $ref: '#/components/schemas/TenantPhase'
-        conditions:
-          type: array
-          items:
-            $ref: '#/components/schemas/TenantCondition'
         skill_capabilities:
           $ref: '#/components/schemas/ResourceCapabilities'
         mcp_connection_capabilities:
@@ -8432,8 +8401,6 @@ components:
           type: string
         slug:
           type: string
-        namespace:
-          type: string
         state:
           $ref: '#/components/schemas/WorkspaceState'
         provisioning_attempt:
@@ -8459,7 +8426,6 @@ components:
       - id
       - name
       - slug
-      - namespace
       - state
       - provisioning_attempt
       - workspace_admin_count
@@ -10438,9 +10404,6 @@ components:
           type: integer
           format: int64
           minimum: 1
-        storage_path:
-          type: string
-          minLength: 1
         agents:
           type: array
           items:
@@ -10463,7 +10426,6 @@ components:
       - last_modified_by
       - description
       - version
-      - storage_path
       - agents
       - sandboxes
       - created_at
@@ -10709,10 +10671,7 @@ components:
           type: integer
           format: int64
           minimum: 1
-        storage_path:
-          type: string
-          minLength: 1
-      required: [name, description, version, storage_path]
+      required: [name, description, version]
 
     UpdateSkillRequest:
       type: object
@@ -12056,10 +12015,6 @@ components:
         ingested_at:
           type: string
           format: date-time
-        pod_namespace:
-          type: string
-        pod_name:
-          type: string
         process:
           type: string
         parent_process:
@@ -12068,20 +12023,15 @@ components:
           type: string
         action:
           $ref: '#/components/schemas/ObservabilityAction'
-        source:
-          type: string
       required:
       - id
       - agent_name
       - event_time
       - ingested_at
-      - pod_namespace
-      - pod_name
       - process
       - parent_process
       - command_invocation
       - action
-      - source
 
     ProcessObservabilityEventAggregated:
       type: object
@@ -12100,8 +12050,6 @@ components:
           type: string
         action:
           $ref: '#/components/schemas/ObservabilityAction'
-        source:
-          type: string
         occurrences:
           type: integer
           format: int64
@@ -12113,7 +12061,6 @@ components:
       - parent_process
       - command_invocation
       - action
-      - source
       - occurrences
 
     ListFileObservabilityResponse:
@@ -12156,10 +12103,6 @@ components:
         ingested_at:
           type: string
           format: date-time
-        pod_namespace:
-          type: string
-        pod_name:
-          type: string
         file_path_accessed:
           type: string
         process:
@@ -12168,20 +12111,15 @@ components:
           type: string
         action:
           $ref: '#/components/schemas/ObservabilityAction'
-        source:
-          type: string
       required:
       - id
       - agent_name
       - event_time
       - ingested_at
-      - pod_namespace
-      - pod_name
       - file_path_accessed
       - process
       - command_invocation
       - action
-      - source
 
     FileObservabilityEventAggregated:
       type: object
@@ -12200,8 +12138,6 @@ components:
           type: string
         action:
           $ref: '#/components/schemas/ObservabilityAction'
-        source:
-          type: string
         occurrences:
           type: integer
           format: int64
@@ -12213,7 +12149,6 @@ components:
       - process
       - command_invocation
       - action
-      - source
       - occurrences
 
     ListNetworkObservabilityResponse:
@@ -12256,10 +12191,6 @@ components:
         ingested_at:
           type: string
           format: date-time
-        pod_namespace:
-          type: string
-        pod_name:
-          type: string
         destination_domain:
           type: string
         destination_ip:
@@ -12272,21 +12203,16 @@ components:
           type: string
         action:
           $ref: '#/components/schemas/ObservabilityAction'
-        source:
-          type: string
       required:
       - id
       - agent_name
       - event_time
       - ingested_at
-      - pod_namespace
-      - pod_name
       - destination_domain
       - destination_ip
       - destination_port
       - protocol
       - action
-      - source
 
     NetworkObservabilityEventAggregated:
       type: object
@@ -12309,8 +12235,6 @@ components:
           type: string
         action:
           $ref: '#/components/schemas/ObservabilityAction'
-        source:
-          type: string
         occurrences:
           type: integer
           format: int64
@@ -12323,7 +12247,6 @@ components:
       - destination_port
       - protocol
       - action
-      - source
       - occurrences
 
     WatchAgentsRequest:
@@ -12405,7 +12328,7 @@ components:
         with a leading "*." or "**.", exact public IPv4/IPv6 address, or public
         IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while
         "**." matches any subdomain depth. Wildcards do not match the apex
-        domain. Private, reserved and in-cluster destinations are rejected.
+        domain. Private, reserved and internal destinations are rejected.
 
     SecretType:
       type: string
@@ -12877,7 +12800,7 @@ components:
     InferenceProviderFormat:
       type: object
       additionalProperties: false
-      description: An AgentGateway custom provider format and its optional upstream path.
+      description: A custom provider format and its optional upstream path.
       x-go-type: agentgatewayv1alpha1.ProviderFormatConfig
       x-go-type-import: {path: github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway, name: agentgatewayv1alpha1}
       properties:

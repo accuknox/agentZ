@@ -609,23 +609,21 @@ func (s *Service) mcpConnectionStatus(conn agentzv1alpha1.MCPConnection) (gatewa
 	notAccepted := accepted != nil && accepted.Status == metav1.ConditionFalse
 	conditionDegraded := degraded != nil && degraded.Status == metav1.ConditionTrue
 	if stateDegraded || notAccepted || conditionDegraded {
-		message := statusConditionMessage(mcpInternalErrorMessage, degraded, accepted)
-		return gatewayapi.MCPConnectionLifecycleError, gatewayapi.MCPConnectionReasonInternalError, message
+		return gatewayapi.MCPConnectionLifecycleError, gatewayapi.MCPConnectionReasonInternalError, mcpInternalErrorMessage
 	}
 	if conn.Status.LastProbeTime == nil {
-		message := statusConditionMessage("Status check pending", probeHealthy, accepted)
+		message := statusConditionMessage("Status check pending", probeHealthy)
 		return gatewayapi.MCPConnectionLifecycleAccepted, gatewayapi.MCPConnectionReasonProbePending, message
 	}
 	probeStale := time.Since(conn.Status.LastProbeTime.Time) > s.cfg.MCPProbeStaleAfter
 	probePending := probeHealthy == nil || probeHealthy.Status == metav1.ConditionUnknown
 	if probeStale || probePending {
-		message := statusConditionMessage("Status check pending", probeHealthy, accepted)
+		message := statusConditionMessage("Status check pending", probeHealthy)
 		return gatewayapi.MCPConnectionLifecycleAccepted, gatewayapi.MCPConnectionReasonProbePending, message
 	}
 
 	if probeHealthy.Status == metav1.ConditionTrue {
-		message := statusConditionMessage("Ready", probeHealthy, accepted)
-		return gatewayapi.MCPConnectionLifecycleReady, gatewayapi.MCPConnectionReasonReady, message
+		return gatewayapi.MCPConnectionLifecycleReady, gatewayapi.MCPConnectionReasonReady, "Ready"
 	}
 
 	switch {

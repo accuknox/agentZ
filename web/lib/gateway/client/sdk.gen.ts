@@ -1391,7 +1391,7 @@ export const listWorkspaces = <ThrowOnError extends boolean = false>(
 /**
  * Create a Workspace.
  *
- * Creates the complete relational Workspace aggregate and starts cluster provisioning. Only an active Superadmin may create a Workspace or assign its initial Workspace Admins.
+ * Creates the Workspace and starts provisioning it. Only an active Superadmin may create a Workspace or assign its initial Workspace Admins.
  *
  */
 export const createWorkspace = <ThrowOnError extends boolean = false>(
@@ -1911,7 +1911,7 @@ export const deleteAgentShare = <ThrowOnError extends boolean = false>(
 /**
  * Report whether anything is in flight for an Agent.
  *
- * Internal to the Agent controller, which keeps an Agent awake while this reports work.
+ * Used to keep an Agent awake while it reports work.
  */
 export const getAgentActivity = <ThrowOnError extends boolean = false>(
   options: Options<GetAgentActivityData, ThrowOnError>
@@ -1925,7 +1925,7 @@ export const getAgentActivity = <ThrowOnError extends boolean = false>(
 /**
  * Wake a sleeping Agent.
  *
- * Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+ * Records Agent activity, at most once a minute, so a sleeping Agent starts and an awake one stays up.
  */
 export const wakeAgent = <ThrowOnError extends boolean = false>(
   options: Options<WakeAgentData, ThrowOnError>
@@ -2480,7 +2480,7 @@ export const listSecrets = <ThrowOnError extends boolean = false>(
 /**
  * Create a secret for an agent.
  *
- * Creates a static or OAuth-backed secret for the agent. Secret values are stored only in OpenBao. OAuth secrets keep refresh lifecycle state in the Secret CRD status.
+ * Creates a static or OAuth-backed secret for the agent. Secret values are write-only and never returned by the API.
  *
  */
 export const putSecret = <ThrowOnError extends boolean = false>(
@@ -2601,7 +2601,7 @@ export const createInferenceProvider = <ThrowOnError extends boolean = false>(
 /**
  * Store subscription credentials and return a single-use provider ticket.
  *
- * Credential material is written directly to OpenBao and is never included in this or any later API response.
+ * Credential material is stored securely and is never included in this or any later API response.
  *
  */
 export const createInferenceProviderOAuthTicket = <ThrowOnError extends boolean = false>(
@@ -2628,7 +2628,7 @@ export const createInferenceProviderOAuthTicket = <ThrowOnError extends boolean 
 /**
  * Store subscription credentials and return a single-use provider ticket.
  *
- * Credential material is written directly to OpenBao and is never included in this or any later API response.
+ * Credential material is stored securely and is never included in this or any later API response.
  *
  */
 export const reauthenticateInferenceProviderOAuthTicket = <ThrowOnError extends boolean = false>(
@@ -3265,7 +3265,7 @@ export const listWorkflowSchedules = <ThrowOnError extends boolean = false>(
 /**
  * Create a workflow schedule.
  *
- * Creates a WorkflowSchedule resource for an agent-workflow pair. The gateway forwards schedule validation to the existing Kubernetes webhook.
+ * Creates a WorkflowSchedule for an agent-workflow pair.
  *
  */
 export const createWorkflowSchedule = <ThrowOnError extends boolean = false>(
@@ -3679,7 +3679,7 @@ export const patchWorkflowRunNodeStatus = <ThrowOnError extends boolean = false>
 /**
  * Submit a set of steps.
  *
- * Validate the whole request and submit independent connected components as separate Argo Workflows. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
+ * Validate the whole request and submit independent connected components as separate batches. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
  */
 export const submitSteps = <ThrowOnError extends boolean = false>(
   options: Options<SubmitStepsData, ThrowOnError>
@@ -3711,7 +3711,7 @@ export const cancelStepBatch = <ThrowOnError extends boolean = false>(
 /**
  * Inspect step attempts.
  *
- * Read batches, attempts and admission state from Argo and Kueue. Request detail to inspect definitions.
+ * Read batches, attempts and queue state. Request detail to inspect definitions.
  */
 export const getSteps = <ThrowOnError extends boolean = false>(
   options: Options<GetStepsData, ThrowOnError>

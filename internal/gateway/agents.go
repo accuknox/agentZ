@@ -522,7 +522,7 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	// SQL settings can commit after the Kubernetes informer event.
 	s.kube.resolver.agents.publish(updated, false)
 
-	status, _ := agentStatus(updated)
+	status := agentStatus(updated)
 	since, stage := agentStatusDetail(updated, status)
 	actors, err := s.resourceActors(r.Context(), updated.Spec.CreatedByUserID, updated.Spec.LastModifiedByUserID)
 	if err != nil {
@@ -1814,7 +1814,7 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 	items := make([]gatewayapi.Agent, 0, len(rows))
 	for _, row := range rows {
 		agt := agents[row.AgentName]
-		status, _ := agentStatus(agt)
+		status := agentStatus(agt)
 		since, stage := agentStatusDetail(agt, status)
 		items = append(items, gatewayapi.Agent{
 			Appearance:       agt.Spec.Appearance,
@@ -2262,7 +2262,7 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 }
 
 func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
-	status, message := agentStatus(agt)
+	status := agentStatus(agt)
 	applied := agt.Status.ObservedGeneration == agt.Generation
 	if !applied && status != gatewayapi.DEGRADED {
 		status = gatewayapi.PROGRESSING
@@ -2277,6 +2277,14 @@ func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
 		ResourceVersion: agt.ResourceVersion,
 		Applied:         status == gatewayapi.IDLE || status == gatewayapi.SLEEPING,
 		Status:          status,
-		Message:         message,
+		Message:         agentToolsMessages[status],
 	}
+}
+
+var agentToolsMessages = map[gatewayapi.AgentStatus]string{
+	gatewayapi.IDLE:        "Tools are applied.",
+	gatewayapi.SLEEPING:    "Tools apply when the agent next wakes.",
+	gatewayapi.WAKING:      "The agent is waking up.",
+	gatewayapi.PROGRESSING: "The agent is restarting with the updated tools.",
+	gatewayapi.DEGRADED:    "The agent could not be updated. It is retried automatically.",
 }

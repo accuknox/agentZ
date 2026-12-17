@@ -666,7 +666,7 @@ func (s *Service) confirmAgentStatuses(ctx context.Context, agent gatewaydb.Gate
 	if err != nil {
 		return err
 	}
-	if status, _ := agentStatus(agt); status != gatewayapi.SLEEPING {
+	if status := agentStatus(agt); status != gatewayapi.SLEEPING {
 		target, err := s.openCodeTarget(ctx, agent.Namespace, agent.AgentName)
 		if err != nil {
 			return err

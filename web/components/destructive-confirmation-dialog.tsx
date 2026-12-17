@@ -28,7 +28,6 @@ export type DestructiveConfirmationProps = {
     state: DestructiveConfirmationState,
     formData: FormData
   ) => Promise<DestructiveConfirmationState>
-  confirmation: string
   fingerprint: string
   items: DestructiveImpactItem[]
   kind?: "delete" | "disable"
@@ -67,13 +66,13 @@ export function DestructiveConfirmationDialog({
           </Button>
         </DialogTrigger>
       ) : null}
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="gap-4 sm:max-w-xl">
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle className="leading-snug break-words">{title}</DialogTitle>
           <DialogDescription>
             {kind === "disable"
               ? "Access is revoked immediately. You can restore this Membership later."
-              : "You cannot undo this action."}
+              : "This is permanent and cannot be undone."}
           </DialogDescription>
         </DialogHeader>
         <DestructiveConfirmationForm

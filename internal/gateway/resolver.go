@@ -134,7 +134,7 @@ func (r *resolver) resolveAgent(ctx context.Context, namespace, agentName string
 	if err != nil {
 		return nil, err
 	}
-	if status, _ := agentStatus(agt); status != gatewayapi.IDLE {
+	if status := agentStatus(agt); status != gatewayapi.IDLE {
 		return nil, agentNotReadyError()
 	}
 	return &resolvedAgent{Target: r.agentTarget(agt), Agent: agt}, nil
@@ -187,25 +187,21 @@ func (r *resolver) agentTarget(agt *agentzv1alpha1.Agent) string {
 }
 
 // agentStatus reports an Agent's API status and the message explaining it.
-func agentStatus(agt *agentzv1alpha1.Agent) (gatewayapi.AgentStatus, string) {
+func agentStatus(agt *agentzv1alpha1.Agent) gatewayapi.AgentStatus {
 	conditions := agt.Status.Conditions
 	ready := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeReady.String())
 	degraded := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeDegraded.String())
 	switch {
 	case ready != nil && ready.Status == metav1.ConditionTrue:
-		return gatewayapi.IDLE, ready.Message
+		return gatewayapi.IDLE
 	case ready != nil && ready.Reason == agentzv1alpha1.ReasonAsleep:
-		return gatewayapi.SLEEPING, ready.Message
+		return gatewayapi.SLEEPING
 	case degraded != nil && degraded.Status == metav1.ConditionTrue:
-		return gatewayapi.DEGRADED, degraded.Message
+		return gatewayapi.DEGRADED
 	case ready != nil && ready.Reason == agentzv1alpha1.ReasonWaking:
-		return gatewayapi.WAKING, ready.Message
+		return gatewayapi.WAKING
 	}
-	progressing := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeProgressing.String())
-	if progressing != nil {
-		return gatewayapi.PROGRESSING, progressing.Message
-	}
-	return gatewayapi.PROGRESSING, "Agent status is unknown"
+	return gatewayapi.PROGRESSING
 }
 
 var wakeStages = map[string]gatewayapi.AgentWakeStage{

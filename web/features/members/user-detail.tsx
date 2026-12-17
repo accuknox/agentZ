@@ -173,7 +173,6 @@ async function MembershipActions({ data, orgSlug }: TabProps) {
               data.member.id,
               "membership_disable"
             )}
-            confirmation={disableImpact.confirmation}
             fingerprint={disableImpact.fingerprint}
             items={disableImpact.items}
             kind="disable"
@@ -185,7 +184,6 @@ async function MembershipActions({ data, orgSlug }: TabProps) {
         {removeImpact ? (
           <DestructiveConfirmationDialog
             action={removeMembershipAction.bind(null, orgSlug, data.member.id, "membership_remove")}
-            confirmation={removeImpact.confirmation}
             fingerprint={removeImpact.fingerprint}
             items={removeImpact.items}
             submitLabel="Remove Membership"

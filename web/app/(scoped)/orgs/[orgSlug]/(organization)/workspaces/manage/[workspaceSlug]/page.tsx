@@ -87,7 +87,6 @@ async function WorkspaceDelete({ orgSlug, workspaceId }: { orgSlug: string; work
       <h2 className="text-lg font-medium">Delete workspace</h2>
       <DestructiveConfirmationDialog
         action={deleteWorkspaceAction.bind(null, orgSlug, workspaceId)}
-        confirmation={impact.confirmation}
         fingerprint={impact.fingerprint}
         items={impact.items}
         submitLabel="Delete Workspace"

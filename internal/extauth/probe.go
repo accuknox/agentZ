@@ -143,7 +143,7 @@ func (s *Service) probeMCPConnection(ctx context.Context, conn *agentzv1alpha1.M
 	outcome := mcpProbeOutcome{
 		lastProbeTime: metav1.NewTime(time.Now().UTC()),
 		reason:        internalmcp.ReasonInternalError,
-		message:       "ext auth probe failed",
+		message:       "Status check failed",
 	}
 	backoff := wait.Backoff{
 		Duration: mcpProbeBackoffStart,
@@ -171,7 +171,7 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 	outcome := mcpProbeOutcome{
 		lastProbeTime: metav1.NewTime(time.Now().UTC()),
 		reason:        internalmcp.ReasonInternalError,
-		message:       "ext auth probe failed",
+		message:       "Status check failed",
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, s.probeTimeout)
@@ -181,13 +181,14 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 	if err != nil {
 		if errors.Is(err, errCredentialPending) {
 			outcome.reason = internalmcp.ReasonProbePending
-			outcome.message = "mcp credentials are pending"
+			outcome.message = "MCP credentials are pending"
 			return outcome
 		}
+		slog.WarnContext(ctx, "mcp probe transport failed", slog.String("mcp_connection", conn.Name), slog.Any("error", err))
 		if errors.Is(err, errCredentialUnavailable) {
 			outcome.reason = internalmcp.ReasonCredentialsInvalid
+			outcome.message = "MCP credentials are unavailable"
 		}
-		outcome.message = err.Error()
 		return outcome
 	}
 

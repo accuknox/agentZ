@@ -206,9 +206,8 @@ export async function checkDelegationSelection(
       const current = catalog.models.find((item) => item.id === model.id)
       if (
         !current ||
-        current.uid !== model.uid ||
         current.model !== model.model ||
-        current.namespace !== model.namespace ||
+        current.scope !== model.scope ||
         current.provider !== model.provider
       ) {
         throw new APIError("FORBIDDEN", {
@@ -223,8 +222,7 @@ export async function checkDelegationSelection(
       const current = catalog.mcp.find((item) => item.id === connection.id)
       if (
         !current ||
-        current.uid !== connection.uid ||
-        current.namespace !== connection.namespace ||
+        current.scope !== connection.scope ||
         current.connection !== connection.connection ||
         (mode === "consent" &&
           (!connection.tools.every((name) => current.tools.includes(name)) ||

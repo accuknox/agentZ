@@ -65,7 +65,7 @@ func ValidateConnection(spec api.GuardrailConnectionSpec) error {
 			return errors.New("webhook endpoint must be an HTTPS URL without credentials, query, or fragment")
 		}
 		if u.Path != "" && u.Path != "/" {
-			return errors.New("webhook endpoint must use its root because AgentGateway calls /request and /response")
+			return errors.New("webhook endpoint must use its root path because guardrail requests are sent to /request and /response")
 		}
 		if err := networkpolicy.CheckHost(u.Hostname()); err != nil {
 			return fmt.Errorf("webhook endpoint host %w", err)

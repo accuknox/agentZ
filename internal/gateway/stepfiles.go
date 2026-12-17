@@ -100,7 +100,7 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 // Workflow's StepRun. The returned key lies in that run's prefix.
 func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.UserInfo, req steps.ArtifactRequest) (string, *apiutil.APIError) {
 	forbidden := func(reason string) *apiutil.APIError {
-		return apiutil.Forbidden("this pod may not transfer this file", errors.New(reason))
+		return apiutil.Forbidden("this step may not transfer this file", errors.New(reason))
 	}
 	podName := user.Extra["authentication.kubernetes.io/pod-name"]
 	podUID := user.Extra["authentication.kubernetes.io/pod-uid"]

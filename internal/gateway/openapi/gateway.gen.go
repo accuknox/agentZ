@@ -3333,13 +3333,6 @@ const (
 	StepStatusSucceeded StepStatus = "Succeeded"
 )
 
-// Defines values for TenantConditionStatus.
-const (
-	TenantConditionStatusFalse   TenantConditionStatus = "False"
-	TenantConditionStatusTrue    TenantConditionStatus = "True"
-	TenantConditionStatusUnknown TenantConditionStatus = "Unknown"
-)
-
 // Defines values for TenantPhase.
 const (
 	BOOTSTRAPPING TenantPhase = "BOOTSTRAPPING"
@@ -3616,8 +3609,8 @@ const (
 
 // Defines values for SessionInterruptParamsResume.
 const (
-	SessionInterruptParamsResumeFalse SessionInterruptParamsResume = "false"
-	SessionInterruptParamsResumeTrue  SessionInterruptParamsResume = "true"
+	False SessionInterruptParamsResume = "false"
+	True  SessionInterruptParamsResume = "true"
 )
 
 // Defines values for ListSandboxesParamsSortBy.
@@ -3997,14 +3990,12 @@ type AppSpan struct {
 	OutputTokens      *int64    `json:"output_tokens"`
 
 	// ParentSpanId Lowercase hexadecimal OTLP span ID, or empty for root spans.
-	ParentSpanId      OptionalSpanID `json:"parent_span_id"`
-	ReasoningTokens   *int64         `json:"reasoning_tokens"`
-	ResourceKind      string         `json:"resource_kind"`
-	ResourceName      string         `json:"resource_name"`
-	ResourceNamespace string         `json:"resource_namespace"`
-	ResourceUid       string         `json:"resource_uid"`
-	SessionId         string         `json:"session_id"`
-	SpanClass         string         `json:"span_class"`
+	ParentSpanId    OptionalSpanID `json:"parent_span_id"`
+	ReasoningTokens *int64         `json:"reasoning_tokens"`
+	ResourceKind    string         `json:"resource_kind"`
+	ResourceName    string         `json:"resource_name"`
+	SessionId       string         `json:"session_id"`
+	SpanClass       string         `json:"span_class"`
 
 	// SpanId Lowercase hexadecimal OTLP span ID.
 	SpanId     SpanID    `json:"span_id"`
@@ -5108,9 +5099,8 @@ type CreateSkillRequest struct {
 	Description string `json:"description"`
 
 	// Name Immutable Skill resource name.
-	Name        SkillName `json:"name"`
-	StoragePath string    `json:"storage_path"`
-	Version     int64     `json:"version"`
+	Name    SkillName `json:"name"`
+	Version int64     `json:"version"`
 }
 
 // CreateWorkflowRequest defines model for CreateWorkflowRequest.
@@ -5378,14 +5368,13 @@ type DelegationCatalog struct {
 
 // DelegationMCP defines model for DelegationMCP.
 type DelegationMCP struct {
-	Connection  string   `json:"connection"`
-	Id          string   `json:"id"`
-	Namespace   string   `json:"namespace"`
-	Prompts     []string `json:"prompts"`
-	Resources   []string `json:"resources"`
-	Tools       []string `json:"tools"`
-	Uid         string   `json:"uid"`
-	WorkspaceId string   `json:"workspace_id"`
+	Connection  string        `json:"connection"`
+	Id          string        `json:"id"`
+	Prompts     []string      `json:"prompts"`
+	Resources   []string      `json:"resources"`
+	Scope       ResourceScope `json:"scope"`
+	Tools       []string      `json:"tools"`
+	WorkspaceId string        `json:"workspace_id"`
 }
 
 // DelegationModel defines model for DelegationModel.
@@ -5395,11 +5384,10 @@ type DelegationModel struct {
 	Model               string                        `json:"model"`
 	ModelDisplayName    string                        `json:"model_display_name"`
 	ModelInfo           *InferenceModel               `json:"model_info,omitempty"`
-	Namespace           string                        `json:"namespace"`
 	Provider            string                        `json:"provider"`
 	ProviderDisplayName string                        `json:"provider_display_name"`
 	ProviderKind        *InferenceProviderKind        `json:"provider_kind,omitempty"`
-	Uid                 string                        `json:"uid"`
+	Scope               ResourceScope                 `json:"scope"`
 	WorkspaceId         string                        `json:"workspace_id"`
 }
 
@@ -5615,10 +5603,7 @@ type FileObservabilityEvent struct {
 	FilePathAccessed  string              `json:"file_path_accessed"`
 	Id                int64               `json:"id"`
 	IngestedAt        time.Time           `json:"ingested_at"`
-	PodName           string              `json:"pod_name"`
-	PodNamespace      string              `json:"pod_namespace"`
 	Process           string              `json:"process"`
-	Source            string              `json:"source"`
 }
 
 // FileObservabilityEventAggregated defines model for FileObservabilityEventAggregated.
@@ -5630,7 +5615,6 @@ type FileObservabilityEventAggregated struct {
 	LastSeen          time.Time           `json:"last_seen"`
 	Occurrences       int64               `json:"occurrences"`
 	Process           string              `json:"process"`
-	Source            string              `json:"source"`
 }
 
 // GeminiInferenceProviderRead defines model for GeminiInferenceProviderRead.
@@ -5937,10 +5921,9 @@ type GuardrailSettings struct {
 
 // GuardrailStatus defines model for GuardrailStatus.
 type GuardrailStatus struct {
-	Message            string               `json:"message"`
-	ObservedGeneration int64                `json:"observedGeneration"`
-	Revision           string               `json:"revision"`
-	State              GuardrailStatusState `json:"state"`
+	Message  string               `json:"message"`
+	Revision string               `json:"revision"`
+	State    GuardrailStatusState `json:"state"`
 }
 
 // GuardrailStatusState defines model for GuardrailStatus.State.
@@ -6221,7 +6204,7 @@ type InferenceProviderCondition struct {
 // InferenceProviderConditionStatus defines model for InferenceProviderCondition.Status.
 type InferenceProviderConditionStatus string
 
-// InferenceProviderFormat An AgentGateway custom provider format and its optional upstream path.
+// InferenceProviderFormat A custom provider format and its optional upstream path.
 type InferenceProviderFormat = agentgatewayv1alpha1.ProviderFormatConfig
 
 // InferenceProviderFormats defines model for InferenceProviderFormats.
@@ -6794,10 +6777,7 @@ type NetworkObservabilityEvent struct {
 	EventTime         time.Time           `json:"event_time"`
 	Id                int64               `json:"id"`
 	IngestedAt        time.Time           `json:"ingested_at"`
-	PodName           string              `json:"pod_name"`
-	PodNamespace      string              `json:"pod_namespace"`
 	Protocol          string              `json:"protocol"`
-	Source            string              `json:"source"`
 }
 
 // NetworkObservabilityEventAggregated defines model for NetworkObservabilityEventAggregated.
@@ -6810,7 +6790,6 @@ type NetworkObservabilityEventAggregated struct {
 	LastSeen          time.Time           `json:"last_seen"`
 	Occurrences       int64               `json:"occurrences"`
 	Protocol          string              `json:"protocol"`
-	Source            string              `json:"source"`
 }
 
 // ObservabilityAction defines model for ObservabilityAction.
@@ -14288,10 +14267,7 @@ type ProcessObservabilityEvent struct {
 	Id                int64               `json:"id"`
 	IngestedAt        time.Time           `json:"ingested_at"`
 	ParentProcess     string              `json:"parent_process"`
-	PodName           string              `json:"pod_name"`
-	PodNamespace      string              `json:"pod_namespace"`
 	Process           string              `json:"process"`
-	Source            string              `json:"source"`
 }
 
 // ProcessObservabilityEventAggregated defines model for ProcessObservabilityEventAggregated.
@@ -14303,7 +14279,6 @@ type ProcessObservabilityEventAggregated struct {
 	Occurrences       int64               `json:"occurrences"`
 	ParentProcess     string              `json:"parent_process"`
 	Process           string              `json:"process"`
-	Source            string              `json:"source"`
 }
 
 // PublishDashboardDataRequest defines model for PublishDashboardDataRequest.
@@ -14540,7 +14515,7 @@ type SandboxInferenceModelRef struct {
 // SandboxName Sandbox resource name.
 type SandboxName = string
 
-// SecretHost Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and in-cluster destinations are rejected.
+// SecretHost Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and internal destinations are rejected.
 type SecretHost = string
 
 // SecretKey Secret key name. Must be a valid environment variable name.
@@ -14633,11 +14608,10 @@ type Skill struct {
 	LastModifiedBy ResourceActor `json:"last_modified_by"`
 
 	// Name Immutable Skill resource name.
-	Name        SkillName     `json:"name"`
-	Sandboxes   []SandboxName `json:"sandboxes"`
-	Scope       ResourceScope `json:"scope"`
-	StoragePath string        `json:"storage_path"`
-	Version     int64         `json:"version"`
+	Name      SkillName     `json:"name"`
+	Sandboxes []SandboxName `json:"sandboxes"`
+	Scope     ResourceScope `json:"scope"`
+	Version   int64         `json:"version"`
 }
 
 // SkillFileSummary defines model for SkillFileSummary.
@@ -14881,31 +14855,18 @@ type SubmittedStep struct {
 type Tenant struct {
 	// AllowClaudeSubscription Whether external Claude Code and Desktop agents may use Claude subscriptions.
 	AllowClaudeSubscription         *bool                `json:"allow_claude_subscription,omitempty"`
-	Conditions                      []TenantCondition    `json:"conditions"`
 	GuardrailConnectionCapabilities ResourceCapabilities `json:"guardrail_connection_capabilities"`
 	GuardrailEventCapabilities      ResourceCapabilities `json:"guardrail_event_capabilities"`
 	GuardrailPolicyCapabilities     ResourceCapabilities `json:"guardrail_policy_capabilities"`
 	InferencePoolCapabilities       ResourceCapabilities `json:"inference_pool_capabilities"`
 	InferenceProviderCapabilities   ResourceCapabilities `json:"inference_provider_capabilities"`
 	McpConnectionCapabilities       ResourceCapabilities `json:"mcp_connection_capabilities"`
-	Namespace                       string               `json:"namespace"`
 	OrganizationId                  string               `json:"organization_id"`
 	Phase                           TenantPhase          `json:"phase"`
 	Ready                           bool                 `json:"ready"`
 	SandboxCapabilities             ResourceCapabilities `json:"sandbox_capabilities"`
 	SkillCapabilities               ResourceCapabilities `json:"skill_capabilities"`
 }
-
-// TenantCondition defines model for TenantCondition.
-type TenantCondition struct {
-	Message string                `json:"message"`
-	Reason  string                `json:"reason"`
-	Status  TenantConditionStatus `json:"status"`
-	Type    string                `json:"type"`
-}
-
-// TenantConditionStatus defines model for TenantCondition.Status.
-type TenantConditionStatus string
 
 // TenantPhase defines model for TenantPhase.
 type TenantPhase string
@@ -15486,7 +15447,6 @@ type Workspace struct {
 	FailureReason       *string               `json:"failure_reason,omitempty"`
 	Id                  string                `json:"id"`
 	Name                string                `json:"name"`
-	Namespace           string                `json:"namespace"`
 	ProvisioningAttempt int64                 `json:"provisioning_attempt"`
 	Slug                string                `json:"slug"`
 	State               WorkspaceState        `json:"state"`

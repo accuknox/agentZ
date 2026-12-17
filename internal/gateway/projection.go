@@ -317,9 +317,8 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 	ownerEgress := make(map[ctrlclient.ObjectKey][]networkpolicy.Target)
 	var aggregationEgress []ciliumapi.EgressRule
 	for index, selected := range selection.Models {
-		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}
-		provider := resources.providers[key]
-		owner := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: inference.GatewayName}
+		provider := resources.providers[selected.Id]
+		owner := ctrlclient.ObjectKey{Namespace: provider.Namespace, Name: inference.GatewayName}
 
 		bundle, err := s.resolveClientGuardrails(ctx, resources.reader, grant.OrganizationID.String, selected.WorkspaceId, grant.ClientID)
 		if err != nil {
@@ -328,8 +327,8 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			}
 			return errors.Join(err, s.deleteProjected(ctx, current))
 		}
-		bundle.Rebind(selected.Namespace)
-		guardrailTargets, err := bundle.ProjectConnections(ctx, s.kube.client, selected.Namespace, "agentz-inference")
+		bundle.Rebind(provider.Namespace)
+		guardrailTargets, err := bundle.ProjectConnections(ctx, s.kube.client, provider.Namespace, "agentz-inference")
 		if err != nil {
 			return err
 		}
@@ -368,7 +367,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 				APIVersion: agw.GroupVersion.String(),
 				Kind:       "AgentgatewayBackend",
 			},
-			ObjectMeta: metav1.ObjectMeta{Namespace: selected.Namespace, Name: name},
+			ObjectMeta: metav1.ObjectMeta{Namespace: provider.Namespace, Name: name},
 			Spec: agw.AgentgatewayBackendSpec{
 				AI: &agw.AIBackend{LLM: &target.LLM},
 				Policies: &agw.BackendFull{
@@ -379,7 +378,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 				},
 			},
 		}
-		route := delegationRoute(selected.Namespace, inference.GatewayName, name, prefix, gwv1.PathMatchPathPrefix)
+		route := delegationRoute(provider.Namespace, inference.GatewayName, name, prefix, gwv1.PathMatchPathPrefix)
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindBedrock {
 			// Bedrock runtime paths have no API version.
 			native := *route.Spec.Rules[0].DeepCopy()
@@ -387,7 +386,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			native.Filters[0].URLRewrite.Path.ReplacePrefixMatch = new("/model")
 			route.Spec.Rules = append(route.Spec.Rules, native)
 		}
-		telemetry := delegationTelemetry(projected, route, selected.WorkspaceId, "inference", selected.Provider, selected.Uid, selected.Id)
+		telemetry := delegationTelemetry(projected, route, selected.WorkspaceId, "inference", provider.Name, string(provider.UID), selected.Id)
 		bundle.Apply(telemetry)
 		objects = append(objects, backend, route, telemetry)
 	}
@@ -408,18 +407,17 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			},
 		}
 		for index, selected := range selection.Mcp {
-			key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Connection}
-			connection := resources.mcp[key]
+			connection := resources.mcp[selected.Id]
 			target, err := mcp.ParseTarget(connection)
 			if err != nil {
 				return err
 			}
-			owner := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: mcp.GatewayName}
+			owner := ctrlclient.ObjectKey{Namespace: connection.Namespace, Name: mcp.GatewayName}
 			ownerEgress[owner] = append(ownerEgress[owner], networkpolicy.Target{
 				Host: target.Host,
 				Port: target.Port,
 			})
-			aggregationEgress = append(aggregationEgress, networkpolicy.ServiceEgress(selected.Namespace, mcp.GatewayName, 8080)...)
+			aggregationEgress = append(aggregationEgress, networkpolicy.ServiceEgress(connection.Namespace, mcp.GatewayName, 8080)...)
 			transport := &agw.BackendSimple{
 				TLS:  &agw.BackendTLS{Sni: &target.Host},
 				HTTP: &agw.BackendHTTP{Version: new(agw.HTTPVersion1)},
@@ -438,7 +436,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 					APIVersion: agw.GroupVersion.String(),
 					Kind:       "AgentgatewayBackend",
 				},
-				ObjectMeta: metav1.ObjectMeta{Namespace: selected.Namespace, Name: innerName},
+				ObjectMeta: metav1.ObjectMeta{Namespace: connection.Namespace, Name: innerName},
 				Spec: agw.AgentgatewayBackendSpec{
 					MCP: &agw.MCPBackend{
 						PrefixMode:     agw.PrefixConditional,
@@ -470,7 +468,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 					APIVersion: agw.GroupVersion.String(),
 					Kind:       "AgentgatewayPolicy",
 				},
-				ObjectMeta: metav1.ObjectMeta{Namespace: selected.Namespace, Name: innerName + "-auth"},
+				ObjectMeta: metav1.ObjectMeta{Namespace: connection.Namespace, Name: innerName + "-auth"},
 				Spec: agw.AgentgatewayPolicySpec{
 					TargetRefs: []agw.LocalPolicyTargetReferenceWithSectionName{{
 						LocalPolicyTargetReference: agw.LocalPolicyTargetReference{
@@ -484,10 +482,10 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 				},
 			}
 			path := "/delegations/" + grant.ID + "/mcp/" + selected.Id
-			route := delegationRoute(selected.Namespace, mcp.GatewayName, innerName, path, gwv1.PathMatchExact)
-			telemetry := delegationTelemetry(projected, route, selected.WorkspaceId, "mcp", selected.Connection, selected.Uid, selected.Id)
+			route := delegationRoute(connection.Namespace, mcp.GatewayName, innerName, path, gwv1.PathMatchExact)
+			telemetry := delegationTelemetry(projected, route, selected.WorkspaceId, "mcp", connection.Name, string(connection.UID), selected.Id)
 			objects = append(objects, inner, policy, route, telemetry)
-			host := mcp.GatewayName + "." + selected.Namespace + ".svc.cluster.local"
+			host := mcp.GatewayName + "." + connection.Namespace + ".svc.cluster.local"
 			outer.Spec.MCP.Targets = append(outer.Spec.MCP.Targets, agw.McpTargetSelector{
 				Name: section,
 				Static: &agw.McpTarget{

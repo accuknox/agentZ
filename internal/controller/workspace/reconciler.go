@@ -408,7 +408,8 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 func (r *Reconciler) failWorkspace(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, reason, message string, cause error) (ctrl.Result, error) {
 	logf.FromContext(ctx).Error(cause, "workspace namespace provisioning failed", "workspace", workspace.Name, "attempt", attempt)
 	state := gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed
-	if err := r.reportLifecycleState(ctx, workspace, attempt, state, &message); err != nil {
+	failureReason := "Workspace setup failed. Retry provisioning or contact an administrator."
+	if err := r.reportLifecycleState(ctx, workspace, attempt, state, &failureReason); err != nil {
 		return ctrl.Result{}, err
 	}
 	err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateFailed, reason, message)

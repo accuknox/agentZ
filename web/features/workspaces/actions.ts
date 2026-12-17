@@ -27,19 +27,11 @@ export async function deleteWorkspaceAction(
   _state: { error?: string; fingerprint?: string },
   formData: FormData
 ) {
-  const parsed = z
-    .object({ confirmation: z.string(), fingerprint: z.string().length(64) })
-    .safeParse({
-      confirmation: formData.get("confirmation"),
-      fingerprint: formData.get("fingerprint"),
-    })
-  if (!parsed.success) return { error: "Enter the Workspace name exactly as shown." }
-  const result = await deleteWorkspace(
-    orgSlug,
-    workspaceId,
-    parsed.data.confirmation,
-    parsed.data.fingerprint
-  )
+  const parsed = z.object({ fingerprint: z.string().length(64) }).safeParse({
+    fingerprint: formData.get("fingerprint"),
+  })
+  if (!parsed.success) return { error: "Confirm the deletion again." }
+  const result = await deleteWorkspace(orgSlug, workspaceId, parsed.data.fingerprint)
   if ("error" in result) {
     if (result.error === "assignment-required") {
       return {
@@ -72,7 +64,6 @@ export async function prepareWorkspaceDeleteAction(orgSlug: string, workspaceId:
   })
   if (!impact) return { error: "Workspace deletion is unavailable." }
   return {
-    confirmation: impact.confirmation,
     fingerprint: impact.fingerprint,
     items: impact.items,
     name: impact.targetLabel,

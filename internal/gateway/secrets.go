@@ -598,15 +598,10 @@ func secretLifecycle(secret agentzv1alpha1.Secret) (gatewayapi.SecretState, stri
 	case agentzv1alpha1.SecretStateReady:
 		return gatewayapi.SecretStateReady, agentzv1alpha1.SecretReasonReady, "Ready"
 	case agentzv1alpha1.SecretStateDegraded:
-		reason := secret.Status.LastRefreshFailureReason
-		if reason == "" {
-			reason = agentzv1alpha1.SecretReasonReconcileFailed
+		if secret.Status.LastRefreshFailureReason == agentzv1alpha1.SecretReasonRefreshFailed {
+			return gatewayapi.SecretStateDegraded, agentzv1alpha1.SecretReasonRefreshFailed, "The OAuth token could not be refreshed. Reconnect the account."
 		}
-		message := secret.Status.LastRefreshFailureMessage
-		if message == "" {
-			message = "Secret runtime is degraded"
-		}
-		return gatewayapi.SecretStateDegraded, reason, message
+		return gatewayapi.SecretStateDegraded, agentzv1alpha1.SecretReasonReconcileFailed, "The secret could not be prepared. It is retried automatically."
 	default:
 		return gatewayapi.SecretStateAccepted, agentzv1alpha1.SecretReasonAccepted, "Pending"
 	}

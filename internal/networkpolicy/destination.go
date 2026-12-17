@@ -118,7 +118,7 @@ func CheckHost(host string) error {
 	case len(labels) == 1:
 		return errors.New("must be a fully qualified domain name")
 	case clusterDomain || serviceName:
-		return errors.New("must not be a cluster service name")
+		return errors.New("must not be an internal service name")
 	}
 	if _, err := strconv.ParseUint(last, 0, 64); err == nil {
 		return errors.New("must be a valid ip address or domain name")

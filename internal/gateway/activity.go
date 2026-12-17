@@ -78,7 +78,7 @@ func (s *Service) awaitAgent(ctx context.Context, namespace, agent string, wake 
 		if err != nil {
 			return err
 		}
-		status, _ := agentStatus(agt)
+		status := agentStatus(agt)
 		if status == gatewayapi.DEGRADED {
 			return agentNotReadyError()
 		}

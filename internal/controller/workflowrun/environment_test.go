@@ -210,7 +210,7 @@ func TestMovedOnSandboxKeepsBuildingPin(t *testing.T) {
 			run = h.mustReconcile()
 
 			if build == batchv1.JobFailed {
-				want := "The environment failed to build: deadline exceeded"
+				want := "The environment failed to build: the build failed"
 				if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || run.Status.Message != want {
 					t.Fatalf("status = %q %q, want Failed %q", run.Status.Phase, run.Status.Message, want)
 				}

@@ -185,7 +185,6 @@ export type GuardrailStatus = {
   state: "Pending" | "Ready" | "Error"
   revision: string
   message: string
-  observedGeneration: number
 }
 
 export type GuardrailConnectionInput = {
@@ -354,9 +353,7 @@ export type AppSpan = {
    */
   api_key_id: string
   user_id: string
-  resource_namespace: string
   resource_name: string
-  resource_uid: string
   resource_kind: string
   target_id: string
   reasoning_tokens: number | null
@@ -423,10 +420,9 @@ export type DelegationModel = {
   api_compatibility?: Array<DelegationApiCompatibility>
   id: string
   workspace_id: string
-  namespace: string
+  scope: ResourceScope
   provider: string
   provider_display_name: string
-  uid: string
   model: string
   model_display_name: string
 }
@@ -434,9 +430,8 @@ export type DelegationModel = {
 export type DelegationMcp = {
   id: string
   workspace_id: string
-  namespace: string
+  scope: ResourceScope
   connection: string
-  uid: string
   tools: Array<string>
   prompts: Array<string>
   resources: Array<string>
@@ -733,13 +728,6 @@ export type OptionalSpanId = string
 
 export type TenantPhase = "BOOTSTRAPPING" | "READY" | "FAILED"
 
-export type TenantCondition = {
-  type: string
-  status: "True" | "False" | "Unknown"
-  reason: string
-  message: string
-}
-
 export type ResourceCapabilities = {
   read: boolean
   create: boolean
@@ -774,10 +762,8 @@ export type Tenant = {
   guardrail_policy_capabilities: ResourceCapabilities
   guardrail_event_capabilities: ResourceCapabilities
   organization_id: string
-  namespace: string
   ready: boolean
   phase: TenantPhase
-  conditions: Array<TenantCondition>
   skill_capabilities: ResourceCapabilities
   mcp_connection_capabilities: ResourceCapabilities
   sandbox_capabilities: ResourceCapabilities
@@ -794,7 +780,6 @@ export type Workspace = {
   id: string
   name: string
   slug: string
-  namespace: string
   state: WorkspaceState
   provisioning_attempt: number
   failure_reason?: string
@@ -1718,7 +1703,6 @@ export type Skill = {
   last_modified_by: ResourceActor
   description: string
   version: number
-  storage_path: string
   agents: Array<AgentName>
   sandboxes: Array<SandboxName>
   created_at: string
@@ -1827,7 +1811,6 @@ export type CreateSkillRequest = {
   name: SkillName
   description: string
   version: number
-  storage_path: string
 }
 
 export type UpdateSkillRequest = {
@@ -2430,13 +2413,10 @@ export type ProcessObservabilityEvent = {
   agent_name: AgentName
   event_time: string
   ingested_at: string
-  pod_namespace: string
-  pod_name: string
   process: string
   parent_process: string
   command_invocation: string
   action: ObservabilityAction
-  source: string
 }
 
 export type ProcessObservabilityEventAggregated = {
@@ -2446,7 +2426,6 @@ export type ProcessObservabilityEventAggregated = {
   parent_process: string
   command_invocation: string
   action: ObservabilityAction
-  source: string
   occurrences: number
 }
 
@@ -2465,13 +2444,10 @@ export type FileObservabilityEvent = {
   agent_name: AgentName
   event_time: string
   ingested_at: string
-  pod_namespace: string
-  pod_name: string
   file_path_accessed: string
   process: string
   command_invocation: string
   action: ObservabilityAction
-  source: string
 }
 
 export type FileObservabilityEventAggregated = {
@@ -2481,7 +2457,6 @@ export type FileObservabilityEventAggregated = {
   process: string
   command_invocation: string
   action: ObservabilityAction
-  source: string
   occurrences: number
 }
 
@@ -2500,14 +2475,11 @@ export type NetworkObservabilityEvent = {
   agent_name: AgentName
   event_time: string
   ingested_at: string
-  pod_namespace: string
-  pod_name: string
   destination_domain: string
   destination_ip: string
   destination_port: number
   protocol: string
   action: ObservabilityAction
-  source: string
 }
 
 export type NetworkObservabilityEventAggregated = {
@@ -2518,7 +2490,6 @@ export type NetworkObservabilityEventAggregated = {
   destination_port: number
   protocol: string
   action: ObservabilityAction
-  source: string
   occurrences: number
 }
 
@@ -2563,7 +2534,7 @@ export type SecretKey = string
 export type SecretValue = string
 
 /**
- * Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and in-cluster destinations are rejected.
+ * Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and internal destinations are rejected.
  *
  */
 export type SecretHost = string
@@ -2782,7 +2753,7 @@ export type InferenceProviderHeader = {
 }
 
 /**
- * An AgentGateway custom provider format and its optional upstream path.
+ * A custom provider format and its optional upstream path.
  */
 export type InferenceProviderFormat = {
   type:
@@ -10195,7 +10166,7 @@ export type DeleteSecretErrors = {
    */
   404: Error
   /**
-   * A secret is awaiting its cleanup finalizer. Retry shortly.
+   * A previous version of this secret is still being removed. Retry shortly.
    */
   409: Error
   /**
@@ -13185,7 +13156,7 @@ export type DeliverWorkflowSessionError =
 
 export type DeliverWorkflowSessionResponses = {
   /**
-   * The delivery binding or completion receipt is reconciled.
+   * The delivery binding or completion receipt is recorded.
    */
   204: void
 }

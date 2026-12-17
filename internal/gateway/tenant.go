@@ -124,15 +124,6 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *agentzv1alpha1.Tenant) (gatewayapi.Tenant, error) {
-	conditions := make([]gatewayapi.TenantCondition, 0, len(tenant.Status.Conditions))
-	for _, cond := range tenant.Status.Conditions {
-		conditions = append(conditions, gatewayapi.TenantCondition{
-			Message: cond.Message,
-			Reason:  cond.Reason,
-			Status:  gatewayapi.TenantConditionStatus(cond.Status),
-			Type:    cond.Type,
-		})
-	}
 	ready := apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionReady)
 	degraded := apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionDegraded)
 	phase := gatewayapi.BOOTSTRAPPING
@@ -149,7 +140,6 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 	}
 	return gatewayapi.Tenant{
 		AllowClaudeSubscription:         new(tenant.Spec.AllowClaudeSubscription),
-		Conditions:                      conditions,
 		SkillCapabilities:               capabilities.skill,
 		McpConnectionCapabilities:       capabilities.mcp,
 		SandboxCapabilities:             capabilities.sandbox,
@@ -158,7 +148,6 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 		GuardrailPolicyCapabilities:     capabilities.guardrailPolicy,
 		GuardrailEventCapabilities:      capabilities.guardrailEvent,
 		InferencePoolCapabilities:       capabilities.inferencePool,
-		Namespace:                       tenant.Status.Namespace,
 		Phase:                           phase,
 		Ready:                           ready,
 		OrganizationId:                  tenant.Spec.OrganizationID,

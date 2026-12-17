@@ -1357,13 +1357,10 @@ SELECT
   agent_name,
   event_time,
   ingested_at,
-  pod_namespace,
-  pod_name,
   process,
   parent_process,
   command_invocation,
-  action,
-  source
+  action
 FROM observer_process_events
 WHERE tenant_namespace = sqlc.arg(tenant_namespace)
   AND agent_name = sqlc.arg(agent_name)
@@ -1384,13 +1381,10 @@ SELECT
   agent_name,
   event_time,
   ingested_at,
-  pod_namespace,
-  pod_name,
   file_path_accessed,
   process,
   command_invocation,
-  action,
-  source
+  action
 FROM observer_file_events
 WHERE tenant_namespace = sqlc.arg(tenant_namespace)
   AND agent_name = sqlc.arg(agent_name)
@@ -1413,7 +1407,6 @@ SELECT
   parent_process,
   command_invocation,
   action,
-  source,
   COUNT(*) AS occurrences
 FROM observer_process_events
 WHERE tenant_namespace = sqlc.arg(tenant_namespace)
@@ -1424,7 +1417,7 @@ WHERE tenant_namespace = sqlc.arg(tenant_namespace)
     sqlc.arg(action)::text = ''
     OR action = sqlc.arg(action)
   )
-GROUP BY agent_name, process, parent_process, command_invocation, action, source
+GROUP BY agent_name, process, parent_process, command_invocation, action
 HAVING (
   NOT sqlc.arg(cursor_set)::bool
   OR MAX(event_time) < sqlc.arg(cursor_event_time)
@@ -2693,7 +2686,6 @@ SELECT
   process,
   command_invocation,
   action,
-  source,
   COUNT(*) AS occurrences
 FROM observer_file_events
 WHERE tenant_namespace = sqlc.arg(tenant_namespace)
@@ -2704,7 +2696,7 @@ WHERE tenant_namespace = sqlc.arg(tenant_namespace)
     sqlc.arg(action)::text = ''
     OR action = sqlc.arg(action)
   )
-GROUP BY agent_name, file_path_accessed, process, command_invocation, action, source
+GROUP BY agent_name, file_path_accessed, process, command_invocation, action
 HAVING (
   NOT sqlc.arg(cursor_set)::bool
   OR MAX(event_time) < sqlc.arg(cursor_event_time)
@@ -2718,14 +2710,11 @@ SELECT
   agent_name,
   event_time,
   ingested_at,
-  pod_namespace,
-  pod_name,
   destination_domain,
   destination_ip,
   destination_port,
   protocol,
-  action,
-  source
+  action
 FROM observer_network_events
 WHERE tenant_namespace = sqlc.arg(tenant_namespace)
   AND agent_name = sqlc.arg(agent_name)
@@ -2749,7 +2738,6 @@ SELECT
   destination_port,
   protocol,
   action,
-  source,
   COUNT(*) AS occurrences
 FROM observer_network_events
 WHERE tenant_namespace = sqlc.arg(tenant_namespace)
@@ -2761,7 +2749,7 @@ WHERE tenant_namespace = sqlc.arg(tenant_namespace)
     OR action = sqlc.arg(action)
   )
 GROUP BY agent_name, destination_domain, destination_ip, destination_port,
-         protocol, action, source
+         protocol, action
 HAVING (
   NOT sqlc.arg(cursor_set)::bool
   OR MAX(event_time) < sqlc.arg(cursor_event_time)

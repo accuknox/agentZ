@@ -722,13 +722,10 @@ func processEvent(row gatewaydb.GatewayListProcessEventsRow) gatewayapi.ProcessO
 		AgentName:         row.AgentName,
 		EventTime:         row.EventTime,
 		IngestedAt:        row.IngestedAt,
-		PodNamespace:      row.PodNamespace,
-		PodName:           row.PodName,
 		Process:           row.Process,
 		ParentProcess:     row.ParentProcess,
 		CommandInvocation: row.CommandInvocation,
 		Action:            gatewayapi.ObservabilityAction(row.Action),
-		Source:            row.Source,
 	}
 }
 
@@ -738,13 +735,10 @@ func fileEvent(row gatewaydb.GatewayListFileEventsRow) gatewayapi.FileObservabil
 		AgentName:         row.AgentName,
 		EventTime:         row.EventTime,
 		IngestedAt:        row.IngestedAt,
-		PodNamespace:      row.PodNamespace,
-		PodName:           row.PodName,
 		FilePathAccessed:  row.FilePathAccessed,
 		Process:           row.Process,
 		CommandInvocation: row.CommandInvocation,
 		Action:            gatewayapi.ObservabilityAction(row.Action),
-		Source:            row.Source,
 	}
 }
 
@@ -754,14 +748,11 @@ func networkEvent(row gatewaydb.GatewayListNetworkEventsRow) gatewayapi.NetworkO
 		AgentName:         row.AgentName,
 		EventTime:         row.EventTime,
 		IngestedAt:        row.IngestedAt,
-		PodNamespace:      row.PodNamespace,
-		PodName:           row.PodName,
 		DestinationDomain: row.DestinationDomain,
 		DestinationIp:     row.DestinationIp,
 		DestinationPort:   row.DestinationPort,
 		Protocol:          row.Protocol,
 		Action:            gatewayapi.ObservabilityAction(row.Action),
-		Source:            row.Source,
 	}
 }
 
@@ -773,7 +764,6 @@ func processAggregatedEvent(row gatewaydb.GatewayListProcessEventsAggregatedRow)
 		ParentProcess:     row.ParentProcess,
 		CommandInvocation: row.CommandInvocation,
 		Action:            gatewayapi.ObservabilityAction(row.Action),
-		Source:            row.Source,
 		Occurrences:       row.Occurrences,
 	}
 }
@@ -786,7 +776,6 @@ func fileAggregatedEvent(row gatewaydb.GatewayListFileEventsAggregatedRow) gatew
 		Process:           row.Process,
 		CommandInvocation: row.CommandInvocation,
 		Action:            gatewayapi.ObservabilityAction(row.Action),
-		Source:            row.Source,
 		Occurrences:       row.Occurrences,
 	}
 }
@@ -800,7 +789,6 @@ func networkAggregatedEvent(row gatewaydb.GatewayListNetworkEventsAggregatedRow)
 		DestinationPort:   row.DestinationPort,
 		Protocol:          row.Protocol,
 		Action:            gatewayapi.ObservabilityAction(row.Action),
-		Source:            row.Source,
 		Occurrences:       row.Occurrences,
 	}
 }

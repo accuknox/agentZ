@@ -581,7 +581,7 @@ func (s *Service) saveChatInput(ctx context.Context, row gatewaydb.ChatInput) (g
 func (s *Service) runChatInputs(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	cursor := ""
+	var cursor gatewaydb.GatewayPendingChatInputsParams
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, 8)
@@ -599,7 +599,9 @@ func (s *Service) runChatInputs(ctx context.Context) {
 			continue
 		}
 		for _, row := range rows {
-			cursor = row.WorkspaceID + "/" + row.AgentName + "/" + row.SessionID
+			cursor = gatewaydb.GatewayPendingChatInputsParams{
+				AfterWorkspaceID: row.WorkspaceID, AfterAgentName: row.AgentName, AfterSessionID: row.SessionID,
+			}
 			failed := gatewayapi.ChatInputState(row.State) == gatewayapi.ChatInputStateFailed
 			if row.Origin == gatewaydb.ChatInputOriginUser && failed && row.MessageID == "" {
 				continue
@@ -622,7 +624,7 @@ func (s *Service) runChatInputs(ctx context.Context) {
 			})
 		}
 		if len(rows) < 64 {
-			cursor = ""
+			cursor = gatewaydb.GatewayPendingChatInputsParams{}
 			continue
 		}
 		nudge(s.chat.inputWake)

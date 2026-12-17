@@ -1627,7 +1627,6 @@ func (s *Service) agentShares(ctx context.Context, query agentShareQuery) ([]gat
 		AgentName:       query.agentName,
 		ManageAll:       query.manageAll,
 		UserID:          query.access.userID,
-		CursorSet:       query.cursorSet,
 		CursorCreatedAt: pgtype.Timestamptz{Time: query.cursor.CreatedAt, Valid: query.cursorSet},
 		CursorID:        query.cursor.ID,
 		PageSize:        int32(query.limit + 1),

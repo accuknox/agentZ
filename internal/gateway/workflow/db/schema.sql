@@ -78,15 +78,6 @@ CREATE TABLE workflow_node_preferred_tools(
     ON DELETE CASCADE
 );
 
-CREATE INDEX workflow_node_preferred_tools_node_idx
-  ON workflow_node_preferred_tools(
-    tenant_namespace,
-    agent_name,
-    workflow_name,
-    node_name,
-    ordinal ASC
-  );
-
 CREATE TABLE workflow_node_preferred_skills(
   tenant_namespace TEXT NOT NULL,
   agent_name TEXT NOT NULL,
@@ -108,15 +99,6 @@ CREATE TABLE workflow_node_preferred_skills(
     )
     ON DELETE CASCADE
 );
-
-CREATE INDEX workflow_node_preferred_skills_node_idx
-  ON workflow_node_preferred_skills(
-    tenant_namespace,
-    agent_name,
-    workflow_name,
-    node_name,
-    ordinal ASC
-  );
 
 CREATE TABLE workflow_edges(
   id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,

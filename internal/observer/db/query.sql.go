@@ -85,7 +85,7 @@ func (q *Queries) DeleteExpiredGuardrailEvents(ctx context.Context) (int64, erro
 const getGuardrailSubjectScope = `-- name: GetGuardrailSubjectScope :one
 SELECT o.id AS organization_id, ''::text AS workspace_id
 FROM organizations o
-WHERE 'org-' || substring(encode(sha256(
+WHERE $1::text LIKE 'org-%' AND 'org-' || substring(encode(sha256(
   convert_to('Organisation', 'UTF8') || decode('00', 'hex') || convert_to(o.id, 'UTF8')
 ), 'hex'), 1, 32) = $1
 UNION ALL

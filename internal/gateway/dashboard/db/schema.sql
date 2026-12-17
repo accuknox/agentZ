@@ -67,6 +67,9 @@ CREATE TABLE dashboard_temporal_records (
 CREATE INDEX dashboard_temporal_query_idx
 ON dashboard_temporal_records(tenant_namespace, widget_revision, recorded_at, id);
 
+CREATE INDEX dashboard_temporal_records_recorded_idx
+ON dashboard_temporal_records(recorded_at, id);
+
 CREATE TABLE dashboard_latest_records (
   tenant_namespace TEXT NOT NULL,
   widget_revision UUID NOT NULL,
@@ -110,6 +113,9 @@ CREATE TABLE dashboard_publish_windows (
   PRIMARY KEY (tenant_namespace, agent_name, window_kind, window_start)
 );
 
+CREATE INDEX dashboard_publish_windows_start_idx
+ON dashboard_publish_windows(window_start);
+
 CREATE TABLE dashboard_query_windows (
   tenant_namespace TEXT NOT NULL,
   subject_id TEXT NOT NULL,
@@ -119,6 +125,9 @@ CREATE TABLE dashboard_query_windows (
   cells BIGINT NOT NULL DEFAULT 0 CHECK (cells >= 0),
   PRIMARY KEY (tenant_namespace, subject_id, window_kind, window_start)
 );
+
+CREATE INDEX dashboard_query_windows_start_idx
+ON dashboard_query_windows(window_start);
 
 CREATE TABLE dashboard_query_leases (
   token UUID PRIMARY KEY,

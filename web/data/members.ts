@@ -179,6 +179,31 @@ export async function getMemberDirectory(
   const invitationCursor =
     page?.tab === "invited" ? decodePageToken(invitationPageCursor, page.pageToken) : undefined
   const limit = page ? 51 : 500
+  const sharedAgentNames = db
+    .select({ agentName: schema.agentShares.agentName })
+    .from(schema.agentShares)
+    .where(
+      and(
+        eq(schema.agentShares.organizationId, actor.organization.id),
+        eq(schema.agentShares.targetUserId, schema.members.userId)
+      )
+    )
+    .unionAll(
+      db
+        .select({ agentName: schema.agentShares.agentName })
+        .from(schema.teamMembers)
+        .innerJoin(
+          schema.agentShares,
+          eq(schema.agentShares.targetTeamId, schema.teamMembers.teamId)
+        )
+        .where(
+          and(
+            eq(schema.agentShares.organizationId, actor.organization.id),
+            eq(schema.teamMembers.userId, schema.members.userId)
+          )
+        )
+    )
+    .as("shared_agent_names")
   const [members, invitations, options] = await Promise.all([
     db
       .select({
@@ -209,21 +234,8 @@ export async function getMemberDirectory(
           )
         ),
         sharedAgents: db
-          .select({ total: countDistinct(schema.agentShares.agentName).as("total") })
-          .from(schema.agentShares)
-          .leftJoin(
-            schema.teamMembers,
-            eq(schema.teamMembers.teamId, schema.agentShares.targetTeamId)
-          )
-          .where(
-            and(
-              eq(schema.agentShares.organizationId, actor.organization.id),
-              or(
-                eq(schema.agentShares.targetUserId, schema.members.userId),
-                eq(schema.teamMembers.userId, schema.members.userId)
-              )
-            )
-          )
+          .select({ total: countDistinct(sharedAgentNames.agentName).as("total") })
+          .from(sharedAgentNames)
           .as("shared_agents"),
       })
       .from(schema.members)

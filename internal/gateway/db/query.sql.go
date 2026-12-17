@@ -1685,11 +1685,20 @@ func (q *Queries) GatewayDeleteDelegationMCPSession(ctx context.Context, arg Gat
 
 const gatewayDeleteExpiredEventTrailEvents = `-- name: GatewayDeleteExpiredEventTrailEvents :execrows
 DELETE FROM event_trail_events
-WHERE created_at < $1
+WHERE ctid = ANY(ARRAY(
+  SELECT expired.ctid FROM event_trail_events expired
+  WHERE expired.created_at < $1
+  LIMIT $2 FOR UPDATE SKIP LOCKED
+))
 `
 
-func (q *Queries) GatewayDeleteExpiredEventTrailEvents(ctx context.Context, expiresBefore pgtype.Timestamptz) (int64, error) {
-	result, err := q.db.Exec(ctx, gatewayDeleteExpiredEventTrailEvents, expiresBefore)
+type GatewayDeleteExpiredEventTrailEventsParams struct {
+	ExpiresBefore pgtype.Timestamptz `json:"expires_before"`
+	BatchSize     int32              `json:"batch_size"`
+}
+
+func (q *Queries) GatewayDeleteExpiredEventTrailEvents(ctx context.Context, arg GatewayDeleteExpiredEventTrailEventsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, gatewayDeleteExpiredEventTrailEvents, arg.ExpiresBefore, arg.BatchSize)
 	if err != nil {
 		return 0, err
 	}
@@ -2073,46 +2082,58 @@ func (q *Queries) GatewayFailBackgroundInput(ctx context.Context, arg GatewayFai
 
 const gatewayFindGuardrailTraceSource = `-- name: GatewayFindGuardrailTraceSource :many
 WITH event AS (
-  SELECT ev.id, ev.organization_id, ev.workspace_id, ev.occurred_at, ev.expires_at, ev.sandbox_name, ev.agent_name, ev.client_id, ev.session_id, ev.model, ev.trace_id, ev.span_id, ev.revision, ev.phase, ev.action, ev.evaluation FROM observer_guardrail_events ev
+  SELECT ev.id, ev.organization_id, ev.workspace_id, ev.occurred_at, ev.expires_at, ev.sandbox_name, ev.agent_name, ev.client_id, ev.session_id, ev.model, ev.trace_id, ev.span_id, ev.revision, ev.phase, ev.action, ev.evaluation, w.namespace, w.type::text AS workspace_type
+  FROM observer_guardrail_events ev
+  JOIN workspaces w ON w.organization_id = ev.organization_id
+    AND w.deleted_at IS NULL
+    AND w.id = ev.workspace_id
   WHERE ev.id = $1
     AND ev.organization_id = $2
     AND ev.expires_at > now()
 ), candidates AS (
-  SELECT w.id AS workspace_id, w.namespace, w.type::text AS workspace_type,
+  SELECT event.workspace_id, event.namespace, event.workspace_type,
     sp.agent_name, ''::text AS client_id, ''::text AS user_id, sp.session_id,
-    sp.trace_id, sp.span_id, sp.id AS operation_id, true AS listed,
-    CASE WHEN sp.trace_id = event.trace_id AND sp.span_id = event.span_id THEN 0 ELSE 1 END AS priority
+    sp.trace_id, sp.span_id, sp.id AS operation_id, true AS listed, 0 AS priority
   FROM event
-  JOIN workspaces w ON w.organization_id = event.organization_id
-    AND w.deleted_at IS NULL
-    AND w.id = event.workspace_id
-  JOIN observer_trace_spans sp ON sp.tenant_namespace = w.namespace
-    AND sp.span_class = 'llm'
-    AND event.agent_name <> '' AND sp.agent_name = event.agent_name
-    AND ((sp.trace_id = event.trace_id AND sp.span_id = event.span_id)
-      OR (event.session_id <> '' AND sp.session_id = event.session_id
-        AND event.occurred_at >= sp.start_time
-        AND event.occurred_at <= sp.end_time))
+  JOIN observer_trace_spans sp ON sp.tenant_namespace = event.namespace
+    AND sp.agent_name = event.agent_name
+    AND sp.trace_id = event.trace_id AND sp.span_id = event.span_id
+  WHERE event.agent_name <> '' AND sp.span_class = 'llm'
   UNION ALL
-  SELECT w.id, w.namespace, w.type::text,
-    ''::text, op.client_id, op.user_id, op.session_id,
+  SELECT event.workspace_id, event.namespace, event.workspace_type,
+    sp.agent_name, '', '', sp.session_id,
+    sp.trace_id, sp.span_id, sp.id, true, 1
+  FROM event
+  JOIN observer_trace_spans sp ON sp.tenant_namespace = event.namespace
+    AND sp.agent_name = event.agent_name
+    AND sp.session_id = event.session_id
+    AND event.occurred_at >= sp.start_time AND event.occurred_at <= sp.end_time
+  WHERE event.agent_name <> '' AND event.session_id <> '' AND sp.span_class = 'llm'
+  UNION ALL
+  SELECT event.workspace_id, event.namespace, event.workspace_type,
+    '', op.client_id, op.user_id, op.session_id,
     coalesce(run.trace_id, op.trace_id), op.span_id, op.id,
     -- Lens records unparented Copilot gateway calls only through native telemetry.
     op.run_id IS NOT NULL OR op.native OR op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop'),
-    CASE WHEN op.trace_id = event.trace_id AND op.span_id = event.span_id THEN 0 ELSE 1 END
+    op.priority
   FROM event
-  JOIN workspaces w ON w.organization_id = event.organization_id
-    AND w.deleted_at IS NULL
-    AND w.id = event.workspace_id
-  JOIN observer_app_operations op ON op.organization_id = event.organization_id
-    AND op.workspace_id = w.id
-    AND (op.span_class = 'llm' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.operation_name IN ('allow_tool', 'block_tool')))
-    AND event.client_id <> '' AND op.client_id = event.client_id
-    AND ((op.trace_id = event.trace_id AND op.span_id = event.span_id)
-      OR (event.session_id <> '' AND op.session_id = event.session_id
-        AND event.occurred_at >= op.start_time
-        AND event.occurred_at <= op.end_time))
+  CROSS JOIN LATERAL (
+    SELECT exact.id, exact.organization_id, exact.workspace_id, exact.client_id, exact.app_name, exact.grant_id, exact.user_id, exact.resource_kind, exact.resource_namespace, exact.resource_name, exact.resource_uid, exact.target_id, exact.trace_id, exact.span_id, exact.parent_span_id, exact.start_time, exact.end_time, exact.duration_ns, exact.name, exact.span_class, exact.operation_name, exact.status_code, exact.error_type, exact.error_message, exact.model, exact.tool_name, exact.session_id, exact.agent_kind, exact.turn_id, exact.tool_call_id, exact.external_tool_id, exact.run_id, exact.source_operation_id, exact.result_id, exact.input_tokens, exact.output_tokens, exact.reasoning_tokens, exact.cached_input_tokens, exact.cached_write_tokens, exact.cost_usd, exact.ingested_at, exact.native, exact.api_key_id, 0 AS priority
+    FROM observer_app_operations exact
+    WHERE exact.organization_id = event.organization_id AND exact.workspace_id = event.workspace_id
+      AND exact.client_id = event.client_id
+      AND exact.trace_id = event.trace_id AND exact.span_id = event.span_id
+    UNION ALL
+    SELECT nearby.id, nearby.organization_id, nearby.workspace_id, nearby.client_id, nearby.app_name, nearby.grant_id, nearby.user_id, nearby.resource_kind, nearby.resource_namespace, nearby.resource_name, nearby.resource_uid, nearby.target_id, nearby.trace_id, nearby.span_id, nearby.parent_span_id, nearby.start_time, nearby.end_time, nearby.duration_ns, nearby.name, nearby.span_class, nearby.operation_name, nearby.status_code, nearby.error_type, nearby.error_message, nearby.model, nearby.tool_name, nearby.session_id, nearby.agent_kind, nearby.turn_id, nearby.tool_call_id, nearby.external_tool_id, nearby.run_id, nearby.source_operation_id, nearby.result_id, nearby.input_tokens, nearby.output_tokens, nearby.reasoning_tokens, nearby.cached_input_tokens, nearby.cached_write_tokens, nearby.cost_usd, nearby.ingested_at, nearby.native, nearby.api_key_id, 1
+    FROM observer_app_operations nearby
+    WHERE nearby.organization_id = event.organization_id AND nearby.workspace_id = event.workspace_id
+      AND nearby.client_id = event.client_id
+      AND nearby.session_id <> '' AND nearby.session_id = event.session_id
+      AND event.occurred_at >= nearby.start_time AND event.occurred_at <= nearby.end_time
+  ) op
   LEFT JOIN observer_app_operations run ON run.id = op.run_id
+  WHERE event.client_id <> ''
+    AND (op.span_class = 'llm' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.operation_name IN ('allow_tool', 'block_tool')))
 )
 SELECT workspace_id, namespace, workspace_type, agent_name, client_id, user_id, session_id, trace_id, span_id, operation_id, listed, priority FROM candidates
 WHERE priority = (SELECT min(priority) FROM candidates)
@@ -2140,6 +2161,7 @@ type GatewayFindGuardrailTraceSourceRow struct {
 	Priority      int32  `json:"priority"`
 }
 
+// Each match kind has its own arm so every lookup stays an index probe.
 func (q *Queries) GatewayFindGuardrailTraceSource(ctx context.Context, arg GatewayFindGuardrailTraceSourceParams) ([]GatewayFindGuardrailTraceSourceRow, error) {
 	rows, err := q.db.Query(ctx, gatewayFindGuardrailTraceSource, arg.EventID, arg.OrganizationID)
 	if err != nil {
@@ -4154,8 +4176,8 @@ SELECT EXISTS (
       AND e.workspace_id = op.workspace_id
    ) OR NOT EXISTS (
     SELECT 1 FROM observer_app_operations native
-    WHERE native.client_id = op.client_id AND native.organization_id = op.organization_id
-      AND native.workspace_id = op.workspace_id AND native.agent_kind <> ''
+    WHERE native.organization_id = $1 AND native.workspace_id = $2
+      AND native.client_id = $3 AND native.agent_kind <> ''
    ))
  UNION ALL
  SELECT 1 FROM delegation_grants g JOIN oauth_clients c ON c.client_id = g.client_id
@@ -4228,7 +4250,9 @@ WITH actor_roles AS (
   JOIN members
     ON members.id = member_role_assignments.member_id
     AND members.organization_id = member_role_assignments.organization_id
-  WHERE members.user_id = $7
+  WHERE member_role_assignments.user_id = $6
+    AND member_role_assignments.organization_id = $1
+    AND members.user_id = $6
     AND members.organization_id = $1
     AND members.disabled_at IS NULL
 )
@@ -4236,18 +4260,21 @@ SELECT
   workspaces.id, workspaces.organization_id, workspaces.name, workspaces.slug, workspaces.namespace, workspaces.type, workspaces.state, workspaces.provisioning_attempt, workspaces.failure_reason, workspaces.deleted_at, workspaces.created_at, workspaces.updated_at,
   (
     SELECT COUNT(DISTINCT workspace_admins.member_id)
-    FROM role_scopes AS workspace_admin_role
-    JOIN member_role_assignments AS workspace_admins
-      ON workspace_admins.role_id = workspace_admin_role.role_id
-      AND workspace_admins.organization_id = workspace_admin_role.organization_id
+    FROM member_role_assignments AS workspace_admins
     JOIN members AS workspace_admin_members
       ON workspace_admin_members.id = workspace_admins.member_id
       AND workspace_admin_members.organization_id = workspace_admins.organization_id
       AND workspace_admin_members.disabled_at IS NULL
-    WHERE workspace_admin_role.organization_id = workspaces.organization_id
-      AND workspace_admin_role.workspace_id = workspaces.id
-      AND workspace_admin_role.system_role = 'workspace_admin'
-      AND workspace_admin_role.immutable
+    WHERE workspace_admins.organization_id = workspaces.organization_id
+      -- A scalar role ID reaches each arm of the assignment view as an index condition.
+      AND workspace_admins.role_id = (
+        SELECT workspace_admin_role.role_id
+        FROM role_scopes AS workspace_admin_role
+        WHERE workspace_admin_role.organization_id = workspaces.organization_id
+          AND workspace_admin_role.workspace_id = workspaces.id
+          AND workspace_admin_role.system_role = 'workspace_admin'
+          AND workspace_admin_role.immutable
+      )
   ) AS workspace_admin_count,
   EXISTS (
     SELECT 1
@@ -4286,22 +4313,14 @@ WHERE workspaces.organization_id = $1
           AND permission_grants.workspace_id = workspaces.id
       )
   )
-  AND (
-    NOT $3::bool
-    OR workspaces.name > $4
-    OR (
-      workspaces.name = $4
-      AND workspaces.id > $5
-    )
-  )
+  AND (workspaces.name, workspaces.id) > ($3::text, $4::text)
 ORDER BY workspaces.name, workspaces.id
-LIMIT $6
+LIMIT $5
 `
 
 type GatewayListAccessibleWorkspacesParams struct {
 	OrganizationID string      `json:"organization_id"`
 	SelectedID     pgtype.Text `json:"selected_id"`
-	CursorSet      bool        `json:"cursor_set"`
 	CursorName     string      `json:"cursor_name"`
 	CursorID       string      `json:"cursor_id"`
 	PageSize       int32       `json:"page_size"`
@@ -4318,7 +4337,6 @@ func (q *Queries) GatewayListAccessibleWorkspaces(ctx context.Context, arg Gatew
 	rows, err := q.db.Query(ctx, gatewayListAccessibleWorkspaces,
 		arg.OrganizationID,
 		arg.SelectedID,
-		arg.CursorSet,
 		arg.CursorName,
 		arg.CursorID,
 		arg.PageSize,
@@ -4630,16 +4648,10 @@ WHERE organization_id = $1
   AND workspace_id = $2
   AND agent_name = $3
   AND ($4::bool OR created_by = $5)
-  AND (
-    NOT $6::bool
-    OR created_at < $7
-    OR (
-      created_at = $7
-      AND id < $8
-    )
-  )
+  AND (created_at, id)
+    < (COALESCE($6::timestamptz, 'infinity'), $7::text)
 ORDER BY created_at DESC, id DESC
-LIMIT $9
+LIMIT $8
 `
 
 type GatewayListAgentSharesParams struct {
@@ -4648,7 +4660,6 @@ type GatewayListAgentSharesParams struct {
 	AgentName       string             `json:"agent_name"`
 	ManageAll       bool               `json:"manage_all"`
 	UserID          string             `json:"user_id"`
-	CursorSet       bool               `json:"cursor_set"`
 	CursorCreatedAt pgtype.Timestamptz `json:"cursor_created_at"`
 	CursorID        string             `json:"cursor_id"`
 	PageSize        int32              `json:"page_size"`
@@ -4661,7 +4672,6 @@ func (q *Queries) GatewayListAgentShares(ctx context.Context, arg GatewayListAge
 		arg.AgentName,
 		arg.ManageAll,
 		arg.UserID,
-		arg.CursorSet,
 		arg.CursorCreatedAt,
 		arg.CursorID,
 		arg.PageSize,
@@ -5321,34 +5331,70 @@ func (q *Queries) GatewayListChatSessionDateGroups(ctx context.Context, arg Gate
 }
 
 const gatewayListChatSessionFilterUsers = `-- name: GatewayListChatSessionFilterUsers :many
-SELECT DISTINCT users.id, users.name, users.email, users.image
-FROM chat_session_participants AS participants
-JOIN chat_sessions AS sessions
-  ON sessions.workspace_id = participants.workspace_id
-  AND sessions.agent_name = participants.agent_name
-  AND sessions.session_id = participants.session_id
-LEFT JOIN coding_threads AS coding ON coding.workspace_id = sessions.workspace_id
-  AND coding.agent_name = sessions.agent_name AND coding.session_id = sessions.session_id
-LEFT JOIN coding_worktrees AS tree ON tree.id = coding.worktree_id
-LEFT JOIN coding_projects AS project ON project.id = tree.project_id
-JOIN users ON users.id = participants.user_id
-WHERE participants.workspace_id = $1
-  AND sessions.agent_name = ANY($2::text[])
-  AND sessions.parent_session_id IS NULL
-  AND ($3::text IS NULL OR project.owner_id = $3)
-  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
-
-  AND (
-    $4::boolean
-    OR sessions.kind <> 'workflow_run'
+WITH RECURSIVE participant_users(user_id) AS (
+  SELECT min(first.user_id) FROM chat_session_participants AS first
+  WHERE first.workspace_id = $1 AND $2::text IS NULL
+  UNION ALL
+  SELECT (
+    SELECT min(next.user_id) FROM chat_session_participants AS next
+    WHERE next.workspace_id = $1 AND next.user_id > participant_users.user_id
   )
+  FROM participant_users
+  WHERE participant_users.user_id IS NOT NULL
+), sessions AS NOT MATERIALIZED (
+  SELECT workspace_id, agent_name, session_id
+  FROM chat_sessions
+  WHERE workspace_id = $1
+    AND agent_name = ANY($3::text[])
+    AND parent_session_id IS NULL
+    AND NOT deleting
+    AND ($4::boolean OR kind <> 'workflow_run')
+), filter_users(user_id) AS (
+  SELECT participant_users.user_id
+  FROM participant_users
+  WHERE EXISTS (
+    SELECT 1
+    FROM chat_session_participants AS participants
+    JOIN sessions
+      ON sessions.workspace_id = participants.workspace_id
+      AND sessions.agent_name = participants.agent_name
+      AND sessions.session_id = participants.session_id
+    WHERE participants.workspace_id = $1
+      AND participants.user_id = participant_users.user_id
+      AND NOT EXISTS (
+        SELECT 1
+        FROM coding_threads AS coding
+        JOIN coding_worktrees AS tree ON tree.id = coding.worktree_id
+        JOIN coding_projects AS project ON project.id = tree.project_id
+        WHERE coding.workspace_id = sessions.workspace_id
+          AND coding.agent_name = sessions.agent_name AND coding.session_id = sessions.session_id
+          AND project.deleting
+      )
+  )
+  UNION
+  SELECT participants.user_id
+  FROM coding_projects AS project
+  JOIN coding_worktrees AS tree ON tree.workspace_id = project.workspace_id AND tree.project_id = project.id
+  JOIN coding_threads AS coding ON coding.workspace_id = tree.workspace_id
+    AND coding.agent_name = tree.agent_name AND coding.worktree_id = tree.id
+  JOIN sessions ON sessions.workspace_id = coding.workspace_id
+    AND sessions.agent_name = coding.agent_name AND sessions.session_id = coding.session_id
+  JOIN chat_session_participants AS participants ON participants.workspace_id = sessions.workspace_id
+    AND participants.agent_name = sessions.agent_name AND participants.session_id = sessions.session_id
+  WHERE project.workspace_id = $1
+    AND project.owner_id = $2
+    AND NOT project.deleting
+)
+SELECT users.id, users.name, users.email, users.image
+FROM filter_users
+JOIN users ON users.id = filter_users.user_id
 ORDER BY users.name, users.email, users.id
 `
 
 type GatewayListChatSessionFilterUsersParams struct {
 	WorkspaceID         string      `json:"workspace_id"`
-	AgentNames          []string    `json:"agent_names"`
 	OwnerID             pgtype.Text `json:"owner_id"`
+	AgentNames          []string    `json:"agent_names"`
 	IncludeWorkflowRuns bool        `json:"include_workflow_runs"`
 }
 
@@ -5359,11 +5405,13 @@ type GatewayListChatSessionFilterUsersRow struct {
 	Image pgtype.Text `json:"image"`
 }
 
+// Without an owner, skip through the distinct participants and probe each one.
+// With an owner, start from that owner's projects.
 func (q *Queries) GatewayListChatSessionFilterUsers(ctx context.Context, arg GatewayListChatSessionFilterUsersParams) ([]GatewayListChatSessionFilterUsersRow, error) {
 	rows, err := q.db.Query(ctx, gatewayListChatSessionFilterUsers,
 		arg.WorkspaceID,
-		arg.AgentNames,
 		arg.OwnerID,
+		arg.AgentNames,
 		arg.IncludeWorkflowRuns,
 	)
 	if err != nil {
@@ -5485,15 +5533,16 @@ WHERE ($2::text IS NULL OR project.id = $2)
         AND participants.user_id = ANY($15::text[])
     ) = cardinality($15::text[])
   )
+  AND sessions.source_updated_at <= $16
   AND (
-    NOT $16::boolean
-    OR sessions.source_updated_at < $17
+    NOT $17::boolean
+    OR sessions.source_updated_at < $16
     OR (
-      sessions.source_updated_at = $17
+      sessions.source_updated_at = $16
       AND sessions.agent_name > $18
     )
     OR (
-      sessions.source_updated_at = $17
+      sessions.source_updated_at = $16
       AND sessions.agent_name = $18
       AND sessions.session_id > $19
     )
@@ -5521,8 +5570,8 @@ type GatewayListChatSessionsParams struct {
 	GroupSince          pgtype.Timestamptz    `json:"group_since"`
 	GroupBefore         pgtype.Timestamptz    `json:"group_before"`
 	ParticipantUserIds  []string              `json:"participant_user_ids"`
-	CursorSet           bool                  `json:"cursor_set"`
 	CursorUpdatedAt     pgtype.Timestamptz    `json:"cursor_updated_at"`
+	CursorSet           bool                  `json:"cursor_set"`
 	CursorAgentName     string                `json:"cursor_agent_name"`
 	CursorSessionID     string                `json:"cursor_session_id"`
 	PageSize            int32                 `json:"page_size"`
@@ -5565,8 +5614,8 @@ func (q *Queries) GatewayListChatSessions(ctx context.Context, arg GatewayListCh
 		arg.GroupSince,
 		arg.GroupBefore,
 		arg.ParticipantUserIds,
-		arg.CursorSet,
 		arg.CursorUpdatedAt,
+		arg.CursorSet,
 		arg.CursorAgentName,
 		arg.CursorSessionID,
 		arg.PageSize,
@@ -6218,6 +6267,55 @@ func (q *Queries) GatewayListEventTrailCategories(ctx context.Context, arg Gatew
 }
 
 const gatewayListEventTrailEvents = `-- name: GatewayListEventTrailEvents :many
+WITH page AS MATERIALIZED (
+  SELECT id, organization_id, workspace_id, actor_type, actor_id, target_type, target_id, category, action, result, before, after, created_at FROM event_trail_events
+  WHERE event_trail_events.organization_id = $1
+    AND event_trail_events.created_at >= $2
+    AND (
+      $3::text IS NULL
+      OR event_trail_events.id = $3::text
+    )
+    AND (
+      COALESCE(cardinality($4::text[]), 0) = 0
+      OR event_trail_events.actor_type = ANY($4::text[]::event_trail_actor[])
+    )
+    AND (
+      COALESCE(cardinality($5::text[]), 0) = 0
+      OR event_trail_events.actor_id = ANY($5::text[])
+    )
+    AND (
+      COALESCE(cardinality($6::text[]), 0) = 0
+      OR event_trail_events.category = ANY($6::text[])
+    )
+    AND (
+      $7::text IS NULL
+      OR event_trail_events.workspace_id = $7::text
+    )
+    AND (
+      COALESCE(cardinality($8::text[]), 0) = 0
+      OR event_trail_events.workspace_id = ANY($8::text[])
+    )
+    AND (
+      COALESCE(cardinality($9::text[]), 0) = 0
+      OR event_trail_events.target_type = ANY($9::text[]::event_trail_target[])
+    )
+    AND (
+      COALESCE(cardinality($10::text[]), 0) = 0
+      OR event_trail_events.result = ANY($10::text[]::event_trail_result[])
+    )
+    AND (
+      $11::timestamptz IS NULL
+      OR event_trail_events.created_at >= $11::timestamptz
+    )
+    AND (
+      $12::timestamptz IS NULL
+      OR event_trail_events.created_at <= $12::timestamptz
+    )
+    AND (event_trail_events.created_at, event_trail_events.id)
+      < (COALESCE($13::timestamptz, 'infinity'), $14::text)
+  ORDER BY event_trail_events.created_at DESC, event_trail_events.id DESC
+  LIMIT $15
+)
 SELECT
   event_trail_events.id,
   event_trail_events.organization_id,
@@ -6253,7 +6351,7 @@ SELECT
   event_trail_events.created_at,
   workspaces.name AS workspace_name,
   workspaces.slug AS workspace_slug
-FROM event_trail_events
+FROM page AS event_trail_events
 JOIN organizations
   ON organizations.id = event_trail_events.organization_id
 LEFT JOIN users
@@ -6283,58 +6381,7 @@ LEFT JOIN apikeys AS target_api_keys
   ON event_trail_events.target_type = 'api_key'
   AND target_api_keys.id = event_trail_events.target_id
   AND target_api_keys.reference_id = event_trail_events.organization_id
-WHERE event_trail_events.organization_id = $1
-  AND event_trail_events.created_at >= $2
-  AND (
-    $3::text IS NULL
-    OR event_trail_events.id = $3::text
-  )
-  AND (
-    COALESCE(cardinality($4::text[]), 0) = 0
-    OR event_trail_events.actor_type = ANY($4::text[]::event_trail_actor[])
-  )
-  AND (
-    COALESCE(cardinality($5::text[]), 0) = 0
-    OR event_trail_events.actor_id = ANY($5::text[])
-  )
-  AND (
-    COALESCE(cardinality($6::text[]), 0) = 0
-    OR event_trail_events.category = ANY($6::text[])
-  )
-  AND (
-    $7::text IS NULL
-    OR event_trail_events.workspace_id = $7::text
-  )
-  AND (
-    COALESCE(cardinality($8::text[]), 0) = 0
-    OR event_trail_events.workspace_id = ANY($8::text[])
-  )
-  AND (
-    COALESCE(cardinality($9::text[]), 0) = 0
-    OR event_trail_events.target_type = ANY($9::text[]::event_trail_target[])
-  )
-  AND (
-    COALESCE(cardinality($10::text[]), 0) = 0
-    OR event_trail_events.result = ANY($10::text[]::event_trail_result[])
-  )
-  AND (
-    $11::timestamptz IS NULL
-    OR event_trail_events.created_at >= $11::timestamptz
-  )
-  AND (
-    $12::timestamptz IS NULL
-    OR event_trail_events.created_at <= $12::timestamptz
-  )
-  AND (
-    NOT $13::boolean
-    OR event_trail_events.created_at < $14::timestamptz
-    OR (
-      event_trail_events.created_at = $14::timestamptz
-      AND event_trail_events.id < $15::text
-    )
-  )
 ORDER BY event_trail_events.created_at DESC, event_trail_events.id DESC
-LIMIT $16
 `
 
 type GatewayListEventTrailEventsParams struct {
@@ -6350,8 +6397,7 @@ type GatewayListEventTrailEventsParams struct {
 	Results          []string           `json:"results"`
 	CreatedAfter     pgtype.Timestamptz `json:"created_after"`
 	CreatedBefore    pgtype.Timestamptz `json:"created_before"`
-	CursorSet        bool               `json:"cursor_set"`
-	CursorCreatedAt  time.Time          `json:"cursor_created_at"`
+	CursorCreatedAt  pgtype.Timestamptz `json:"cursor_created_at"`
 	CursorID         string             `json:"cursor_id"`
 	PageSize         int32              `json:"page_size"`
 }
@@ -6378,6 +6424,7 @@ type GatewayListEventTrailEventsRow struct {
 	WorkspaceSlug  pgtype.Text        `json:"workspace_slug"`
 }
 
+// Name lookups run only for the selected page.
 func (q *Queries) GatewayListEventTrailEvents(ctx context.Context, arg GatewayListEventTrailEventsParams) ([]GatewayListEventTrailEventsRow, error) {
 	rows, err := q.db.Query(ctx, gatewayListEventTrailEvents,
 		arg.OrganizationID,
@@ -6392,7 +6439,6 @@ func (q *Queries) GatewayListEventTrailEvents(ctx context.Context, arg GatewayLi
 		arg.Results,
 		arg.CreatedAfter,
 		arg.CreatedBefore,
-		arg.CursorSet,
 		arg.CursorCreatedAt,
 		arg.CursorID,
 		arg.PageSize,
@@ -6626,28 +6672,21 @@ WHERE tenant_namespace = $1
     $5::text = ''
     OR action = $5
   )
-  AND (
-    NOT $6::bool
-    OR event_time < $7
-    OR (
-      event_time = $7
-      AND id < $8
-    )
-  )
+  AND (event_time, id)
+    < (COALESCE($6::timestamptz, 'infinity'), $7::bigint)
 ORDER BY event_time DESC, id DESC
-LIMIT $9
+LIMIT $8
 `
 
 type GatewayListFileEventsParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	AgentName       string    `json:"agent_name"`
-	EventTimeAfter  time.Time `json:"event_time_after"`
-	EventTimeBefore time.Time `json:"event_time_before"`
-	Action          string    `json:"action"`
-	CursorSet       bool      `json:"cursor_set"`
-	CursorEventTime time.Time `json:"cursor_event_time"`
-	CursorID        int64     `json:"cursor_id"`
-	PageSize        int32     `json:"page_size"`
+	TenantNamespace string             `json:"tenant_namespace"`
+	AgentName       string             `json:"agent_name"`
+	EventTimeAfter  time.Time          `json:"event_time_after"`
+	EventTimeBefore time.Time          `json:"event_time_before"`
+	Action          string             `json:"action"`
+	CursorEventTime pgtype.Timestamptz `json:"cursor_event_time"`
+	CursorID        int64              `json:"cursor_id"`
+	PageSize        int32              `json:"page_size"`
 }
 
 type GatewayListFileEventsRow struct {
@@ -6671,7 +6710,6 @@ func (q *Queries) GatewayListFileEvents(ctx context.Context, arg GatewayListFile
 		arg.EventTimeAfter,
 		arg.EventTimeBefore,
 		arg.Action,
-		arg.CursorSet,
 		arg.CursorEventTime,
 		arg.CursorID,
 		arg.PageSize,
@@ -7073,28 +7111,21 @@ WHERE tenant_namespace = $1
     $5::text = ''
     OR action = $5
   )
-  AND (
-    NOT $6::bool
-    OR event_time < $7
-    OR (
-      event_time = $7
-      AND id < $8
-    )
-  )
+  AND (event_time, id)
+    < (COALESCE($6::timestamptz, 'infinity'), $7::bigint)
 ORDER BY event_time DESC, id DESC
-LIMIT $9
+LIMIT $8
 `
 
 type GatewayListNetworkEventsParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	AgentName       string    `json:"agent_name"`
-	EventTimeAfter  time.Time `json:"event_time_after"`
-	EventTimeBefore time.Time `json:"event_time_before"`
-	Action          string    `json:"action"`
-	CursorSet       bool      `json:"cursor_set"`
-	CursorEventTime time.Time `json:"cursor_event_time"`
-	CursorID        int64     `json:"cursor_id"`
-	PageSize        int32     `json:"page_size"`
+	TenantNamespace string             `json:"tenant_namespace"`
+	AgentName       string             `json:"agent_name"`
+	EventTimeAfter  time.Time          `json:"event_time_after"`
+	EventTimeBefore time.Time          `json:"event_time_before"`
+	Action          string             `json:"action"`
+	CursorEventTime pgtype.Timestamptz `json:"cursor_event_time"`
+	CursorID        int64              `json:"cursor_id"`
+	PageSize        int32              `json:"page_size"`
 }
 
 type GatewayListNetworkEventsRow struct {
@@ -7119,7 +7150,6 @@ func (q *Queries) GatewayListNetworkEvents(ctx context.Context, arg GatewayListN
 		arg.EventTimeAfter,
 		arg.EventTimeBefore,
 		arg.Action,
-		arg.CursorSet,
 		arg.CursorEventTime,
 		arg.CursorID,
 		arg.PageSize,
@@ -7317,28 +7347,21 @@ WHERE tenant_namespace = $1
     $5::text = ''
     OR action = $5
   )
-  AND (
-    NOT $6::bool
-    OR event_time < $7
-    OR (
-      event_time = $7
-      AND id < $8
-    )
-  )
+  AND (event_time, id)
+    < (COALESCE($6::timestamptz, 'infinity'), $7::bigint)
 ORDER BY event_time DESC, id DESC
-LIMIT $9
+LIMIT $8
 `
 
 type GatewayListProcessEventsParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	AgentName       string    `json:"agent_name"`
-	EventTimeAfter  time.Time `json:"event_time_after"`
-	EventTimeBefore time.Time `json:"event_time_before"`
-	Action          string    `json:"action"`
-	CursorSet       bool      `json:"cursor_set"`
-	CursorEventTime time.Time `json:"cursor_event_time"`
-	CursorID        int64     `json:"cursor_id"`
-	PageSize        int32     `json:"page_size"`
+	TenantNamespace string             `json:"tenant_namespace"`
+	AgentName       string             `json:"agent_name"`
+	EventTimeAfter  time.Time          `json:"event_time_after"`
+	EventTimeBefore time.Time          `json:"event_time_before"`
+	Action          string             `json:"action"`
+	CursorEventTime pgtype.Timestamptz `json:"cursor_event_time"`
+	CursorID        int64              `json:"cursor_id"`
+	PageSize        int32              `json:"page_size"`
 }
 
 type GatewayListProcessEventsRow struct {
@@ -7362,7 +7385,6 @@ func (q *Queries) GatewayListProcessEvents(ctx context.Context, arg GatewayListP
 		arg.EventTimeAfter,
 		arg.EventTimeBefore,
 		arg.Action,
-		arg.CursorSet,
 		arg.CursorEventTime,
 		arg.CursorID,
 		arg.PageSize,
@@ -8818,15 +8840,16 @@ func (q *Queries) GatewayPendingChatCleanup(ctx context.Context, arg GatewayPend
 }
 
 const gatewayPendingChatInputs = `-- name: GatewayPendingChatInputs :many
-SELECT DISTINCT ON ((workspace_id || '/' || agent_name || '/' || session_id)) id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
-WHERE (state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL)
- OR (origin <> 'user' AND state='delivered' AND completed_at IS NULL))
- AND EXISTS (
-   SELECT FROM workspaces w JOIN agents a ON a.tenant_namespace = w.namespace
-   WHERE w.id = chat_inputs.workspace_id AND a.agent_name = chat_inputs.agent_name AND a.deleting_at IS NULL
+SELECT DISTINCT ON (workspace_id, agent_name, session_id) id, sequence, workspace_id, agent_name, session_id, organization_id, author_id, author_name, directory, resume, content, delivery, state, revision, message_id, error, created_at, updated_at, origin, source_id, generation, completed_at, outcome, workflow_name, workflow_run_name, stopped FROM chat_inputs
+WHERE ((state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL))
+  OR (origin <> 'user' AND state = 'delivered' AND completed_at IS NULL))
+ AND (
+   SELECT a.deleting_at IS NULL FROM workspaces w JOIN agents a ON a.tenant_namespace = w.namespace
+   WHERE w.id = chat_inputs.workspace_id AND a.agent_name = chat_inputs.agent_name
  )
- AND (workspace_id || '/' || agent_name || '/' || session_id) > $1::text
-ORDER BY (workspace_id || '/' || agent_name || '/' || session_id),
+ AND (workspace_id, agent_name, session_id)
+  > ($1::text, $2::text, $3::text)
+ORDER BY workspace_id, agent_name, session_id,
  CASE
   WHEN state='sending' OR message_id <> '' AND state='failed' THEN 0
   WHEN origin='user' AND delivery='steer' AND state='queued' THEN 1
@@ -8837,8 +8860,16 @@ ORDER BY (workspace_id || '/' || agent_name || '/' || session_id),
 LIMIT 64
 `
 
-func (q *Queries) GatewayPendingChatInputs(ctx context.Context, afterKey string) ([]ChatInput, error) {
-	rows, err := q.db.Query(ctx, gatewayPendingChatInputs, afterKey)
+type GatewayPendingChatInputsParams struct {
+	AfterWorkspaceID string `json:"after_workspace_id"`
+	AfterAgentName   string `json:"after_agent_name"`
+	AfterSessionID   string `json:"after_session_id"`
+}
+
+// The predicate matches chat_inputs_pending_head_idx. A scalar agent lookup
+// stays a per-head probe instead of a join against every agent.
+func (q *Queries) GatewayPendingChatInputs(ctx context.Context, arg GatewayPendingChatInputsParams) ([]ChatInput, error) {
+	rows, err := q.db.Query(ctx, gatewayPendingChatInputs, arg.AfterWorkspaceID, arg.AfterAgentName, arg.AfterSessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -9498,6 +9529,8 @@ WITH actor AS (
   JOIN member_role_assignments
     ON member_role_assignments.member_id = actor.id
     AND member_role_assignments.organization_id = actor.organization_id
+  WHERE member_role_assignments.user_id = $1
+    AND member_role_assignments.organization_id = $2
 ), assigned_roles AS (
   SELECT role_scopes.role_id, role_scopes.organization_id, role_scopes.workspace_id, role_scopes.display_name, role_scopes.system_role, role_scopes.immutable, role_scopes.created_at, role_scopes.updated_at
   FROM assigned_role_ids
@@ -10584,7 +10617,8 @@ const gatewaySyncAgentChatSessionStatuses = `-- name: GatewaySyncAgentChatSessio
 WITH RECURSIVE scoped(session_id) AS (
   SELECT thread.session_id
   FROM coding_threads thread
-  JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+  JOIN coding_worktrees tree ON tree.workspace_id = thread.workspace_id
+    AND tree.agent_name = thread.agent_name AND tree.id = thread.worktree_id
   WHERE thread.workspace_id = $1
     AND thread.agent_name = $2
     AND tree.directory = $3::text
@@ -10609,6 +10643,8 @@ WHERE chat_sessions.workspace_id = $1
   AND chat_sessions.agent_name = $2
   AND ($3::text IS NULL
     OR chat_sessions.session_id IN (SELECT scoped.session_id FROM scoped))
+  AND (status <> 'idle' OR session_id = ANY($4::text[])
+    OR session_id = ANY($5::text[]))
   AND status IS DISTINCT FROM (CASE
     WHEN session_id = ANY($4::text[]) THEN 'retry'
     WHEN session_id = ANY($5::text[]) THEN 'busy'

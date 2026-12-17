@@ -578,7 +578,7 @@ type pendingChats struct {
 }
 
 // GatewayPendingChatInputs returns a slow input, and a fast one from the second pass.
-func (q *pendingChats) GatewayPendingChatInputs(context.Context, string) ([]gatewaydb.ChatInput, error) {
+func (q *pendingChats) GatewayPendingChatInputs(context.Context, gatewaydb.GatewayPendingChatInputsParams) ([]gatewaydb.ChatInput, error) {
 	q.pass++
 	rows := []gatewaydb.ChatInput{{
 		SessionID: "slow",

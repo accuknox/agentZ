@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	openapi_types "github.com/oapi-codegen/runtime/types"
+	"github.com/riverqueue/river"
 	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -108,8 +109,7 @@ func (s *Service) ListEventTrailEvents(w http.ResponseWriter, r *http.Request, p
 		Results:          clause.results,
 		CreatedAfter:     clause.createdAfter,
 		CreatedBefore:    clause.createdBefore,
-		CursorSet:        cursorSet,
-		CursorCreatedAt:  cursor.CreatedAt,
+		CursorCreatedAt:  pgtype.Timestamptz{Time: cursor.CreatedAt, Valid: cursorSet},
 		CursorID:         cursor.ID,
 		PageSize:         pageSize + 1,
 	}
@@ -472,22 +472,42 @@ func eventTrailEventView(row gatewaydb.GatewayListEventTrailEventsRow) (gatewaya
 }
 
 func (s *Service) sweepEventTrail(ctx context.Context) error {
+	const batchSize = 5000
+	now := time.Now()
+	// Stay inside the job timeout. A snoozed job resumes the backlog.
+	deadline := now.Add(15 * time.Second)
+	expired := gatewaydb.GatewayDeleteExpiredEventTrailEventsParams{
+		ExpiresBefore: pgtype.Timestamptz{Time: now.Add(-eventTrailRetention), Valid: true},
+		BatchSize:     batchSize,
+	}
 	var deleted int64
-	err := pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
-		q := gatewaydb.New(tx)
-		if err := q.GatewaySetPurgeLockTimeout(ctx); err != nil {
+	var err error
+	more := true
+	for more && ctx.Err() == nil && time.Now().Before(deadline) {
+		var n int64
+		err = pgx.BeginFunc(ctx, s.db.pool, func(tx pgx.Tx) error {
+			q := gatewaydb.New(tx)
+			if err := q.GatewaySetPurgeLockTimeout(ctx); err != nil {
+				return err
+			}
+			var err error
+			n, err = q.GatewayDeleteExpiredEventTrailEvents(ctx, expired)
 			return err
+		})
+		if err != nil {
+			break
 		}
-		cutoff := pgtype.Timestamptz{Time: time.Now().Add(-eventTrailRetention), Valid: true}
-		var err error
-		deleted, err = q.GatewayDeleteExpiredEventTrailEvents(ctx, cutoff)
-		return err
-	})
-	if err != nil {
-		return fmt.Errorf("delete expired event trail events: %w", err)
+		deleted += n
+		more = n == batchSize
 	}
 	if deleted > 0 {
 		slog.InfoContext(ctx, "deleted expired event trail events", slog.Int64("count", deleted))
+	}
+	if err != nil {
+		return fmt.Errorf("delete expired event trail events: %w", err)
+	}
+	if more {
+		return river.JobSnooze(time.Minute)
 	}
 	return nil
 }

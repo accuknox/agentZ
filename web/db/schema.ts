@@ -452,6 +452,7 @@ export const codingThreads = pgTable(
       foreignColumns: [codingWorktrees.workspaceId, codingWorktrees.agentName, codingWorktrees.id],
     }).onDelete("restrict"),
     unique("coding_threads_session_uidx").on(table.workspaceId, table.agentName, table.sessionId),
+    index("coding_threads_worktree_idx").on(table.worktreeId),
   ]
 )
 
@@ -619,6 +620,7 @@ export const memberRoles = pgTable(
       foreignColumns: [roleScopes.roleId, roleScopes.organizationId],
       name: "member_roles_role_organization_fk",
     }).onDelete("restrict"),
+    index("member_roles_role_organization_idx").on(table.roleId, table.organizationId),
   ]
 )
 
@@ -639,6 +641,7 @@ export const teamRoles = pgTable(
       foreignColumns: [roleScopes.roleId, roleScopes.organizationId],
       name: "team_roles_role_organization_fk",
     }).onDelete("restrict"),
+    index("team_roles_role_organization_idx").on(table.roleId, table.organizationId),
   ]
 )
 
@@ -696,6 +699,7 @@ export const invitationRoles = pgTable(
       foreignColumns: [roleScopes.roleId, roleScopes.organizationId],
       name: "invitation_roles_role_organization_fk",
     }).onDelete("restrict"),
+    index("invitation_roles_role_organization_idx").on(table.roleId, table.organizationId),
   ]
 )
 
@@ -884,6 +888,7 @@ export const agentOwners = pgTable(
       foreignColumns: [workspaces.id, workspaces.organizationId],
       name: "agent_owners_workspace_organization_fk",
     }).onDelete("restrict"),
+    index("agent_owners_organization_owner_idx").on(table.organizationId, table.ownerUserId),
   ]
 )
 
@@ -917,6 +922,12 @@ export const agentShares = pgTable(
       .on(table.workspaceId, table.agentName, table.targetTeamId)
       .where(sql`${table.targetTeamId} IS NOT NULL`),
     index("agent_shares_workspace_agent_idx").on(table.workspaceId, table.agentName),
+    index("agent_shares_target_user_idx")
+      .on(table.targetUserId, table.organizationId, table.agentName)
+      .where(sql`${table.targetUserId} IS NOT NULL`),
+    index("agent_shares_target_team_idx")
+      .on(table.targetTeamId, table.organizationId, table.agentName)
+      .where(sql`${table.targetTeamId} IS NOT NULL`),
     foreignKey({
       columns: [table.workspaceId, table.agentName, table.organizationId],
       foreignColumns: [agentOwners.workspaceId, agentOwners.agentName, agentOwners.organizationId],
@@ -1023,6 +1034,12 @@ export const eventTrailEvents = pgTable(
       table.id
     ),
     index("event_trail_events_workspace_created_idx").on(table.workspaceId, table.createdAt),
+    index("event_trail_events_organization_actor_created_idx").on(
+      table.organizationId,
+      table.actorId,
+      table.createdAt,
+      table.id
+    ),
     index("event_trail_events_created_idx").on(table.createdAt),
     check(
       "event_trail_events_actor_ck",

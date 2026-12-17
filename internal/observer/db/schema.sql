@@ -166,9 +166,6 @@ CREATE TABLE observer_traces(
     ON DELETE CASCADE
 );
 
-CREATE INDEX observer_traces_session_started_idx
-  ON observer_traces(tenant_namespace, agent_name, started_at DESC);
-
 CREATE INDEX observer_traces_session_started_trace_idx
   ON observer_traces(
     tenant_namespace,
@@ -479,6 +476,10 @@ CREATE INDEX observer_app_operations_copilot_tool_idx
   WHERE native AND agent_kind = 'microsoft-copilot-studio' AND resource_kind = 'tool';
 CREATE INDEX observer_app_operations_run_idx
   ON observer_app_operations (organization_id, workspace_id, client_id, run_id, start_time, id);
+CREATE INDEX observer_app_operations_run_id_idx
+  ON observer_app_operations (run_id, start_time, id) WHERE run_id IS NOT NULL;
+CREATE INDEX observer_app_operations_agent_kind_idx
+  ON observer_app_operations (organization_id, workspace_id, client_id) WHERE agent_kind <> '';
 CREATE INDEX observer_app_operations_roots_idx
   ON observer_app_operations (organization_id, workspace_id, client_id, resource_kind, start_time DESC, trace_id DESC)
   INCLUDE (id, session_id, end_time) WHERE run_id IS NULL;
@@ -509,6 +510,8 @@ CREATE INDEX observer_app_tool_results_call_idx
   ON observer_app_tool_results (organization_id, workspace_id, client_id, user_id, tool_call_id, session_id);
 ALTER TABLE observer_app_operations ADD CONSTRAINT observer_app_operations_result_fk
   FOREIGN KEY (result_id) REFERENCES observer_app_tool_results(id) ON DELETE SET NULL;
+CREATE INDEX observer_app_operations_result_id_idx
+  ON observer_app_operations (result_id) WHERE result_id IS NOT NULL;
 
 -- This projection keeps transport IDs on observations and exposes logical
 -- parentage without reparsing payloads or raw telemetry attribute bags.

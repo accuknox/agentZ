@@ -372,6 +372,11 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			response.Groups = append(response.Groups, chatSessionGroup(groupBy, value, activeGroup))
 		}
 	case hasAgents:
+		// The bound lets every page seek the inbox index, also under a generic plan.
+		cursorUpdatedAt := pgtype.Timestamptz{InfinityModifier: pgtype.Infinity, Valid: true}
+		if cursorSet {
+			cursorUpdatedAt = pgtype.Timestamptz{Time: cursor.UpdatedAt, Valid: true}
+		}
 		sessions, next, listErr := s.listChatSessionPage(r.Context(), gatewaydb.GatewayListChatSessionsParams{
 			ViewerID:            access.userID,
 			Shelf:               string(shelf),
@@ -389,7 +394,7 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			GroupBefore:         groupBefore,
 			ParticipantUserIds:  participantIDs,
 			CursorSet:           params.PageToken != nil,
-			CursorUpdatedAt:     pgtype.Timestamptz{Time: cursor.UpdatedAt, Valid: cursorSet},
+			CursorUpdatedAt:     cursorUpdatedAt,
 			CursorAgentName:     cursor.AgentName,
 			CursorSessionID:     cursor.SessionID,
 			PageSize:            limit + 1,

@@ -18,7 +18,7 @@ FROM observer_guardrail_events WHERE id = sqlc.arg(id);
 SELECT o.id AS organization_id, ''::text AS workspace_id
 FROM organizations o
 -- ScopeNamespace hashes the typed scope and stable ID, separated by a NUL byte.
-WHERE 'org-' || substring(encode(sha256(
+WHERE sqlc.arg(namespace)::text LIKE 'org-%' AND 'org-' || substring(encode(sha256(
   convert_to('Organisation', 'UTF8') || decode('00', 'hex') || convert_to(o.id, 'UTF8')
 ), 'hex'), 1, 32) = sqlc.arg(namespace)
 UNION ALL

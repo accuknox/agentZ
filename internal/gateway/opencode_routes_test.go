@@ -120,7 +120,7 @@ func TestOpenCodeRoutes(t *testing.T) {
 			req.Header.Set("Upgrade", "websocket")
 		}
 		switch username {
-		case "":
+		case "NoAuth":
 		case "Bearer":
 			req.Header.Set("Authorization", "Bearer client-key")
 		default:
@@ -140,9 +140,10 @@ func TestOpenCodeRoutes(t *testing.T) {
 	}
 	check(mobile, "/api/pty/pty_test/connect?ticket=single-use", "coder", http.StatusOK, "/api/pty/pty_test/connect")
 	check(mobile, "/api/agent", "opencode", http.StatusBadRequest, "set the username to the Agent's name")
+	check(mobile, "/api/agent", "", http.StatusBadRequest, "set the username to the Agent's name")
 	check(mobile, "/api/agent", "unknown", http.StatusUnauthorized, "missing or invalid credentials")
 	check(mobile, "/api/agent", "Bearer", http.StatusUnauthorized, "missing or invalid credentials")
-	check(mobile, "/api/pty/pty_test/connect?ticket=single-use", "", http.StatusUnauthorized, "missing or invalid credentials")
+	check(mobile, "/api/pty/pty_test/connect?ticket=single-use", "NoAuth", http.StatusUnauthorized, "missing or invalid credentials")
 	check(mobile, "/api/opencode/coder/api/agent", "coder", http.StatusNotFound, "route not found")
 	check(main, "/api/opencode/coder/api/agent", "opencode", http.StatusOK, "/api/agent")
 	check(main, "/api/opencode/coder/api/pty/pty_test/connect?ticket=single-use", "opencode", http.StatusOK, "/api/pty/pty_test/connect")
@@ -159,6 +160,8 @@ func TestOpenCodeRoutes(t *testing.T) {
 
 	q.targets = q.targets[1:]
 	check(mobile, "/api/agent", "opencode", http.StatusOK, "/api/agent")
+	check(mobile, "/api/agent", "", http.StatusOK, "/api/agent")
+	check(main, "/api/opencode/coder/api/agent", "", http.StatusUnauthorized, "missing or invalid credentials")
 	check(mobile, "/api/agent", "other", http.StatusUnauthorized, "missing or invalid credentials")
 	q.scope.RevokedAt = pgtype.Timestamptz{Time: time.Now(), Valid: true}
 	check(mobile, "/api/agent", "coder", http.StatusUnauthorized, "missing or invalid credentials")

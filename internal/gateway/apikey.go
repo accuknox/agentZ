@@ -43,14 +43,14 @@ func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error
 }
 
 // resolveOpenCodePortAuth authenticates an OpenCode key on the OpenCode port, where the Basic
-// auth username names the Agent. The username opencode selects the key's only Agent.
+// auth username names the Agent. A blank username or opencode selects the key's only Agent.
 func (s *Service) resolveOpenCodePortAuth(r *http.Request) (requestAuth, error) {
 	username, password, ok := r.BasicAuth()
 	if !ok {
 		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
 	}
 	return s.openCodeAPIKeyAuth(r.Context(), password, func(targets []gatewaydb.GatewayListAPIKeyTargetsRow) (string, error) {
-		if username != opencodeUser {
+		if username != "" && username != opencodeUser {
 			return username, nil
 		}
 		if len(targets) != 1 {

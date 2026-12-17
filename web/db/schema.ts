@@ -910,11 +910,7 @@ export const openCodePairings = pgTable(
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   },
   (table) => [
-    index("opencode_pairings_creator_expiry_idx").on(
-      table.creatorUserId,
-      table.organizationId,
-      table.expiresAt
-    ),
+    index("opencode_pairings_expires_at_idx").on(table.expiresAt),
     foreignKey({
       columns: [table.workspaceId, table.agentName, table.organizationId],
       foreignColumns: [agentOwners.workspaceId, agentOwners.agentName, agentOwners.organizationId],

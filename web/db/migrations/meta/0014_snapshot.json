@@ -1,5 +1,5 @@
 {
-  "id": "94d7092c-a1d5-4135-b16e-1bd6712466fd",
+  "id": "49587ad8-49f0-4590-bfe5-ebbba04a5bbe",
   "prevId": "642ad107-9cc2-4631-a337-13a07f26c254",
   "version": "7",
   "dialect": "postgresql",
@@ -2713,21 +2713,9 @@
         }
       },
       "indexes": {
-        "opencode_pairings_creator_expiry_idx": {
-          "name": "opencode_pairings_creator_expiry_idx",
+        "opencode_pairings_expires_at_idx": {
+          "name": "opencode_pairings_expires_at_idx",
           "columns": [
-            {
-              "expression": "creator_user_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "organization_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
             {
               "expression": "expires_at",
               "isExpression": false,

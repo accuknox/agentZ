@@ -881,7 +881,7 @@ CREATE INDEX "external_agents_workspace_idx" ON "external_agents" USING btree ("
 CREATE INDEX "invitation_roles_role_organization_idx" ON "invitation_roles" USING btree ("role_id","organization_id");
 CREATE INDEX "member_roles_role_organization_idx" ON "member_roles" USING btree ("role_id","organization_id");
 CREATE INDEX "oauth_client_origins_origin_index" ON "oauth_client_origins" USING btree ("origin");
-CREATE INDEX "opencode_pairings_creator_expiry_idx" ON "opencode_pairings" USING btree ("creator_user_id","organization_id","expires_at");
+CREATE INDEX "opencode_pairings_expires_at_idx" ON "opencode_pairings" USING btree ("expires_at");
 CREATE INDEX "permission_grants_scope_idx" ON "permission_grants" USING btree ("organization_id","workspace_id");
 CREATE UNIQUE INDEX "role_scopes_organization_name_uidx" ON "role_scopes" USING btree ("organization_id",lower(btrim("display_name"))) WHERE "role_scopes"."workspace_id" IS NULL;
 CREATE UNIQUE INDEX "role_scopes_workspace_name_uidx" ON "role_scopes" USING btree ("organization_id","workspace_id",lower(btrim("display_name"))) WHERE "role_scopes"."workspace_id" IS NOT NULL;

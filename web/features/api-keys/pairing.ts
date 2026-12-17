@@ -4,7 +4,7 @@ import "server-only"
 
 import { randomBytes } from "node:crypto"
 import { defaultKeyHasher } from "@better-auth/api-key"
-import { and, eq, lte } from "drizzle-orm"
+import { lte } from "drizzle-orm"
 import { redirect } from "next/navigation"
 import { z } from "zod"
 import { checkAPIKeyTargets } from "@/data/api-keys"
@@ -54,15 +54,7 @@ export async function createOpenCodePairingAction(
 
   const db = getDB()
   const pairings = schema.openCodePairings
-  await db
-    .delete(pairings)
-    .where(
-      and(
-        eq(pairings.creatorUserId, creator.userId),
-        eq(pairings.organizationId, creator.organizationId),
-        lte(pairings.expiresAt, new Date())
-      )
-    )
+  await db.delete(pairings).where(lte(pairings.expiresAt, new Date()))
 
   const code = randomBytes(16).toString("base64url")
   await db.insert(pairings).values({

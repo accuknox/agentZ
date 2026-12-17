@@ -447,34 +447,24 @@ test("pairing requires OpenCode configuration and a valid, accessible Agent", as
   expect(db.select().from(schema.openCodePairings).all()).toEqual([])
 })
 
-test("creating a pairing clears only the member's expired pairings", async () => {
-  await pairPhone()
-  const pairings = schema.openCodePairings
-  db.update(pairings)
-    .set({ expiresAt: new Date(0) })
-    .run()
-  const [expired] = db.select().from(pairings).all()
-  db.insert(pairings)
+test("creating a pairing clears every expired pairing and keeps pending ones", async () => {
+  const pending = await pairPhone()
+  const [row] = db.select().from(schema.openCodePairings).all()
+  db.insert(schema.openCodePairings)
     .values([
-      { ...expired, codeHash: "other-user", creatorUserId: "other" },
-      { ...expired, codeHash: "other-org", organizationId: "other" },
+      { ...row, codeHash: "other-user", creatorUserId: "other", expiresAt: new Date(0) },
+      { ...row, codeHash: "other-org", organizationId: "other", expiresAt: new Date(0) },
     ])
     .run()
 
-  const first = await pairPhone()
-  const second = await pairPhone()
+  const next = await pairPhone()
   const hashes = db
     .select()
-    .from(pairings)
+    .from(schema.openCodePairings)
     .all()
-    .map((row) => row.codeHash)
+    .map((pairing) => pairing.codeHash)
   expect(new Set(hashes)).toEqual(
-    new Set([
-      "other-user",
-      "other-org",
-      await defaultKeyHasher(first.code),
-      await defaultKeyHasher(second.code),
-    ])
+    new Set([await defaultKeyHasher(pending.code), await defaultKeyHasher(next.code)])
   )
 })
 

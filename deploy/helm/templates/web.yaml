@@ -1,8 +1,9 @@
 {{- if .Values.web.enabled }}
 {{- $url := "" }}
 {{- if and .Values.ingress.enabled .Values.ingress.opencodeHost }}
-{{- $scheme := ternary "https" "http" (not (empty .Values.ingress.tls)) }}
-{{- $url = printf "%s://%s" $scheme .Values.ingress.opencodeHost }}
+{{- $origin := urlParse .Values.web.env.betterAuthURL }}
+{{- $port := regexFind ":[0-9]+$" $origin.host }}
+{{- $url = printf "%s://%s%s" $origin.scheme .Values.ingress.opencodeHost $port }}
 {{- end }}
 {{- include "web.deployment" (merge (dict "OpenCodeBaseURL" $url) .Subcharts.web) }}
 {{- end }}

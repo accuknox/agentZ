@@ -1,14 +1,14 @@
 "use client"
 
 import { useState, type ReactNode } from "react"
-import { KeyRound, Plus, Webhook } from "lucide-react"
+import { Plus } from "lucide-react"
 import { AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import type { MultiSelectDropdownOption } from "@/components/ui/multi-select-dropdown"
 import { Skeleton } from "@/components/ui/skeleton"
 import type { APIKeyRow } from "@/data/api-key.queries"
 import { APIKeySheet, RevokeAPIKeyDialog } from "./api-key-sheet"
-import { APIKeyTable, APIKeyTableSkeleton, type APIKeyKind } from "./api-key-table"
+import { apiKeyKinds, APIKeyTable, APIKeyTableSkeleton, type APIKeyKind } from "./api-key-table"
 import type { AgentAppearances } from "./targets"
 
 export function APIKeysSection({
@@ -59,7 +59,7 @@ export function APIKeysSection({
           <div className="-mx-4 flex flex-col md:-mx-6">
             <AdministrationState
               kind="welcome"
-              icon={kind === "webhook" ? Webhook : KeyRound}
+              icon={apiKeyKinds[kind].emptyIcon}
               title="No API keys"
               description={emptyDescription}
             />
@@ -111,19 +111,15 @@ function Section({
   action: ReactNode
   children: ReactNode
 }) {
-  const webhook = kind === "webhook"
+  const { heading, description } = apiKeyKinds[kind]
   return (
     <section className="flex min-w-0 flex-col gap-5 px-4 pb-6 md:px-6" aria-labelledby="api-keys">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <h2 id="api-keys" className="text-base font-semibold">
-            {webhook ? "Webhook" : "API keys"}
+            {heading}
           </h2>
-          <p className="max-w-lg text-sm text-muted-foreground">
-            {webhook
-              ? "Start this workflow from another system with an HTTP POST. The JSON body becomes the run’s input."
-              : "Chat with this Agent from OpenCode. One key can reach several Agents."}
-          </p>
+          <p className="max-w-lg text-sm text-muted-foreground">{description}</p>
         </div>
         {action}
       </div>

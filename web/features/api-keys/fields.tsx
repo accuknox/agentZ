@@ -19,6 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { parseTarget, targetKey, type CreateAPIKeyFormValues } from "@/lib/validation/api-key"
+import { apiKeyKinds } from "./api-key-table"
 
 type Expiry = CreateAPIKeyFormValues["expiresInDays"]
 
@@ -115,6 +116,7 @@ export function CreateKeyFields({
     name: ["type", "agentNames", "workflows"],
   })
   const webhook = type === "webhook"
+  const { target, targets } = apiKeyKinds[webhook ? "webhook" : "opencode"]
   return (
     <>
       <Controller
@@ -145,7 +147,7 @@ export function CreateKeyFields({
           render={({ field, fieldState }) => (
             <Field data-invalid={fieldState.invalid}>
               <FieldLabel htmlFor="api-key-targets" required>
-                {webhook ? "Workflows" : "Agents"}
+                {targets}
               </FieldLabel>
               <MultiSelectDropdown
                 id="api-key-targets"
@@ -155,8 +157,8 @@ export function CreateKeyFields({
                   field.onChange(webhook ? values.map(parseTarget) : values)
                 }
                 options={options}
-                placeholder={webhook ? "Select workflows" : "Select Agents"}
-                searchPlaceholder={webhook ? "Search workflows…" : "Search agents…"}
+                placeholder={`Select ${target}s`}
+                searchPlaceholder={`Search ${target}s…`}
                 value={webhook ? workflows.map(targetKey) : agentNames}
               />
               <FieldError errors={[fieldState.error]} />

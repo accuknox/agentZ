@@ -2,7 +2,7 @@
 
 import { useMemo, type ReactNode } from "react"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
-import { Eye, MoreHorizontal, Pencil, Trash2, Webhook } from "lucide-react"
+import { Eye, KeyRound, MoreHorizontal, Pencil, Trash2, Webhook } from "lucide-react"
 import {
   AdminDataGrid,
   type AdminColumnLayout,
@@ -29,6 +29,29 @@ import type { APIKeyRow } from "@/data/api-key.queries"
 import { targetLabel, type AgentAppearances } from "./targets"
 
 export type APIKeyKind = "opencode" | "webhook"
+
+/** apiKeyKinds holds what the API key UI shows for each kind of key and the targets it reaches. */
+export const apiKeyKinds = {
+  opencode: {
+    label: "OpenCode",
+    icon: OpenCode,
+    emptyIcon: KeyRound,
+    heading: "API keys",
+    description: "Chat with this Agent from OpenCode. One key can reach several Agents.",
+    target: "Agent",
+    targets: "Agents",
+  },
+  webhook: {
+    label: "Webhook",
+    icon: Webhook,
+    emptyIcon: Webhook,
+    heading: "Webhook",
+    description:
+      "Start this workflow from another system with an HTTP POST. The JSON body becomes the run’s input.",
+    target: "workflow",
+    targets: "Workflows",
+  },
+}
 
 const layout = {
   name: { minWidth: 240, contentMaxWidth: 320, lines: 2 },
@@ -86,7 +109,7 @@ export function APIKeyTable({
       },
       {
         id: "targets",
-        header: kind === "webhook" ? "Workflows" : "Agents",
+        header: apiKeyKinds[kind].targets,
         cell: ({ row }) => (
           <APIKeyTargets targets={row.original.targets} appearances={appearances} />
         ),
@@ -174,7 +197,7 @@ export function APIKeyTableSkeleton({ kind }: { kind: APIKeyKind }) {
 
   const columns: ColumnDef<AdminTableFeatures, APIKeyRow>[] = [
     { id: "name", header: "Key" },
-    { id: "targets", header: kind === "webhook" ? "Workflows" : "Agents" },
+    { id: "targets", header: apiKeyKinds[kind].targets },
     { id: "triggered", header: "Last triggered" },
     { id: "created", header: "Created" },
     { id: "expires", header: "Expires" },
@@ -202,7 +225,7 @@ export function APIKeyTableSkeleton({ kind }: { kind: APIKeyKind }) {
 }
 
 export function APIKeyMark({ kind }: { kind: APIKeyKind }) {
-  const Icon = kind === "webhook" ? Webhook : OpenCode
+  const Icon = apiKeyKinds[kind].icon
   return (
     <span className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
       <Icon aria-hidden className="size-4" />

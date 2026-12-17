@@ -26,7 +26,7 @@ import { RelativeDateTime } from "@/components/ui/table"
 import type { APIKeyRow } from "@/data/api-key.queries"
 import { parseTarget, targetKey } from "@/lib/validation/api-key"
 import { revokeAPIKeyFormAction, setAPIKeyTargetsAction } from "./actions"
-import { APIKeyMark, type APIKeyKind } from "./api-key-table"
+import { APIKeyMark, apiKeyKinds, type APIKeyKind } from "./api-key-table"
 import { targetLabel, type AgentAppearances, targetOption } from "./targets"
 
 export function APIKeySheet({
@@ -48,8 +48,7 @@ export function APIKeySheet({
   onRevoke: () => void
   children: ReactNode
 }) {
-  const webhook = kind === "webhook"
-  const label = webhook ? "Workflows" : "Agents"
+  const { label, target, targets } = apiKeyKinds[kind]
   const [previous] = useState(apiKey.targets)
   const saved = new Set(previous.map(targetKey))
   // Keep inaccessible targets selectable so their owner can still remove them.
@@ -95,7 +94,7 @@ export function APIKeySheet({
             <span className="truncate">{apiKey.name}</span>
           </SheetTitle>
           <SheetDescription>
-            {webhook ? "Webhook" : "OpenCode"} key · <code>{apiKey.start}…</code>
+            {label} key · <code>{apiKey.start}…</code>
           </SheetDescription>
         </SheetHeader>
         <SheetBody>
@@ -129,7 +128,7 @@ export function APIKeySheet({
             </FieldGroup>
             {apiKey.owned ? (
               <Field data-invalid={!selected.length || Boolean(error)}>
-                <FieldLabel htmlFor="api-key-targets">{label}</FieldLabel>
+                <FieldLabel htmlFor="api-key-targets">{targets}</FieldLabel>
                 <MultiSelectDropdown
                   id="api-key-targets"
                   disabled={pending}
@@ -139,20 +138,20 @@ export function APIKeySheet({
                     setError(undefined)
                   }}
                   options={options}
-                  placeholder={webhook ? "Select workflows" : "Select Agents"}
-                  searchPlaceholder={webhook ? "Search workflows…" : "Search agents…"}
+                  placeholder={`Select ${target}s`}
+                  searchPlaceholder={`Search ${target}s…`}
                   value={selected}
                 />
                 <FieldDescription>
                   {selected.length
                     ? "Changes apply right away. The key stays the same."
-                    : `A key must reach at least one ${webhook ? "workflow" : "Agent"}. Revoke it instead.`}
+                    : `A key must reach at least one ${target}. Revoke it instead.`}
                 </FieldDescription>
                 <FieldError errors={[error ? { message: error } : undefined]} />
               </Field>
             ) : (
               <Field>
-                <FieldLabel>{label}</FieldLabel>
+                <FieldLabel>{targets}</FieldLabel>
                 <ul className="flex flex-col gap-2">
                   {apiKey.targets.map((target) => (
                     <li key={targetLabel(target)} className="flex min-w-0 items-center gap-2">
@@ -200,7 +199,7 @@ export function RevokeAPIKeyDialog({
   targetCount: number
   onClose: () => void
 }) {
-  const target = kind === "webhook" ? "workflow" : "Agent"
+  const { target } = apiKeyKinds[kind]
   const reach = targetCount === 1 ? `the ${target}` : `all ${targetCount} ${target}s`
   return (
     <ConfirmDeleteDialog

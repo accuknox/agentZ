@@ -351,8 +351,6 @@ func Serve(ctx context.Context, cfg Config) error {
 	var workers sync.WaitGroup
 	backgroundJobs := []func(context.Context){
 		svc.runAgentRowRepair,
-		svc.runEventTrailRetention,
-		svc.runDashboardRetention,
 		svc.runChatInputs,
 		svc.runChatCleanup,
 		svc.runChatStatuses,
@@ -360,7 +358,6 @@ func Serve(ctx context.Context, cfg Config) error {
 		svc.runCoding,
 		svc.runStreamNotifications,
 		svc.runChatSessionExpiry,
-		svc.runStepFileCleanup,
 	}
 	for _, job := range backgroundJobs {
 		workers.Go(func() { job(runCtx) })

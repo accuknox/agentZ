@@ -6,7 +6,6 @@ package dashboarddb
 
 import (
 	"context"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -21,8 +20,8 @@ type Querier interface {
 	DashboardCreateWidgets(ctx context.Context, arg DashboardCreateWidgetsParams) error
 	DashboardDelete(ctx context.Context, arg DashboardDeleteParams) (uuid.UUID, error)
 	DashboardDeleteExpired(ctx context.Context, arg DashboardDeleteExpiredParams) (DashboardDeleteExpiredRow, error)
-	DashboardDeleteExpiredAccounting(ctx context.Context, cutoff time.Time) error
-	DashboardDeleteExpiredWindows(ctx context.Context, cutoff time.Time) error
+	DashboardDeleteExpiredAccounting(ctx context.Context, arg DashboardDeleteExpiredAccountingParams) (int64, error)
+	DashboardDeleteExpiredWindows(ctx context.Context, arg DashboardDeleteExpiredWindowsParams) (int64, error)
 	DashboardGet(ctx context.Context, arg DashboardGetParams) (Dashboard, error)
 	DashboardGetPublishReplay(ctx context.Context, arg DashboardGetPublishReplayParams) (DashboardGetPublishReplayRow, error)
 	DashboardGetWidget(ctx context.Context, arg DashboardGetWidgetParams) (DashboardGetWidgetRow, error)
@@ -32,6 +31,7 @@ type Querier interface {
 	DashboardList(ctx context.Context, arg DashboardListParams) ([]DashboardListRow, error)
 	DashboardListWidgets(ctx context.Context, arg DashboardListWidgetsParams) ([]DashboardWidget, error)
 	DashboardLockAgent(ctx context.Context, arg DashboardLockAgentParams) (string, error)
+	DashboardLockQueryLeases(ctx context.Context, tenantNamespace string) error
 	DashboardLockWidget(ctx context.Context, arg DashboardLockWidgetParams) (DashboardLockWidgetRow, error)
 	DashboardPurgeAgentRecords(ctx context.Context, arg DashboardPurgeAgentRecordsParams) (bool, error)
 	DashboardReadRecords(ctx context.Context, arg DashboardReadRecordsParams) ([]DashboardReadRecordsRow, error)

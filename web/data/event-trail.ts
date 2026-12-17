@@ -1,6 +1,6 @@
 import "server-only"
 
-import { inArray } from "drizzle-orm"
+import { inArray, sql } from "drizzle-orm"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
 import { resolveOrganizationSlug } from "@/data/organizations"
@@ -21,6 +21,8 @@ import { serverCall } from "@/data/gateway"
 
 const chartSourceLimit = 100
 const maxChartPoints = 25
+
+export const eventTrailCutoff = sql`now() - 30 * interval '24 hours'`
 
 export const eventTrailQuerySchema = z.object({
   filters: z

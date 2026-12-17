@@ -14,6 +14,7 @@ CREATE TABLE dashboards (
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 80),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (tenant_namespace, workspace_id, agent_name, name),
+  UNIQUE (tenant_namespace, id),
   FOREIGN KEY (tenant_namespace, agent_name)
     REFERENCES agents(tenant_namespace, agent_name) ON DELETE CASCADE,
   CONSTRAINT dashboards_workspace_fk
@@ -26,7 +27,7 @@ ON dashboards(tenant_namespace, workspace_id, created_at DESC, id DESC);
 
 CREATE TABLE dashboard_widgets (
   revision UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  dashboard_id UUID NOT NULL REFERENCES dashboards(id) ON DELETE CASCADE,
+  dashboard_id UUID NOT NULL,
   tenant_namespace TEXT NOT NULL,
   position INTEGER NOT NULL CHECK (position >= 0),
   name TEXT NOT NULL CHECK (
@@ -44,7 +45,9 @@ CREATE TABLE dashboard_widgets (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (dashboard_id, name),
   UNIQUE (dashboard_id, position),
-  UNIQUE (tenant_namespace, revision)
+  UNIQUE (tenant_namespace, revision),
+  FOREIGN KEY (tenant_namespace, dashboard_id)
+    REFERENCES dashboards(tenant_namespace, id) ON DELETE CASCADE
 );
 
 CREATE INDEX dashboard_widgets_dashboard_idx
@@ -144,40 +147,38 @@ CREATE FUNCTION dashboard_account_deleted_data()
 RETURNS trigger
 LANGUAGE plpgsql
 AS $$
-DECLARE
-  deleted_temporal_records BIGINT;
-  deleted_temporal_bytes BIGINT;
-  deleted_latest_bytes BIGINT;
 BEGIN
-  SELECT
-    count(temporal.id)::bigint,
-    coalesce(sum(temporal.byte_size), 0)::bigint,
-    coalesce((
-      SELECT sum(latest.byte_size)
-      FROM dashboard_widgets latest_widget
-      JOIN dashboard_latest_records latest
-        ON latest.widget_revision = latest_widget.revision
-       AND latest.tenant_namespace = latest_widget.tenant_namespace
-      WHERE latest_widget.dashboard_id = OLD.id
-    ), 0)::bigint
-  INTO deleted_temporal_records, deleted_temporal_bytes, deleted_latest_bytes
-  FROM dashboard_widgets widget
-  LEFT JOIN dashboard_temporal_records temporal
-    ON temporal.widget_revision = widget.revision
-   AND temporal.tenant_namespace = widget.tenant_namespace
-  WHERE widget.dashboard_id = OLD.id;
-
-  UPDATE dashboard_tenant_usage
-  SET temporal_records = greatest(0, temporal_records - deleted_temporal_records),
-      temporal_bytes = greatest(0, temporal_bytes - deleted_temporal_bytes),
+  -- Retention can remove records between a count and the foreign key cascade.
+  WITH removed AS (
+    DELETE FROM dashboard_temporal_records t
+    USING dashboard_widgets w
+    WHERE (w.tenant_namespace, w.dashboard_id) = (OLD.tenant_namespace, OLD.id)
+      AND (t.tenant_namespace, t.widget_revision) = (w.tenant_namespace, w.revision)
+    RETURNING t.byte_size
+  ), totals AS (
+    SELECT count(*) AS records, sum(byte_size) AS bytes FROM removed
+  )
+  UPDATE dashboard_tenant_usage u
+  SET temporal_records = u.temporal_records - totals.records,
+      temporal_bytes = u.temporal_bytes - totals.bytes,
       updated_at = now()
-  WHERE tenant_namespace = OLD.tenant_namespace;
+  FROM totals
+  WHERE u.tenant_namespace = OLD.tenant_namespace AND totals.records > 0;
 
-  UPDATE dashboard_agent_usage
-  SET latest_bytes = greatest(0, latest_bytes - deleted_latest_bytes),
+  WITH totals AS (
+    SELECT sum(l.byte_size) AS bytes
+    FROM dashboard_latest_records l
+    JOIN dashboard_widgets w ON (w.tenant_namespace, w.revision) = (l.tenant_namespace, l.widget_revision)
+    WHERE (w.tenant_namespace, w.dashboard_id) = (OLD.tenant_namespace, OLD.id)
+  )
+  UPDATE dashboard_agent_usage u
+  SET latest_bytes = greatest(0, u.latest_bytes - totals.bytes),
       updated_at = now()
-  WHERE tenant_namespace = OLD.tenant_namespace
-    AND agent_name = OLD.agent_name;
+  FROM totals
+  WHERE (u.tenant_namespace, u.agent_name) = (OLD.tenant_namespace, OLD.agent_name)
+    AND totals.bytes IS NOT NULL
+    -- Deleting the agent cascades to its usage row as well.
+    AND EXISTS (SELECT FROM agents WHERE (tenant_namespace, agent_name) = (OLD.tenant_namespace, OLD.agent_name));
 
   RETURN OLD;
 END;

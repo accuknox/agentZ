@@ -49,7 +49,7 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 	}
 
 	limit := pageLimit(params.Limit)
-	cursor, cursorSet, apiErr := decodeCursorPageToken[workspacePageCursor](params.PageToken)
+	cursor, _, apiErr := decodeCursorPageToken[workspacePageCursor](params.PageToken)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -65,7 +65,6 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 	organizationScope := authorization.Scope{OrganizationID: claims.OrganizationID}
 	rows, err := s.db.queries.GatewayListAccessibleWorkspaces(r.Context(), gatewaydb.GatewayListAccessibleWorkspacesParams{
 		OrganizationID: claims.OrganizationID,
-		CursorSet:      cursorSet,
 		CursorName:     cursor.Name,
 		CursorID:       cursor.ID,
 		PageSize:       int32(limit + 1),

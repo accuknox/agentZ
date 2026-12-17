@@ -438,7 +438,8 @@ LEFT JOIN coding_projects project ON project.id = tree.project_id;
 WITH RECURSIVE scoped(session_id) AS (
   SELECT thread.session_id
   FROM coding_threads thread
-  JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+  JOIN coding_worktrees tree ON tree.workspace_id = thread.workspace_id
+    AND tree.agent_name = thread.agent_name AND tree.id = thread.worktree_id
   WHERE thread.workspace_id = sqlc.arg(workspace_id)
     AND thread.agent_name = sqlc.arg(agent_name)
     AND tree.directory = sqlc.narg(coding_directory)::text
@@ -463,6 +464,8 @@ WHERE chat_sessions.workspace_id = sqlc.arg(workspace_id)
   AND chat_sessions.agent_name = sqlc.arg(agent_name)
   AND (sqlc.narg(coding_directory)::text IS NULL
     OR chat_sessions.session_id IN (SELECT scoped.session_id FROM scoped))
+  AND (status <> 'idle' OR session_id = ANY(sqlc.arg(retry_session_ids)::text[])
+    OR session_id = ANY(sqlc.arg(busy_session_ids)::text[]))
   AND status IS DISTINCT FROM (CASE
     WHEN session_id = ANY(sqlc.arg(retry_session_ids)::text[]) THEN 'retry'
     WHEN session_id = ANY(sqlc.arg(busy_session_ids)::text[]) THEN 'busy'
@@ -728,6 +731,7 @@ WHERE (sqlc.narg(project_id)::text IS NULL OR project.id = sqlc.narg(project_id)
         AND participants.user_id = ANY(sqlc.arg(participant_user_ids)::text[])
     ) = cardinality(sqlc.arg(participant_user_ids)::text[])
   )
+  AND sessions.source_updated_at <= sqlc.arg(cursor_updated_at)
   AND (
     NOT sqlc.arg(cursor_set)::boolean
     OR sessions.source_updated_at < sqlc.arg(cursor_updated_at)
@@ -990,27 +994,65 @@ WHERE sessions.workspace_id = sqlc.arg(workspace_id)
   );
 
 -- name: GatewayListChatSessionFilterUsers :many
-SELECT DISTINCT users.id, users.name, users.email, users.image
-FROM chat_session_participants AS participants
-JOIN chat_sessions AS sessions
-  ON sessions.workspace_id = participants.workspace_id
-  AND sessions.agent_name = participants.agent_name
-  AND sessions.session_id = participants.session_id
-LEFT JOIN coding_threads AS coding ON coding.workspace_id = sessions.workspace_id
-  AND coding.agent_name = sessions.agent_name AND coding.session_id = sessions.session_id
-LEFT JOIN coding_worktrees AS tree ON tree.id = coding.worktree_id
-LEFT JOIN coding_projects AS project ON project.id = tree.project_id
-JOIN users ON users.id = participants.user_id
-WHERE participants.workspace_id = sqlc.arg(workspace_id)
-  AND sessions.agent_name = ANY(sqlc.arg(agent_names)::text[])
-  AND sessions.parent_session_id IS NULL
-  AND (sqlc.narg(owner_id)::text IS NULL OR project.owner_id = sqlc.narg(owner_id))
-  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
-
-  AND (
-    sqlc.arg(include_workflow_runs)::boolean
-    OR sessions.kind <> 'workflow_run'
+-- Without an owner, skip through the distinct participants and probe each one.
+-- With an owner, start from that owner's projects.
+WITH RECURSIVE participant_users(user_id) AS (
+  SELECT min(first.user_id) FROM chat_session_participants AS first
+  WHERE first.workspace_id = sqlc.arg(workspace_id) AND sqlc.narg(owner_id)::text IS NULL
+  UNION ALL
+  SELECT (
+    SELECT min(next.user_id) FROM chat_session_participants AS next
+    WHERE next.workspace_id = sqlc.arg(workspace_id) AND next.user_id > participant_users.user_id
   )
+  FROM participant_users
+  WHERE participant_users.user_id IS NOT NULL
+), sessions AS NOT MATERIALIZED (
+  SELECT workspace_id, agent_name, session_id
+  FROM chat_sessions
+  WHERE workspace_id = sqlc.arg(workspace_id)
+    AND agent_name = ANY(sqlc.arg(agent_names)::text[])
+    AND parent_session_id IS NULL
+    AND NOT deleting
+    AND (sqlc.arg(include_workflow_runs)::boolean OR kind <> 'workflow_run')
+), filter_users(user_id) AS (
+  SELECT participant_users.user_id
+  FROM participant_users
+  WHERE EXISTS (
+    SELECT 1
+    FROM chat_session_participants AS participants
+    JOIN sessions
+      ON sessions.workspace_id = participants.workspace_id
+      AND sessions.agent_name = participants.agent_name
+      AND sessions.session_id = participants.session_id
+    WHERE participants.workspace_id = sqlc.arg(workspace_id)
+      AND participants.user_id = participant_users.user_id
+      AND NOT EXISTS (
+        SELECT 1
+        FROM coding_threads AS coding
+        JOIN coding_worktrees AS tree ON tree.id = coding.worktree_id
+        JOIN coding_projects AS project ON project.id = tree.project_id
+        WHERE coding.workspace_id = sessions.workspace_id
+          AND coding.agent_name = sessions.agent_name AND coding.session_id = sessions.session_id
+          AND project.deleting
+      )
+  )
+  UNION
+  SELECT participants.user_id
+  FROM coding_projects AS project
+  JOIN coding_worktrees AS tree ON tree.workspace_id = project.workspace_id AND tree.project_id = project.id
+  JOIN coding_threads AS coding ON coding.workspace_id = tree.workspace_id
+    AND coding.agent_name = tree.agent_name AND coding.worktree_id = tree.id
+  JOIN sessions ON sessions.workspace_id = coding.workspace_id
+    AND sessions.agent_name = coding.agent_name AND sessions.session_id = coding.session_id
+  JOIN chat_session_participants AS participants ON participants.workspace_id = sessions.workspace_id
+    AND participants.agent_name = sessions.agent_name AND participants.session_id = sessions.session_id
+  WHERE project.workspace_id = sqlc.arg(workspace_id)
+    AND project.owner_id = sqlc.narg(owner_id)
+    AND NOT project.deleting
+)
+SELECT users.id, users.name, users.email, users.image
+FROM filter_users
+JOIN users ON users.id = filter_users.user_id
 ORDER BY users.name, users.email, users.id;
 
 -- name: GatewayListenChatSessions :exec
@@ -1331,14 +1373,8 @@ WHERE tenant_namespace = sqlc.arg(tenant_namespace)
     sqlc.arg(action)::text = ''
     OR action = sqlc.arg(action)
   )
-  AND (
-    NOT sqlc.arg(cursor_set)::bool
-    OR event_time < sqlc.arg(cursor_event_time)
-    OR (
-      event_time = sqlc.arg(cursor_event_time)
-      AND id < sqlc.arg(cursor_id)
-    )
-  )
+  AND (event_time, id)
+    < (COALESCE(sqlc.narg(cursor_event_time)::timestamptz, 'infinity'), sqlc.arg(cursor_id)::bigint)
 ORDER BY event_time DESC, id DESC
 LIMIT sqlc.arg(page_size);
 
@@ -1364,14 +1400,8 @@ WHERE tenant_namespace = sqlc.arg(tenant_namespace)
     sqlc.arg(action)::text = ''
     OR action = sqlc.arg(action)
   )
-  AND (
-    NOT sqlc.arg(cursor_set)::bool
-    OR event_time < sqlc.arg(cursor_event_time)
-    OR (
-      event_time = sqlc.arg(cursor_event_time)
-      AND id < sqlc.arg(cursor_id)
-    )
-  )
+  AND (event_time, id)
+    < (COALESCE(sqlc.narg(cursor_event_time)::timestamptz, 'infinity'), sqlc.arg(cursor_id)::bigint)
 ORDER BY event_time DESC, id DESC
 LIMIT sqlc.arg(page_size);
 
@@ -1501,7 +1531,9 @@ WITH actor_roles AS (
   JOIN members
     ON members.id = member_role_assignments.member_id
     AND members.organization_id = member_role_assignments.organization_id
-  WHERE members.user_id = sqlc.arg(user_id)
+  WHERE member_role_assignments.user_id = sqlc.arg(user_id)
+    AND member_role_assignments.organization_id = sqlc.arg(organization_id)
+    AND members.user_id = sqlc.arg(user_id)
     AND members.organization_id = sqlc.arg(organization_id)
     AND members.disabled_at IS NULL
 )
@@ -1509,18 +1541,21 @@ SELECT
   sqlc.embed(workspaces),
   (
     SELECT COUNT(DISTINCT workspace_admins.member_id)
-    FROM role_scopes AS workspace_admin_role
-    JOIN member_role_assignments AS workspace_admins
-      ON workspace_admins.role_id = workspace_admin_role.role_id
-      AND workspace_admins.organization_id = workspace_admin_role.organization_id
+    FROM member_role_assignments AS workspace_admins
     JOIN members AS workspace_admin_members
       ON workspace_admin_members.id = workspace_admins.member_id
       AND workspace_admin_members.organization_id = workspace_admins.organization_id
       AND workspace_admin_members.disabled_at IS NULL
-    WHERE workspace_admin_role.organization_id = workspaces.organization_id
-      AND workspace_admin_role.workspace_id = workspaces.id
-      AND workspace_admin_role.system_role = 'workspace_admin'
-      AND workspace_admin_role.immutable
+    WHERE workspace_admins.organization_id = workspaces.organization_id
+      -- A scalar role ID reaches each arm of the assignment view as an index condition.
+      AND workspace_admins.role_id = (
+        SELECT workspace_admin_role.role_id
+        FROM role_scopes AS workspace_admin_role
+        WHERE workspace_admin_role.organization_id = workspaces.organization_id
+          AND workspace_admin_role.workspace_id = workspaces.id
+          AND workspace_admin_role.system_role = 'workspace_admin'
+          AND workspace_admin_role.immutable
+      )
   ) AS workspace_admin_count,
   EXISTS (
     SELECT 1
@@ -1559,14 +1594,7 @@ WHERE workspaces.organization_id = sqlc.arg(organization_id)
           AND permission_grants.workspace_id = workspaces.id
       )
   )
-  AND (
-    NOT sqlc.arg(cursor_set)::bool
-    OR workspaces.name > sqlc.arg(cursor_name)
-    OR (
-      workspaces.name = sqlc.arg(cursor_name)
-      AND workspaces.id > sqlc.arg(cursor_id)
-    )
-  )
+  AND (workspaces.name, workspaces.id) > (sqlc.arg(cursor_name)::text, sqlc.arg(cursor_id)::text)
 ORDER BY workspaces.name, workspaces.id
 LIMIT sqlc.arg(page_size);
 
@@ -2058,14 +2086,8 @@ WHERE organization_id = sqlc.arg(organization_id)
   AND workspace_id = sqlc.arg(workspace_id)
   AND agent_name = sqlc.arg(agent_name)
   AND (sqlc.arg(manage_all)::bool OR created_by = sqlc.arg(user_id))
-  AND (
-    NOT sqlc.arg(cursor_set)::bool
-    OR created_at < sqlc.arg(cursor_created_at)
-    OR (
-      created_at = sqlc.arg(cursor_created_at)
-      AND id < sqlc.arg(cursor_id)
-    )
-  )
+  AND (created_at, id)
+    < (COALESCE(sqlc.narg(cursor_created_at)::timestamptz, 'infinity'), sqlc.arg(cursor_id)::text)
 ORDER BY created_at DESC, id DESC
 LIMIT sqlc.arg(page_size);
 
@@ -2351,6 +2373,8 @@ WITH actor AS (
   JOIN member_role_assignments
     ON member_role_assignments.member_id = actor.id
     AND member_role_assignments.organization_id = actor.organization_id
+  WHERE member_role_assignments.user_id = sqlc.arg(user_id)
+    AND member_role_assignments.organization_id = sqlc.arg(organization_id)
 ), assigned_roles AS (
   SELECT role_scopes.*
   FROM assigned_role_ids
@@ -2468,6 +2492,56 @@ RETURNING
   created_at;
 
 -- name: GatewayListEventTrailEvents :many
+-- Name lookups run only for the selected page.
+WITH page AS MATERIALIZED (
+  SELECT * FROM event_trail_events
+  WHERE event_trail_events.organization_id = sqlc.arg(organization_id)
+    AND event_trail_events.created_at >= sqlc.arg(retained_after)
+    AND (
+      sqlc.narg(event_id)::text IS NULL
+      OR event_trail_events.id = sqlc.narg(event_id)::text
+    )
+    AND (
+      COALESCE(cardinality(sqlc.arg(actor_types)::text[]), 0) = 0
+      OR event_trail_events.actor_type = ANY(sqlc.arg(actor_types)::text[]::event_trail_actor[])
+    )
+    AND (
+      COALESCE(cardinality(sqlc.arg(actor_ids)::text[]), 0) = 0
+      OR event_trail_events.actor_id = ANY(sqlc.arg(actor_ids)::text[])
+    )
+    AND (
+      COALESCE(cardinality(sqlc.arg(categories)::text[]), 0) = 0
+      OR event_trail_events.category = ANY(sqlc.arg(categories)::text[])
+    )
+    AND (
+      sqlc.narg(scope_workspace_id)::text IS NULL
+      OR event_trail_events.workspace_id = sqlc.narg(scope_workspace_id)::text
+    )
+    AND (
+      COALESCE(cardinality(sqlc.arg(workspace_ids)::text[]), 0) = 0
+      OR event_trail_events.workspace_id = ANY(sqlc.arg(workspace_ids)::text[])
+    )
+    AND (
+      COALESCE(cardinality(sqlc.arg(target_types)::text[]), 0) = 0
+      OR event_trail_events.target_type = ANY(sqlc.arg(target_types)::text[]::event_trail_target[])
+    )
+    AND (
+      COALESCE(cardinality(sqlc.arg(results)::text[]), 0) = 0
+      OR event_trail_events.result = ANY(sqlc.arg(results)::text[]::event_trail_result[])
+    )
+    AND (
+      sqlc.narg(created_after)::timestamptz IS NULL
+      OR event_trail_events.created_at >= sqlc.narg(created_after)::timestamptz
+    )
+    AND (
+      sqlc.narg(created_before)::timestamptz IS NULL
+      OR event_trail_events.created_at <= sqlc.narg(created_before)::timestamptz
+    )
+    AND (event_trail_events.created_at, event_trail_events.id)
+      < (COALESCE(sqlc.narg(cursor_created_at)::timestamptz, 'infinity'), sqlc.arg(cursor_id)::text)
+  ORDER BY event_trail_events.created_at DESC, event_trail_events.id DESC
+  LIMIT sqlc.arg(page_size)
+)
 SELECT
   event_trail_events.id,
   event_trail_events.organization_id,
@@ -2503,7 +2577,7 @@ SELECT
   event_trail_events.created_at,
   workspaces.name AS workspace_name,
   workspaces.slug AS workspace_slug
-FROM event_trail_events
+FROM page AS event_trail_events
 JOIN organizations
   ON organizations.id = event_trail_events.organization_id
 LEFT JOIN users
@@ -2533,58 +2607,7 @@ LEFT JOIN apikeys AS target_api_keys
   ON event_trail_events.target_type = 'api_key'
   AND target_api_keys.id = event_trail_events.target_id
   AND target_api_keys.reference_id = event_trail_events.organization_id
-WHERE event_trail_events.organization_id = sqlc.arg(organization_id)
-  AND event_trail_events.created_at >= sqlc.arg(retained_after)
-  AND (
-    sqlc.narg(event_id)::text IS NULL
-    OR event_trail_events.id = sqlc.narg(event_id)::text
-  )
-  AND (
-    COALESCE(cardinality(sqlc.arg(actor_types)::text[]), 0) = 0
-    OR event_trail_events.actor_type = ANY(sqlc.arg(actor_types)::text[]::event_trail_actor[])
-  )
-  AND (
-    COALESCE(cardinality(sqlc.arg(actor_ids)::text[]), 0) = 0
-    OR event_trail_events.actor_id = ANY(sqlc.arg(actor_ids)::text[])
-  )
-  AND (
-    COALESCE(cardinality(sqlc.arg(categories)::text[]), 0) = 0
-    OR event_trail_events.category = ANY(sqlc.arg(categories)::text[])
-  )
-  AND (
-    sqlc.narg(scope_workspace_id)::text IS NULL
-    OR event_trail_events.workspace_id = sqlc.narg(scope_workspace_id)::text
-  )
-  AND (
-    COALESCE(cardinality(sqlc.arg(workspace_ids)::text[]), 0) = 0
-    OR event_trail_events.workspace_id = ANY(sqlc.arg(workspace_ids)::text[])
-  )
-  AND (
-    COALESCE(cardinality(sqlc.arg(target_types)::text[]), 0) = 0
-    OR event_trail_events.target_type = ANY(sqlc.arg(target_types)::text[]::event_trail_target[])
-  )
-  AND (
-    COALESCE(cardinality(sqlc.arg(results)::text[]), 0) = 0
-    OR event_trail_events.result = ANY(sqlc.arg(results)::text[]::event_trail_result[])
-  )
-  AND (
-    sqlc.narg(created_after)::timestamptz IS NULL
-    OR event_trail_events.created_at >= sqlc.narg(created_after)::timestamptz
-  )
-  AND (
-    sqlc.narg(created_before)::timestamptz IS NULL
-    OR event_trail_events.created_at <= sqlc.narg(created_before)::timestamptz
-  )
-  AND (
-    NOT sqlc.arg(cursor_set)::boolean
-    OR event_trail_events.created_at < sqlc.arg(cursor_created_at)::timestamptz
-    OR (
-      event_trail_events.created_at = sqlc.arg(cursor_created_at)::timestamptz
-      AND event_trail_events.id < sqlc.arg(cursor_id)::text
-    )
-  )
-ORDER BY event_trail_events.created_at DESC, event_trail_events.id DESC
-LIMIT sqlc.arg(page_size);
+ORDER BY event_trail_events.created_at DESC, event_trail_events.id DESC;
 
 -- name: GatewayListEventTrailActors :many
 SELECT
@@ -2656,7 +2679,11 @@ ORDER BY workspaces.name, event_trail_events.workspace_id;
 
 -- name: GatewayDeleteExpiredEventTrailEvents :execrows
 DELETE FROM event_trail_events
-WHERE created_at < sqlc.arg(expires_before);
+WHERE ctid = ANY(ARRAY(
+  SELECT expired.ctid FROM event_trail_events expired
+  WHERE expired.created_at < sqlc.arg(expires_before)
+  LIMIT sqlc.arg(batch_size) FOR UPDATE SKIP LOCKED
+));
 
 -- name: GatewayListFileEventsAggregated :many
 SELECT
@@ -2708,14 +2735,8 @@ WHERE tenant_namespace = sqlc.arg(tenant_namespace)
     sqlc.arg(action)::text = ''
     OR action = sqlc.arg(action)
   )
-  AND (
-    NOT sqlc.arg(cursor_set)::bool
-    OR event_time < sqlc.arg(cursor_event_time)
-    OR (
-      event_time = sqlc.arg(cursor_event_time)
-      AND id < sqlc.arg(cursor_id)
-    )
-  )
+  AND (event_time, id)
+    < (COALESCE(sqlc.narg(cursor_event_time)::timestamptz, 'infinity'), sqlc.arg(cursor_id)::bigint)
 ORDER BY event_time DESC, id DESC
 LIMIT sqlc.arg(page_size);
 
@@ -3143,15 +3164,18 @@ SELECT
   )::text[] AS busy_checkouts;
 
 -- name: GatewayPendingChatInputs :many
-SELECT DISTINCT ON ((workspace_id || '/' || agent_name || '/' || session_id)) * FROM chat_inputs
-WHERE (state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL)
- OR (origin <> 'user' AND state='delivered' AND completed_at IS NULL))
- AND EXISTS (
-   SELECT FROM workspaces w JOIN agents a ON a.tenant_namespace = w.namespace
-   WHERE w.id = chat_inputs.workspace_id AND a.agent_name = chat_inputs.agent_name AND a.deleting_at IS NULL
+-- The predicate matches chat_inputs_pending_head_idx. A scalar agent lookup
+-- stays a per-head probe instead of a join against every agent.
+SELECT DISTINCT ON (workspace_id, agent_name, session_id) * FROM chat_inputs
+WHERE ((state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL))
+  OR (origin <> 'user' AND state = 'delivered' AND completed_at IS NULL))
+ AND (
+   SELECT a.deleting_at IS NULL FROM workspaces w JOIN agents a ON a.tenant_namespace = w.namespace
+   WHERE w.id = chat_inputs.workspace_id AND a.agent_name = chat_inputs.agent_name
  )
- AND (workspace_id || '/' || agent_name || '/' || session_id) > @after_key::text
-ORDER BY (workspace_id || '/' || agent_name || '/' || session_id),
+ AND (workspace_id, agent_name, session_id)
+  > (@after_workspace_id::text, @after_agent_name::text, @after_session_id::text)
+ORDER BY workspace_id, agent_name, session_id,
  CASE
   WHEN state='sending' OR message_id <> '' AND state='failed' THEN 0
   WHEN origin='user' AND delivery='steer' AND state='queued' THEN 1
@@ -3427,8 +3451,8 @@ SELECT EXISTS (
       AND e.workspace_id = op.workspace_id
    ) OR NOT EXISTS (
     SELECT 1 FROM observer_app_operations native
-    WHERE native.client_id = op.client_id AND native.organization_id = op.organization_id
-      AND native.workspace_id = op.workspace_id AND native.agent_kind <> ''
+    WHERE native.organization_id = sqlc.arg(organization_id) AND native.workspace_id = sqlc.arg(workspace_id)
+      AND native.client_id = sqlc.arg(client_id) AND native.agent_kind <> ''
    ))
  UNION ALL
  SELECT 1 FROM delegation_grants g JOIN oauth_clients c ON c.client_id = g.client_id
@@ -3692,47 +3716,60 @@ GROUP BY op.resource_uid, op.resource_name, op.resource_namespace, op.tool_name
 ORDER BY op.resource_namespace, op.resource_name, op.tool_name;
 
 -- name: GatewayFindGuardrailTraceSource :many
+-- Each match kind has its own arm so every lookup stays an index probe.
 WITH event AS (
-  SELECT ev.* FROM observer_guardrail_events ev
+  SELECT ev.*, w.namespace, w.type::text AS workspace_type
+  FROM observer_guardrail_events ev
+  JOIN workspaces w ON w.organization_id = ev.organization_id
+    AND w.deleted_at IS NULL
+    AND w.id = ev.workspace_id
   WHERE ev.id = sqlc.arg(event_id)
     AND ev.organization_id = sqlc.arg(organization_id)
     AND ev.expires_at > now()
 ), candidates AS (
-  SELECT w.id AS workspace_id, w.namespace, w.type::text AS workspace_type,
+  SELECT event.workspace_id, event.namespace, event.workspace_type,
     sp.agent_name, ''::text AS client_id, ''::text AS user_id, sp.session_id,
-    sp.trace_id, sp.span_id, sp.id AS operation_id, true AS listed,
-    CASE WHEN sp.trace_id = event.trace_id AND sp.span_id = event.span_id THEN 0 ELSE 1 END AS priority
+    sp.trace_id, sp.span_id, sp.id AS operation_id, true AS listed, 0 AS priority
   FROM event
-  JOIN workspaces w ON w.organization_id = event.organization_id
-    AND w.deleted_at IS NULL
-    AND w.id = event.workspace_id
-  JOIN observer_trace_spans sp ON sp.tenant_namespace = w.namespace
-    AND sp.span_class = 'llm'
-    AND event.agent_name <> '' AND sp.agent_name = event.agent_name
-    AND ((sp.trace_id = event.trace_id AND sp.span_id = event.span_id)
-      OR (event.session_id <> '' AND sp.session_id = event.session_id
-        AND event.occurred_at >= sp.start_time
-        AND event.occurred_at <= sp.end_time))
+  JOIN observer_trace_spans sp ON sp.tenant_namespace = event.namespace
+    AND sp.agent_name = event.agent_name
+    AND sp.trace_id = event.trace_id AND sp.span_id = event.span_id
+  WHERE event.agent_name <> '' AND sp.span_class = 'llm'
   UNION ALL
-  SELECT w.id, w.namespace, w.type::text,
-    ''::text, op.client_id, op.user_id, op.session_id,
+  SELECT event.workspace_id, event.namespace, event.workspace_type,
+    sp.agent_name, '', '', sp.session_id,
+    sp.trace_id, sp.span_id, sp.id, true, 1
+  FROM event
+  JOIN observer_trace_spans sp ON sp.tenant_namespace = event.namespace
+    AND sp.agent_name = event.agent_name
+    AND sp.session_id = event.session_id
+    AND event.occurred_at >= sp.start_time AND event.occurred_at <= sp.end_time
+  WHERE event.agent_name <> '' AND event.session_id <> '' AND sp.span_class = 'llm'
+  UNION ALL
+  SELECT event.workspace_id, event.namespace, event.workspace_type,
+    '', op.client_id, op.user_id, op.session_id,
     coalesce(run.trace_id, op.trace_id), op.span_id, op.id,
     -- Lens records unparented Copilot gateway calls only through native telemetry.
     op.run_id IS NOT NULL OR op.native OR op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop'),
-    CASE WHEN op.trace_id = event.trace_id AND op.span_id = event.span_id THEN 0 ELSE 1 END
+    op.priority
   FROM event
-  JOIN workspaces w ON w.organization_id = event.organization_id
-    AND w.deleted_at IS NULL
-    AND w.id = event.workspace_id
-  JOIN observer_app_operations op ON op.organization_id = event.organization_id
-    AND op.workspace_id = w.id
-    AND (op.span_class = 'llm' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.operation_name IN ('allow_tool', 'block_tool')))
-    AND event.client_id <> '' AND op.client_id = event.client_id
-    AND ((op.trace_id = event.trace_id AND op.span_id = event.span_id)
-      OR (event.session_id <> '' AND op.session_id = event.session_id
-        AND event.occurred_at >= op.start_time
-        AND event.occurred_at <= op.end_time))
+  CROSS JOIN LATERAL (
+    SELECT exact.*, 0 AS priority
+    FROM observer_app_operations exact
+    WHERE exact.organization_id = event.organization_id AND exact.workspace_id = event.workspace_id
+      AND exact.client_id = event.client_id
+      AND exact.trace_id = event.trace_id AND exact.span_id = event.span_id
+    UNION ALL
+    SELECT nearby.*, 1
+    FROM observer_app_operations nearby
+    WHERE nearby.organization_id = event.organization_id AND nearby.workspace_id = event.workspace_id
+      AND nearby.client_id = event.client_id
+      AND nearby.session_id <> '' AND nearby.session_id = event.session_id
+      AND event.occurred_at >= nearby.start_time AND event.occurred_at <= nearby.end_time
+  ) op
   LEFT JOIN observer_app_operations run ON run.id = op.run_id
+  WHERE event.client_id <> ''
+    AND (op.span_class = 'llm' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.operation_name IN ('allow_tool', 'block_tool')))
 )
 SELECT * FROM candidates
 WHERE priority = (SELECT min(priority) FROM candidates)

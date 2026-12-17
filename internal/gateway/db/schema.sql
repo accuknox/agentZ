@@ -150,6 +150,8 @@ CREATE INDEX coding_operations_actor_idx ON coding_operations(workspace_id, owne
 CREATE INDEX coding_operations_queue_idx ON coding_operations((result->>'state'), created_at);
 CREATE UNIQUE INDEX coding_operations_running_project_idx ON coding_operations(project_id)
 WHERE result->>'state' = 'running';
+CREATE INDEX coding_operations_project_idx ON coding_operations(project_id);
+CREATE INDEX coding_operations_created_idx ON coding_operations(created_at);
 CREATE TABLE coding_snapshots (
     project_id text NOT NULL REFERENCES coding_projects(id) ON DELETE CASCADE,
     agent_name text NOT NULL,
@@ -258,3 +260,15 @@ CREATE TABLE chat_step_deliveries (
   CHECK (state NOT IN ('receiving', 'received') OR message_id <> '' AND call_id <> '')
 );
 CREATE INDEX chat_step_deliveries_input_idx ON chat_step_deliveries(input_id);
+
+CREATE INDEX chat_inputs_pending_head_idx ON chat_inputs(workspace_id, agent_name, session_id)
+WHERE (state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL))
+  OR (origin <> 'user' AND state = 'delivered' AND completed_at IS NULL);
+CREATE INDEX chat_inputs_author_idx ON chat_inputs(author_id);
+CREATE INDEX chat_sessions_agent_running_idx ON chat_sessions(workspace_id, agent_name)
+WHERE status <> 'idle';
+CREATE INDEX chat_sessions_parent_idx ON chat_sessions(workspace_id, agent_name, parent_session_id)
+WHERE parent_session_id IS NOT NULL;
+CREATE INDEX chat_sessions_state_changed_by_idx ON chat_sessions(state_changed_by)
+WHERE state_changed_by IS NOT NULL;
+CREATE INDEX chat_session_participants_user_id_idx ON chat_session_participants(user_id);

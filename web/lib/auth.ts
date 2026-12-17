@@ -1,6 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto"
 import { cache } from "react"
-import { and, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm"
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm"
 import {
   betterAuth,
   type Auth as BetterAuthInstance,
@@ -177,50 +177,57 @@ async function listActiveSuperadmins(organizationId: string) {
 
 type AuthDatabase = Pick<ReturnType<typeof getDB>, "selectDistinct" | "update">
 
+// Two bind parameters per member keep each statement under PostgreSQL's 65,535 limit.
+const memberRoleProjectionBatch = 10_000
+
 export async function projectMemberRoleTransports(
   db: AuthDatabase,
   organizationId: string,
   memberIds: string[]
 ) {
-  if (!memberIds.length) return
-
-  const rows = await db
-    .selectDistinct({
-      memberId: schema.memberRoleAssignments.memberId,
-      role: schema.organizationRoles.role,
-    })
-    .from(schema.memberRoleAssignments)
-    .innerJoin(
-      schema.organizationRoles,
-      and(
-        eq(schema.organizationRoles.id, schema.memberRoleAssignments.roleId),
-        eq(schema.organizationRoles.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .where(
-      and(
-        eq(schema.memberRoleAssignments.organizationId, organizationId),
-        inArray(schema.memberRoleAssignments.memberId, memberIds)
-      )
-    )
-  const roles = Map.groupBy(rows, ({ memberId }) => memberId)
-  await Promise.all(
-    memberIds.map((memberId) =>
-      db
-        .update(schema.members)
-        .set({
-          role:
-            roles
-              .get(memberId)
-              ?.map(({ role }) => role)
-              .sort()
-              .join(",") || "member",
-        })
-        .where(
-          and(eq(schema.members.id, memberId), eq(schema.members.organizationId, organizationId))
+  for (let start = 0; start < memberIds.length; start += memberRoleProjectionBatch) {
+    const batch = memberIds.slice(start, start + memberRoleProjectionBatch)
+    const rows = await db
+      .selectDistinct({
+        memberId: schema.memberRoleAssignments.memberId,
+        role: schema.organizationRoles.role,
+      })
+      .from(schema.memberRoleAssignments)
+      .innerJoin(
+        schema.organizationRoles,
+        and(
+          eq(schema.organizationRoles.id, schema.memberRoleAssignments.roleId),
+          eq(schema.organizationRoles.organizationId, schema.memberRoleAssignments.organizationId)
         )
+      )
+      .where(
+        and(
+          eq(schema.memberRoleAssignments.organizationId, organizationId),
+          inArray(schema.memberRoleAssignments.memberId, batch)
+        )
+      )
+    const roles = Map.groupBy(rows, ({ memberId }) => memberId)
+    const projected = batch.map(
+      (memberId) =>
+        sql`(${memberId}, ${
+          roles
+            .get(memberId)
+            ?.map(({ role }) => role)
+            .sort()
+            .join(",") || "member"
+        })`
     )
-  )
+    await db
+      .update(schema.members)
+      .set({ role: sql`projected.role` })
+      .from(sql`(VALUES ${sql.join(projected, sql`, `)}) AS projected(id, role)`)
+      .where(
+        and(
+          eq(schema.members.id, sql`projected.id`),
+          eq(schema.members.organizationId, organizationId)
+        )
+      )
+  }
 }
 
 function buildAuthOptions() {

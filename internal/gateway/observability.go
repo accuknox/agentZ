@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -592,8 +593,7 @@ func rawEventParams(p eventPage[eventPageCursor]) gatewaydb.GatewayListProcessEv
 		EventTimeAfter:  p.after,
 		EventTimeBefore: p.before,
 		Action:          p.action,
-		CursorSet:       p.cursorSet,
-		CursorEventTime: p.cursor.EventTime,
+		CursorEventTime: pgtype.Timestamptz{Time: p.cursor.EventTime, Valid: p.cursorSet},
 		CursorID:        p.cursor.ID,
 		PageSize:        int32(p.limit + 1),
 	}

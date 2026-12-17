@@ -64,7 +64,7 @@ type Querier interface {
 	GatewayDeleteCodingProject(ctx context.Context, arg GatewayDeleteCodingProjectParams) (int64, error)
 	GatewayDeleteCodingWorktree(ctx context.Context, id string) error
 	GatewayDeleteDelegationMCPSession(ctx context.Context, arg GatewayDeleteDelegationMCPSessionParams) error
-	GatewayDeleteExpiredEventTrailEvents(ctx context.Context, expiresBefore pgtype.Timestamptz) (int64, error)
+	GatewayDeleteExpiredEventTrailEvents(ctx context.Context, arg GatewayDeleteExpiredEventTrailEventsParams) (int64, error)
 	GatewayDeleteOldCodingOperations(ctx context.Context) error
 	GatewayDeleteSessionTraces(ctx context.Context, arg GatewayDeleteSessionTracesParams) (int64, error)
 	GatewayDeleteWorkspaceInheritedResources(ctx context.Context, arg GatewayDeleteWorkspaceInheritedResourcesParams) (int64, error)
@@ -77,6 +77,7 @@ type Querier interface {
 	// The aggregate forces execution of the notification CTE.
 	GatewayExpireChatSessions(ctx context.Context, arg GatewayExpireChatSessionsParams) (GatewayExpireChatSessionsRow, error)
 	GatewayFailBackgroundInput(ctx context.Context, arg GatewayFailBackgroundInputParams) (ChatInput, error)
+	// Each match kind has its own arm so every lookup stays an index probe.
 	GatewayFindGuardrailTraceSource(ctx context.Context, arg GatewayFindGuardrailTraceSourceParams) ([]GatewayFindGuardrailTraceSourceRow, error)
 	GatewayFinishChatCleanup(ctx context.Context, arg GatewayFinishChatCleanupParams) error
 	GatewayGetAPIKeyByHash(ctx context.Context, arg GatewayGetAPIKeyByHashParams) (GatewayGetAPIKeyByHashRow, error)
@@ -139,6 +140,8 @@ type Querier interface {
 	GatewayListChatBackground(ctx context.Context, arg GatewayListChatBackgroundParams) ([]ChatInput, error)
 	GatewayListChatInputs(ctx context.Context, arg GatewayListChatInputsParams) ([]ChatInput, error)
 	GatewayListChatSessionDateGroups(ctx context.Context, arg GatewayListChatSessionDateGroupsParams) ([]string, error)
+	// Without an owner, skip through the distinct participants and probe each one.
+	// With an owner, start from that owner's projects.
 	GatewayListChatSessionFilterUsers(ctx context.Context, arg GatewayListChatSessionFilterUsersParams) ([]GatewayListChatSessionFilterUsersRow, error)
 	GatewayListChatSessions(ctx context.Context, arg GatewayListChatSessionsParams) ([]GatewayListChatSessionsRow, error)
 	GatewayListCleanupAgents(ctx context.Context, tenantNamespace string) ([]GatewayListCleanupAgentsRow, error)
@@ -153,6 +156,7 @@ type Querier interface {
 	GatewayListDelegationGrants(ctx context.Context) ([]GatewayListDelegationGrantsRow, error)
 	GatewayListEventTrailActors(ctx context.Context, arg GatewayListEventTrailActorsParams) ([]GatewayListEventTrailActorsRow, error)
 	GatewayListEventTrailCategories(ctx context.Context, arg GatewayListEventTrailCategoriesParams) ([]string, error)
+	// Name lookups run only for the selected page.
 	GatewayListEventTrailEvents(ctx context.Context, arg GatewayListEventTrailEventsParams) ([]GatewayListEventTrailEventsRow, error)
 	GatewayListEventTrailTargetTypes(ctx context.Context, arg GatewayListEventTrailTargetTypesParams) ([]EventTrailTarget, error)
 	GatewayListEventTrailWorkspaces(ctx context.Context, arg GatewayListEventTrailWorkspacesParams) ([]GatewayListEventTrailWorkspacesRow, error)
@@ -209,7 +213,9 @@ type Querier interface {
 	// The page limit applies to the partial-index walk, so a page costs the same at any backlog.
 	// Candidates the joins rule out come back as not pending so the cursor still moves past them.
 	GatewayPendingChatCleanup(ctx context.Context, arg GatewayPendingChatCleanupParams) ([]GatewayPendingChatCleanupRow, error)
-	GatewayPendingChatInputs(ctx context.Context, afterKey string) ([]ChatInput, error)
+	// The predicate matches chat_inputs_pending_head_idx. A scalar agent lookup
+	// stays a per-head probe instead of a join against every agent.
+	GatewayPendingChatInputs(ctx context.Context, arg GatewayPendingChatInputsParams) ([]ChatInput, error)
 	GatewayProjectMemberRoleTransports(ctx context.Context, arg GatewayProjectMemberRoleTransportsParams) (int64, error)
 	GatewayPruneCodingSnapshots(ctx context.Context) error
 	GatewayPruneDelegationSessions(ctx context.Context) error

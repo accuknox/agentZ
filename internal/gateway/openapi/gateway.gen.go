@@ -553,6 +553,7 @@ const (
 	EventTrailFieldRole                EventTrailFieldField = "role"
 	EventTrailFieldSlug                EventTrailFieldField = "slug"
 	EventTrailFieldState               EventTrailFieldField = "state"
+	EventTrailFieldTargets             EventTrailFieldField = "targets"
 	EventTrailFieldUserID              EventTrailFieldField = "user_id"
 )
 

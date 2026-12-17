@@ -634,7 +634,15 @@ export type EventTrailTargetType =
   | "external_access_guardrails"
 
 export type EventTrailField = {
-  field: "member_id" | "name" | "provisioning_attempt" | "role" | "slug" | "state" | "user_id"
+  field:
+    | "member_id"
+    | "name"
+    | "provisioning_attempt"
+    | "role"
+    | "slug"
+    | "state"
+    | "targets"
+    | "user_id"
   value: string
 }
 

@@ -237,7 +237,16 @@ export const zEventTrailTargetType = z.enum([
 ])
 
 export const zEventTrailField = z.object({
-  field: z.enum(["member_id", "name", "provisioning_attempt", "role", "slug", "state", "user_id"]),
+  field: z.enum([
+    "member_id",
+    "name",
+    "provisioning_attempt",
+    "role",
+    "slug",
+    "state",
+    "targets",
+    "user_id",
+  ]),
   value: z.string(),
 })
 

@@ -84,7 +84,7 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 // openCodeRoutes serves native OpenCode clients, which authenticate with Basic auth only.
 func (s *Service) openCodeRoutes() http.Handler {
 	r := chi.NewRouter()
-	r.Use(requestLog, s.tenantRequestWithAuth(s.resolveOpenCodeAPIKeyAuth))
+	r.Use(requestLog, s.tenantRequestWithAuth(s.resolveOpenCodePortAuth))
 	r.HandleFunc("/*", s.handleOpenCodeProxy)
 	return r
 }

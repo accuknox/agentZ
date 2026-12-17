@@ -27,31 +27,58 @@ const (
 	webhookAPIKeyConfigID  = "webhook"
 )
 
+// resolveOpenCodeAPIKeyAuth authenticates an OpenCode key for the Agent named in the request path.
 func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error) {
 	username, password, ok := r.BasicAuth()
-	agentName := chi.URLParam(r, "agentName")
-	if !ok || strings.TrimSpace(password) == "" || (agentName != "" && username != opencodeUser) {
+	if !ok || username != opencodeUser {
 		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
 	}
-
-	key, err := s.getAPIKeyByHash(r.Context(), password, openCodeAPIKeyConfigID)
-	if err != nil {
-		return requestAuth{}, invalidAPIKeyAuthError(err)
-	}
-
-	scope, targets, err := s.resolveAPIKeyTargets(r.Context(), key, gatewaydb.ApiKeyTargetTypeAgent)
-	if err != nil {
-		return requestAuth{}, invalidAPIKeyAuthError(err)
-	}
-
+	agentName := strings.TrimSpace(chi.URLParam(r, "agentName"))
 	if agentName == "" {
-		agentName = username
-		if username == opencodeUser {
-			if len(targets) != 1 {
-				return requestAuth{}, apiutil.BadRequest("This key reaches several Agents. Please set the username to the Agent's name.", nil)
-			}
-			agentName = targets[0].AgentName
+		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
+	}
+	return s.openCodeAPIKeyAuth(r.Context(), password, func([]gatewaydb.GatewayListAPIKeyTargetsRow) (string, error) {
+		return agentName, nil
+	})
+}
+
+// resolveOpenCodePortAuth authenticates an OpenCode key on the OpenCode port, where the Basic
+// auth username names the Agent. The username opencode selects the key's only Agent.
+func (s *Service) resolveOpenCodePortAuth(r *http.Request) (requestAuth, error) {
+	username, password, ok := r.BasicAuth()
+	if !ok {
+		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
+	}
+	return s.openCodeAPIKeyAuth(r.Context(), password, func(targets []gatewaydb.GatewayListAPIKeyTargetsRow) (string, error) {
+		if username != opencodeUser {
+			return username, nil
 		}
+		if len(targets) != 1 {
+			return "", apiutil.BadRequest("This key reaches several Agents. Please set the username to the Agent's name.", nil)
+		}
+		return targets[0].AgentName, nil
+	})
+}
+
+// openCodeAPIKeyAuth loads an OpenCode key and authorizes it for the Agent that chooseAgent picks
+// from the key's targets.
+func (s *Service) openCodeAPIKeyAuth(ctx context.Context, password string, chooseAgent func([]gatewaydb.GatewayListAPIKeyTargetsRow) (string, error)) (requestAuth, error) {
+	if strings.TrimSpace(password) == "" {
+		return requestAuth{}, invalidAPIKeyAuthError(errBadRequest)
+	}
+	key, err := s.getAPIKeyByHash(ctx, password, openCodeAPIKeyConfigID)
+	if err != nil {
+		return requestAuth{}, invalidAPIKeyAuthError(err)
+	}
+
+	scope, targets, err := s.resolveAPIKeyTargets(ctx, key, gatewaydb.ApiKeyTargetTypeAgent)
+	if err != nil {
+		return requestAuth{}, invalidAPIKeyAuthError(err)
+	}
+
+	agentName, err := chooseAgent(targets)
+	if err != nil {
+		return requestAuth{}, err
 	}
 	allowed := slices.ContainsFunc(targets, func(target gatewaydb.GatewayListAPIKeyTargetsRow) bool {
 		return target.AgentName == agentName

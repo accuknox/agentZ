@@ -355,7 +355,7 @@ func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {
 	}
 	if _, ok := r.Context().Value(gatewayapi.GatewayBearerScopes).([]string); !ok {
 		authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-		if strings.HasPrefix(strings.ToLower(authHeader), "basic ") && chi.URLParam(r, "agentName") != "" {
+		if strings.HasPrefix(strings.ToLower(authHeader), "basic ") {
 			return s.resolveOpenCodeAPIKeyAuth(r)
 		}
 	}

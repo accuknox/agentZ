@@ -87,12 +87,11 @@ type opencodeRouteMatch struct {
 // handleOpenCodeProxy resolves and proxies supported OpenCode requests.
 func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	scopeAuth, _ := requestAuthState(r.Context())
-	agentName := chi.URLParam(r, "agentName")
+	agentName := scopeAuth.apiKeyAgent
 	prefix := ""
-	if agentName == "" {
-		agentName = scopeAuth.apiKeyAgent
-	} else {
-		prefix = opencodePrefix + "/" + agentName
+	if pathAgent := chi.URLParam(r, "agentName"); pathAgent != "" {
+		agentName = pathAgent
+		prefix = opencodePrefix + "/" + pathAgent
 	}
 	agentName, apiErr := validAgentName(agentName, "agentName")
 	if apiErr != nil {

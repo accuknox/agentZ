@@ -75,8 +75,8 @@ packages your agents have access to.
 There are dozens of AI agents out there. We did not want to reinvent our own. We believe
 meta-harness is the right way to go.
 
-For OpenCode v2 Desktop and CLI, use `https://<host>/api/opencode/<agent>` as the server URL
-and an OpenCode API key for that Agent as the password.
+For OpenCode v2 Desktop and CLI, use `https://<host>/api/opencode/<agent>` as the server URL and an
+OpenCode API key for that Agent as the password.
 
 ```
 export OPENCODE_PASSWORD={API_KEY}

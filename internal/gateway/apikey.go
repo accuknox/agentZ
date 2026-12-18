@@ -70,7 +70,11 @@ func (s *Service) openCodeAPIKeyAuth(ctx context.Context, password string, choos
 	if err != nil {
 		return requestAuth{}, invalidAPIKeyAuthError(err)
 	}
+	return s.openCodeKeyAuth(ctx, key, chooseAgent)
+}
 
+// openCodeKeyAuth authorizes a loaded OpenCode key for the Agent that chooseAgent picks.
+func (s *Service) openCodeKeyAuth(ctx context.Context, key gatewaydb.GatewayGetAPIKeyByHashRow, chooseAgent func([]gatewaydb.GatewayListAPIKeyTargetsRow) (string, error)) (requestAuth, error) {
 	scope, targets, err := s.resolveAPIKeyTargets(ctx, key, gatewaydb.ApiKeyTargetTypeAgent)
 	if err != nil {
 		return requestAuth{}, invalidAPIKeyAuthError(err)

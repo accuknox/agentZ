@@ -117,10 +117,11 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	endpoint := strings.TrimPrefix(route.Path, "/api")
-	pty := endpoint == "/pty" || strings.HasPrefix(endpoint, "/pty/")
+	pty := endpoint == "/pty" || strings.HasPrefix(endpoint, "/pty/") ||
+		strings.HasPrefix(endpoint, "/experimental/persistent-pty/")
 	if pty {
 		origin := r.Header.Get("Origin")
-		if origin != "" && !slices.Contains(s.cfg.AllowedWebOrigins, origin) {
+		if origin != "" && !s.openCodeOrigin(origin) {
 			apiutil.WriteError(w, r, resourceForbidden(errors.New("terminal origin is not allowed")))
 			return
 		}
@@ -861,6 +862,12 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 		target.RawQuery = resp.Request.URL.RawQuery
 		sessionID := route.Params["sessionID"]
 		success := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
+		if _, ok := openCodeTicketConnects[route.ID]; ok {
+			if !success || auth.actorType != requestActorAPIKey {
+				return nil
+			}
+			return s.recordOpenCodeTicket(ctx, resp, route, auth, agentName)
+		}
 		if route.ID == "session.remove" && (success || resp.StatusCode == http.StatusNotFound) {
 			err := s.refreshOpenCodeSession(ctx, &target, workspaceID, agentName, sessionID)
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -1434,6 +1441,13 @@ func (s *Service) openCodeClient(target *url.URL, agentName string, httpClient *
 func (s *Service) ptyWebsocketAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			// Pages cannot replay a ticket the way they replay ambient
+			// credentials, so credential-less ticketed upgrades skip the
+			// origin check.
+			if _, _, ticketed := openCodeTicket(r); ticketed {
+				next.ServeHTTP(w, r)
+				return
+			}
 			allowed := slices.Contains(s.cfg.AllowedWebOrigins, r.Header.Get("Origin"))
 			if !allowed {
 				apiutil.WriteError(w, r, resourceForbidden(errors.New("WebSocket origin is not allowed")))

@@ -113,7 +113,7 @@ func (s *Service) openCodeOrigin(origin string) bool {
 // openCodeRoutes serves native OpenCode clients, which authenticate with Basic auth only.
 func (s *Service) openCodeRoutes() http.Handler {
 	r := chi.NewRouter()
-	r.Use(requestLog, s.openCodeCORS(), s.tenantRequestWithAuth(s.resolveOpenCodePortAuth))
+	r.Use(requestLog, s.openCodeCORS(), s.tenantRequestWithAuth(s.withOpenCodeTicket(s.resolveOpenCodePortAuth)))
 	r.HandleFunc("/*", s.handleOpenCodeProxy)
 	return r
 }
@@ -148,7 +148,7 @@ func (s *Service) routes() http.Handler {
 	managementCORS := cors.Handler(corsOptions(func(_ *http.Request, origin string) bool {
 		return slices.Contains(s.cfg.AllowedWebOrigins, origin)
 	}))
-	openCode := r.With(s.openCodeCORS(), s.ptyWebsocketAuth, requireTenantRequest(s))
+	openCode := r.With(s.openCodeCORS(), s.ptyWebsocketAuth, s.tenantRequestWithAuth(s.withOpenCodeTicket(s.resolveRequestAuth)))
 	openCode.HandleFunc(opencodeAgentPath, s.handleOpenCodeProxy)
 	openCode.HandleFunc(opencodeAgentPath+"/*", s.handleOpenCodeProxy)
 

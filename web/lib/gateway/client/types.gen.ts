@@ -1949,8 +1949,7 @@ export type WorkflowEvaluationRequest = {
   concurrency: number
 }
 
-export type WorkflowEvaluationState =
-  "queued" | "running" | "cancelling" | "completed" | "cancelled"
+export type WorkflowEvaluationState = "queued" | "running" | "completed" | "cancelled"
 
 export type WorkflowEvaluation = {
   id: string

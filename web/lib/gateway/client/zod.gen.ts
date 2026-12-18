@@ -1839,13 +1839,7 @@ export const zEvaluationModel = z.object({
   variant: z.string().optional(),
 })
 
-export const zWorkflowEvaluationState = z.enum([
-  "queued",
-  "running",
-  "cancelling",
-  "completed",
-  "cancelled",
-])
+export const zWorkflowEvaluationState = z.enum(["queued", "running", "completed", "cancelled"])
 
 export const zEvaluationReferences = z.object({
   tokens: z.number().gte(0),

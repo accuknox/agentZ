@@ -226,7 +226,7 @@ ON CONFLICT (id) DO NOTHING RETURNING *;
 SELECT * FROM workflow_run_evaluations WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND NOT delete_requested;
 
 -- name: RunEvaluationView :one
-SELECT state, cancel_requested,
+SELECT state,
   jsonb_set(result, '{executions}',
     (SELECT jsonb_agg(CASE WHEN e->>'run_name' = sqlc.arg(transcript_run)::text
       THEN e ELSE e - ARRAY['transcript', 'run'] END)
@@ -237,7 +237,7 @@ WHERE id=sqlc.arg(id) AND tenant_namespace=sqlc.arg(tenant_namespace)
   AND NOT delete_requested;
 
 -- name: RunEvaluationList :many
-SELECT (result - ARRAY['workflow', 'request', 'executions'] || jsonb_build_object('judge', result->'request'->'judge', 'state', CASE WHEN cancel_requested AND state <> 'cancelled' THEN 'cancelling' ELSE state END, 'executions',
+SELECT (result - ARRAY['workflow', 'request', 'executions'] || jsonb_build_object('judge', result->'request'->'judge', 'state', state, 'executions',
   (SELECT jsonb_agg(e - ARRAY['transcript', 'run']) FROM jsonb_array_elements(result->'executions') AS e)))::jsonb AS summary
 FROM workflow_run_evaluations WHERE tenant_namespace=$1 AND agent_name=$2 AND workflow_name=$3 AND NOT delete_requested
 ORDER BY created_at DESC LIMIT 50;
@@ -253,17 +253,17 @@ WHERE id=(
     AND EXISTS (
       SELECT FROM agents a WHERE a.tenant_namespace=e.tenant_namespace AND a.agent_name=e.agent_name AND a.deleting_at IS NULL
     )
-    AND (e.cancel_requested OR e.delete_requested)=sqlc.arg(cleanup)::boolean
+    AND e.delete_requested=sqlc.arg(cleanup)::boolean
   ORDER BY e.lease_until FOR UPDATE SKIP LOCKED LIMIT 1
 ) RETURNING *;
 
 -- name: RunEvaluationSave :execrows
 UPDATE workflow_run_evaluations SET
   result=sqlc.arg(result),
-  state=CASE WHEN cancel_requested AND sqlc.arg(state)::text <> 'cancelled' THEN 'running' ELSE sqlc.arg(state)::text END,
+  state=sqlc.arg(state),
   updated_at=now(),
-  lease_until=now()+CASE WHEN sqlc.arg(release)::boolean THEN interval '1 second' ELSE interval '3 minutes' END,
-  lease_token=CASE WHEN sqlc.arg(release)::boolean THEN '' ELSE lease_token END
+  lease_until=now()+interval '5 seconds',
+  lease_token=''
 WHERE id=sqlc.arg(id) AND lease_token=sqlc.arg(lease_token);
 
 -- name: RunEvaluationRequestDeletion :exec
@@ -277,15 +277,11 @@ WHERE id=$1 AND lease_token=$2 AND delete_requested;
 
 -- name: RunEvaluationRelease :exec
 UPDATE workflow_run_evaluations
-SET lease_token='', lease_until=now()+interval '1 second'
+SET lease_token='', lease_until=now()+interval '5 seconds'
 WHERE id=$1 AND lease_token=$2;
 
--- name: RunEvaluationStopped :one
-SELECT cancel_requested, delete_requested
-FROM workflow_run_evaluations WHERE id=$1;
-
 -- name: RunEvaluationRetryJudge :execrows
-UPDATE workflow_run_evaluations SET result=$5, state='queued', lease_until=now(), updated_at=now()
+UPDATE workflow_run_evaluations SET result=$5, state='queued', judge_key=gen_random_uuid(), lease_until=now(), updated_at=now()
 WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND state='completed' AND updated_at=$6 AND NOT delete_requested;
 
 -- name: WorkflowClearNodes :exec

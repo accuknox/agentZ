@@ -2,13 +2,16 @@ package gateway
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +27,7 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
 	"github.com/accuknox/agentz/internal/steps"
+	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -645,4 +649,243 @@ func TestEvaluationCountsStepTokens(t *testing.T) {
 
 func equalTokens(got, want *float64) bool {
 	return (got == nil) == (want == nil) && (got == nil || *got == *want)
+}
+
+const validJudgment = `{"correctness":4,"efficiency":3,"evidence":["done"],"limitations":[],"summary":"Finished the workflow."}`
+
+type judgeMessage struct {
+	id, kind, text string
+	created        int64
+}
+
+// judgeAgent is an OpenCode server whose judge answers every new prompt at
+// once with its next scripted reply. Like OpenCode, it lists messages in the
+// order they arrived and returns the original item for a session or message id
+// it already has.
+type judgeAgent struct {
+	mu       sync.Mutex
+	replies  []string
+	sessions map[string][]judgeMessage
+	prompts  int
+}
+
+// ServeHTTP answers the session routes a judge uses.
+func (a *judgeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/session"), "/")
+	switch {
+	case r.URL.Path == "/api/session/active":
+		fmt.Fprint(w, `{"data":{}}`)
+	case r.Method == http.MethodPost && len(parts) == 1:
+		var body gatewayapi.SessionCreateJSONRequestBody
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if _, ok := a.sessions[*body.Id]; !ok {
+			a.sessions[*body.Id] = []judgeMessage{}
+		}
+		a.writeSession(w, *body.Id)
+	case a.sessions[parts[1]] == nil:
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprintf(w, `{"_tag":"SessionNotFoundError","message":"gone","sessionID":%q}`, parts[1])
+	case len(parts) == 2 && r.Method == http.MethodGet:
+		a.writeSession(w, parts[1])
+	case len(parts) == 2 && r.Method == http.MethodDelete:
+		delete(a.sessions, parts[1])
+		w.WriteHeader(http.StatusNoContent)
+	case parts[2] == "interrupt":
+		fmt.Fprint(w, `{"data":true}`)
+	case parts[2] == "prompt":
+		a.prompt(w, r, parts[1])
+	case parts[2] == "message":
+		a.writeLast(w, parts[1], r.URL.Query().Get("type"))
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func (a *judgeAgent) writeSession(w http.ResponseWriter, id string) {
+	fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":%d,"updated":0},"location":{"directory":"/"}}}`, id, time.Now().UnixMilli())
+}
+
+func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session string) {
+	var body gatewayapi.SessionPromptJSONRequestBody
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	id := *body.Id
+	prefix, err := strconv.ParseInt(id[4:16], 16, 64)
+	if err != nil {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":0},"payload":{"text":""},"delivery":"queue"}}`, id, session)
+	messages := a.sessions[session]
+	if slices.ContainsFunc(messages, func(m judgeMessage) bool { return m.id == id }) {
+		return
+	}
+	a.prompts++
+	reply := a.replies[0]
+	a.replies = a.replies[1:]
+	asked := prefix >> 12
+	answered := max(time.Now().UnixMilli(), asked+1)
+	question := judgeMessage{id: id, kind: "user", text: body.Text, created: asked}
+	answer := judgeMessage{
+		id:      inputworkflow.MessageID(time.UnixMilli(answered), fmt.Sprint("reply", len(messages))),
+		kind:    "assistant",
+		text:    reply,
+		created: answered,
+	}
+	a.sessions[session] = append(messages, question, answer)
+}
+
+func (a *judgeAgent) writeLast(w http.ResponseWriter, session, kind string) {
+	data := []map[string]any{}
+	for _, m := range slices.Backward(a.sessions[session]) {
+		if m.kind != kind {
+			continue
+		}
+		message := map[string]any{
+			"type": m.kind,
+			"id":   m.id,
+			"text": m.text,
+			"time": map[string]any{"created": m.created, "completed": m.created},
+		}
+		if kind == "assistant" {
+			message["agent"] = "judge"
+			message["model"] = map[string]any{"id": "m", "providerID": "p"}
+			message["content"] = []map[string]any{{"type": "text", "text": m.text}}
+		}
+		data = append(data, message)
+		break
+	}
+	json.NewEncoder(w).Encode(map[string]any{"data": data, "cursor": map[string]any{}})
+}
+
+// judgeTestService serves a judge agent that answers with replies to a service.
+func judgeTestService(t *testing.T, replies []string) (*judgeAgent, *Service) {
+	t.Helper()
+	agent := &judgeAgent{replies: replies, sessions: map[string][]judgeMessage{}}
+	server := httptest.NewServer(agent)
+	t.Cleanup(server.Close)
+	target, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := proxyTestService(t, target.Host, "agent-uid")
+	service.agents.http = server.Client()
+	if service.openAPI, err = gatewayapi.GetSwagger(); err != nil {
+		t.Fatal(err)
+	}
+	return agent, service
+}
+
+// judgeJob is an evaluation created before its judges, as in production.
+func judgeJob() workflowdb.WorkflowRunEvaluation {
+	return workflowdb.WorkflowRunEvaluation{
+		ID:              uuid.New(),
+		JudgeKey:        uuid.New(),
+		TenantNamespace: testWorkspaceNS,
+		AgentName:       "coder",
+		CreatedAt:       time.Now().Add(-time.Hour),
+	}
+}
+
+func judgingEvaluation(job workflowdb.WorkflowRunEvaluation, executions int) gatewayapi.WorkflowEvaluation {
+	evaluation := gatewayapi.WorkflowEvaluation{
+		Id:      job.ID,
+		Request: gatewayapi.WorkflowEvaluationRequest{Concurrency: executions},
+	}
+	for range executions {
+		evaluation.Executions = append(evaluation.Executions, gatewayapi.EvaluationExecution{
+			State:      gatewayapi.EvaluationExecutionStateJudging,
+			Transcript: &[]gatewayapi.EvaluationTranscriptSession{},
+		})
+	}
+	return evaluation
+}
+
+type judgeReplyCase struct {
+	name    string
+	replies []string
+	prompts int
+	state   gatewayapi.EvaluationExecutionState
+}
+
+// TestEvaluationJudgeResumesOnce asks a judge that answered in prose once more,
+// across advancements, and gives up when the resume does not help either.
+func TestEvaluationJudgeResumesOnce(t *testing.T) {
+	tests := []judgeReplyCase{
+		{
+			name:    "resumed",
+			replies: []string{"prose", validJudgment},
+			prompts: 2,
+			state:   gatewayapi.EvaluationExecutionStateCompleted,
+		},
+		{
+			name:    "malformed twice",
+			replies: []string{"prose", "prose"},
+			prompts: 2,
+			state:   gatewayapi.EvaluationExecutionStateError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent, service := judgeTestService(t, tt.replies)
+			job := judgeJob()
+			evaluation := judgingEvaluation(job, 1)
+			for range 4 {
+				if err := service.judgeEvaluation(t.Context(), job, &evaluation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			execution := evaluation.Executions[0]
+			if execution.State != tt.state || agent.prompts != tt.prompts {
+				t.Fatalf("state = %s after %d prompts", execution.State, agent.prompts)
+			}
+			if (execution.Judgment != nil) != (tt.state == gatewayapi.EvaluationExecutionStateCompleted) {
+				t.Fatalf("judgment = %+v", execution.Judgment)
+			}
+		})
+	}
+}
+
+// TestEvaluationJudgeRetryDoesNotBill repeats advancements whose results were
+// never saved, as after a crash, and judges again in new sessions.
+func TestEvaluationJudgeRetryDoesNotBill(t *testing.T) {
+	agent, service := judgeTestService(t, slices.Repeat([]string{validJudgment}, 4))
+	job := judgeJob()
+	saved := judgingEvaluation(job, 2)
+	for range 3 {
+		lost := judgingEvaluation(job, 2)
+		if err := service.judgeEvaluation(t.Context(), job, &lost); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := service.judgeEvaluation(t.Context(), job, &saved); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if agent.prompts != 2 || len(agent.sessions) != 2 || saved.Executions[1].Judgment == nil {
+		t.Fatalf("%d prompts in %d sessions", agent.prompts, len(agent.sessions))
+	}
+	if err := service.removeJudges(t.Context(), job, []int{0, 1}); err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.sessions) != 0 {
+		t.Fatal("judge sessions remain after the evaluation finished")
+	}
+	job.JudgeKey = uuid.New()
+	again := judgingEvaluation(job, 2)
+	if err := service.judgeEvaluation(t.Context(), job, &again); err != nil {
+		t.Fatal(err)
+	}
+	if agent.prompts != 4 {
+		t.Fatalf("judging again sent %d prompts", agent.prompts-2)
+	}
 }

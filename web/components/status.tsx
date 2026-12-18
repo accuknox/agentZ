@@ -106,7 +106,6 @@ export const statuses = {
   evaluation: {
     queued: { status: "queued", label: "Queued" },
     running: { status: "running", label: "Running" },
-    cancelling: { status: "running", label: "Canceling" },
     completed: { status: "succeeded", label: "Succeeded" },
     cancelled: { status: "canceled", label: "Canceled" },
   } satisfies Record<WorkflowEvaluationState, StatusEntry>,

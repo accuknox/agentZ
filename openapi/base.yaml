@@ -10965,7 +10965,7 @@ components:
           default: 1
     WorkflowEvaluationState:
       type: string
-      enum: [queued, running, cancelling, completed, cancelled]
+      enum: [queued, running, completed, cancelled]
     WorkflowEvaluation:
       type: object
       required: [id, request, workflow, executions, state, created_at, updated_at, scoring_version]

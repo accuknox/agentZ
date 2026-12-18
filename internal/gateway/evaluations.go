@@ -993,7 +993,10 @@ type judgeFailure struct{ error }
 func (s *Service) judgeEvaluation(ctx context.Context, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation) error {
 	var judging []int
 	for i, execution := range result.Executions {
-		if execution.State == gatewayapi.EvaluationExecutionStateJudging && len(judging) < result.Request.Concurrency {
+		if len(judging) == result.Request.Concurrency {
+			break
+		}
+		if execution.State == gatewayapi.EvaluationExecutionStateJudging {
 			judging = append(judging, i)
 		}
 	}

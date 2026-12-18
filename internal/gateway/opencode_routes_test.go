@@ -185,8 +185,8 @@ func TestOpenCodeRoutes(t *testing.T) {
 	check(main, "/api/opencode/coder/api/agent", "opencode", http.StatusOK, "/api/agent")
 	check(main, "/api/opencode/coder/api/agent", "coder", http.StatusUnauthorized, "missing or invalid credentials")
 	check(main, "/api/opencode/unknown/api/agent", "opencode", http.StatusUnauthorized, "missing or invalid credentials")
-	check(mobile, "/api/pair", "coder", http.StatusBadRequest, "API keys tab")
-	check(main, "/api/opencode/coder/api/pair", "opencode", http.StatusBadRequest, "API keys tab")
+	check(mobile, "/api/pair", "coder", http.StatusBadRequest, "Connect tab")
+	check(main, "/api/opencode/coder/api/pair", "opencode", http.StatusBadRequest, "Connect tab")
 
 	preflight := func(router http.Handler, path, origin string, allowed bool) {
 		t.Helper()

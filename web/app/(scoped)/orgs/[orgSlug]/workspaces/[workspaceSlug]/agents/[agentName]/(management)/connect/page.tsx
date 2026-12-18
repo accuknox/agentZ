@@ -5,23 +5,24 @@ import { getWorkspaceAgent, listAllAgentsCachedQuery } from "@/data/agent.querie
 import { listOpenCodeAPIKeysCachedQuery } from "@/data/api-key.queries"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { resolveWorkspace } from "@/data/workspaces"
-import { AgentAPIKeys, AgentAPIKeysSkeleton } from "@/features/agents/agent-api-keys"
+import { AgentConnect } from "@/features/agents/agent-connect"
+import { APIKeysSectionSkeleton } from "@/features/api-keys/api-keys-section"
 import { getEnv } from "@/lib/env"
 import { gatewayBaseURL } from "@/lib/gateway/base-url"
 
-export const metadata = { title: "API keys" }
+export const metadata = { title: "Connect" }
 
-type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/api-keys">
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/connect">
 
-export default function AgentAPIKeysPage(props: Props) {
+export default function AgentConnectPage(props: Props) {
   return (
-    <Suspense fallback={<AgentAPIKeysSkeleton />}>
-      <AgentAPIKeysContent {...props} />
+    <Suspense fallback={<APIKeysSectionSkeleton kind="opencode" />}>
+      <AgentConnectContent {...props} />
     </Suspense>
   )
 }
 
-async function AgentAPIKeysContent({ params }: Props) {
+async function AgentConnectContent({ params }: Props) {
   const { orgSlug, workspaceSlug, agentName } = await params
   const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
@@ -43,7 +44,7 @@ async function AgentAPIKeysContent({ params }: Props) {
   return (
     <>
       <RememberRoute />
-      <AgentAPIKeys
+      <AgentConnect
         workspaceId={workspaceId}
         agentName={agentName}
         agents={agents.agents

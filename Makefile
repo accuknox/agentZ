@@ -1,10 +1,10 @@
 SHELL := bash
 .SHELLFLAGS := -euo pipefail -c
 
-IMAGE ?= public.ecr.aws/k9v9d5v2/agentz:latest
-AGENT_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/agent:latest
-BROWSER_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/browser:latest
-BUILDER_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/builder:latest
+IMAGE ?= public.ecr.aws/k9v9d5v2/agentz:dev
+AGENT_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/agent:dev
+BROWSER_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/browser:dev
+BUILDER_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/builder:dev
 # Environment images are pushed by the manager and by build pods, so both must reach it.
 ENVIRONMENT_REPOSITORY ?=
 ENVIRONMENT_REGISTRY_INSECURE ?= true

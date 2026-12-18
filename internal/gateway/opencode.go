@@ -102,7 +102,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	path := strings.TrimPrefix(r.URL.Path, prefix)
 	if path == "/api/pair" {
 		// OpenCode shows messages only for the 400 and 401 this route declares.
-		apiErr := apiutil.NewError(http.StatusBadRequest, "pairing_unavailable", "To connect another device, open this Agent's API keys tab in AgentZ.", nil)
+		const message = "To connect another device, open this Agent's Connect tab in AgentZ."
+		apiErr := apiutil.NewError(http.StatusBadRequest, "pairing_unavailable", message, nil)
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}

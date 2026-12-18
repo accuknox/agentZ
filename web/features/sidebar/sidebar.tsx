@@ -18,6 +18,7 @@ import {
 } from "lucide-react"
 import { ProductTour } from "@/features/tour/product-tour"
 import { NavSessions } from "./nav-sessions"
+import { NavigationSkeleton } from "./sidebar-skeleton"
 import { NavSessionsSkeleton } from "./session-skeleton"
 import { WorkspaceNavigation } from "./workspace-navigation"
 import { SidebarNavigationLink } from "./navigation-link"
@@ -158,7 +159,7 @@ export function AppSidebar(props: AppSidebarProps) {
         )}
         <SidebarLinks showEnterpriseUpgrade={getEnv().ENABLE_ENTERPRISE_UPGRADE} />
       </SidebarHeader>
-      <SidebarContent className="gap-0">
+      <SidebarContent>
         {scope.kind === "settings" ? (
           <>
             {scope.hasAppDestination && organizations.length > 1 ? (
@@ -198,63 +199,6 @@ export function AppSidebar(props: AppSidebarProps) {
   )
 }
 
-/** Holds the app sidebar's frame while its scope resolves. */
-export function AppSidebarSkeleton({
-  scope,
-}: {
-  scope: "settings" | "organization" | "workspace"
-}) {
-  return (
-    <Sidebar
-      aria-busy="true"
-      data-app-sidebar
-      data-sidebar-scope={scope === "workspace" ? undefined : "compact"}
-    >
-      <SidebarHeader className="min-h-(--workspace-topbar-height) flex-row items-center p-2">
-        {scope === "settings" ? (
-          <div className="flex h-12 flex-1 items-center gap-2 px-2">
-            <Skeleton className="size-8 shrink-0 rounded-md bg-sidebar-border" />
-            <Skeleton className="h-4 w-28 bg-sidebar-border sidebar-collapsed:hidden" />
-          </div>
-        ) : (
-          <div className="flex h-9 flex-1 items-center gap-2 px-2">
-            <Skeleton className="size-7 shrink-0 rounded-md bg-sidebar-border" />
-            <div className="grid min-w-0 flex-1 gap-1 sidebar-collapsed:hidden">
-              <Skeleton className="h-3.5 w-24 bg-sidebar-border" />
-              <Skeleton className="h-3 w-16 bg-sidebar-border" />
-            </div>
-          </div>
-        )}
-      </SidebarHeader>
-      <SidebarContent className="overflow-hidden">
-        <SidebarGroup className="px-2 py-2">
-          <SidebarMenu>
-            {Array.from({ length: 6 }, (_, index) => (
-              <SidebarMenuItem key={index} className="flex h-8 items-center gap-2 px-2">
-                <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" />
-                <Skeleton className="h-4 w-24 bg-sidebar-border sidebar-collapsed:hidden" />
-              </SidebarMenuItem>
-            ))}
-          </SidebarMenu>
-        </SidebarGroup>
-      </SidebarContent>
-      <SidebarFooter className="border-t p-2">
-        {scope === "settings" ? null : (
-          <div className="hidden h-8 items-center gap-2 px-2 md:flex">
-            <Skeleton className="size-4 shrink-0 bg-sidebar-border" />
-            <Skeleton className="h-4 w-24 bg-sidebar-border sidebar-collapsed:hidden" />
-          </div>
-        )}
-        <div className="flex h-12 items-center gap-2 px-2">
-          <Skeleton className="size-8 shrink-0 rounded-lg bg-sidebar-border" />
-          <Skeleton className="h-4 w-24 bg-sidebar-border sidebar-collapsed:hidden" />
-        </div>
-      </SidebarFooter>
-      <SidebarRail />
-    </Sidebar>
-  )
-}
-
 /** Holds the workspace sidebar's frame while agent-dependent navigation resolves. */
 function WorkspaceSidebarSkeleton(props: WorkspaceSidebarProps) {
   const { scope, userMenu } = props
@@ -269,18 +213,7 @@ function WorkspaceSidebarSkeleton(props: WorkspaceSidebarProps) {
         aria-busy="true"
         className="overflow-x-hidden overflow-y-hidden sidebar-collapsed:overflow-y-auto"
       >
-        <div className="shrink-0">
-          <SidebarGroup className="px-2 py-2">
-            <SidebarMenu>
-              {Array.from({ length: 5 }, (_, index) => (
-                <SidebarMenuItem key={index} className="flex h-8 items-center gap-2 px-2">
-                  <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" />
-                  <Skeleton className="h-4 w-24 bg-sidebar-border sidebar-collapsed:hidden" />
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
-          </SidebarGroup>
-        </div>
+        <NavigationSkeleton rows={5} />
         <SidebarGroup className="min-h-0 flex-1 px-0 py-1 sidebar-collapsed:hidden">
           <NavSessionsSkeleton groupBy="none" coding={scope.workspace.type === "coding"} />
         </SidebarGroup>
@@ -474,7 +407,7 @@ function OrganizationNavigation(props: OrganizationNavigationProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-tour="navigation">
       {canEnterOrganization || organization.superadmin ? (
-        <SidebarGroup className="px-2 py-2">
+        <SidebarGroup>
           <SidebarGroupLabel>Organization</SidebarGroupLabel>
           <SidebarMenu>
             {canEnterOrganization ? (
@@ -511,7 +444,7 @@ function OrganizationNavigation(props: OrganizationNavigationProps) {
         </SidebarGroup>
       ) : null}
       {hasResources ? (
-        <SidebarGroup className="px-2 py-2">
+        <SidebarGroup>
           <SidebarGroupLabel>Resources</SidebarGroupLabel>
           <SidebarMenu>
             {skillCapabilities.read ? (
@@ -563,7 +496,7 @@ function OrganizationNavigation(props: OrganizationNavigationProps) {
         </SidebarGroup>
       ) : null}
       {organization.superadmin ? (
-        <SidebarGroup className="px-2 py-2">
+        <SidebarGroup>
           <SidebarGroupLabel>Administration</SidebarGroupLabel>
           <SidebarMenu>
             <SidebarMenuItem data-tour="social-admission">

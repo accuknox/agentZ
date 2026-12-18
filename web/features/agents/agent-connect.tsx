@@ -1,13 +1,16 @@
 "use client"
 
 import type { APIKeyRow } from "@/data/api-key.queries"
-import { APIKeysSection, APIKeysSectionSkeleton } from "@/features/api-keys/api-keys-section"
+import { APIKeysSection } from "@/features/api-keys/api-keys-section"
 import { targetOption } from "@/features/api-keys/targets"
-import { CreateOpenCodeKeySheet, OpenCodeKeySetup } from "@/features/api-keys/opencode"
+import {
+  CreateOpenCodeKeySheet,
+  OpenCodeKeySetup,
+  reachesAgent,
+} from "@/features/api-keys/opencode"
 import type { Agent } from "@/lib/gateway/client"
 
-/** AgentAPIKeys lists the OpenCode keys that reach one Agent and shows how to connect with them. */
-export function AgentAPIKeys({
+export function AgentConnect({
   workspaceId,
   agentName,
   agents,
@@ -26,18 +29,15 @@ export function AgentAPIKeys({
   const agentOptions = agents.map(({ name }) =>
     targetOption({ agentName: name, workflowName: "" }, appearances)
   )
-  const reaching = keys.filter((key) =>
-    key.targets.some((target) => target.agentName === agentName)
-  )
 
   return (
     <APIKeysSection
       kind="opencode"
       workspaceId={workspaceId}
-      keys={reaching}
+      keys={keys.filter((key) => reachesAgent(key, agentName))}
       appearances={appearances}
       options={agentOptions}
-      emptyDescription={`Create a key to chat with ${agentName} from OpenCode.`}
+      emptyDescription={`Chat with ${agentName} from another app.`}
       setup={<OpenCodeKeySetup serverURL={serverURL} mobileURL={mobileURL} agentName={agentName} />}
       renderCreate={(onClose) => (
         <CreateOpenCodeKeySheet
@@ -52,8 +52,4 @@ export function AgentAPIKeys({
       )}
     />
   )
-}
-
-export function AgentAPIKeysSkeleton() {
-  return <APIKeysSectionSkeleton kind="opencode" />
 }

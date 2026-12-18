@@ -39,13 +39,9 @@ import { MobileKeySetup, MobilePairing, type Pairing } from "./opencode-mobile"
 import { createOpenCodePairingAction } from "./pairing"
 
 const connectionTypes = {
-  mobile: { label: "OpenCode mobile", hint: "iOS and Android", placeholder: "e.g. Work phone" },
-  desktop: {
-    label: "OpenCode desktop",
-    hint: "macOS, Windows and Linux",
-    placeholder: "e.g. Work laptop",
-  },
-  cli: { label: "OpenCode CLI", hint: "Terminal, TUI and scripts", placeholder: "e.g. CI" },
+  mobile: { label: "OpenCode mobile", placeholder: "e.g. Work phone" },
+  desktop: { label: "OpenCode desktop", placeholder: "e.g. Work laptop" },
+  cli: { label: "OpenCode CLI", placeholder: "e.g. CI" },
 }
 
 type ConnectionType = keyof typeof connectionTypes
@@ -53,7 +49,7 @@ type ConnectionType = keyof typeof connectionTypes
 type CreateSheetState =
   | { phase: "form" }
   | { phase: "pairing"; pairing: Pairing }
-  | { phase: "done"; key: { name: string }; secret?: string }
+  | { phase: "done"; name: string; secret?: string }
 
 function ConnectionTypeField({
   value,
@@ -68,7 +64,9 @@ function ConnectionTypeField({
 }) {
   return (
     <Field>
-      <FieldLabel htmlFor="opencode-connection-type">Connection type</FieldLabel>
+      <FieldLabel htmlFor="opencode-connection-type" required>
+        App
+      </FieldLabel>
       <Select
         disabled={disabled}
         value={value}
@@ -81,11 +79,10 @@ function ConnectionTypeField({
           <SelectGroup>
             {Object.entries(connectionTypes)
               .filter(([type]) => type !== "mobile" || mobileURL)
-              .map(([type, { label, hint }]) => (
+              .map(([type, { label }]) => (
                 <SelectItem key={type} value={type}>
                   <OpenCode aria-hidden className="size-4 shrink-0" />
                   {label}
-                  <span className="text-muted-foreground">{hint}</span>
                 </SelectItem>
               ))}
           </SelectGroup>
@@ -198,7 +195,7 @@ function OpenCodeSetup({
   )
 }
 
-function reaches(key: APIKeyRow, agentName: string) {
+export function reachesAgent(key: APIKeyRow, agentName: string) {
   return key.targets.some((target) => target.agentName === agentName)
 }
 
@@ -241,7 +238,7 @@ function KeySourceField({
                   <OpenCode aria-hidden className="size-4 shrink-0" />
                   {key.name}
                   <span className="text-muted-foreground">
-                    {reaches(key, agentName)
+                    {reachesAgent(key, agentName)
                       ? `Already reaches ${agentName}`
                       : key.targets.length === 1
                         ? "1 Agent"
@@ -253,7 +250,7 @@ function KeySourceField({
           ) : null}
         </SelectContent>
       </Select>
-      {existing && !reaches(existing, agentName) ? (
+      {existing && !reachesAgent(existing, agentName) ? (
         <FieldDescription>
           {agentName} is added to {existing.name}. The key stays the same.
         </FieldDescription>
@@ -287,7 +284,7 @@ function SubmitLabel({
       </>
     )
   }
-  if (reaches(existing, agentName)) return "Show setup steps"
+  if (reachesAgent(existing, agentName)) return "Show setup steps"
   return (
     <>
       <Plus data-icon="inline-start" />
@@ -358,7 +355,7 @@ export function CreateOpenCodeKeySheet({
         form.setError("root", { message: result.error?.message })
         return
       }
-      setState({ phase: "done", key: { name: values.name }, secret: result.key.secret })
+      setState({ phase: "done", name: values.name, secret: result.key.secret })
     })
   )
   const extend = (key: APIKeyRow) =>
@@ -376,7 +373,7 @@ export function CreateOpenCodeKeySheet({
         form.setError("root", { message: result.error.message })
         return
       }
-      setState({ phase: "done", key })
+      setState({ phase: "done", name: key.name })
     })
   const submit = (event: FormEvent<HTMLFormElement>) => {
     if (!existing) return void create(event)
@@ -384,8 +381,8 @@ export function CreateOpenCodeKeySheet({
     extend(existing)
   }
 
-  let title = "Create API key"
-  let description = `Chat with ${agentName} from OpenCode.`
+  let title = "Add connection"
+  let description = `Choose an app to chat with ${agentName}.`
   if (state.phase === "pairing") {
     title = "Scan with OpenCode"
     description = `The code works once and expires in ${openCodePairingMinutes} minutes. Your key never appears on screen.`
@@ -395,7 +392,7 @@ export function CreateOpenCodeKeySheet({
     description = "This key is shown once. Store it in your password manager."
   }
   if (state.phase === "done" && !state.secret) {
-    title = `${state.key.name} can reach ${agentName}`
+    title = `${state.name} can reach ${agentName}`
     description = "Use the key you saved when you created it."
   }
 

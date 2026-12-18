@@ -8,7 +8,7 @@ import type { MultiSelectDropdownOption } from "@/components/ui/multi-select-dro
 import { Skeleton } from "@/components/ui/skeleton"
 import type { APIKeyRow } from "@/data/api-key.queries"
 import { APIKeySheet, RevokeAPIKeyDialog } from "./api-key-sheet"
-import { apiKeyKinds, APIKeyTable, APIKeyTableSkeleton, type APIKeyKind } from "./api-key-table"
+import { apiKeyKinds, APIKeyTable, type APIKeyKind } from "./api-key-table"
 import type { AgentAppearances } from "./targets"
 
 export function APIKeysSection({
@@ -32,6 +32,7 @@ export function APIKeysSection({
   setup: ReactNode
   children?: ReactNode
 }) {
+  const { createLabel, emptyIcon, emptyTitle } = apiKeyKinds[kind]
   const [creating, setCreating] = useState(false)
   const [openID, setOpenID] = useState<string>()
   const [revokingID, setRevokingID] = useState<string>()
@@ -44,23 +45,20 @@ export function APIKeysSection({
       action={
         <Button variant="outline" onClick={() => setCreating(true)}>
           <Plus aria-hidden data-icon="inline-start" />
-          Create API key
+          {createLabel}
         </Button>
       }
     >
       {children}
       <APIKeyTable
         kind={kind}
-        keys={keys}
-        appearances={appearances}
-        onOpen={(key) => setOpenID(key.id)}
-        onRevoke={(key) => setRevokingID(key.id)}
+        data={{ keys, appearances, onOpen: setOpenID, onRevoke: setRevokingID }}
         emptyState={
           <div className="-mx-4 flex flex-col md:-mx-6">
             <AdministrationState
               kind="welcome"
-              icon={apiKeyKinds[kind].emptyIcon}
-              title="No API keys"
+              icon={emptyIcon}
+              title={emptyTitle}
               description={emptyDescription}
             />
           </div>
@@ -97,7 +95,7 @@ export function APIKeysSectionSkeleton({ kind }: { kind: APIKeyKind }) {
   return (
     <Section kind={kind} action={<Skeleton className="h-8 w-36 rounded-lg" />}>
       {kind === "webhook" ? <Skeleton className="h-14 w-full max-w-2xl" /> : null}
-      <APIKeyTableSkeleton kind={kind} />
+      <APIKeyTable kind={kind} />
     </Section>
   )
 }
@@ -115,11 +113,11 @@ function Section({
   return (
     <section className="flex min-w-0 flex-col gap-5 px-4 pb-6 md:px-6" aria-labelledby="api-keys">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1 self-center">
           <h2 id="api-keys" className="text-base font-semibold">
             {heading}
           </h2>
-          <p className="max-w-lg text-sm text-muted-foreground">{description}</p>
+          {description && <p className="max-w-lg text-sm text-muted-foreground">{description}</p>}
         </div>
         {action}
       </div>

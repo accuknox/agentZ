@@ -2,7 +2,7 @@
 
 import { useMemo, type ReactNode } from "react"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
-import { Eye, KeyRound, MoreHorizontal, Pencil, Trash2, Webhook } from "lucide-react"
+import { Eye, MoreHorizontal, Pencil, Plug, Trash2, Webhook } from "lucide-react"
 import {
   AdminDataGrid,
   type AdminColumnLayout,
@@ -30,16 +30,17 @@ import { cn } from "@/lib/utils"
 import type { APIKeyRow } from "@/data/api-key.queries"
 import { targetLabel, type AgentAppearances } from "./targets"
 
-export type APIKeyKind = "opencode" | "webhook"
-
 /** apiKeyKinds holds what the API key UI shows for each kind of key and the targets it reaches. */
 export const apiKeyKinds = {
   opencode: {
     label: "OpenCode",
     icon: OpenCode,
-    emptyIcon: KeyRound,
-    heading: "API keys",
-    description: "Chat with this Agent from OpenCode. One key can reach several Agents.",
+    emptyIcon: Plug,
+    heading: "Connections",
+    description: null,
+    createLabel: "Add connection",
+    emptyTitle: "No connections",
+    nameHeader: "Connection",
     target: "Agent",
     targets: "Agents",
   },
@@ -48,12 +49,17 @@ export const apiKeyKinds = {
     icon: Webhook,
     emptyIcon: Webhook,
     heading: "Webhook",
+    createLabel: "Create API key",
+    emptyTitle: "No API keys",
+    nameHeader: "Key",
     description:
       "Start this workflow from another system with an HTTP POST. The JSON body becomes the run’s input.",
     target: "workflow",
     targets: "Workflows",
   },
 }
+
+export type APIKeyKind = keyof typeof apiKeyKinds
 
 const layout = {
   name: { minWidth: 240, contentMaxWidth: 320, lines: 2 },
@@ -67,26 +73,26 @@ const layout = {
 
 export function APIKeyTable({
   kind,
-  keys,
-  appearances,
-  onOpen,
-  onRevoke,
+  data,
   emptyState,
 }: {
   kind: APIKeyKind
-  keys: APIKeyRow[]
-  appearances: AgentAppearances
-  onOpen: (key: APIKeyRow) => void
-  onRevoke: (key: APIKeyRow) => void
-  emptyState: ReactNode
+  data?: {
+    keys: APIKeyRow[]
+    appearances: AgentAppearances
+    onOpen: (id: string) => void
+    onRevoke: (id: string) => void
+  }
+  emptyState?: ReactNode
 }) {
   "use no memo"
 
+  const { keys = [], appearances, onOpen, onRevoke } = data ?? {}
   const columns = useMemo<ColumnDef<AdminTableFeatures, APIKeyRow>[]>(
     () => [
       {
         id: "name",
-        header: "Key",
+        header: apiKeyKinds[kind].nameHeader,
         cell: ({ row: { original: key } }) => (
           <div className="flex min-w-0 items-center gap-3">
             <APIKeyMark kind={kind} />
@@ -112,9 +118,8 @@ export function APIKeyTable({
       {
         id: "targets",
         header: apiKeyKinds[kind].targets,
-        cell: ({ row }) => (
-          <APIKeyTargets targets={row.original.targets} appearances={appearances} />
-        ),
+        cell: ({ row }) =>
+          appearances && <APIKeyTargets targets={row.original.targets} appearances={appearances} />,
       },
       {
         id: "triggered",
@@ -152,11 +157,11 @@ export function APIKeyTable({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuGroup>
-                  <DropdownMenuItem onSelect={() => onOpen(key)}>
+                  <DropdownMenuItem onSelect={() => onOpen?.(key.id)}>
                     {key.owned ? <Pencil aria-hidden /> : <Eye aria-hidden />}
                     {key.owned ? "Edit access" : "View access"}
                   </DropdownMenuItem>
-                  <DropdownMenuItem variant="destructive" onSelect={() => onRevoke(key)}>
+                  <DropdownMenuItem variant="destructive" onSelect={() => onRevoke?.(key.id)}>
                     <Trash2 aria-hidden />
                     Revoke
                   </DropdownMenuItem>
@@ -182,46 +187,16 @@ export function APIKeyTable({
 
   return (
     <AdminDataGrid
-      ariaLabel="API keys"
+      ariaLabel={kind === "webhook" ? "API keys" : apiKeyKinds[kind].heading}
       className="-mx-4 md:-mx-6"
       rows={keys}
       table={table}
       layout={layout}
-      onRowActivate={onOpen}
+      loading={!data}
+      loadingRows={3}
+      onRowActivate={(key) => onOpen?.(key.id)}
       rowAriaLabel={(key) => `Open ${key.name}`}
       emptyState={emptyState}
-    />
-  )
-}
-
-export function APIKeyTableSkeleton({ kind }: { kind: APIKeyKind }) {
-  "use no memo"
-
-  const columns: ColumnDef<AdminTableFeatures, APIKeyRow>[] = [
-    { id: "name", header: "Key" },
-    { id: "targets", header: apiKeyKinds[kind].targets },
-    { id: "triggered", header: "Last triggered" },
-    { id: "created", header: "Created" },
-    { id: "expires", header: "Expires" },
-    { id: "actions" },
-  ]
-
-  const table = useTable({
-    data: [],
-    columns,
-    features: adminTableFeatures,
-    state: { columnVisibility: { triggered: kind === "webhook" } },
-  })
-  return (
-    <AdminDataGrid
-      ariaLabel="API keys"
-      className="-mx-4 md:-mx-6"
-      emptyState={null}
-      layout={layout}
-      loading
-      loadingRows={3}
-      rows={[]}
-      table={table}
     />
   )
 }

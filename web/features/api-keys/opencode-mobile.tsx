@@ -3,38 +3,34 @@ import { useRouter } from "next/navigation"
 import { ArrowUpRight, ScanLine } from "lucide-react"
 import { toast } from "sonner"
 import { LoadingButton } from "@/components/interior/loading-button"
-import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { SheetBody } from "@/components/ui/sheet"
 import { openCodePairingMinutes } from "@/lib/api-key-config"
 import { CopyField } from "./fields"
 import { openCodePairingRedeemedAction } from "./pairing"
 
+const stores = {
+  "App Store": "https://apps.apple.com/app/opencode/id6788226734",
+  "Google Play": "https://play.google.com/store/apps/details?id=ai.opencode.mobilecode",
+}
+
 function InstallOpenCodeMobile() {
   return (
     <Field>
       <FieldLabel>1. Install OpenCode</FieldLabel>
-      <div className="flex flex-wrap gap-2">
-        <Button variant="outline" asChild>
+      <div className="flex flex-wrap gap-4">
+        {Object.entries(stores).map(([name, href]) => (
           <a
-            href="https://apps.apple.com/app/opencode/id6788226734"
+            key={name}
+            className="inline-flex items-center gap-1 text-sm text-primary underline-offset-4 hover:underline"
+            href={href}
             target="_blank"
             rel="noreferrer"
           >
-            App Store
-            <ArrowUpRight aria-hidden data-icon="inline-end" />
+            {name}
+            <ArrowUpRight aria-hidden className="size-4" />
           </a>
-        </Button>
-        <Button variant="outline" asChild>
-          <a
-            href="https://play.google.com/store/apps/details?id=ai.opencode.mobilecode"
-            target="_blank"
-            rel="noreferrer"
-          >
-            Google Play
-            <ArrowUpRight aria-hidden data-icon="inline-end" />
-          </a>
-        </Button>
+        ))}
       </div>
     </Field>
   )
@@ -116,10 +112,10 @@ export function MobilePairing({
         <InstallOpenCodeMobile />
         <Field>
           <FieldLabel>2. Scan this code</FieldLabel>
-          <div className="flex flex-col items-center gap-5 rounded-lg border-2 border-dashed border-muted-foreground/50 p-4 sm:flex-row">
+          <div className="flex flex-col items-center gap-5 sm:flex-row">
             {seconds > 0 ? (
               <>
-                <div className="rounded-md bg-white p-4 shadow-xs ring-1 ring-border">
+                <div className="bg-white p-4">
                   <PairingCode size={148} value={url} title="OpenCode pairing code" />
                 </div>
                 <div className="flex min-w-0 flex-col gap-2 text-sm">

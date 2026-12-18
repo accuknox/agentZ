@@ -405,7 +405,7 @@
               postgresql_18
               bun
               python3
-              nodejs
+              nodejs_26
               package-version-server
               yq-go
               kind

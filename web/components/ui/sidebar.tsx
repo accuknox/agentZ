@@ -65,7 +65,8 @@ function SidebarProvider({ className, style, children, ...props }: React.Compone
     () => document.documentElement.dataset.sidebar !== "collapsed",
     () => true
   )
-  const [hideScrollbar, setHideScrollbar] = React.useState(false)
+  // Navigation can paint before RequestStateHydrator applies the saved preference.
+  const [hideScrollbar, setHideScrollbar] = React.useState(true)
 
   const toggleSidebar = React.useCallback(() => {
     if (isMobile) setOpenMobile((open) => !open)

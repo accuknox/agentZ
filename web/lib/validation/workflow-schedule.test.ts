@@ -9,28 +9,18 @@ import {
   workflowInputValues,
 } from "@/lib/validation/workflow-schedule"
 
-const names = ["release.version", "it's", "list[0]", 'say "hi"', "100%"]
-
-test("any input name is one form field and round-trips", () => {
-  for (const name of names) {
+test("special characters in input names survive form validation and submission", () => {
+  for (const name of ["release.version", "it's", "list[0]", 'say "hi"', "100%"]) {
     const key = workflowInputKey(name)
-    assert.equal(get({ inputs: { [key]: "v" } }, `inputs.${key}`), "v", name)
-    assert.deepEqual(workflowInputValues({ [key]: "v" }), { [name]: "v" })
+    const schema = buildWorkflowInputFormSchema({
+      inputs: { [name]: { type: "string", required: true } },
+    })
+    const values = schema.parse({ inputs: { [key]: "v" }, arbitrary_json: "" })
+    assert.equal(get(values, `inputs.${key}`), "v", name)
+    assert.deepEqual(workflowInputValues(values.inputs), { [name]: "v" })
+    const missing = schema.safeParse({ inputs: {}, arbitrary_json: "" })
+    assert.deepEqual(missing.error?.issues[0]?.path, ["inputs", key])
   }
-})
-
-test("a dotted input validates under its own name", () => {
-  const contract = {
-    inputs: { "release.version": { type: "string", required: true } } satisfies WorkflowInputs,
-  }
-  const schema = buildWorkflowInputFormSchema(contract)
-  const key = workflowInputKey("release.version")
-  assert.equal(schema.safeParse({ inputs: { [key]: "v2" }, arbitrary_json: "" }).success, true)
-  const missing = schema.safeParse({ inputs: {}, arbitrary_json: "" })
-  assert.deepEqual(
-    missing.error?.issues.map((issue) => issue.path),
-    [["inputs", key]]
-  )
 })
 
 test("a required checkbox submits false unchecked", () => {

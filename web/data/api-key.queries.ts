@@ -3,22 +3,11 @@ import "server-only"
 import { cacheLife, cacheTag } from "next/cache"
 import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm"
 import { apiKeysTag, workflowRunsTag, workspaceWorkflowRunsTag } from "@/data/cache"
-import { privateCall } from "@/data/gateway"
+import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.queries"
 import { isActiveSuperadmin } from "@/data/organizations"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
-import { allPages } from "@/lib/gateway/call"
-import { listWorkflowWebhookTriggers } from "@/lib/gateway/client"
 import { privateGatewayAuthContext } from "@/lib/gateway/auth"
-
-type APIKeySummaryByID = Record<
-  string,
-  {
-    display: string
-    name?: string
-    revoked: boolean
-  }
->
 
 export type APIKeyRow = {
   id: string
@@ -62,15 +51,10 @@ export async function listWebhookAPIKeysCachedQuery(
   const keys = await listAPIKeys(workspaceId, webhookAPIKeyConfigID, { agentName, workflowName })
   if (!keys.length) return keys
 
-  const call = privateCall(workspaceId)
-  const { data, error } = await allPages(
-    (query) =>
-      listWorkflowWebhookTriggers({
-        ...call,
-        path: { agentName },
-        query: { ...query, workflow_name: workflowName },
-      }),
-    (page) => page.webhook_triggers
+  const { data, error } = await listWorkflowWebhookTriggersCachedQuery(
+    agentName,
+    workflowName,
+    workspaceId
   )
   if (error) return keys
   const lastTriggered = new Map(data.map((row) => [row.api_key_id, row.last_triggered_at]))
@@ -162,11 +146,8 @@ async function listAPIKeys(
   return [...keys.values()]
 }
 
-/** Every member's webhook keys that can start this agent's workflows. */
-export async function listWebhookAPIKeyDisplaysCachedQuery(
-  workspaceId: string,
-  agentName: string
-): Promise<APIKeySummaryByID> {
+/** Historical runs retain their key labels after revocation. */
+export async function listWebhookAPIKeyDisplaysCachedQuery(workspaceId: string, agentName: string) {
   "use cache: private"
 
   cacheLife("minutes")
@@ -178,7 +159,6 @@ export async function listWebhookAPIKeyDisplaysCachedQuery(
       id: schema.apikeys.id,
       name: schema.apikeys.name,
       prefix: schema.apikeys.prefix,
-      revokedAt: schema.apiKeyScopes.revokedAt,
     })
     .from(schema.apiKeyScopes)
     .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
@@ -195,18 +175,9 @@ export async function listWebhookAPIKeyDisplaysCachedQuery(
       )
     )
 
-  const displaysByID: APIKeySummaryByID = {}
-  for (const key of keys) {
-    const display = key.prefix
-    if (!display) {
-      continue
-    }
-    displaysByID[key.id] = {
-      display: `${display}...${key.id.slice(-6)}`,
-      name: key.name || undefined,
-      revoked: key.revokedAt !== null,
-    }
+  const displaysByID: Record<string, string> = {}
+  for (const { id, name, prefix } of keys) {
+    if (prefix) displaysByID[id] = name || `${prefix}...${id.slice(-6)}`
   }
-
   return displaysByID
 }

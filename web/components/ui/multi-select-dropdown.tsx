@@ -52,6 +52,7 @@ export type MultiSelectDropdownOption = MultiSelectDropdownOptionIdentity & {
   badgeIcon?: ComponentType<SVGProps<SVGSVGElement>>
   group?: string
   label: string
+  selectedLabel?: ReactElement
   description?: string
   value: string
   disabled?: boolean
@@ -115,12 +116,15 @@ function MultiSelectDropdown({
     customValue.length > 0 &&
     !selectedValues.has(customValue) &&
     !options.some((option) => option.value === customValue)
+  const selectedOptions =
+    value.length <= 2 ? value.map((item) => options.find((option) => option.value === item)) : []
+  const wrapLabels = selectedOptions.some((option) => option?.selectedLabel)
   const triggerLabel =
     value.length === 0
       ? placeholder
-      : value.length <= 2
-        ? value.map((item, index) => {
-            const option = options.find((option) => option.value === item)
+      : selectedOptions.length > 0
+        ? selectedOptions.map((option, index) => {
+            const item = value[index]
             if (!option) {
               return (
                 <Fragment key={item}>
@@ -129,6 +133,7 @@ function MultiSelectDropdown({
                 </Fragment>
               )
             }
+            if (option.selectedLabel) return <Fragment key={item}>{option.selectedLabel}</Fragment>
             const BadgeIcon = option.badgeIcon
             return (
               <span className="flex min-w-0 items-center gap-1" key={item}>
@@ -161,10 +166,18 @@ function MultiSelectDropdown({
           className={cn(
             "form-control group/multi-select flex h-8 w-full items-center justify-between gap-1.5 rounded-lg border py-2 pr-2 pl-2.5 text-sm whitespace-nowrap outline-none select-none disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-muted-foreground",
             value.length === 0 && "text-muted-foreground",
+            wrapLabels && "h-auto min-h-8 py-1",
             className
           )}
         >
-          <span className="flex min-w-0 items-center gap-1 truncate text-left">{triggerLabel}</span>
+          <span
+            className={cn(
+              "flex min-w-0 items-center gap-1 truncate text-left",
+              wrapLabels && "flex-wrap gap-x-3"
+            )}
+          >
+            {triggerLabel}
+          </span>
           <ChevronDownIcon className="pointer-events-none size-4 shrink-0 text-muted-foreground transition-transform group-aria-expanded/multi-select:rotate-180" />
         </button>
       </PopoverTrigger>

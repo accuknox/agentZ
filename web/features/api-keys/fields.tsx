@@ -31,13 +31,7 @@ const apiKeyExpiryOptions = [
   { label: "365 days", value: "365" },
 ] satisfies Array<{ label: string; value: Expiry }>
 
-export function ExpiryField({
-  value,
-  onChange,
-}: {
-  value: Expiry
-  onChange: (value: Expiry) => void
-}) {
+function ExpiryField({ value, onChange }: { value: Expiry; onChange: (value: Expiry) => void }) {
   return (
     <Field>
       <FieldLabel htmlFor="api-key-expiry">Expiry</FieldLabel>

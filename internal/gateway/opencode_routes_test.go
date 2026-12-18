@@ -260,7 +260,9 @@ func TestOpenCodeTerminalTickets(t *testing.T) {
 		req.Header.Set("X-Opencode-Ticket", "1")
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, req)
-		var token struct{ Data gatewayapi.OpencodePtyTicketConnectToken }
+		var token struct {
+			Data gatewayapi.OpencodePtyTicketConnectToken
+		}
 		if err := json.Unmarshal(res.Body.Bytes(), &token); err != nil || res.Code != http.StatusOK || token.Data.Ticket == "" {
 			t.Fatalf("POST %s/connect-token = %d %s", path, res.Code, res.Body)
 		}
@@ -303,7 +305,6 @@ func TestOpenCodeTerminalTickets(t *testing.T) {
 
 	ticket = mint(main, pty, "opencode")
 	connect(main, "/api/opencode/other/api/pty/pty_1", ticket, "", http.StatusUnauthorized)
-
 
 	ticket = mint(main, pty, "opencode")
 	for hash, row := range q.tickets {

@@ -60,7 +60,7 @@ export function LensFilters({
   workspaceId,
   to,
 }: LensFiltersProps) {
-  const { select, pending: selectionPending } = useSelectResource(true)
+  const { select, pending: selectionPending } = useSelectResource()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()

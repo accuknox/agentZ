@@ -52,8 +52,7 @@ export const apiKeyKinds = {
     createLabel: "Create API key",
     emptyTitle: "No API keys",
     nameHeader: "Key",
-    description:
-      "Start this workflow from another system with an HTTP POST. The JSON body becomes the run’s input.",
+    description: "Send a POST request to this endpoint with your API key in the X-API-Key header.",
     target: "workflow",
     targets: "Workflows",
   },

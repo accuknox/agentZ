@@ -13,7 +13,7 @@ import type {
   WorkflowRunStatus,
 } from "@/lib/gateway/client"
 
-export type StepState = {
+type StepState = {
   batches: ReadonlyMap<string, RunBatch>
   steps: ReadonlyMap<string, RunStep>
 }

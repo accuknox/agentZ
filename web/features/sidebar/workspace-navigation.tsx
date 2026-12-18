@@ -19,7 +19,6 @@ import {
   ShieldCheck,
   BrickWallShield,
   Workflow,
-  Zap,
 } from "lucide-react"
 import type { ReactNode } from "react"
 import { ProductTour } from "@/features/tour/product-tour"
@@ -266,15 +265,9 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
                       <SidebarMenuItem data-tour="workflows">
                         <SidebarNavigationLink
                           href={`${root}/workflows`}
-                          exact={pathname.startsWith(`${root}/workflows/triggers`)}
                           label={resourceLabels.workflow.collection}
                         >
                           <Workflow aria-hidden="true" />
-                        </SidebarNavigationLink>
-                      </SidebarMenuItem>
-                      <SidebarMenuItem data-tour="triggers">
-                        <SidebarNavigationLink href={`${root}/workflows/triggers`} label="Triggers">
-                          <Zap aria-hidden="true" />
                         </SidebarNavigationLink>
                       </SidebarMenuItem>
                       <SidebarMenuItem data-tour="dashboards">

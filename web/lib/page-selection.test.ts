@@ -16,8 +16,8 @@ const scope = JSON.stringify(["user", "organization", "workspace"])
 const history: SelectionHistory = [
   [scope, "lens/traces", { agent_name: "b", session_id: "b-two" }],
   [scope, "lens/traces", { agent_name: "a", session_id: "a-two" }],
-  [scope, "workflows/triggers", { agent_name: "b", type: "webhook" }],
-  [scope, "workflows/triggers", { agent_name: "a", type: "schedule" }],
+  [scope, "lens/mcp", { agent_name: "b", session_id: "b-mcp" }],
+  [scope, "lens/mcp", { agent_name: "a", session_id: "a-mcp" }],
 ]
 
 describe("selection restoration", () => {
@@ -42,8 +42,8 @@ describe("selection restoration", () => {
       undefined
     )
     assert.equal(
-      restoreSelection(history, scope, "workflows/triggers", { agent_name: "a" }).type,
-      "schedule"
+      restoreSelection(history, scope, "lens/mcp", { agent_name: "a" }).session_id,
+      "a-mcp"
     )
   })
 
@@ -82,7 +82,7 @@ describe("selection restoration", () => {
       restoreSelection(repaired, scope, "lens/traces", { agent_name: "a" }).session_id,
       undefined
     )
-    assert.equal(restoreSelection(repaired, scope, "workflows/triggers", {}).type, "webhook")
+    assert.equal(restoreSelection(repaired, scope, "lens/mcp", {}).session_id, "b-mcp")
   })
 
   test("empty options clear the invalid branch without inventing a selection", () => {
@@ -202,7 +202,7 @@ test("deletion invalidates related pages and descendants while preserving scopes
     [scope, "lens/mcp", { agent_name: "a", session_id: "gone" }],
     [scope, "lens/traces", { agent_name: "b", session_id: "gone" }],
     ["another scope", "lens/traces", { agent_name: "a", session_id: "gone" }],
-    [scope, "workflows/triggers", { agent_name: "a", type: "webhook" }],
+    [scope, "secrets", { agent_name: "a" }],
   ]
   const pruned = invalidateSelections(saved, scope, [{ agent_name: "a", session_id: "gone" }])
   assert.deepEqual(

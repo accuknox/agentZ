@@ -4,7 +4,6 @@ import * as z from "zod"
 export const selectionCookie = "agentz-selection-v1"
 
 export const selectionPages = [
-  "workflows/triggers",
   "lens/traces",
   "lens/mcp",
   "lens/runtime-telemetry",
@@ -15,13 +14,7 @@ export const selectionPages = [
 
 export type SelectionPage = (typeof selectionPages)[number]
 
-export const selectionFields = [
-  "agent_name",
-  "app_client_id",
-  "user_id",
-  "type",
-  "session_id",
-] as const
+export const selectionFields = ["agent_name", "app_client_id", "user_id", "session_id"] as const
 
 type SelectionField = (typeof selectionFields)[number]
 export type PageSelection = Partial<Record<SelectionField, string>>
@@ -35,7 +28,6 @@ const selectionHistorySchema = z.array(
       agent_name: z.string().optional(),
       app_client_id: z.string().optional(),
       user_id: z.string().optional(),
-      type: z.string().optional(),
       session_id: z.string().optional(),
     } satisfies Record<SelectionField, z.ZodType>),
   ])
@@ -74,8 +66,6 @@ export function readSelectionHistory(value: string | undefined): SelectionHistor
 /** Groups keep composite identities together and children under their own parent. */
 export function selectionGroups(page: SelectionPage): SelectionField[][] {
   switch (page) {
-    case "workflows/triggers":
-      return [["agent_name"], ["type"]]
     case "lens/traces":
     case "lens/mcp":
       return [["agent_name", "app_client_id", "user_id"], ["session_id"]]

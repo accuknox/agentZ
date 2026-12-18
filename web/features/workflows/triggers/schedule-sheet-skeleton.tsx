@@ -32,7 +32,7 @@ export function ScheduleSheetSkeleton({
         <div aria-hidden className="flex min-h-0 flex-1 flex-col">
           <SheetBody className="flex flex-col gap-4">
             <FieldGroup>
-              {["Name", "Workflow name", "Schedule", "Time zone"].map((label) => (
+              {["Name", "Schedule", "Time zone"].map((label) => (
                 <Field key={label}>
                   <FieldLabel required>{label}</FieldLabel>
                   <Skeleton className="h-8 w-full rounded-lg" />

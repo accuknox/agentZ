@@ -1,7 +1,7 @@
 import "server-only"
 
-import { privateCall, gatewayPage } from "./gateway"
-import type { Page } from "@/data/types"
+import { privateCall } from "./gateway"
+import { allPages } from "@/lib/gateway/call"
 import { cacheLife, cacheTag } from "next/cache"
 import {
   agentWorkflowsTag,
@@ -9,19 +9,13 @@ import {
   workspaceWorkflowRunsTag,
   workflowRunsTag,
 } from "@/data/cache"
-import {
-  listWorkflowWebhookTriggers,
-  type ListWorkflowWebhookTriggersData,
-  type WorkflowWebhookTrigger,
-} from "@/lib/gateway/client"
-
-type ListWorkflowWebhookTriggersQueryResult = Page<"webhookTriggers", WorkflowWebhookTrigger>
+import { listWorkflowWebhookTriggers } from "@/lib/gateway/client"
 
 export async function listWorkflowWebhookTriggersCachedQuery(
-  agentName: ListWorkflowWebhookTriggersData["path"]["agentName"],
-  workspaceId: string,
-  query?: ListWorkflowWebhookTriggersData["query"]
-): Promise<ListWorkflowWebhookTriggersQueryResult> {
+  agentName: string,
+  workflowName: string,
+  workspaceId: string
+) {
   "use cache: private"
 
   cacheLife("minutes")
@@ -32,13 +26,14 @@ export async function listWorkflowWebhookTriggersCachedQuery(
     `${agentWorkflowsTag(agentName)}:${workspaceId}`
   )
 
-  return gatewayPage(
-    "webhookTriggers",
-    listWorkflowWebhookTriggers({
-      ...privateCall(workspaceId),
-      path: { agentName },
-      query,
-    }),
-    (data) => data.webhook_triggers
+  const call = privateCall(workspaceId)
+  return allPages(
+    (query) =>
+      listWorkflowWebhookTriggers({
+        ...call,
+        path: { agentName },
+        query: { ...query, workflow_name: workflowName },
+      }),
+    (page) => page.webhook_triggers
   )
 }

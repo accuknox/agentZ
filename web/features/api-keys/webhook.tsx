@@ -3,8 +3,7 @@
 import { useState, useTransition } from "react"
 import { useForm } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { CircleAlert, KeyRound, Webhook } from "lucide-react"
-import { AgentAvatar } from "@/components/interior/agent-presence"
+import { Braces, CircleAlert, KeyRound, Webhook } from "lucide-react"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { SetupCommand } from "@/components/interior/setup-command"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -40,7 +39,7 @@ import { createAPIKeyFormAction } from "./actions"
 import { APIKeyMark } from "./api-key-table"
 import { APIKeysSection } from "./api-keys-section"
 import { CopyField, CreateKeyFields, NewSecret } from "./fields"
-import { targetLabel, targetOption, type AgentAppearances } from "./targets"
+import { targetOption, WorkflowLabel, type AgentAppearances } from "./targets"
 
 type Workflow = CreateAPIKeyFormValues["workflows"][number]
 
@@ -48,9 +47,10 @@ function webhookURL(origin: string, workflow: Workflow) {
   return `${origin}/api/workflow/${encodeURIComponent(workflow.agentName)}/${encodeURIComponent(workflow.workflowName)}/webhook`
 }
 
-function curl(url: string, secret = "$AGENTZ_WEBHOOK_KEY") {
-  return `curl -X POST "${url}" \\
-  -H "X-API-Key: ${secret}" \\
+function curl(url: string, placeholder: string) {
+  return `curl -X POST \\
+  "${url}" \\
+  -H "X-API-Key: ${placeholder}" \\
   -H "Content-Type: application/json" \\
   -d '{}'`
 }
@@ -58,6 +58,7 @@ function curl(url: string, secret = "$AGENTZ_WEBHOOK_KEY") {
 export function WorkflowWebhookKeys({
   workspaceId,
   current,
+  example,
   workflows,
   agents,
   keys,
@@ -65,6 +66,7 @@ export function WorkflowWebhookKeys({
 }: {
   workspaceId: string
   current: Workflow
+  example?: string
   workflows: Workflow[]
   agents: Pick<Agent, "name" | "appearance">[]
   keys: APIKeyRow[]
@@ -80,11 +82,11 @@ export function WorkflowWebhookKeys({
       keys={keys}
       appearances={appearances}
       options={options}
-      emptyDescription="Create a key to start this workflow from Zendesk, GitHub Actions or your own code."
+      emptyDescription="Create a key to let another system start this workflow."
       setup={
         <Field>
           <FieldLabel>Trigger a run</FieldLabel>
-          <SetupCommand command={curl(endpoint)} label="Copy cURL command" />
+          <SetupCommand command={curl(endpoint, "$AGENTZ_WEBHOOK_KEY")} label="Copy cURL command" />
         </Field>
       }
       renderCreate={(onClose) => (
@@ -100,6 +102,17 @@ export function WorkflowWebhookKeys({
     >
       <FieldGroup className="max-w-2xl">
         <CopyField id="webhook-endpoint" label="Endpoint" value={endpoint} icon={Webhook} />
+        <Field className="[&_pre]:max-h-40">
+          <FieldLabel>
+            <Braces aria-hidden className="size-4 text-muted-foreground" />
+            Example JSON body
+          </FieldLabel>
+          {example ? (
+            <SetupCommand command={example} label="Copy example JSON body" />
+          ) : (
+            <FieldDescription>Could not load workflow inputs.</FieldDescription>
+          )}
+        </Field>
       </FieldGroup>
     </APIKeysSection>
   )
@@ -162,7 +175,7 @@ function CreateWebhookKeySheet({
               <FieldGroup>
                 <NewSecret secret={created.secret} />
                 <WebhookSnippets
-                  {...created}
+                  workflows={created.workflows}
                   current={current}
                   appearances={appearances}
                   origin={origin}
@@ -182,7 +195,7 @@ function CreateWebhookKeySheet({
                 <CreateKeyFields
                   control={form.control}
                   options={options}
-                  placeholder="e.g. Zendesk"
+                  placeholder="e.g. Support ticket alerts"
                 />
                 {form.formState.errors.root ? (
                   <Alert variant="destructive">
@@ -206,13 +219,11 @@ function CreateWebhookKeySheet({
 }
 
 function WebhookSnippets({
-  secret,
   workflows,
   current,
   origin,
   appearances,
 }: {
-  secret: string
   workflows: Workflow[]
   current: Workflow
   origin: string
@@ -223,20 +234,23 @@ function WebhookSnippets({
   if (!workflow) return null
   const url = webhookURL(origin, workflow)
   const commands = {
-    cURL: curl(url, secret),
-    JavaScript: `await fetch("${url}", {
-  method: "POST",
-  headers: {
-    "X-API-Key": "${secret}",
-    "Content-Type": "application/json",
-  },
-  body: JSON.stringify({}),
-})`,
+    cURL: curl(url, "YOUR_API_KEY"),
+    JavaScript: `await fetch(
+  "${url}",
+  {
+    method: "POST",
+    headers: {
+      "X-API-Key": "YOUR_API_KEY",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({}),
+  }
+)`,
     Python: `import requests
 
 requests.post(
     "${url}",
-    headers={"X-API-Key": "${secret}"},
+    headers={"X-API-Key": "YOUR_API_KEY"},
     json={},
 )`,
   }
@@ -252,8 +266,7 @@ requests.post(
             <SelectGroup>
               {workflows.map((item) => (
                 <SelectItem key={targetKey(item)} value={targetKey(item)}>
-                  <AgentAvatar appearance={appearances.get(item.agentName)} />
-                  {targetLabel(item)}
+                  <WorkflowLabel target={item} appearances={appearances} />
                 </SelectItem>
               ))}
             </SelectGroup>

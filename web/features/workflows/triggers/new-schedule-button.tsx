@@ -2,9 +2,7 @@
 
 import * as React from "react"
 import { Plus } from "lucide-react"
-import type { WorkflowSummary } from "@/lib/gateway/client"
 import { Button } from "@/components/ui/button"
-import { DisabledReason } from "@/components/ui/tooltip"
 import type { createWorkflowScheduleFormAction } from "@/features/workflows/triggers/actions"
 import type { ScopedAction } from "./schedule-sheet"
 import dynamic from "next/dynamic"
@@ -13,41 +11,29 @@ const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.Sch
 
 export function NewScheduleButton({
   agentName,
-  workflows,
+  workflowName,
   createWorkflowScheduleAction,
   workspaceId,
 }: {
   agentName: string
-  workflows: WorkflowSummary[]
+  workflowName: string
   createWorkflowScheduleAction: ScopedAction<typeof createWorkflowScheduleFormAction>
   workspaceId: string
 }) {
   const [open, setOpen] = React.useState(false)
-  const disabled = workflows.length === 0
-  const button = (
-    <Button onClick={() => setOpen(true)} disabled={disabled}>
-      <Plus data-icon="inline-start" />
-      New schedule
-    </Button>
-  )
-
   return (
     <>
-      {disabled ? (
-        <DisabledReason reason="Create a workflow for this agent before adding a schedule.">
-          {button}
-        </DisabledReason>
-      ) : (
-        button
-      )}
+      <Button onClick={() => setOpen(true)}>
+        <Plus data-icon="inline-start" />
+        New schedule
+      </Button>
       {open && (
         <React.Suspense fallback={<ScheduleSheetSkeleton onOpenChange={setOpen} />}>
           <ScheduleSheet
             agentName={agentName}
-            workflows={workflows}
+            workflowName={workflowName}
             saveWorkflowScheduleAction={createWorkflowScheduleAction}
             workspaceId={workspaceId}
-            open={open}
             onOpenChangeAction={setOpen}
           />
         </React.Suspense>

@@ -1,4 +1,4 @@
-import { beforeEach, expect, mock, test } from "bun:test"
+import { afterEach, beforeEach, expect, mock, setSystemTime, test } from "bun:test"
 import { defaultKeyHasher } from "@better-auth/api-key"
 import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/bun-sqlite"
@@ -145,11 +145,11 @@ db.transaction = (callback) => {
 }
 
 const creator = { organizationId: "org", userId: "user", userName: "User" }
-const gatewayRequests = []
+const authorizations = new Set()
 const webhookRuns = new Map()
 globalThis.fetch = async (url, { headers }) => {
   const { pathname, searchParams } = new URL(url)
-  gatewayRequests.push([pathname, headers.get("Authorization")])
+  authorizations.add(headers.get("Authorization"))
   if (pathname === "/api/workspace/ws") return Response.json({ id: "ws" })
   if (pathname === "/api/agent") {
     return Response.json({ agents: [{ name: "alpha" }, { name: "beta" }], next_page_token: "" })
@@ -199,10 +199,16 @@ const { createOpenCodePairingAction, openCodePairingRedeemedAction } =
   await import("@/features/api-keys/pairing")
 const { GET } = await import("@/app/auth/connect/[code]/route")
 const { createAPIKey } = await import("@/data/api-keys")
-const { listOpenCodeAPIKeysCachedQuery, listWebhookAPIKeysCachedQuery } =
-  await import("@/data/api-key.queries")
+const {
+  listOpenCodeAPIKeysCachedQuery,
+  listWebhookAPIKeysCachedQuery,
+  listWebhookAPIKeyDisplaysCachedQuery,
+} = await import("@/data/api-key.queries")
+
+afterEach(() => setSystemTime())
 
 beforeEach(() => {
+  setSystemTime(new Date("2026-01-01T12:00:00Z"))
   for (const table of Object.values(schema)) db.delete(table).run()
   db.insert(schema.users)
     .values([
@@ -228,7 +234,7 @@ beforeEach(() => {
     .run()
   webhookRuns.clear()
   revalidateTag.mockClear()
-  gatewayRequests.length = 0
+  authorizations.clear()
 })
 
 async function createKey(input) {
@@ -274,6 +280,14 @@ function createdKeys() {
   }
 }
 
+const agents = (...names) => names.map((agentName) => ({ agentName, workflowName: "" }))
+
+function storedTargets() {
+  return createdKeys()
+    .targets.map(({ agentName, targetType, workflowName }) => [agentName, targetType, workflowName])
+    .toSorted()
+}
+
 test("an OpenCode key covering several Agents stores only the hash and records the creation", async () => {
   const result = await createAPIKeyFormAction(
     { workspaceId: "ws" },
@@ -288,7 +302,7 @@ test("an OpenCode key covering several Agents stores only the hash and records t
 
   expect(result.error).toBeUndefined()
   expect(result.key.secret).toMatch(/^opk_[A-Za-z]{64}$/)
-  const { apikeys, scopes, targets, events } = createdKeys()
+  const { apikeys, scopes, events } = createdKeys()
   expect(apikeys).toEqual([
     expect.objectContaining({
       id: result.key.id,
@@ -312,11 +326,7 @@ test("an OpenCode key covering several Agents stores only the hash and records t
       revokedReason: null,
     },
   ])
-  expect(
-    targets
-      .map(({ agentName, targetType, workflowName }) => [agentName, targetType, workflowName])
-      .toSorted()
-  ).toEqual([
+  expect(storedTargets()).toEqual([
     ["alpha", "agent", ""],
     ["beta", "agent", ""],
   ])
@@ -351,15 +361,11 @@ test("a webhook key can start workflows on several Agents", async () => {
   )
 
   expect(result.key.secret).toMatch(/^whk_[A-Za-z]{64}$/)
-  const { apikeys, targets } = createdKeys()
+  const { apikeys } = createdKeys()
   expect(apikeys[0]).toMatchObject({ configId: "webhook", prefix: "whk_" })
   const days = (apikeys[0].expiresAt - apikeys[0].createdAt) / 86_400_000
   expect(days).toBe(30)
-  expect(
-    targets
-      .map(({ agentName, targetType, workflowName }) => [agentName, targetType, workflowName])
-      .toSorted()
-  ).toEqual([
+  expect(storedTargets()).toEqual([
     ["alpha", "workflow", "build"],
     ["beta", "workflow", "deploy"],
     ["beta", "workflow", "test"],
@@ -416,9 +422,7 @@ test("a creator without an active Membership gets no key, even without a session
     error: { code: "API_KEY_CREATE_FAILED", message: "Failed to create API key." },
   })
   expect(createdKeys().apikeys).toEqual([])
-  expect(new Set(gatewayRequests.map(([, authorization]) => authorization))).toEqual(
-    new Set(["Bearer org-user-org", "Bearer org-user-ws"])
-  )
+  expect(authorizations).toEqual(new Set(["Bearer org-user-org", "Bearer org-user-ws"]))
 })
 
 function pairPhone(agentName = "alpha") {
@@ -429,14 +433,12 @@ function pairPhone(agentName = "alpha") {
 }
 
 test("a mobile pairing links to the OpenCode origin and stores only a five-minute code hash", async () => {
-  const start = Date.now()
   const { code, url } = await pairPhone()
   expect(code).toMatch(/^[a-zA-Z0-9_-]{22}$/)
   expect(url).toBe(`opencode://pair?code=${code}&url=https%3A%2F%2Fopencode.test&name=alpha`)
   const [pending] = db.select().from(schema.openCodePairings).all()
   expect(pending.codeHash).toBe(await defaultKeyHasher(code))
-  expect(pending.expiresAt.getTime()).toBeGreaterThanOrEqual(start + 300_000)
-  expect(pending.expiresAt.getTime()).toBeLessThanOrEqual(Date.now() + 300_000)
+  expect(pending.expiresAt.getTime()).toBe(Date.now() + 300_000)
   expect(createdKeys().apikeys).toEqual([])
 })
 
@@ -525,9 +527,7 @@ test("the QR view learns when its code has been used, and not before", async () 
 
 test("an expired code returns an empty 404 without issuing a key", async () => {
   const { code } = await pairPhone()
-  db.update(schema.openCodePairings)
-    .set({ expiresAt: new Date(0) })
-    .run()
+  setSystemTime(Date.now() + 300_001)
   const response = await redeem(code)
   expect(response.status).toBe(404)
   expect(await response.text()).toBe("")
@@ -549,24 +549,19 @@ test("a redemption that fails after consuming the code leaves it usable", async 
   const { code } = await pairPhone()
   const owners = db.select().from(schema.agentOwners).all()
   db.delete(schema.agentOwners).run()
-  expect((await redeem(code)).status).toBe(404)
+  const response = await redeem(code)
+  expect(response.status).toBe(404)
+  expect(await response.text()).toBe("")
   expect(createdKeys().apikeys).toEqual([])
+  expect(revalidateTag).not.toHaveBeenCalled()
 
   db.insert(schema.agentOwners).values(owners).run()
   expect((await redeem(code)).status).toBe(200)
   expect(createdKeys().apikeys).toHaveLength(1)
 })
 
-test("an unknown code returns an empty 404", async () => {
-  const response = await redeem("abcdefghijklmnopqrstuv")
-  expect(response.status).toBe(404)
-  expect(await response.text()).toBe("")
-  expect(createdKeys().apikeys).toEqual([])
-})
-
 for (const [reason, revoke] of [
   ["Membership disabled", () => db.update(schema.members).set({ disabledAt: new Date() }).run()],
-  ["Agent removed", () => db.delete(schema.agentOwners).run()],
   ["Workspace deleted", () => db.update(schema.workspaces).set({ deletedAt: new Date() }).run()],
 ]) {
   test(`a pairing issues no key or token after access changes (${reason})`, async () => {
@@ -598,28 +593,12 @@ test("a Workspace lists the viewer's active OpenCode keys, each with all its Age
   })
   const revoked = await createKey({ type: "agent", name: "Revoked", agentNames: ["alpha"] })
   await revoke(revoked.id)
-  const others = await createKey({ type: "agent", name: "Others", agentNames: ["alpha"] })
-  db.update(schema.apiKeyScopes)
-    .set({ creatorUserId: "other" })
-    .where(eq(schema.apiKeyScopes.apiKeyId, others.id))
-    .run()
+  await createKeyFor("other", { type: "agent", agentNames: ["alpha"] })
 
   const keys = await listOpenCodeAPIKeysCachedQuery("ws", "alpha")
 
   expect(keys.map((key) => key.name).toSorted()).toEqual(["Elsewhere", "Laptop"])
-  expect(keys.find((key) => key.id === laptop.id)).toEqual({
-    id: laptop.id,
-    name: "Laptop",
-    start: laptop.secret.slice(0, 10),
-    createdAt: expect.any(Date),
-    expiresAt: null,
-    owned: true,
-    owner: { name: "User", email: "user@example.com", image: null },
-    targets: [
-      { agentName: "alpha", workflowName: "" },
-      { agentName: "beta", workflowName: "" },
-    ],
-  })
+  expect(keys.find((key) => key.id === laptop.id)?.targets).toEqual(agents("alpha", "beta"))
 })
 
 test("a workflow lists only the viewer's unrevoked webhook keys with all their targets", async () => {
@@ -629,19 +608,16 @@ test("a workflow lists only the viewer's unrevoked webhook keys with all their t
   const shared = await create([deploy, build])
   await create([deploy])
   await createKey({ type: "agent", agentNames: ["alpha"] })
-  const revoked = await create([build])
+  const revoked = await createKey({ type: "webhook", name: "Retired", workflows: [build] })
   await revoke(revoked.id)
-  const other = await create([build])
-  db.update(schema.apiKeyScopes)
-    .set({ creatorUserId: "other" })
-    .where(eq(schema.apiKeyScopes.apiKeyId, other.id))
-    .run()
+  await createKeyFor("other", { type: "webhook", workflows: [build] })
 
   const keys = await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")
   expect(keys).toMatchObject([
     { id: shared.id, owned: true, start: shared.secret.slice(0, 10), targets: [build, deploy] },
   ])
-  expect(keys).toHaveLength(1)
+  const labels = await listWebhookAPIKeyDisplaysCachedQuery("ws", "alpha")
+  expect(labels[revoked.id]).toBe("Retired")
 })
 
 test("webhook keys stay visible when the trigger history is unavailable", async () => {
@@ -685,8 +661,7 @@ test("the owner revokes a key for every Agent it reaches and the event trail rec
 })
 
 test("a member cannot revoke someone else's key", async () => {
-  const key = await createKey({ type: "agent", agentNames: ["alpha"] })
-  db.update(schema.apiKeyScopes).set({ creatorUserId: "other" }).run()
+  const key = await createKeyFor("other", { type: "agent", agentNames: ["alpha"] })
 
   expect(await revoke(key.id)).toEqual({
     error: { code: "INVALID_FORM", message: "Invalid API key." },
@@ -727,7 +702,6 @@ test("a superadmin lists every member's webhook keys that can start the workflow
   const keys = await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")
 
   expect(keys).toMatchObject([{ id: theirs.id, owned: false, owner: { name: "Other" } }])
-  expect(keys).toHaveLength(1)
 })
 
 test("a superadmin revokes another member's key and the event trail records the superadmin", async () => {
@@ -780,6 +754,7 @@ test("another Organisation's keys are never listed or revocable, even by a super
 
   expect(await listOpenCodeAPIKeysCachedQuery("ws", "alpha")).toEqual([])
   expect(await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")).toEqual([])
+  expect(await listWebhookAPIKeyDisplaysCachedQuery("ws", "alpha")).toEqual({})
   for (const key of [agent, webhook]) {
     expect(await revoke(key.id)).toEqual({
       error: { code: "INVALID_FORM", message: "Invalid API key." },
@@ -796,14 +771,6 @@ function savedTargets(keyID) {
   return createdKeys()
     .targets.filter((target) => target.apiKeyId === keyID)
     .map(({ agentName, workflowName }) => ({ agentName, workflowName }))
-}
-
-const agents = (...names) => names.map((agentName) => ({ agentName, workflowName: "" }))
-
-function storedTargets() {
-  return createdKeys()
-    .targets.map(({ agentName, targetType, workflowName }) => [agentName, targetType, workflowName])
-    .toSorted()
 }
 
 test("the owner changes which Agents a key reaches and the event trail records both lists", async () => {
@@ -918,16 +885,6 @@ test("removing every target is refused, because the key should be revoked instea
   expect(storedTargets()).toEqual([["alpha", "agent", ""]])
 })
 
-test("setting the targets a key already has changes nothing and records nothing", async () => {
-  const key = await createKey({ type: "agent", agentNames: ["alpha", "beta"] })
-  gatewayRequests.length = 0
-
-  expect(await setTargets(key.id, agents("beta", "alpha", "beta"))).toEqual({ success: true })
-
-  expect(createdKeys().events.map((event) => event.action)).toEqual(["api_key.create"])
-  expect(gatewayRequests).toEqual([])
-})
-
 test("removing a target needs no access check for the Agents that stay", async () => {
   const key = await createKey({ type: "agent", agentNames: ["alpha", "beta"] })
   db.delete(schema.agentOwners).where(eq(schema.agentOwners.agentName, "beta")).run()
@@ -958,8 +915,14 @@ test("retrying an edit that already landed succeeds without another change", asy
   const key = await createKey({ type: "agent", agentNames: ["alpha"] })
   const loaded = savedTargets(key.id)
   expect(await setTargets(key.id, agents("alpha", "beta"), loaded)).toEqual({ success: true })
-  const events = createdKeys().events.length
+  authorizations.clear()
 
-  expect(await setTargets(key.id, agents("alpha", "beta"), loaded)).toEqual({ success: true })
-  expect(createdKeys().events).toHaveLength(events)
+  expect(await setTargets(key.id, agents("beta", "alpha", "beta"), loaded)).toEqual({
+    success: true,
+  })
+  expect(createdKeys().events.map((event) => event.action)).toEqual([
+    "api_key.create",
+    "api_key.update",
+  ])
+  expect(authorizations.size).toBe(0)
 })

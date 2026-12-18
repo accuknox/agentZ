@@ -4,7 +4,6 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import * as z from "zod"
-import { Skeleton } from "@/components/ui/skeleton"
 import type { WorkflowActionScope } from "@/data/types"
 import { createWorkflowScheduleFormAction } from "@/features/workflows/triggers/actions"
 import { resolveWorkspace } from "@/data/workspaces"
@@ -12,7 +11,6 @@ import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/cli
 import { searchParamStringSchema } from "@/lib/search-params"
 import { NewScheduleButton } from "@/features/workflows/triggers/new-schedule-button"
 import {
-  scheduleWorkflows,
   TriggerList,
   TriggerListSkeleton,
   triggerTypes,
@@ -41,8 +39,8 @@ export default function WorkflowTriggersPage(props: Props) {
     <Suspense
       fallback={
         <div className="flex flex-col">
-          <TriggersFiltersSkeleton scoped />
-          <TriggerListSkeleton type="schedule" scoped />
+          <TriggersFiltersSkeleton />
+          <TriggerListSkeleton type="schedule" />
         </div>
       }
     >
@@ -80,17 +78,19 @@ async function Triggers({ params, searchParams }: Props) {
         selectedType={type}
         actions={
           type === "schedule" ? (
-            <Suspense fallback={<Skeleton className="h-8 w-32 rounded-lg" />}>
-              <NewSchedule
-                actionScope={actionScope}
-                agentName={agentName}
-                workflowName={workflowName}
-              />
-            </Suspense>
+            <NewScheduleButton
+              agentName={agentName}
+              workflowName={workflowName}
+              createWorkflowScheduleAction={createWorkflowScheduleFormAction.bind(
+                null,
+                actionScope
+              )}
+              workspaceId={actionScope.workspaceId}
+            />
           ) : null
         }
       />
-      <Suspense fallback={<TriggerListSkeleton type={type} scoped />}>
+      <Suspense fallback={<TriggerListSkeleton type={type} />}>
         <TriggerList
           actionScope={actionScope}
           agentName={agentName}
@@ -102,24 +102,5 @@ async function Triggers({ params, searchParams }: Props) {
         />
       </Suspense>
     </div>
-  )
-}
-
-async function NewSchedule({
-  actionScope,
-  agentName,
-  workflowName,
-}: {
-  actionScope: WorkflowActionScope
-  agentName: string
-  workflowName: string
-}) {
-  return (
-    <NewScheduleButton
-      agentName={agentName}
-      createWorkflowScheduleAction={createWorkflowScheduleFormAction.bind(null, actionScope)}
-      workspaceId={actionScope.workspaceId}
-      workflows={await scheduleWorkflows(agentName, workflowName, actionScope.workspaceId)}
-    />
   )
 }

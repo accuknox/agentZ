@@ -53,7 +53,7 @@ async function Run({ params }: Props) {
   if (steps.error) return <RequestError title="Could not load run steps" error={steps.error} />
   const actionScope = { basePath: workspacePath, workspaceId }
   const { schedule_name, webhook_api_key_id } = run.workflowRun
-  const key = webhook_api_key_id ? keys[webhook_api_key_id] : undefined
+  const keyLabel = webhook_api_key_id ? keys[webhook_api_key_id] : undefined
 
   return (
     <>
@@ -64,7 +64,7 @@ async function Run({ params }: Props) {
         workflow={workflow.workflow}
         initialRun={run.workflowRun}
         initialSteps={steps.steps}
-        trigger={schedule_name ?? (key ? key.name || key.display : undefined)}
+        trigger={schedule_name ?? keyLabel}
         cancelRunAction={cancelWorkflowRunAction.bind(
           null,
           actionScope,

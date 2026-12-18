@@ -27,7 +27,6 @@ export const workspaceSteps = [
     "View workflows",
     "See each step in a workflow your agent created and how the steps connect.",
   ],
-  ["triggers", "Set up triggers", "Run workflows on a schedule or through a webhook."],
   [
     "dashboards",
     "View dashboards",

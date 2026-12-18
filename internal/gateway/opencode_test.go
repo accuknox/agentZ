@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -630,5 +631,58 @@ func TestChatWorkerContinuesPastBusySession(t *testing.T) {
 		if len(q.started) != 0 {
 			t.Fatal("overlapping delivery for a session")
 		}
+	})
+}
+
+type pipedEvents struct{ body io.ReadCloser }
+
+func (p pipedEvents) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: p.body}, nil
+}
+
+// TestOpenCodeEventsKeepIdleClientsConnected sends heartbeats, which OpenCode
+// clients need to tell an idle stream from a stalled one.
+func TestOpenCodeEventsKeepIdleClientsConnected(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		body, events := io.Pipe()
+		s := &Service{agents: agentConnections{http: &http.Client{Transport: pipedEvents{body}}}}
+		ctx, cancel := context.WithCancel(t.Context())
+		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/event", nil)
+		response := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.streamOpenCodeEvents(response, request, &url.URL{Scheme: "http", Host: "agent"}, resourceAccess{}, "test")
+		}()
+		if _, err := io.WriteString(events, "data: {\"type\":\"server.connected\"}\n\n"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		got := response.Body.String()
+		if !strings.Contains(got, `data: {"type":"server.connected"}`) || !strings.HasSuffix(got, "\n\n: heartbeat\n\n") {
+			t.Errorf("stream = %q, want the event and then a heartbeat", got)
+		}
+		cancel()
+		<-done
+	})
+}
+
+// TestOpenCodeEventsStopReaderOnReturn checks that the upstream reader exits
+// with the stream, even while the request context stays live.
+func TestOpenCodeEventsStopReaderOnReturn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		body, events := io.Pipe()
+		s := &Service{agents: agentConnections{http: &http.Client{Transport: pipedEvents{body}}}}
+		request := httptest.NewRequest(http.MethodGet, "/api/event", nil)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			s.streamOpenCodeEvents(httptest.NewRecorder(), request, &url.URL{Scheme: "http", Host: "agent"}, resourceAccess{}, "test")
+		}()
+		if _, err := io.WriteString(events, "data: not json\n\ndata: {\"type\":\"server.connected\"}\n\n"); err != nil {
+			t.Fatal(err)
+		}
+		<-done
 	})
 }

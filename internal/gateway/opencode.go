@@ -100,6 +100,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	path := strings.TrimPrefix(r.URL.Path, prefix)
+	if path == "/api/pair" {
+		// OpenCode shows messages only for the 400 and 401 this route declares.
+		apiErr := apiutil.NewError(http.StatusBadRequest, "pairing_unavailable", "To connect another device, open this Agent's API keys tab in AgentZ.", nil)
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
 	route, methodAllowed := matchOpenCodeRoute(r.Method, path)
 	if route == nil {
 		if methodAllowed {
@@ -497,14 +503,51 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding {
 		directory = path.Clean(r.URL.Query().Get(opencodeLocationQuery))
 	}
-	visible := make(map[string]bool)
-	for frame, err := range sse.Read(resp.Body, &sse.ReadConfig{MaxEventSize: opencodeProxyBodyLimitBytes}) {
-		if r.Context().Err() != nil {
-			return
+	type read struct {
+		frame sse.Event
+		err   error
+	}
+	reads := make(chan read)
+	go func() {
+		defer close(reads)
+		for frame, err := range sse.Read(resp.Body, &sse.ReadConfig{MaxEventSize: opencodeProxyBodyLimitBytes}) {
+			reads <- read{frame, err}
 		}
-		if err != nil {
-			slog.ErrorContext(r.Context(), "read agent events", "agent", agentName, "error", err)
+	}()
+	// Closing the body ends a pending read and draining ends a pending send,
+	// so the reader exits before this function returns.
+	defer func() {
+		resp.Body.Close()
+		for range reads {
+		}
+	}()
+	// Parsing drops upstream's heartbeat comments, and OpenCode clients
+	// reconnect after 45 seconds without any bytes.
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	visible := make(map[string]bool)
+	for {
+		var frame sse.Event
+		select {
+		case <-r.Context().Done():
 			return
+		case <-heartbeat.C:
+			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			if err := controller.Flush(); err != nil {
+				return
+			}
+			continue
+		case next, ok := <-reads:
+			if !ok || r.Context().Err() != nil {
+				return
+			}
+			if next.err != nil {
+				slog.ErrorContext(r.Context(), "read agent events", "agent", agentName, "error", next.err)
+				return
+			}
+			frame = next.frame
 		}
 		var event openCodeEvent
 		if err := json.Unmarshal([]byte(frame.Data), &event); err != nil {
@@ -522,6 +565,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 			}
 		}
 		sessionID := event.Data.SessionID
+		var err error
 		switch event.Type {
 		case string(gatewayapi.SessionCreated), string(gatewayapi.SessionRenamed),
 			string(gatewayapi.SessionMoved), string(gatewayapi.SessionMetadataUpdated),

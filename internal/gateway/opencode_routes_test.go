@@ -149,6 +149,32 @@ func TestOpenCodeRoutes(t *testing.T) {
 	check(main, "/api/opencode/coder/api/pty/pty_test/connect?ticket=single-use", "opencode", http.StatusOK, "/api/pty/pty_test/connect")
 	check(main, "/api/opencode/coder/api/agent", "coder", http.StatusUnauthorized, "missing or invalid credentials")
 	check(main, "/api/opencode/unknown/api/agent", "opencode", http.StatusUnauthorized, "missing or invalid credentials")
+	check(mobile, "/api/pair", "coder", http.StatusBadRequest, "API keys tab")
+	check(main, "/api/opencode/coder/api/pair", "opencode", http.StatusBadRequest, "API keys tab")
+
+	preflight := func(router http.Handler, path, origin string, allowed bool) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodOptions, path, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", http.MethodDelete)
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		got := res.Code == http.StatusOK && res.Header().Get("Access-Control-Allow-Origin") == origin &&
+			res.Header().Get("Access-Control-Allow-Methods") == http.MethodDelete
+		if got != allowed {
+			t.Errorf("%s preflight from %s = %d %v, want allowed %v", path, origin, res.Code, res.Header(), allowed)
+		}
+	}
+	for _, origin := range []string{"https://app.example.com", "oc://renderer", "http://localhost:4096", "https://app.opencode.ai"} {
+		preflight(main, "/api/opencode/coder/api/session/ses_test", origin, true)
+		preflight(mobile, "/api/session/ses_test", origin, true)
+	}
+	for _, origin := range []string{"https://attacker.example", "https://opencode.ai.attacker.example", "http://localhost.attacker.example:80"} {
+		preflight(main, "/api/opencode/coder/api/session/ses_test", origin, false)
+		preflight(mobile, "/api/session/ses_test", origin, false)
+	}
+	preflight(main, "/api/workspaces", "https://app.example.com", true)
+	preflight(main, "/api/workspaces", "oc://renderer", false)
 
 	other, coder := q.targets[0], q.targets[1]
 	q.targets = []gatewaydb.GatewayListAPIKeyTargetsRow{other}

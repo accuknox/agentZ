@@ -6,7 +6,6 @@ import { focusManager, partialMatchKey, queryOptions, useQuery } from "@tanstack
 import { Moon, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
-import { DashboardWidgetBodySkeleton } from "@/features/dashboards/dashboard-skeleton"
 import { browserCall } from "@/lib/gateway/call"
 import { getAgentCompute, type GetAgentComputeData } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
@@ -123,10 +122,10 @@ export function AgentComputeView({
       <div
         aria-busy={isFetching}
         inert={isPlaceholderData}
-        className="grid gap-4 transition-opacity inert:opacity-60 @3xl:grid-cols-2"
+        className="transition-opacity inert:opacity-60"
       >
         {data ? (
-          <Charts points={data.points} />
+          <Charts key={range} points={data.points} />
         ) : (
           data === undefined && !isError && <ChartSkeletons />
         )}
@@ -142,29 +141,28 @@ export function ComputeSkeleton() {
         <Skeleton className="h-5 w-28" />
         <Skeleton className="h-8 w-44 shrink-0" />
       </div>
-      <div className="grid gap-4 @3xl:grid-cols-2">
-        <ChartSkeletons />
-      </div>
+      <ChartSkeletons />
     </div>
   )
 }
 
 function ChartSkeletons() {
   return (
-    <>
-      {Array.from({ length: 4 }, (_, index) => (
-        <section
-          key={index}
-          aria-label="Loading compute metrics"
-          className="flex h-72 min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs"
-        >
-          <Skeleton className="h-5 w-24" />
-          <Skeleton className="h-7 w-32" />
-          <div className="min-h-0 flex-1">
-            <DashboardWidgetBodySkeleton />
+    <div role="status" aria-label="Loading compute metrics">
+      <div className="flex h-11 justify-between border-b">
+        <Skeleton className="h-6 w-32" />
+      </div>
+      {Array.from({ length: 5 }, (_, index) => (
+        <div key={index} className="flex h-[98px] items-center gap-6 border-b">
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-16" />
+            <Skeleton className="h-6 w-20" />
           </div>
-        </section>
+          <Skeleton className="h-14 flex-1" />
+          <Skeleton className="hidden h-6 w-16 @lg:block" />
+        </div>
       ))}
-    </>
+      <Skeleton className="mt-3 h-4 w-full" />
+    </div>
   )
 }

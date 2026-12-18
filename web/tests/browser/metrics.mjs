@@ -67,8 +67,12 @@ export async function testMetrics(browser, css) {
     await page.addStyleTag({ content: css })
     await page.addScriptTag({ content: script })
     const cards = page.locator("section")
-    await page.locator("section .recharts-area-curve").first().waitFor()
-    assert.equal(await cards.count(), 4)
+    const timeline = page.getByRole("slider", { name: "Inspect resource usage" })
+    await timeline.waitFor()
+    assert.deepEqual(
+      await cards.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("aria-label"))),
+      ["CPU", "Memory", "Disk", "Inbound", "Outbound"]
+    )
     assert.deepEqual(requests, ["1h"])
     const layout = () =>
       cards.evaluateAll((nodes) =>
@@ -78,19 +82,38 @@ export async function testMetrics(browser, css) {
         })
       )
     const before = await layout()
-    const cpu = page.locator("section[aria-label=CPU] .recharts-surface").first()
-    await cpu.hover({ position: { x: 175, y: 80 } })
-    await page.waitForFunction(
-      () =>
-        document.querySelectorAll(".recharts-tooltip-wrapper[style*='visibility: visible']")
-          .length === 4
-    )
-    const dates = await page.locator(".recharts-tooltip-wrapper:visible").allTextContents()
-    assert.equal(new Set(dates.map((tip) => tip.slice(0, 16))).size, 1)
-    await page.getByRole("button", { name: "1 event" }).click()
-    await page.getByRole("dialog").getByText("Out of memory").waitFor()
-    await page.keyboard.press("Escape")
+    const bounds = await timeline.boundingBox()
+    const inspect = async (index, y) => {
+      await page.mouse.move(bounds.x + (bounds.width * index) / 119, bounds.y + y)
+      await page.locator(`[role=slider][aria-valuenow="${index}"]`).waitFor()
+    }
+    await inspect(20, 40)
+    const time = await timeline.getAttribute("aria-valuetext")
+    const readings = await cards.allInnerTexts()
+    await inspect(43, bounds.height - 30)
+    for (const text of await cards.allInnerTexts()) assert.match(text, /—/)
+    await inspect(20, bounds.height - 30)
+    assert.deepEqual(await cards.allInnerTexts(), readings)
+    if (width >= 512) {
+      const tips = page.getByRole("tooltip")
+      assert.equal(await tips.count(), 5)
+      for (const tip of await tips.allTextContents()) assert.ok(tip.startsWith(time))
+    }
+    assert.doesNotMatch(readings[0], /%/)
+    assert.match(readings[1], /%/)
+    await page.mouse.down()
+    await page.mouse.up()
     await page.mouse.move(5, 5)
+    assert.equal(await timeline.getAttribute("aria-valuetext"), time)
+    await timeline.press("ArrowRight")
+    assert.equal(await timeline.getAttribute("aria-valuenow"), "21")
+    await timeline.press("Escape")
+    assert.equal(await timeline.getAttribute("aria-valuenow"), "119")
+    await page.getByRole("button", { name: "1 event" }).click()
+    await page.getByRole("dialog").getByText("Out of memory").click()
+    assert.equal(await timeline.getAttribute("aria-valuenow"), "70")
+    await page.getByRole("button", { name: "Return to latest reading" }).click()
+    assert.deepEqual(requests, ["1h"])
     const refresh = page.getByRole("button", { name: "Refresh compute metrics" })
     for (const range of ["6h", "24h", "1h"]) {
       await page.getByRole("button", { name: "Last " + range }).press("Enter")

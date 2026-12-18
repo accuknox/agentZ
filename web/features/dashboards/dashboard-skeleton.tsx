@@ -4,11 +4,12 @@ import { Skeleton } from "@/components/ui/skeleton"
 
 const dashboardWidgetWidthClasses = {
   full: "col-span-12",
-  half: "col-span-12 lg:col-span-6",
-  third: "col-span-12 md:col-span-6 xl:col-span-4",
+  half: "col-span-12 @xl:col-span-6",
+  third: "col-span-12 @xl:col-span-6 @min-[60rem]:col-span-4",
 } satisfies Record<DashboardWidgetWidth, string>
 
-export const dashboardGridClass = "grid grid-cols-12 gap-3 bg-muted/30 p-3 sm:gap-4 sm:p-4"
+export const dashboardGridClass =
+  "metrics-palette @container mx-3.5 grid grid-cols-12 gap-px overflow-clip tabular-nums sm:mx-6"
 
 export function DashboardSkeleton({ dashboard }: { dashboard?: Dashboard }) {
   return (
@@ -45,17 +46,12 @@ export function DashboardWidgetFrame({
       aria-busy={pending}
       aria-label={widget?.title}
       className={cn(
-        "flex h-80 min-w-0 flex-col overflow-hidden rounded-xl border bg-card text-card-foreground",
+        "flex h-75 min-w-0 flex-col overflow-hidden shadow-[-1px_-1px_var(--border)] @xl:px-5.5 @xl:py-1.25",
         widget?.kind !== "scatter" && "[content-visibility:auto]",
         dashboardWidgetWidthClasses[widget?.width ?? "full"]
       )}
     >
-      <header
-        className={cn(
-          "flex h-12 shrink-0 items-center px-4",
-          widget?.kind === "table" && "border-b"
-        )}
-      >
+      <header className="flex h-12 shrink-0 items-center">
         <h2 className="truncate text-sm font-semibold" title={widget?.title}>
           {widget?.title ?? <Skeleton className="h-4 w-32" />}
         </h2>
@@ -63,8 +59,7 @@ export function DashboardWidgetFrame({
       <div
         className={cn(
           "min-h-0 min-w-0 flex-1 overflow-auto",
-          widget?.kind !== "table" &&
-            "px-4 pt-1 pb-4 [--chart-1:var(--success)] [--chart-3:var(--warning)]"
+          widget?.kind !== "table" && "pt-1 pb-4"
         )}
       >
         {children ??

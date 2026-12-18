@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +33,7 @@ import (
 	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	kjson "sigs.k8s.io/json"
@@ -146,7 +148,7 @@ func delegatedModelCompatibility(spec agentzv1alpha1.InferenceProviderSpec, mode
 		compatibility := gatewayapi.DelegationAPICompatibility{
 			Api:     api,
 			Support: gatewayapi.DelegationAPICompatibilitySupportUnsupported,
-			Warning: "AgentGateway does not support this direct conversion.",
+			Warning: "This API conversion is not supported for this model.",
 		}
 		if slices.Contains(operations, served[api]) {
 			compatibility.Support = gatewayapi.DelegationAPICompatibilitySupportTranslated
@@ -259,13 +261,12 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 					compatibility := delegatedModelCompatibility(provider.Spec, model)
 					metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
 					catalog.Models = append(catalog.Models, gatewayapi.DelegationModel{
-						Id:                  workspaceID + "/" + string(provider.UID) + "/" + model.ID,
+						Id:                  delegationModelID(workspaceID, provider.UID, model.ID),
 						WorkspaceId:         workspaceID,
-						Namespace:           namespace,
+						Scope:               gatewayapi.ResourceScope(resourceScope),
 						Provider:            provider.Name,
 						ProviderDisplayName: provider.Spec.DisplayName,
 						ProviderKind:        new(gatewayapi.InferenceProviderKind(provider.Spec.Kind)),
-						Uid:                 string(provider.UID),
 						Model:               model.ID,
 						ModelDisplayName:    model.DisplayName,
 						ApiCompatibility:    &compatibility,
@@ -307,13 +308,11 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 			for _, tool := range connection.Status.Tools {
 				tools = append(tools, tool.Name)
 			}
-			targetID := sha256.Sum256([]byte(workspaceID + "/" + string(connection.UID)))
 			catalog.Mcp = append(catalog.Mcp, gatewayapi.DelegationMCP{
-				Id:          fmt.Sprintf("mcp-%x", targetID[:16]),
+				Id:          delegationMCPID(workspaceID, connection.UID),
 				WorkspaceId: workspaceID,
-				Namespace:   namespace,
+				Scope:       gatewayapi.ResourceScope(resourceScope),
 				Connection:  connection.Name,
-				Uid:         string(connection.UID),
 				Tools:       tools,
 				Prompts:     append([]string{}, connection.Status.Prompts...),
 				Resources:   append([]string{}, connection.Status.Resources...),
@@ -323,11 +322,27 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 	return catalog, nil
 }
 
-// delegationResources keeps the same owner objects through validation and projection.
+// delegationTargetID binds a delegated target to one incarnation of its owner
+// in one Workspace, so recreating the owner under the same name revokes access.
+func delegationTargetID(workspaceID string, uid types.UID) string {
+	sum := sha256.Sum256([]byte(workspaceID + "/" + string(uid)))
+	return hex.EncodeToString(sum[:16])
+}
+
+func delegationModelID(workspaceID string, uid types.UID, model string) string {
+	return workspaceID + "/" + delegationTargetID(workspaceID, uid) + "/" + model
+}
+
+func delegationMCPID(workspaceID string, uid types.UID) string {
+	return "mcp-" + delegationTargetID(workspaceID, uid)
+}
+
+// delegationResources keeps the same owner objects, by selected ID, through
+// validation and projection.
 type delegationResources struct {
 	reader    ctrlclient.Reader
-	providers map[ctrlclient.ObjectKey]*agentzv1alpha1.InferenceProvider
-	mcp       map[ctrlclient.ObjectKey]*agentzv1alpha1.MCPConnection
+	providers map[string]*agentzv1alpha1.InferenceProvider
+	mcp       map[string]*agentzv1alpha1.MCPConnection
 }
 
 func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.DelegationGrant, selection gatewayapi.DelegationCatalog) (*delegationResources, error) {
@@ -420,47 +435,37 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 	reader := scope.Snapshot(s.kube.authorityReader())
 	// Health affects execution, not consent. Recheck ownership and permissions
 	// without coupling a healthy target to another target's catalog probe.
-	selectedNamespace := func(workspaceID, namespace, name string, kind agentzv1alpha1.OrganizationResourceKind, resource gatewaydb.PermissionResource) error {
+	selectedKey := func(workspaceID string, resourceScope gatewayapi.ResourceScope, name string, kind agentzv1alpha1.OrganizationResourceKind, resource gatewaydb.PermissionResource) (ctrlclient.ObjectKey, error) {
 		ok, err := allowed(workspaceID, resource)
 		if err != nil {
-			return err
+			return ctrlclient.ObjectKey{}, err
 		}
 		if !ok {
-			return errors.New("resource delegation is no longer allowed")
+			return ctrlclient.ObjectKey{}, errors.New("resource delegation is no longer allowed")
 		}
 		workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
-		resourceScope := agentzv1alpha1.ResourceScopeWorkspace
-		if namespace != workspaceNamespace {
-			resourceScope = agentzv1alpha1.ResourceScopeOrganisation
-		}
-		current, err := scope.SelectedNamespace(ctx, reader, workspaceNamespace, scope.Selection{
-			Scope: resourceScope,
+		namespace, err := scope.SelectedNamespace(ctx, reader, workspaceNamespace, scope.Selection{
+			Scope: agentzv1alpha1.ResourceScope(resourceScope),
 			Kind:  kind,
 			Name:  name,
 		})
-		if err != nil {
-			return err
-		}
-		if current != namespace {
-			return errors.New("resource owner changed")
-		}
-		return nil
+		return ctrlclient.ObjectKey{Namespace: namespace, Name: name}, err
 	}
 	resources := &delegationResources{
 		reader:    reader,
-		providers: make(map[ctrlclient.ObjectKey]*agentzv1alpha1.InferenceProvider, len(selection.Models)),
-		mcp:       make(map[ctrlclient.ObjectKey]*agentzv1alpha1.MCPConnection, len(selection.Mcp)),
+		providers: make(map[string]*agentzv1alpha1.InferenceProvider, len(selection.Models)),
+		mcp:       make(map[string]*agentzv1alpha1.MCPConnection, len(selection.Mcp)),
 	}
+	providers := make(map[ctrlclient.ObjectKey]*agentzv1alpha1.InferenceProvider, len(selection.Models))
 	for _, model := range selection.Models {
-		err := selectedNamespace(
-			model.WorkspaceId, model.Namespace, model.Provider,
+		key, err := selectedKey(
+			model.WorkspaceId, model.Scope, model.Provider,
 			agentzv1alpha1.OrganizationResourceKindInferenceProvider, gatewaydb.PermissionResourceInferenceProvider,
 		)
 		if err != nil {
 			return nil, err
 		}
-		key := ctrlclient.ObjectKey{Namespace: model.Namespace, Name: model.Provider}
-		provider := resources.providers[key]
+		provider := providers[key]
 		if provider == nil {
 			provider = &agentzv1alpha1.InferenceProvider{}
 			if err := reader.Get(ctx, key, provider); err != nil {
@@ -477,36 +482,31 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 					return nil, err
 				}
 			}
-			resources.providers[key] = provider
+			providers[key] = provider
 		}
-		identity := model.WorkspaceId + "/" + string(provider.UID) + "/" + model.Model
 		currentModel := slices.ContainsFunc(provider.Spec.Models, func(current agentzv1alpha1.InferenceModel) bool {
 			return current.ID == model.Model
 		})
-		changed := string(provider.UID) != model.Uid || model.Id != identity || !currentModel
+		changed := model.Id != delegationModelID(model.WorkspaceId, provider.UID, model.Model) || !currentModel
 		if !provider.DeletionTimestamp.IsZero() || changed {
 			return nil, errors.New("model delegation is no longer allowed")
 		}
 		if err := inference.ValidateDelegatedTarget(provider, model.Model); err != nil {
 			return nil, err
 		}
+		resources.providers[model.Id] = provider
 	}
 	for _, selected := range selection.Mcp {
-		err := selectedNamespace(
-			selected.WorkspaceId, selected.Namespace, selected.Connection,
+		key, err := selectedKey(
+			selected.WorkspaceId, selected.Scope, selected.Connection,
 			agentzv1alpha1.OrganizationResourceKindMCPConnection, gatewaydb.PermissionResourceMcpConnection,
 		)
 		if err != nil {
 			return nil, err
 		}
-		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Connection}
-		connection := resources.mcp[key]
-		if connection == nil {
-			connection = &agentzv1alpha1.MCPConnection{}
-			if err := reader.Get(ctx, key, connection); err != nil {
-				return nil, err
-			}
-			resources.mcp[key] = connection
+		connection := &agentzv1alpha1.MCPConnection{}
+		if err := reader.Get(ctx, key, connection); err != nil {
+			return nil, err
 		}
 		target, err := mcp.ParseTarget(connection)
 		if err != nil {
@@ -515,11 +515,10 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 		if !target.Secure || connection.Spec.Endpoint.InsecureSkipVerify {
 			return nil, errors.New("delegated MCP requires verified upstream TLS")
 		}
-		identity := sha256.Sum256([]byte(selected.WorkspaceId + "/" + string(connection.UID)))
-		changed := string(connection.UID) != selected.Uid || selected.Id != fmt.Sprintf("mcp-%x", identity[:16])
-		if !connection.DeletionTimestamp.IsZero() || changed {
+		if !connection.DeletionTimestamp.IsZero() || selected.Id != delegationMCPID(selected.WorkspaceId, connection.UID) {
 			return nil, errors.New("MCP delegation is no longer allowed")
 		}
+		resources.mcp[selected.Id] = connection
 	}
 	return resources, nil
 }
@@ -919,12 +918,12 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if r.URL.Path == "/api/inference/v1/traces" {
-		_, err := resolve(gatewayapi.DelegationCatalog{Models: selection.Models})
+		resources, err := resolve(gatewayapi.DelegationCatalog{Models: selection.Models})
 		if err != nil {
 			deny(err, false)
 			return
 		}
-		s.ingestCopilot(w, r, grant, selection)
+		s.ingestCopilot(w, r, grant, selection.Models, resources.providers)
 		return
 	}
 	if r.URL.Path == "/api/inference/v1/models" || r.URL.Path == "/api/inference/v1/catalog" {
@@ -936,10 +935,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		if r.URL.Path == "/api/inference/v1/catalog" {
 			for i := range selection.Models {
 				selected := &selection.Models[i]
-				provider := resources.providers[ctrlclient.ObjectKey{
-					Namespace: selected.Namespace,
-					Name:      selected.Provider,
-				}]
+				provider := resources.providers[selected.Id]
 				for _, model := range provider.Spec.Models {
 					if model.ID == selected.Model {
 						compatibility := delegatedModelCompatibility(provider.Spec, model)
@@ -956,7 +952,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		}
 		models := openAIModels{Object: "list", Data: []openAIModel{}}
 		for _, selected := range selection.Models {
-			provider := resources.providers[ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}]
+			provider := resources.providers[selected.Id]
 			index := slices.IndexFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
 				return model.ID == selected.Model
 			})
@@ -974,8 +970,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		apiutil.WriteJSON(w, http.StatusOK, models)
 		return
 	}
+	var resources *delegationResources
 	if mcpRequest {
-		_, err := resolve(gatewayapi.DelegationCatalog{Mcp: selection.Mcp})
+		var err error
+		resources, err = resolve(gatewayapi.DelegationCatalog{Mcp: selection.Mcp})
 		if err != nil {
 			deny(err, false)
 			return
@@ -1014,8 +1012,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			deny(err, false)
 			return
 		}
-		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}
-		provider := resources.providers[key]
+		provider := resources.providers[selected.Id]
 		claudeSubscription = provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription
 		err = input.ValidateProvider(provider.Spec)
 		if err != nil {
@@ -1044,13 +1041,13 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			if bundle.Guard != nil {
 				revision = bundle.Revision
 			}
-			err = s.delegationReady(r.Context(), selectionHash, selected.Namespace, inference.GatewayName, name, revision)
+			err = s.delegationReady(r.Context(), selectionHash, provider.Namespace, inference.GatewayName, name, revision)
 		}
 		if err != nil {
 			s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The delegated inference route is not ready.")
 			return
 		}
-		target = s.inferenceTarget(selected.Namespace)
+		target = s.inferenceTarget(provider.Namespace)
 		if addressed {
 			suffix = endpoint.Path(provider)
 		}
@@ -1128,8 +1125,9 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		})
 		for index, selected := range selection.Mcp {
 			name := fmt.Sprintf("d-%s-mcp-%d", grant.ID, index)
+			namespace := resources.mcp[selected.Id].Namespace
 			checks.Go(func() error {
-				return s.delegationReady(r.Context(), selectionHash, selected.Namespace, mcp.GatewayName, name, "")
+				return s.delegationReady(r.Context(), selectionHash, namespace, mcp.GatewayName, name, "")
 			})
 		}
 		err := checks.Wait()

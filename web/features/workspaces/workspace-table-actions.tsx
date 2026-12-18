@@ -81,7 +81,6 @@ export function WorkspaceTableActions({
       {deleteData ? (
         <DestructiveConfirmationDialog
           action={deleteWorkspaceAction.bind(null, orgSlug, workspaceId)}
-          confirmation={deleteData.confirmation}
           fingerprint={deleteData.fingerprint}
           items={deleteData.items}
           onOpenChange={setDeleteOpen}

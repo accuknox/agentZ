@@ -82,7 +82,8 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 			if cause.Field == "" {
 				continue
 			}
-			fields = append(fields, gatewayapi.FieldError{Field: cause.Field, Message: cause.Message})
+			field := strings.TrimPrefix(strings.TrimPrefix(cause.Field, "spec."), "metadata.")
+			fields = append(fields, gatewayapi.FieldError{Field: field, Message: cause.Message})
 		}
 		if len(fields) == 0 {
 			return apiutil.BadRequest(action+" is invalid", err)

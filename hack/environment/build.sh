@@ -13,8 +13,8 @@ report() {
     wait "$tee_pid"
     ((status)) || return 0
     local message
-    message=$(grep -m1 -oE '(error: |level=fatal msg=)\S.*' "$log" | sed -E 's/^(error: |level=fatal msg=)//') ||
-        message=$(tail -n1 "$log")
+    message=$(grep -m1 -oE 'error: \S.*' "$log" | sed -E 's/^error: //') ||
+        message="the build failed"
     echo "$message" 2>/dev/null >/dev/termination-log || true
 }
 trap report EXIT

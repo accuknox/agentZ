@@ -201,7 +201,7 @@ export function StepLog({ source, step }: { source: StepSource; step: RunStep })
       )
       const response = await fetch(url, { signal: controller.signal })
       if (!response.ok || !response.body)
-        throw new FileError(`the bucket answered ${response.status}`)
+        throw new FileError(`the download failed with HTTP ${response.status}`)
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
       for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
         text += chunk.value

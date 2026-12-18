@@ -128,7 +128,7 @@ export async function updateOrganizationLogoAction(
     } catch (error) {
       const message =
         error instanceof OrganizationAssetsError && error.code === "public-access-unavailable"
-          ? "The image was uploaded, but it is not publicly accessible. Check the bucket policy."
+          ? "The image was uploaded, but it is not publicly accessible. Check the public asset configuration."
           : "The uploaded image could not be verified. Choose it again and retry."
       return { error: message }
     } finally {

@@ -66,14 +66,6 @@ export const zGuardrailStatus = z.object({
   state: z.enum(["Pending", "Ready", "Error"]),
   revision: z.string(),
   message: z.string(),
-  observedGeneration: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
 })
 
 export const zGuardrailConnectionInput = z.object({
@@ -137,17 +129,6 @@ export const zAppTraceChartPoint = z.object({
 
 export const zAppTraceChartResponse = z.object({
   points: z.array(zAppTraceChartPoint),
-})
-
-export const zDelegationMcp = z.object({
-  id: z.string().min(1),
-  workspace_id: z.string().min(1),
-  namespace: z.string().min(1),
-  connection: z.string().min(1),
-  uid: z.string().min(1),
-  tools: z.array(z.string().min(1)),
-  prompts: z.array(z.string().min(1)),
-  resources: z.array(z.string().min(1)),
 })
 
 export const zChatSessionKind = z.enum(["chat", "workflow_run"])
@@ -482,9 +463,7 @@ export const zAppSpan = z.object({
   grant_id: z.string(),
   api_key_id: z.string(),
   user_id: z.string(),
-  resource_namespace: z.string(),
   resource_name: z.string(),
-  resource_uid: z.string(),
   resource_kind: z.string(),
   target_id: z.string(),
   reasoning_tokens: z.coerce
@@ -519,13 +498,6 @@ export const zListAppSpansResponse = z.object({
 })
 
 export const zTenantPhase = z.enum(["BOOTSTRAPPING", "READY", "FAILED"])
-
-export const zTenantCondition = z.object({
-  type: z.string(),
-  status: z.enum(["True", "False", "Unknown"]),
-  reason: z.string(),
-  message: z.string(),
-})
 
 export const zResourceCapabilities = z.object({
   read: z.boolean(),
@@ -621,10 +593,8 @@ export const zTenant = z.object({
   guardrail_policy_capabilities: zResourceCapabilities,
   guardrail_event_capabilities: zResourceCapabilities,
   organization_id: z.string(),
-  namespace: z.string(),
   ready: z.boolean(),
   phase: zTenantPhase,
-  conditions: z.array(zTenantCondition),
   skill_capabilities: zResourceCapabilities,
   mcp_connection_capabilities: zResourceCapabilities,
   sandbox_capabilities: zResourceCapabilities,
@@ -661,7 +631,6 @@ export const zWorkspace = z.object({
   id: z.string(),
   name: z.string(),
   slug: z.string(),
-  namespace: z.string(),
   state: zWorkspaceState,
   provisioning_attempt: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
     error: "Invalid value: Expected int64 to be <= 9223372036854775807",
@@ -811,6 +780,16 @@ export const zGuardrailResourceDiscoveryInput = z.object({
   parent: z.string().max(2048).optional(),
   pageToken: z.string().max(8192).optional(),
   pageSize: z.int().gte(1).lte(100).optional().default(50),
+})
+
+export const zDelegationMcp = z.object({
+  id: z.string().min(1),
+  workspace_id: z.string().min(1),
+  scope: zResourceScope,
+  connection: z.string().min(1),
+  tools: z.array(z.string().min(1)),
+  prompts: z.array(z.string().min(1)),
+  resources: z.array(z.string().min(1)),
 })
 
 export const zResourceReference = z.object({
@@ -1665,7 +1644,6 @@ export const zSkill = z.object({
   version: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
     error: "Invalid value: Expected int64 to be <= 9223372036854775807",
   }),
-  storage_path: z.string().min(1),
   agents: z.array(zAgentName),
   sandboxes: z.array(zSandboxName),
   created_at: z.iso.datetime({ offset: true }),
@@ -1789,7 +1767,6 @@ export const zCreateSkillRequest = z.object({
   version: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
     error: "Invalid value: Expected int64 to be <= 9223372036854775807",
   }),
-  storage_path: z.string().min(1),
 })
 
 export const zUpdateSkillRequest = z.object({
@@ -2297,13 +2274,10 @@ export const zProcessObservabilityEvent = z.object({
   agent_name: zAgentName,
   event_time: z.iso.datetime({ offset: true }),
   ingested_at: z.iso.datetime({ offset: true }),
-  pod_namespace: z.string(),
-  pod_name: z.string(),
   process: z.string(),
   parent_process: z.string(),
   command_invocation: z.string(),
   action: zObservabilityAction,
-  source: z.string(),
 })
 
 export const zListProcessObservabilityResponse = z.object({
@@ -2318,7 +2292,6 @@ export const zProcessObservabilityEventAggregated = z.object({
   parent_process: z.string(),
   command_invocation: z.string(),
   action: zObservabilityAction,
-  source: z.string(),
   occurrences: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
     error: "Invalid value: Expected int64 to be <= 9223372036854775807",
   }),
@@ -2336,13 +2309,10 @@ export const zFileObservabilityEvent = z.object({
   agent_name: zAgentName,
   event_time: z.iso.datetime({ offset: true }),
   ingested_at: z.iso.datetime({ offset: true }),
-  pod_namespace: z.string(),
-  pod_name: z.string(),
   file_path_accessed: z.string(),
   process: z.string(),
   command_invocation: z.string(),
   action: zObservabilityAction,
-  source: z.string(),
 })
 
 export const zListFileObservabilityResponse = z.object({
@@ -2357,7 +2327,6 @@ export const zFileObservabilityEventAggregated = z.object({
   process: z.string(),
   command_invocation: z.string(),
   action: zObservabilityAction,
-  source: z.string(),
   occurrences: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
     error: "Invalid value: Expected int64 to be <= 9223372036854775807",
   }),
@@ -2375,8 +2344,6 @@ export const zNetworkObservabilityEvent = z.object({
   agent_name: zAgentName,
   event_time: z.iso.datetime({ offset: true }),
   ingested_at: z.iso.datetime({ offset: true }),
-  pod_namespace: z.string(),
-  pod_name: z.string(),
   destination_domain: z.string(),
   destination_ip: z.string(),
   destination_port: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
@@ -2384,7 +2351,6 @@ export const zNetworkObservabilityEvent = z.object({
   }),
   protocol: z.string(),
   action: zObservabilityAction,
-  source: z.string(),
 })
 
 export const zListNetworkObservabilityResponse = z.object({
@@ -2402,7 +2368,6 @@ export const zNetworkObservabilityEventAggregated = z.object({
   }),
   protocol: z.string(),
   action: zObservabilityAction,
-  source: z.string(),
   occurrences: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
     error: "Invalid value: Expected int64 to be <= 9223372036854775807",
   }),
@@ -2665,7 +2630,7 @@ export const zSecretKey = z
 export const zSecretValue = z.string().max(49152)
 
 /**
- * Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and in-cluster destinations are rejected.
+ * Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and internal destinations are rejected.
  *
  */
 export const zSecretHost = z.string().min(1).max(253)
@@ -2843,10 +2808,9 @@ export const zDelegationModel = z.object({
   api_compatibility: z.array(zDelegationApiCompatibility).optional(),
   id: z.string().min(1),
   workspace_id: z.string().min(1),
-  namespace: z.string().min(1),
+  scope: zResourceScope,
   provider: z.string().min(1),
   provider_display_name: z.string(),
-  uid: z.string().min(1),
   model: z.string().min(1),
   model_display_name: z.string(),
 })
@@ -2866,7 +2830,7 @@ export const zInferenceProviderHeader = z.object({
 })
 
 /**
- * An AgentGateway custom provider format and its optional upstream path.
+ * A custom provider format and its optional upstream path.
  */
 export const zInferenceProviderFormat = z.object({
   type: z.enum([
@@ -6069,7 +6033,7 @@ export const zGetWorkflowRunDefinitionResponse = zWorkflow
 export const zCancelWorkflowRunResponse = z.void()
 
 /**
- * The delivery binding or completion receipt is reconciled.
+ * The delivery binding or completion receipt is recorded.
  */
 export const zDeliverWorkflowSessionResponse = z.void()
 

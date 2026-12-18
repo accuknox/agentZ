@@ -2402,15 +2402,13 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	identity := sha256.Sum256([]byte(testWorkspaceID + "/" + string(connection.UID)))
 	queries.grant.Selection, err = json.Marshal(gatewayapi.DelegationCatalog{
 		Models: []gatewayapi.DelegationModel{},
 		Mcp: []gatewayapi.DelegationMCP{{
-			Id:          fmt.Sprintf("mcp-%x", identity[:16]),
+			Id:          delegationMCPID(testWorkspaceID, connection.UID),
 			WorkspaceId: testWorkspaceID,
-			Namespace:   namespace,
+			Scope:       gatewayapi.ResourceScopeWorkspace,
 			Connection:  connection.Name,
-			Uid:         string(connection.UID),
 			Tools:       []string{"echo"},
 			Prompts:     []string{},
 			Resources:   []string{},

@@ -567,12 +567,7 @@ export async function saveTeamRoles(
   )
 }
 
-export async function deleteTeam(
-  orgSlug: string,
-  teamId: string,
-  confirmation: string,
-  fingerprint: string
-) {
+export async function deleteTeam(orgSlug: string, teamId: string, fingerprint: string) {
   const actor = await organizationActor(orgSlug, false)
   if (!actor) return { error: "forbidden" as const }
   return preserveActiveSuperadmin(() =>
@@ -661,7 +656,7 @@ export async function deleteTeam(
       const target = { operation: "team_delete", targetId: team.id, targetType: "team" } as const
       const impact = await analyzeDestructiveImpact(tx, actor.organizationId, orgSlug, target)
       if (!impact) return { error: "not-found" as const }
-      if (impact.confirmation !== confirmation || impact.fingerprint !== fingerprint) {
+      if (impact.fingerprint !== fingerprint) {
         return { error: "stale-preview" as const }
       }
       const now = dayjs().toDate()

@@ -147,21 +147,12 @@ export async function removeMembershipAction(
   _state: { error?: string; fingerprint?: string },
   formData: FormData
 ) {
-  const parsed = z
-    .object({ confirmation: z.string(), fingerprint: z.string().length(64) })
-    .safeParse({
-      confirmation: formData.get("confirmation"),
-      fingerprint: formData.get("fingerprint"),
-    })
-  if (!parsed.success) return { error: "Enter the Member name exactly as shown." }
+  const parsed = z.object({ fingerprint: z.string().length(64) }).safeParse({
+    fingerprint: formData.get("fingerprint"),
+  })
+  if (!parsed.success) return { error: "Review and confirm this action again." }
 
-  const result = await removeMembership(
-    orgSlug,
-    memberId,
-    operation,
-    parsed.data.confirmation,
-    parsed.data.fingerprint
-  )
+  const result = await removeMembership(orgSlug, memberId, operation, parsed.data.fingerprint)
   if ("error" in result) {
     if (result.error === "stale-preview") {
       const impact = await getDestructiveImpact(orgSlug, {

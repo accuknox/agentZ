@@ -6656,13 +6656,10 @@ SELECT
   agent_name,
   event_time,
   ingested_at,
-  pod_namespace,
-  pod_name,
   file_path_accessed,
   process,
   command_invocation,
-  action,
-  source
+  action
 FROM observer_file_events
 WHERE tenant_namespace = $1
   AND agent_name = $2
@@ -6694,13 +6691,10 @@ type GatewayListFileEventsRow struct {
 	AgentName         string    `json:"agent_name"`
 	EventTime         time.Time `json:"event_time"`
 	IngestedAt        time.Time `json:"ingested_at"`
-	PodNamespace      string    `json:"pod_namespace"`
-	PodName           string    `json:"pod_name"`
 	FilePathAccessed  string    `json:"file_path_accessed"`
 	Process           string    `json:"process"`
 	CommandInvocation string    `json:"command_invocation"`
 	Action            string    `json:"action"`
-	Source            string    `json:"source"`
 }
 
 func (q *Queries) GatewayListFileEvents(ctx context.Context, arg GatewayListFileEventsParams) ([]GatewayListFileEventsRow, error) {
@@ -6726,13 +6720,10 @@ func (q *Queries) GatewayListFileEvents(ctx context.Context, arg GatewayListFile
 			&i.AgentName,
 			&i.EventTime,
 			&i.IngestedAt,
-			&i.PodNamespace,
-			&i.PodName,
 			&i.FilePathAccessed,
 			&i.Process,
 			&i.CommandInvocation,
 			&i.Action,
-			&i.Source,
 		); err != nil {
 			return nil, err
 		}
@@ -6752,7 +6743,6 @@ SELECT
   process,
   command_invocation,
   action,
-  source,
   COUNT(*) AS occurrences
 FROM observer_file_events
 WHERE tenant_namespace = $1
@@ -6763,7 +6753,7 @@ WHERE tenant_namespace = $1
     $5::text = ''
     OR action = $5
   )
-GROUP BY agent_name, file_path_accessed, process, command_invocation, action, source
+GROUP BY agent_name, file_path_accessed, process, command_invocation, action
 HAVING (
   NOT $6::bool
   OR MAX(event_time) < $7
@@ -6790,7 +6780,6 @@ type GatewayListFileEventsAggregatedRow struct {
 	Process           string    `json:"process"`
 	CommandInvocation string    `json:"command_invocation"`
 	Action            string    `json:"action"`
-	Source            string    `json:"source"`
 	Occurrences       int64     `json:"occurrences"`
 }
 
@@ -6819,7 +6808,6 @@ func (q *Queries) GatewayListFileEventsAggregated(ctx context.Context, arg Gatew
 			&i.Process,
 			&i.CommandInvocation,
 			&i.Action,
-			&i.Source,
 			&i.Occurrences,
 		); err != nil {
 			return nil, err
@@ -7094,14 +7082,11 @@ SELECT
   agent_name,
   event_time,
   ingested_at,
-  pod_namespace,
-  pod_name,
   destination_domain,
   destination_ip,
   destination_port,
   protocol,
-  action,
-  source
+  action
 FROM observer_network_events
 WHERE tenant_namespace = $1
   AND agent_name = $2
@@ -7133,14 +7118,11 @@ type GatewayListNetworkEventsRow struct {
 	AgentName         string    `json:"agent_name"`
 	EventTime         time.Time `json:"event_time"`
 	IngestedAt        time.Time `json:"ingested_at"`
-	PodNamespace      string    `json:"pod_namespace"`
-	PodName           string    `json:"pod_name"`
 	DestinationDomain string    `json:"destination_domain"`
 	DestinationIp     string    `json:"destination_ip"`
 	DestinationPort   int64     `json:"destination_port"`
 	Protocol          string    `json:"protocol"`
 	Action            string    `json:"action"`
-	Source            string    `json:"source"`
 }
 
 func (q *Queries) GatewayListNetworkEvents(ctx context.Context, arg GatewayListNetworkEventsParams) ([]GatewayListNetworkEventsRow, error) {
@@ -7166,14 +7148,11 @@ func (q *Queries) GatewayListNetworkEvents(ctx context.Context, arg GatewayListN
 			&i.AgentName,
 			&i.EventTime,
 			&i.IngestedAt,
-			&i.PodNamespace,
-			&i.PodName,
 			&i.DestinationDomain,
 			&i.DestinationIp,
 			&i.DestinationPort,
 			&i.Protocol,
 			&i.Action,
-			&i.Source,
 		); err != nil {
 			return nil, err
 		}
@@ -7194,7 +7173,6 @@ SELECT
   destination_port,
   protocol,
   action,
-  source,
   COUNT(*) AS occurrences
 FROM observer_network_events
 WHERE tenant_namespace = $1
@@ -7206,7 +7184,7 @@ WHERE tenant_namespace = $1
     OR action = $5
   )
 GROUP BY agent_name, destination_domain, destination_ip, destination_port,
-         protocol, action, source
+         protocol, action
 HAVING (
   NOT $6::bool
   OR MAX(event_time) < $7
@@ -7234,7 +7212,6 @@ type GatewayListNetworkEventsAggregatedRow struct {
 	DestinationPort   int64     `json:"destination_port"`
 	Protocol          string    `json:"protocol"`
 	Action            string    `json:"action"`
-	Source            string    `json:"source"`
 	Occurrences       int64     `json:"occurrences"`
 }
 
@@ -7264,7 +7241,6 @@ func (q *Queries) GatewayListNetworkEventsAggregated(ctx context.Context, arg Ga
 			&i.DestinationPort,
 			&i.Protocol,
 			&i.Action,
-			&i.Source,
 			&i.Occurrences,
 		); err != nil {
 			return nil, err
@@ -7331,13 +7307,10 @@ SELECT
   agent_name,
   event_time,
   ingested_at,
-  pod_namespace,
-  pod_name,
   process,
   parent_process,
   command_invocation,
-  action,
-  source
+  action
 FROM observer_process_events
 WHERE tenant_namespace = $1
   AND agent_name = $2
@@ -7369,13 +7342,10 @@ type GatewayListProcessEventsRow struct {
 	AgentName         string    `json:"agent_name"`
 	EventTime         time.Time `json:"event_time"`
 	IngestedAt        time.Time `json:"ingested_at"`
-	PodNamespace      string    `json:"pod_namespace"`
-	PodName           string    `json:"pod_name"`
 	Process           string    `json:"process"`
 	ParentProcess     string    `json:"parent_process"`
 	CommandInvocation string    `json:"command_invocation"`
 	Action            string    `json:"action"`
-	Source            string    `json:"source"`
 }
 
 func (q *Queries) GatewayListProcessEvents(ctx context.Context, arg GatewayListProcessEventsParams) ([]GatewayListProcessEventsRow, error) {
@@ -7401,13 +7371,10 @@ func (q *Queries) GatewayListProcessEvents(ctx context.Context, arg GatewayListP
 			&i.AgentName,
 			&i.EventTime,
 			&i.IngestedAt,
-			&i.PodNamespace,
-			&i.PodName,
 			&i.Process,
 			&i.ParentProcess,
 			&i.CommandInvocation,
 			&i.Action,
-			&i.Source,
 		); err != nil {
 			return nil, err
 		}
@@ -7427,7 +7394,6 @@ SELECT
   parent_process,
   command_invocation,
   action,
-  source,
   COUNT(*) AS occurrences
 FROM observer_process_events
 WHERE tenant_namespace = $1
@@ -7438,7 +7404,7 @@ WHERE tenant_namespace = $1
     $5::text = ''
     OR action = $5
   )
-GROUP BY agent_name, process, parent_process, command_invocation, action, source
+GROUP BY agent_name, process, parent_process, command_invocation, action
 HAVING (
   NOT $6::bool
   OR MAX(event_time) < $7
@@ -7465,7 +7431,6 @@ type GatewayListProcessEventsAggregatedRow struct {
 	ParentProcess     string    `json:"parent_process"`
 	CommandInvocation string    `json:"command_invocation"`
 	Action            string    `json:"action"`
-	Source            string    `json:"source"`
 	Occurrences       int64     `json:"occurrences"`
 }
 
@@ -7494,7 +7459,6 @@ func (q *Queries) GatewayListProcessEventsAggregated(ctx context.Context, arg Ga
 			&i.ParentProcess,
 			&i.CommandInvocation,
 			&i.Action,
-			&i.Source,
 			&i.Occurrences,
 		); err != nil {
 			return nil, err

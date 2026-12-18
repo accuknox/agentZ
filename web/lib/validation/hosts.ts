@@ -111,7 +111,7 @@ export function tenantHostError(host: string): string | undefined {
     labels.slice(-2).join(".") === "cluster.local" ||
     labels[2] === "svc"
   ) {
-    return "Must not be a cluster service name"
+    return "Must not be an internal service name"
   }
   if (/^\d+$/.test(last)) return "Use a valid domain name"
   return undefined

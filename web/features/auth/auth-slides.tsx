@@ -174,7 +174,7 @@ export const authSlides: AuthSlide[] = [
   {
     title: "Secret injection proxy",
     description: "Agents receive placeholders. The proxy injects credentials for matching hosts.",
-    alt: "Example HTTP/1.1 request: the agent sends agentz:resolve:env:GITHUB_TOKEN. The proxy reads the credential from Vault and replaces the placeholder only if api.github.com matches the secret's allowed hosts. Other destinations keep the placeholder.",
+    alt: "Example HTTP/1.1 request: the agent sends agentz:resolve:env:GITHUB_TOKEN. The proxy reads the credential from the secret store and replaces the placeholder only if api.github.com matches the secret's allowed hosts. Other destinations keep the placeholder.",
     artwork: (
       <div className="absolute inset-x-[9%] top-[12%] flex flex-col items-center gap-3">
         <div className="w-full -rotate-3 overflow-hidden rounded-xl bg-card shadow-lg ring-1 ring-foreground/10">
@@ -200,7 +200,7 @@ export const authSlides: AuthSlide[] = [
           </div>
           <span className="w-6 border-t-2 border-dashed border-muted-foreground/50" />
           <div className="flex flex-col items-center gap-1 text-xs">
-            <LockKeyhole className="size-6 text-warning-foreground" /> Vault
+            <LockKeyhole className="size-6 text-warning-foreground" /> Secret store
           </div>
         </div>
         <ArrowDown className="size-5 text-muted-foreground" />
@@ -218,7 +218,7 @@ export const authSlides: AuthSlide[] = [
   {
     title: "Default-deny networking",
     description: "Sandbox policies limit sandbox egress to permitted destinations.",
-    alt: "Example egress policy: an agent pod can reach a configured host and the inference gateway. Traffic to an unlisted external host is denied. Platform services also receive explicit network rules.",
+    alt: "Example egress policy: an agent can reach a configured host and the inference gateway. Traffic to an unlisted external host is denied. Platform services also receive explicit network rules.",
     artwork: (
       <div className="absolute inset-x-[6%] top-[12%] bottom-[6%]">
         <div className="flex items-center justify-center gap-2">
@@ -229,7 +229,7 @@ export const authSlides: AuthSlide[] = [
           <span className="flex size-16 items-center justify-center rounded-2xl bg-card text-primary shadow-sm ring-1 ring-foreground/10">
             <Bot className="size-9 stroke-1" />
           </span>
-          <p className="text-sm font-medium">Agent pod</p>
+          <p className="text-sm font-medium">Agent</p>
           <Badge variant="secondary">Default deny</Badge>
         </div>
         <div className="absolute top-[24%] right-0 bottom-[12%] flex w-[63%] flex-col justify-between">

@@ -242,7 +242,7 @@ export const readAgentFileRawOptions = (options: Options<ReadAgentFileRawData>) 
 /**
  * Wake a sleeping Agent.
  *
- * Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+ * Records Agent activity, at most once a minute, so a sleeping Agent starts and an awake one stays up.
  */
 export const wakeAgentMutation = (
   options?: Partial<Options<WakeAgentData>>
@@ -500,7 +500,7 @@ export const getStepsQueryKey = (options: Options<GetStepsData>) =>
 /**
  * Inspect step attempts.
  *
- * Read batches, attempts and admission state from Argo and Kueue. Request detail to inspect definitions.
+ * Read batches, attempts and queue state. Request detail to inspect definitions.
  */
 export const getStepsOptions = (options: Options<GetStepsData>) =>
   queryOptions<

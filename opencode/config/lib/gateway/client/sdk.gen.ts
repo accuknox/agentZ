@@ -196,7 +196,7 @@ export const listAgentWorkflowSchedules = <ThrowOnError extends boolean = false>
 /**
  * Create a workflow schedule.
  *
- * Creates a WorkflowSchedule resource for an agent-workflow pair. The gateway forwards schedule validation to the existing Kubernetes webhook.
+ * Creates a WorkflowSchedule for an agent-workflow pair.
  *
  */
 export const createWorkflowSchedule = <ThrowOnError extends boolean = false>(
@@ -379,7 +379,7 @@ export const patchWorkflowRunNodeStatus = <ThrowOnError extends boolean = false>
 /**
  * Submit a set of steps.
  *
- * Validate the whole request and submit independent connected components as separate Argo Workflows. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
+ * Validate the whole request and submit independent connected components as separate batches. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
  */
 export const submitSteps = <ThrowOnError extends boolean = false>(
   options: Options<SubmitStepsData, ThrowOnError>
@@ -411,7 +411,7 @@ export const cancelStepBatch = <ThrowOnError extends boolean = false>(
 /**
  * Inspect step attempts.
  *
- * Read batches, attempts and admission state from Argo and Kueue. Request detail to inspect definitions.
+ * Read batches, attempts and queue state. Request detail to inspect definitions.
  */
 export const getSteps = <ThrowOnError extends boolean = false>(
   options: Options<GetStepsData, ThrowOnError>

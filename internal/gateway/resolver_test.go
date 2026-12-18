@@ -535,7 +535,7 @@ func TestAgentStatus(t *testing.T) {
 					LastTransitionTime: began,
 				})
 			}
-			status, _ := agentStatus(agt)
+			status := agentStatus(agt)
 			since, stage := agentStatusDetail(agt, status)
 			if status != tc.status {
 				t.Fatalf("status = %s, want %s", status, tc.status)

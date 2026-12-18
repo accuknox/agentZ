@@ -63,7 +63,6 @@ async function DeleteTeam({
   const impact = await impactPromise
   return impact ? (
     <TeamDelete
-      confirmation={impact.confirmation}
       fingerprint={impact.fingerprint}
       items={impact.items}
       orgSlug={orgSlug}

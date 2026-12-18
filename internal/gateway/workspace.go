@@ -744,7 +744,6 @@ func workspaceView(row gatewaydb.Workspace, workspaceAdminCount int64, canAdmini
 		CreatedAt:           row.CreatedAt.Time,
 		Id:                  row.ID,
 		Name:                row.Name,
-		Namespace:           row.Namespace,
 		ProvisioningAttempt: row.ProvisioningAttempt,
 		Slug:                row.Slug,
 		State:               gatewayapi.WorkspaceState(row.State),

@@ -462,7 +462,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
                     rel="noreferrer"
                     target="_blank"
                   >
-                    AgentGateway webhook contract
+                    guardrail webhook contract
                   </a>
                   .
                 </FieldDescription>

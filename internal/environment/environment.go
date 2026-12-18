@@ -310,7 +310,7 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 	err := e.client.Get(ctx, client.ObjectKey{Namespace: e.config.Namespace, Name: jobName}, job)
 	if apierrors.IsNotFound(err) {
 		if build == nil {
-			return "build Job " + jobName + " no longer exists", nil
+			return "the build was interrupted", nil
 		}
 		if err := e.ensureBuilderAccess(ctx); err != nil {
 			return "", err
@@ -330,8 +330,7 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 		}
 		switch condition.Type {
 		case batchv1.JobComplete:
-			image := e.repo.Tag(jobName)
-			return fmt.Sprintf("build Job %s succeeded but %s is not in the registry", jobName, image), nil
+			return "the built image is unavailable", nil
 		case batchv1.JobFailed:
 			pods := &corev1.PodList{}
 			err := e.reader.List(ctx, pods, client.InNamespace(e.config.Namespace), client.MatchingLabels{batchv1.JobNameLabel: jobName})
@@ -349,7 +348,10 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 					}
 				}
 			}
-			return cmp.Or(condition.Message, condition.Reason, "build Job "+jobName+" failed"), nil
+			if condition.Reason == batchv1.JobReasonDeadlineExceeded {
+				return "the build timed out", nil
+			}
+			return "the build failed", nil
 		}
 	}
 	return "", nil

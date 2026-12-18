@@ -92,7 +92,6 @@ export function TeamTableActions({
       {deleteData ? (
         <DestructiveConfirmationDialog
           action={deleteTeamAction.bind(null, orgSlug, teamId)}
-          confirmation={deleteData.confirmation}
           fingerprint={deleteData.fingerprint}
           items={deleteData.items}
           onOpenChange={setDeleteOpen}

@@ -3,14 +3,12 @@ import { DestructiveConfirmationDialog } from "@/components/destructive-confirma
 import type { DestructiveImpactItem } from "@/data/operations"
 
 export function TeamDelete({
-  confirmation,
   fingerprint,
   items,
   orgSlug,
   teamId,
   teamName,
 }: {
-  confirmation: string
   fingerprint: string
   items: DestructiveImpactItem[]
   orgSlug: string
@@ -22,7 +20,6 @@ export function TeamDelete({
       <h2 className="text-lg font-medium">Delete team</h2>
       <DestructiveConfirmationDialog
         action={deleteTeamAction.bind(null, orgSlug, teamId)}
-        confirmation={confirmation}
         fingerprint={fingerprint}
         items={items}
         submitLabel="Delete Team"

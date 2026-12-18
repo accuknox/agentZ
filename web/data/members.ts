@@ -923,7 +923,6 @@ export async function removeMembership(
   orgSlug: string,
   memberId: string,
   operation: "membership_disable" | "membership_remove",
-  confirmation: string,
   fingerprint: string
 ) {
   const actor = await organizationActor(orgSlug)
@@ -981,7 +980,7 @@ export async function removeMembership(
       target
     )
     if (!impact) return { error: "not-found" as const }
-    if (impact.confirmation !== confirmation || impact.fingerprint !== fingerprint) {
+    if (impact.fingerprint !== fingerprint) {
       return { error: "stale-preview" as const }
     }
 

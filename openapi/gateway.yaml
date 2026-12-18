@@ -1276,10 +1276,6 @@ components:
           type: string
         resource_name:
           type: string
-        resource_namespace:
-          type: string
-        resource_uid:
-          type: string
         session_id:
           type: string
         span_class:
@@ -1327,9 +1323,7 @@ components:
       - grant_id
       - api_key_id
       - user_id
-      - resource_namespace
       - resource_name
-      - resource_uid
       - resource_kind
       - target_id
       - reasoning_tokens
@@ -3863,9 +3857,6 @@ components:
           type: string
         name:
           $ref: '#/components/schemas/SkillName'
-        storage_path:
-          minLength: 1
-          type: string
         version:
           format: int64
           minimum: 1
@@ -3874,7 +3865,6 @@ components:
       - name
       - description
       - version
-      - storage_path
       type: object
     CreateWorkflowRequest:
       additionalProperties: false
@@ -4528,9 +4518,6 @@ components:
         id:
           minLength: 1
           type: string
-        namespace:
-          minLength: 1
-          type: string
         prompts:
           items:
             minLength: 1
@@ -4543,24 +4530,22 @@ components:
             type: string
           type: array
           uniqueItems: true
+        scope:
+          $ref: '#/components/schemas/ResourceScope'
         tools:
           items:
             minLength: 1
             type: string
           type: array
           uniqueItems: true
-        uid:
-          minLength: 1
-          type: string
         workspace_id:
           minLength: 1
           type: string
       required:
       - id
       - workspace_id
-      - namespace
+      - scope
       - connection
-      - uid
       - tools
       - prompts
       - resources
@@ -4582,9 +4567,6 @@ components:
           type: string
         model_info:
           $ref: '#/components/schemas/InferenceModel'
-        namespace:
-          minLength: 1
-          type: string
         provider:
           minLength: 1
           type: string
@@ -4592,19 +4574,17 @@ components:
           type: string
         provider_kind:
           $ref: '#/components/schemas/InferenceProviderKind'
-        uid:
-          minLength: 1
-          type: string
+        scope:
+          $ref: '#/components/schemas/ResourceScope'
         workspace_id:
           minLength: 1
           type: string
       required:
       - id
       - workspace_id
-      - namespace
+      - scope
       - provider
       - provider_display_name
-      - uid
       - model
       - model_display_name
       type: object
@@ -5144,26 +5124,17 @@ components:
         ingested_at:
           format: date-time
           type: string
-        pod_name:
-          type: string
-        pod_namespace:
-          type: string
         process:
-          type: string
-        source:
           type: string
       required:
       - id
       - agent_name
       - event_time
       - ingested_at
-      - pod_namespace
-      - pod_name
       - file_path_accessed
       - process
       - command_invocation
       - action
-      - source
       type: object
     FileObservabilityEventAggregated:
       additionalProperties: false
@@ -5185,8 +5156,6 @@ components:
           type: integer
         process:
           type: string
-        source:
-          type: string
       required:
       - agent_name
       - last_seen
@@ -5194,7 +5163,6 @@ components:
       - process
       - command_invocation
       - action
-      - source
       - occurrences
       type: object
     GeminiInferenceProviderRead:
@@ -5931,9 +5899,6 @@ components:
       properties:
         message:
           type: string
-        observedGeneration:
-          format: int64
-          type: integer
         revision:
           type: string
         state:
@@ -5946,7 +5911,6 @@ components:
       - state
       - revision
       - message
-      - observedGeneration
       type: object
     GuardrailTraceSource:
       additionalProperties: false
@@ -6581,7 +6545,7 @@ components:
       type: object
     InferenceProviderFormat:
       additionalProperties: false
-      description: An AgentGateway custom provider format and its optional upstream path.
+      description: A custom provider format and its optional upstream path.
       properties:
         path:
           maxLength: 1024
@@ -7870,27 +7834,18 @@ components:
         ingested_at:
           format: date-time
           type: string
-        pod_name:
-          type: string
-        pod_namespace:
-          type: string
         protocol:
-          type: string
-        source:
           type: string
       required:
       - id
       - agent_name
       - event_time
       - ingested_at
-      - pod_namespace
-      - pod_name
       - destination_domain
       - destination_ip
       - destination_port
       - protocol
       - action
-      - source
       type: object
     NetworkObservabilityEventAggregated:
       additionalProperties: false
@@ -7916,8 +7871,6 @@ components:
           type: integer
         protocol:
           type: string
-        source:
-          type: string
       required:
       - agent_name
       - last_seen
@@ -7926,7 +7879,6 @@ components:
       - destination_port
       - protocol
       - action
-      - source
       - occurrences
       type: object
     ObservabilityAction:
@@ -21796,26 +21748,17 @@ components:
           type: string
         parent_process:
           type: string
-        pod_name:
-          type: string
-        pod_namespace:
-          type: string
         process:
-          type: string
-        source:
           type: string
       required:
       - id
       - agent_name
       - event_time
       - ingested_at
-      - pod_namespace
-      - pod_name
       - process
       - parent_process
       - command_invocation
       - action
-      - source
       type: object
     ProcessObservabilityEventAggregated:
       additionalProperties: false
@@ -21837,8 +21780,6 @@ components:
           type: string
         process:
           type: string
-        source:
-          type: string
       required:
       - agent_name
       - last_seen
@@ -21846,7 +21787,6 @@ components:
       - parent_process
       - command_invocation
       - action
-      - source
       - occurrences
       type: object
     PublishDashboardDataRequest:
@@ -22339,7 +22279,7 @@ components:
       type: string
     SecretHost:
       description: |
-        Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and in-cluster destinations are rejected.
+        Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and internal destinations are rejected.
       maxLength: 253
       minLength: 1
       type: string
@@ -22561,9 +22501,6 @@ components:
           type: array
         scope:
           $ref: '#/components/schemas/ResourceScope'
-        storage_path:
-          minLength: 1
-          type: string
         version:
           format: int64
           minimum: 1
@@ -22575,7 +22512,6 @@ components:
       - last_modified_by
       - description
       - version
-      - storage_path
       - agents
       - sandboxes
       - created_at
@@ -23055,10 +22991,6 @@ components:
         allow_claude_subscription:
           description: Whether external Claude Code and Desktop agents may use Claude subscriptions.
           type: boolean
-        conditions:
-          items:
-            $ref: '#/components/schemas/TenantCondition'
-          type: array
         guardrail_connection_capabilities:
           $ref: '#/components/schemas/ResourceCapabilities'
         guardrail_event_capabilities:
@@ -23071,8 +23003,6 @@ components:
           $ref: '#/components/schemas/ResourceCapabilities'
         mcp_connection_capabilities:
           $ref: '#/components/schemas/ResourceCapabilities'
-        namespace:
-          type: string
         organization_id:
           type: string
         phase:
@@ -23085,10 +23015,8 @@ components:
           $ref: '#/components/schemas/ResourceCapabilities'
       required:
       - organization_id
-      - namespace
       - ready
       - phase
-      - conditions
       - skill_capabilities
       - mcp_connection_capabilities
       - sandbox_capabilities
@@ -23097,26 +23025,6 @@ components:
       - guardrail_connection_capabilities
       - guardrail_policy_capabilities
       - guardrail_event_capabilities
-      type: object
-    TenantCondition:
-      properties:
-        message:
-          type: string
-        reason:
-          type: string
-        status:
-          enum:
-          - "True"
-          - "False"
-          - Unknown
-          type: string
-        type:
-          type: string
-      required:
-      - type
-      - status
-      - reason
-      - message
       type: object
     TenantPhase:
       enum:
@@ -24411,8 +24319,6 @@ components:
           type: string
         name:
           type: string
-        namespace:
-          type: string
         provisioning_attempt:
           format: int64
           minimum: 1
@@ -24435,7 +24341,6 @@ components:
       - id
       - name
       - slug
-      - namespace
       - state
       - provisioning_attempt
       - workspace_admin_count
@@ -24783,7 +24688,7 @@ paths:
       - agents
   /api/agent/{agentName}/activity:
     get:
-      description: Internal to the Agent controller, which keeps an Agent awake while this reports work.
+      description: Used to keep an Agent awake while it reports work.
       operationId: getAgentActivity
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -25738,7 +25643,7 @@ paths:
       - skills
   /api/agent/{agentName}/steps/{scope}/{scopeId}:
     get:
-      description: Read batches, attempts and admission state from Argo and Kueue. Request detail to inspect definitions.
+      description: Read batches, attempts and queue state. Request detail to inspect definitions.
       operationId: getSteps
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -25884,7 +25789,7 @@ paths:
       - workflow-runs
   /api/agent/{agentName}/steps/{scope}/{scopeId}/batches:
     post:
-      description: Validate the whole request and submit independent connected components as separate Argo Workflows. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
+      description: Validate the whole request and submit independent connected components as separate batches. Retry the same batch_key to recover accepted attempts after a lost response. Quota failures report no_quota or exceeds_quota.
       operationId: submitSteps
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -26239,7 +26144,7 @@ paths:
       - agents
   /api/agent/{agentName}/wake:
     post:
-      description: Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+      description: Records Agent activity, at most once a minute, so a sleeping Agent starts and an awake one stays up.
       operationId: wakeAgent
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -28434,7 +28339,7 @@ paths:
   /api/inference/provider/{providerName}/oauth-ticket:
     post:
       description: |
-        Credential material is written directly to OpenBao and is never included in this or any later API response.
+        Credential material is stored securely and is never included in this or any later API response.
       operationId: reauthenticateInferenceProviderOAuthTicket
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
@@ -28559,7 +28464,7 @@ paths:
   /api/inference/provider/oauth-ticket:
     post:
       description: |
-        Credential material is written directly to OpenBao and is never included in this or any later API response.
+        Credential material is stored securely and is never included in this or any later API response.
       operationId: createInferenceProviderOAuthTicket
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
@@ -42772,7 +42677,7 @@ paths:
       - secrets
     post:
       description: |
-        Creates a static or OAuth-backed secret for the agent. Secret values are stored only in OpenBao. OAuth secrets keep refresh lifecycle state in the Secret CRD status.
+        Creates a static or OAuth-backed secret for the agent. Secret values are write-only and never returned by the API.
       operationId: putSecret
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -42833,7 +42738,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
-          description: A secret is awaiting its cleanup finalizer. Retry shortly.
+          description: A previous version of this secret is still being removed. Retry shortly.
         "415":
           $ref: '#/components/responses/UnsupportedMediaType'
         "422":
@@ -43963,7 +43868,7 @@ paths:
           type: string
       responses:
         "204":
-          description: The delivery binding or completion receipt is reconciled.
+          description: The delivery binding or completion receipt is recorded.
         "403":
           $ref: '#/components/responses/Forbidden'
         "404":
@@ -44145,7 +44050,7 @@ paths:
       - workflow-schedules
     post:
       description: |
-        Creates a WorkflowSchedule resource for an agent-workflow pair. The gateway forwards schedule validation to the existing Kubernetes webhook.
+        Creates a WorkflowSchedule for an agent-workflow pair.
       operationId: createWorkflowSchedule
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -44475,7 +44380,7 @@ paths:
       - workspaces
     post:
       description: |
-        Creates the complete relational Workspace aggregate and starts cluster provisioning. Only an active Superadmin may create a Workspace or assign its initial Workspace Admins.
+        Creates the Workspace and starts provisioning it. Only an active Superadmin may create a Workspace or assign its initial Workspace Admins.
       operationId: createWorkspace
       requestBody:
         content:

@@ -338,10 +338,9 @@ func guardrailConnectionView(item api.GuardrailConnection, scope gatewayapi.Reso
 		CanModify:             canModify,
 		CanDelete:             canDelete,
 		Status: gatewayapi.GuardrailStatus{
-			State:              gatewayapi.GuardrailStatusState(state),
-			Revision:           item.Status.Revision,
-			Message:            item.Status.Message,
-			ObservedGeneration: item.Status.ObservedGeneration,
+			State:    gatewayapi.GuardrailStatusState(state),
+			Revision: item.Status.Revision,
+			Message:  item.Status.Message,
 		},
 	}
 }
@@ -618,10 +617,9 @@ func guardrailPolicyView(item api.GuardrailPolicy, scope gatewayapi.ResourceScop
 		CanModify:   canModify,
 		CanDelete:   canDelete,
 		Status: gatewayapi.GuardrailStatus{
-			State:              gatewayapi.GuardrailStatusState(state),
-			Revision:           item.Status.Revision,
-			Message:            item.Status.Message,
-			ObservedGeneration: item.Status.ObservedGeneration,
+			State:    gatewayapi.GuardrailStatusState(state),
+			Revision: item.Status.Revision,
+			Message:  item.Status.Message,
 		},
 	}
 }

@@ -159,7 +159,10 @@ func (s *Service) CreateSkill(w http.ResponseWriter, r *http.Request, params gat
 	ns := access.namespace
 
 	fields := validateSkillName("name", req.Name)
-	fields = append(fields, validateSkillSpec(ns, req.Name, req.Description, req.Version, req.StoragePath)...)
+	fields = append(fields, validateSkillDescription(req.Description)...)
+	if req.Version < 1 {
+		fields = append(fields, gatewayapi.FieldError{Field: "version", Message: "must be at least 1"})
+	}
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
@@ -182,7 +185,7 @@ func (s *Service) CreateSkill(w http.ResponseWriter, r *http.Request, params gat
 			},
 			Description: req.Description,
 			Version:     req.Version,
-			StoragePath: req.StoragePath,
+			StoragePath: s.cfg.SkillStore.StoragePath(ns, req.Name, req.Version),
 		},
 	}
 	if err := s.kube.client.Create(r.Context(), skill); err != nil {
@@ -380,7 +383,6 @@ func skillFromCRD(skill agentzv1alpha1.Skill, refs gatewayapi.SkillReferences, a
 		CanDelete:      access.effective.Allows(scope, authorization.OperationDeleteSkill) || creator,
 		Description:    skill.Spec.Description,
 		Version:        skill.Spec.Version,
-		StoragePath:    skill.Spec.StoragePath,
 		Agents:         refs.Agents,
 		Sandboxes:      refs.Sandboxes,
 		CreatedAt:      skill.CreationTimestamp.Time,
@@ -463,24 +465,6 @@ func validateSkillName(field string, name string) []gatewayapi.FieldError {
 		return []gatewayapi.FieldError{{Field: field, Message: err.Error()}}
 	}
 	return []gatewayapi.FieldError{}
-}
-
-func validateSkillSpec(namespace, name, description string, version int64, storagePath string) []gatewayapi.FieldError {
-	fields := validateSkillDescription(description)
-	if version < 1 {
-		fields = append(fields, gatewayapi.FieldError{Field: "version", Message: "must be at least 1"})
-	}
-	bucket, _, err := skill.ParseStoragePath(storagePath)
-	if err != nil {
-		return append(fields, gatewayapi.FieldError{Field: "storage_path", Message: err.Error()})
-	}
-	if storagePath != (skill.Config{Bucket: bucket}).StoragePath(namespace, name, version) {
-		fields = append(fields, gatewayapi.FieldError{
-			Field:   "storage_path",
-			Message: "must match the skill namespace, name, and version",
-		})
-	}
-	return fields
 }
 
 func validateSkillDescription(description string) []gatewayapi.FieldError {

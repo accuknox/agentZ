@@ -28,7 +28,7 @@ import (
 
 // ingestCopilot accepts the documented OTLP protocol. Caller-controlled resource
 // labels never establish authority. The live registration and grant own scope.
-func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant gatewaydb.DelegationGrant, catalog gatewayapi.DelegationCatalog) {
+func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant gatewaydb.DelegationGrant, models []gatewayapi.DelegationModel, providers map[string]*api.InferenceProvider) {
 	if r.Header.Get("Origin") != "" {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "Native telemetry requires a local client.")
 		return
@@ -69,7 +69,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	}
 	// Model and orchestration exports do not need another resource's grants.
 	// Resolve MCP authority once, only if this batch actually executes MCP.
-	mcpTools := sync.OnceValues(func() (map[string]gatewayapi.DelegationMCP, error) {
+	mcpTools := sync.OnceValues(func() (map[string]copilotMCPTool, error) {
 		params := gatewaydb.GatewayListExternalAgentMCPParams{
 			ClientID:       agent.ClientID,
 			UserID:         agent.UserID,
@@ -79,19 +79,20 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		if err != nil {
 			return nil, err
 		}
-		tools := make(map[string]gatewayapi.DelegationMCP)
+		tools := make(map[string]copilotMCPTool)
 		for _, selection := range selections {
 			var approved gatewayapi.DelegationCatalog
 			if err := json.Unmarshal(selection, &approved); err != nil {
 				return nil, err
 			}
 			approved.Models = nil
-			if _, err := s.resolveDelegation(r.Context(), grant, approved); err != nil {
+			resources, err := s.resolveDelegation(r.Context(), grant, approved)
+			if err != nil {
 				continue
 			}
-			for _, connection := range approved.Mcp {
-				for _, tool := range connection.Tools {
-					tools[connection.Id+"_"+tool] = connection
+			for _, selected := range approved.Mcp {
+				for _, tool := range selected.Tools {
+					tools[selected.Id+"_"+tool] = copilotMCPTool{id: selected.Id, connection: resources.mcp[selected.Id]}
 				}
 			}
 		}
@@ -104,7 +105,7 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	for _, resource := range batch.GetResourceSpans() {
 		for _, scope := range resource.GetScopeSpans() {
 			for _, span := range scope.GetSpans() {
-				row, err := copilotOperation(span, agent, grant.ID, catalog.Models, mcpTools)
+				row, err := copilotOperation(span, agent, grant.ID, models, providers, mcpTools)
 				if err != nil {
 					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 					return
@@ -171,9 +172,14 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	w.Write(data)
 }
 
+type copilotMCPTool struct {
+	id         string
+	connection *api.MCPConnection
+}
+
 // copilotOperation projects native fields under the registered agent's scope.
 // A nil operation rejects a span without failing the rest of its batch.
-func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID string, models []gatewayapi.DelegationModel, mcpTools func() (map[string]gatewayapi.DelegationMCP, error)) (*observerdb.InsertNativeAppOperationParams, error) {
+func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID string, models []gatewayapi.DelegationModel, providers map[string]*api.InferenceProvider, mcpTools func() (map[string]copilotMCPTool, error)) (*observerdb.InsertNativeAppOperationParams, error) {
 	var zeroTrace [16]byte
 	var zeroSpan [8]byte
 	attrs := make(map[string]*commonpb.AnyValue, len(span.GetAttributes()))
@@ -244,8 +250,9 @@ func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID
 			return nil, nil
 		}
 		model := models[index]
-		row.ResourceNamespace, row.ResourceName = model.Namespace, model.Provider
-		row.ResourceUid, row.TargetID = model.Uid, model.Id
+		provider := providers[model.Id]
+		row.ResourceNamespace, row.ResourceName = provider.Namespace, provider.Name
+		row.ResourceUid, row.TargetID = string(provider.UID), model.Id
 		row.Model = model.Model
 		usage := map[string]*pgtype.Int8{
 			"gen_ai.usage.input_tokens":             &row.InputTokens,
@@ -272,16 +279,16 @@ func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID
 		if err != nil {
 			return nil, err
 		}
-		connection, approved := tools[tool]
+		selected, approved := tools[tool]
 		if !approved {
 			break
 		}
 		row.ResourceKind = "mcp"
-		row.ResourceNamespace = connection.Namespace
-		row.ResourceName = connection.Connection
-		row.ResourceUid = connection.Uid
-		row.TargetID = connection.Id
-		row.ToolName = strings.TrimPrefix(tool, connection.Id+"_")
+		row.ResourceNamespace = selected.connection.Namespace
+		row.ResourceName = selected.connection.Name
+		row.ResourceUid = string(selected.connection.UID)
+		row.TargetID = selected.id
+		row.ToolName = strings.TrimPrefix(tool, selected.id+"_")
 	default:
 		return nil, nil
 	}

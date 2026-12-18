@@ -86,7 +86,7 @@ function applyServerErrors(
   const messages = new Map<FieldPath<McpFormInput>, string[]>()
   for (const error of fields) {
     // Admission rejects the stored URL under the resource's field path.
-    if (error.field === "endpoint.url" || error.field === "spec.endpoint.url") {
+    if (error.field === "endpoint.url") {
       messages.set("endpoint_url", [...(messages.get("endpoint_url") ?? []), error.message])
       continue
     }

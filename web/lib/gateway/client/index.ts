@@ -1632,7 +1632,6 @@ export type {
   SuggestCodingTextResponse,
   SuggestCodingTextResponses,
   Tenant,
-  TenantCondition,
   TenantPhase,
   ToDateQuery,
   TokenUsageInfo,

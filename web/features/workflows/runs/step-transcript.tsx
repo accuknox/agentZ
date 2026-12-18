@@ -27,7 +27,7 @@ export function StepTranscript({ source, step }: { source: StepSource; step: Run
       queryFn: async ({ signal }) => {
         const url = await fileURL(source, { step_id: step.id, output: transcriptOutput }, signal)
         const response = await fetch(url, { signal })
-        if (!response.ok) throw new FileError(`the bucket answered ${response.status}`)
+        if (!response.ok) throw new FileError(`the download failed with HTTP ${response.status}`)
         const { messages } = sessionExportSchema.parse(await response.json())
         return projectTimeline({ messages, isBusy: false, showWork: true, showSynthetic: true })
           .rows

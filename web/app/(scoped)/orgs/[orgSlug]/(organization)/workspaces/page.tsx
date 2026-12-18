@@ -4,6 +4,7 @@ import { searchParamStringSchema } from "@/lib/search-params"
 import { cache, Suspense } from "react"
 import type { Route } from "next"
 import Link from "next/link"
+import { connection } from "next/server"
 import { Plus } from "lucide-react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
@@ -34,6 +35,7 @@ export default function WorkspacesPage(props: Props) {
 }
 
 const loadPage = cache(async (params: Props["params"], searchParams: Props["searchParams"]) => {
+  await connection()
   const [{ orgSlug }, { page_token }] = await Promise.all([params, searchParams])
   return getWorkspacePage(orgSlug, searchParamStringSchema.parse(page_token))
 })

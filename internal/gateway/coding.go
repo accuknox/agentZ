@@ -1297,7 +1297,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 	if workspace.Type != gatewaydb.WorkspaceTypeCoding {
 		return r, nil, nil
 	}
-	endpoint := strings.TrimPrefix(route.Path, opencodePrefix+"/{agentName}")
+	endpoint := route.Path
 	changesCheckout := strings.HasPrefix(endpoint, "/api/worktree") ||
 		route.ID == "session.move" || route.ID == "vcs.init"
 	if changesCheckout && r.Method != http.MethodGet {

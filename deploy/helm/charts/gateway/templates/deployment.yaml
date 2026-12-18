@@ -81,6 +81,7 @@ spec:
             - --log-level={{ .Values.config.logLevel }}
             - --log-format={{ .Values.config.logFormat }}
             - "--addr=0.0.0.0:{{ .Values.service.port }}"
+            - "--opencode-addr=0.0.0.0:{{ .Values.service.opencodePort }}"
             - "--postgres-dsn=$(AGENTZ_POSTGRES_DSN)"
             {{- if (or (dig "agentz" "delegationEnabled" false (.Values.global | default dict)) (dig "agentz" "copilotStudioEnabled" false (.Values.global | default dict))) }}
             - --gateway-service-account-name={{ include "gateway.serviceAccountName" . }}
@@ -119,6 +120,9 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.service.port }}
+              protocol: TCP
+            - name: opencode
+              containerPort: {{ .Values.service.opencodePort }}
               protocol: TCP
           env:
             {{- if .Values.config.codingGithubClientID }}

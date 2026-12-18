@@ -74,6 +74,11 @@ var gatewayServeCmd = &cli.Command{
 			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
+			Name:   "opencode-addr",
+			Usage:  "OpenCode listen address (disabled when empty)",
+			Config: cli.StringConfig{TrimSpace: true},
+		},
+		&cli.StringFlag{
 			Name:     "postgres-dsn",
 			Usage:    "PostgreSQL DSN for session history and agent listing",
 			Required: true,
@@ -189,6 +194,7 @@ var gatewayServeCmd = &cli.Command{
 	Action: func(ctx context.Context, c *cli.Command) error {
 		return gateway.Serve(ctx, gateway.Config{
 			Addr:                           c.String("addr"),
+			OpenCodeAddr:                   c.String("opencode-addr"),
 			CodingGitHubClientID:           c.String("coding-github-client-id"),
 			CodingGitHubClientSecret:       c.String("coding-github-client-secret"),
 			CodingGitHubEncryptionKey:      c.String("coding-github-encryption-key"),

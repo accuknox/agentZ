@@ -42,6 +42,7 @@ import (
 
 const (
 	opencodePrefix              = "/api/opencode"
+	opencodeAgentPath           = opencodePrefix + "/{agentName}"
 	opencodeProxyBodyLimitBytes = 16 * 1024 * 1024
 	opencodeActorMetadataKey    = "agentz.dev/actor"
 	opencodeInputMetadataKey    = "agentz.dev/input-id"
@@ -52,21 +53,15 @@ const (
 	opencodeUser                   = "opencode"
 )
 
-var opencodeRouteMatcher = func() chi.Routes {
+var opencodeRouteMatcher, opencodeRouteIndex = func() (chi.Routes, map[opencodeRouteKey]opencodeRoute) {
 	r := chi.NewRouter()
-	for _, route := range opencodeRoutes {
-		r.MethodFunc(route.Method, route.Path, func(http.ResponseWriter, *http.Request) {})
-	}
-	return r
-}()
-
-var opencodeRouteIndex = func() map[opencodeRouteKey]opencodeRoute {
 	routes := make(map[opencodeRouteKey]opencodeRoute, len(opencodeRoutes))
 	for _, route := range opencodeRoutes {
-		key := opencodeRouteKey{method: route.Method, path: route.Path}
-		routes[key] = route
+		route.Path = strings.TrimPrefix(route.Path, opencodeAgentPath)
+		r.MethodFunc(route.Method, route.Path, func(http.ResponseWriter, *http.Request) {})
+		routes[opencodeRouteKey{method: route.Method, path: route.Path}] = route
 	}
-	return routes
+	return r, routes
 }()
 
 type opencodeRouteKey struct {
@@ -91,13 +86,28 @@ type opencodeRouteMatch struct {
 
 // handleOpenCodeProxy resolves and proxies supported OpenCode requests.
 func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
-	agentName, apiErr := validAgentName(chi.URLParam(r, "agentName"), "agentName")
+	scopeAuth, _ := requestAuthState(r.Context())
+	agentName := scopeAuth.apiKeyAgent
+	prefix := ""
+	if pathAgent := chi.URLParam(r, "agentName"); pathAgent != "" {
+		agentName = pathAgent
+		prefix = opencodePrefix + "/" + pathAgent
+	}
+	agentName, apiErr := validAgentName(agentName, "agentName")
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
-	route, methodAllowed := matchOpenCodeRoute(r.Method, r.URL.Path)
+	path := strings.TrimPrefix(r.URL.Path, prefix)
+	if path == "/api/pair" {
+		// OpenCode shows messages only for the 400 and 401 this route declares.
+		const message = "To connect another device, open this Agent's Connect tab in AgentZ."
+		apiErr := apiutil.NewError(http.StatusBadRequest, "pairing_unavailable", message, nil)
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	route, methodAllowed := matchOpenCodeRoute(r.Method, path)
 	if route == nil {
 		if methodAllowed {
 			apiErr := apiutil.NewError(http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil)
@@ -107,12 +117,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.NotFound("route not found", nil))
 		return
 	}
-	endpoint := strings.TrimPrefix(route.Path, opencodePrefix+"/{agentName}")
-	endpoint = strings.TrimPrefix(endpoint, "/api")
-	pty := endpoint == "/pty" || strings.HasPrefix(endpoint, "/pty/")
+	endpoint := strings.TrimPrefix(route.Path, "/api")
+	pty := endpoint == "/pty" || strings.HasPrefix(endpoint, "/pty/") ||
+		strings.HasPrefix(endpoint, "/experimental/persistent-pty/")
 	if pty {
 		origin := r.Header.Get("Origin")
-		if origin != "" && !slices.Contains(s.cfg.AllowedWebOrigins, origin) {
+		if origin != "" && !s.openCodeOrigin(origin) {
 			apiutil.WriteError(w, r, resourceForbidden(errors.New("terminal origin is not allowed")))
 			return
 		}
@@ -131,7 +141,6 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	scopeAuth, _ := requestAuthState(r.Context())
 	scopeAuth.workspaceID = access.workspaceID
 	scopeAuth.tenantNamespace = access.namespace
 	r = r.WithContext(context.WithValue(r.Context(), authContextKey{}, scopeAuth))
@@ -376,19 +385,11 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The matched route pattern puts /api after the agent prefix.
-	prefix := opencodePrefix + "/" + agentName
-	path, ok := strings.CutPrefix(r.URL.Path, prefix)
-	if !ok {
-		apiutil.WriteError(w, r, apiutil.NotFound("route not found", nil))
-		return
-	}
-	rawPath := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
-
 	if err := attributeOpenCodePrompt(r, route, auth); err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "bad_request", "invalid OpenCode prompt", err))
 		return
 	}
+	rawPath := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 	modify := s.openCodeModifyResponse(r.Context(), route, target, auth, access.workspaceID, agentName)
 	proxy := &httputil.ReverseProxy{
 		BufferPool: &proxyBuffers,
@@ -467,6 +468,12 @@ type openCodeEventData struct {
 	SessionID string `json:"sessionID"`
 }
 
+// openCodeEventRead is one frame or error read from an Agent's event stream.
+type openCodeEventRead struct {
+	frame sse.Event
+	err   error
+}
+
 // streamOpenCodeEvents relays the agent's event stream. v2 has one stream for
 // every location, so Coding clients only receive their own checkout's events.
 func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, target *url.URL, access resourceAccess, agentName string) {
@@ -504,14 +511,47 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding {
 		directory = path.Clean(r.URL.Query().Get(opencodeLocationQuery))
 	}
-	visible := make(map[string]bool)
-	for frame, err := range sse.Read(resp.Body, &sse.ReadConfig{MaxEventSize: opencodeProxyBodyLimitBytes}) {
-		if r.Context().Err() != nil {
-			return
+	reads := make(chan openCodeEventRead)
+	go func() {
+		defer close(reads)
+		for frame, err := range sse.Read(resp.Body, &sse.ReadConfig{MaxEventSize: opencodeProxyBodyLimitBytes}) {
+			reads <- openCodeEventRead{frame, err}
 		}
-		if err != nil {
-			slog.ErrorContext(r.Context(), "read agent events", "agent", agentName, "error", err)
+	}()
+	// Closing the body ends a pending read and draining ends a pending send,
+	// so the reader exits before this function returns.
+	defer func() {
+		resp.Body.Close()
+		for range reads {
+		}
+	}()
+	// Parsing drops upstream's heartbeat comments, and OpenCode clients
+	// reconnect after 45 seconds without any bytes.
+	heartbeat := time.NewTicker(15 * time.Second)
+	defer heartbeat.Stop()
+	visible := make(map[string]bool)
+	for {
+		var frame sse.Event
+		select {
+		case <-r.Context().Done():
 			return
+		case <-heartbeat.C:
+			if _, err := io.WriteString(w, ": heartbeat\n\n"); err != nil {
+				return
+			}
+			if err := controller.Flush(); err != nil {
+				return
+			}
+			continue
+		case next, ok := <-reads:
+			if !ok || r.Context().Err() != nil {
+				return
+			}
+			if next.err != nil {
+				slog.ErrorContext(r.Context(), "read agent events", "agent", agentName, "error", next.err)
+				return
+			}
+			frame = next.frame
 		}
 		var event openCodeEvent
 		if err := json.Unmarshal([]byte(frame.Data), &event); err != nil {
@@ -529,6 +569,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 			}
 		}
 		sessionID := event.Data.SessionID
+		var err error
 		switch event.Type {
 		case string(gatewayapi.SessionCreated), string(gatewayapi.SessionRenamed),
 			string(gatewayapi.SessionMoved), string(gatewayapi.SessionMetadataUpdated),
@@ -824,6 +865,12 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 		target.RawQuery = resp.Request.URL.RawQuery
 		sessionID := route.Params["sessionID"]
 		success := resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices
+		if _, ok := openCodeTicketConnects[route.ID]; ok {
+			if !success || auth.actorType != requestActorAPIKey {
+				return nil
+			}
+			return s.recordOpenCodeTicket(ctx, resp, route, auth, agentName)
+		}
 		if route.ID == "session.remove" && (success || resp.StatusCode == http.StatusNotFound) {
 			err := s.refreshOpenCodeSession(ctx, &target, workspaceID, agentName, sessionID)
 			if !errors.Is(err, pgx.ErrNoRows) {
@@ -1397,6 +1444,13 @@ func (s *Service) openCodeClient(target *url.URL, agentName string, httpClient *
 func (s *Service) ptyWebsocketAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			// Pages cannot replay a ticket the way they replay ambient
+			// credentials, so credential-less ticketed upgrades skip the
+			// origin check.
+			if _, _, ticketed := openCodeTicket(r); ticketed {
+				next.ServeHTTP(w, r)
+				return
+			}
 			allowed := slices.Contains(s.cfg.AllowedWebOrigins, r.Header.Get("Origin"))
 			if !allowed {
 				apiutil.WriteError(w, r, resourceForbidden(errors.New("WebSocket origin is not allowed")))

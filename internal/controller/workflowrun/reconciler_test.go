@@ -126,6 +126,10 @@ func (a *v2Agent) DeleteAgentEntryWithResponse(_ context.Context, _ gatewayapi.A
 
 func reply(status int) *http.Response { return &http.Response{StatusCode: status} }
 
+func initResponseBody[T any](body **T) {
+	*body = new(T)
+}
+
 // SessionCreateWithResponse records the session under the requested id.
 func (a *v2Agent) SessionCreateWithResponse(_ context.Context, _ string, body gatewayapi.SessionCreateJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionCreateResp, error) {
 	if a.asleep {
@@ -139,9 +143,8 @@ func (a *v2Agent) SessionCreateWithResponse(_ context.Context, _ string, body ga
 	}
 	a.created = append(a.created, body)
 	response := &gatewayapi.SessionCreateResp{HTTPResponse: reply(http.StatusOK)}
-	response.JSON200 = &struct {
-		Data gatewayapi.OpencodeSessionInfo `json:"data"`
-	}{Data: gatewayapi.OpencodeSessionInfo{Id: *body.Id}}
+	initResponseBody(&response.JSON200)
+	response.JSON200.Data = gatewayapi.OpencodeSessionInfo{Id: *body.Id}
 	return response, nil
 }
 
@@ -157,18 +160,15 @@ func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, session
 		return nil, errors.New("connection reset")
 	}
 	response := &gatewayapi.SessionPromptResp{HTTPResponse: reply(http.StatusOK)}
-	response.JSON200 = &struct {
-		Data gatewayapi.OpencodeSessionInboxUser `json:"data"`
-	}{}
+	initResponseBody(&response.JSON200)
 	return response, nil
 }
 
 // SessionActiveWithResponse lists the sessions the test marked active.
 func (a *v2Agent) SessionActiveWithResponse(context.Context, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionActiveResp, error) {
 	response := &gatewayapi.SessionActiveResp{HTTPResponse: reply(http.StatusOK)}
-	response.JSON200 = &struct {
-		Data map[string]gatewayapi.OpencodeSessionActive `json:"data"`
-	}{Data: map[string]gatewayapi.OpencodeSessionActive{}}
+	initResponseBody(&response.JSON200)
+	response.JSON200.Data = map[string]gatewayapi.OpencodeSessionActive{}
 	for id, running := range a.active {
 		if running {
 			response.JSON200.Data[id] = gatewayapi.OpencodeSessionActive{Type: "running"}
@@ -258,9 +258,8 @@ func (a *v2Agent) ExperimentalJobListWithResponse(_ context.Context, _ string, p
 		}, nil
 	}
 	response := &gatewayapi.ExperimentalJobListResp{HTTPResponse: reply(http.StatusOK)}
-	response.JSON200 = &struct {
-		Data []gatewayapi.OpencodeJobInfo `json:"data"`
-	}{Data: []gatewayapi.OpencodeJobInfo{}}
+	initResponseBody(&response.JSON200)
+	response.JSON200.Data = []gatewayapi.OpencodeJobInfo{}
 	for _, job := range a.jobs {
 		if params.Status != nil && job.Status != *params.Status {
 			continue
@@ -289,9 +288,8 @@ func (a *v2Agent) SessionGetWithResponse(_ context.Context, _ string, sessionID 
 		}, nil
 	}
 	response := &gatewayapi.SessionGetResp{HTTPResponse: reply(http.StatusOK)}
-	response.JSON200 = &struct {
-		Data gatewayapi.OpencodeSessionInfo `json:"data"`
-	}{Data: gatewayapi.OpencodeSessionInfo{Id: sessionID}}
+	initResponseBody(&response.JSON200)
+	response.JSON200.Data = gatewayapi.OpencodeSessionInfo{Id: sessionID}
 	response.JSON200.Data.Time.Busy = new(float64(1))
 	if !a.suspended[sessionID] {
 		response.JSON200.Data.Time.Idle = new(float64(2))

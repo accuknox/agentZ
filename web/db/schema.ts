@@ -21,6 +21,7 @@ import type {
   EventTrailField,
   ResourceReference,
 } from "@/lib/gateway/client"
+import type { CreateAPIKeyFormValues } from "@/lib/validation/api-key"
 import { dayjs } from "@/lib/format"
 import {
   oauthClients,
@@ -842,6 +843,7 @@ export const apiKeyTargets = pgTable(
     targetType: apiKeyTargetType("target_type").notNull(),
     agentName: text("agent_name").notNull(),
     workflowName: text("workflow_name").default("").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.apiKeyId, table.agentName, table.workflowName] }),
@@ -889,6 +891,32 @@ export const agentOwners = pgTable(
       name: "agent_owners_workspace_organization_fk",
     }).onDelete("restrict"),
     index("agent_owners_organization_owner_idx").on(table.organizationId, table.ownerUserId),
+  ]
+)
+
+export const openCodePairings = pgTable(
+  "opencode_pairings",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    creatorUserId: text("creator_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id").notNull(),
+    workspaceId: text("workspace_id").notNull(),
+    agentName: text("agent_name").notNull(),
+    keyName: text("key_name").notNull(),
+    expiresInDays: text("expires_in_days")
+      .$type<CreateAPIKeyFormValues["expiresInDays"]>()
+      .notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [
+    index("opencode_pairings_expires_at_idx").on(table.expiresAt),
+    foreignKey({
+      columns: [table.workspaceId, table.agentName, table.organizationId],
+      foreignColumns: [agentOwners.workspaceId, agentOwners.agentName, agentOwners.organizationId],
+      name: "opencode_pairings_agent_fk",
+    }).onDelete("cascade"),
   ]
 )
 

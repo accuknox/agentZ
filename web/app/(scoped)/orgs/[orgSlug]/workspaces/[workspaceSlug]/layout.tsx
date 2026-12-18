@@ -13,7 +13,8 @@ import {
   AdministrationState,
 } from "@/components/administration"
 import { AppShell } from "@/components/layout/app-shell"
-import { AppSidebar, AppSidebarSkeleton } from "@/features/sidebar/sidebar"
+import { AppSidebar } from "@/features/sidebar/sidebar"
+import { AppSidebarSkeleton } from "@/features/sidebar/sidebar-skeleton"
 import { ThemeSync } from "@/components/theme-sync"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 import { getWorkspaceScope, resolveWorkspace } from "@/data/workspaces"

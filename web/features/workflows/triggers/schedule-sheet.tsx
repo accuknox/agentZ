@@ -1,7 +1,7 @@
 "use client"
 
 import { queryOptions, useQuery } from "@tanstack/react-query"
-import { getWorkflow, type WorkflowSchedule, type WorkflowSummary } from "@/lib/gateway/client"
+import { getWorkflow, type WorkflowSchedule } from "@/lib/gateway/client"
 import { browserCall } from "@/lib/gateway/call"
 
 import { LoadingButton } from "@/components/interior/loading-button"
@@ -10,8 +10,8 @@ import Link from "next/link"
 import { useParams } from "next/navigation"
 import { toast } from "sonner"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Controller, useForm, useWatch } from "react-hook-form"
-import { CalendarCheck, ChevronsUpDown, CircleAlert, Workflow } from "lucide-react"
+import { Controller, useForm } from "react-hook-form"
+import { CalendarCheck, ChevronsUpDown, CircleAlert } from "lucide-react"
 
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -26,14 +26,6 @@ import {
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
 import {
   Sheet,
   SheetBody,
@@ -62,8 +54,6 @@ import type {
 import {
   type CreateWorkflowScheduleFormValues,
   type WorkflowInputContract,
-  type WorkflowInputFormValues,
-  workflowInputDefaultValues,
   workflowInputKey,
   workflowScheduleFormSchema,
   type WorkflowScheduleFormValues,
@@ -89,16 +79,6 @@ const historyLimits = [
 
 const noInputs: WorkflowInputContract = { inputs: {} }
 
-const createDefaults: WorkflowScheduleFormValues = {
-  name: "",
-  workflow_name: "",
-  schedule: "",
-  time_zone: "UTC",
-  timeout_seconds: 3600,
-  successful_runs_history_limit: 3,
-  failed_runs_history_limit: 3,
-}
-
 /** A server action with its workspace scope already bound. */
 export type ScopedAction<Action> = Action extends (
   scope: WorkflowActionScope,
@@ -112,43 +92,45 @@ export function ScheduleSheet({
   agentName,
   workspaceId,
   onOpenChangeAction,
-  open,
   saveWorkflowScheduleAction,
   scheduleItem,
-  workflows,
+  workflowName,
 }: {
   agentName: string
   workspaceId: string
   onOpenChangeAction: (open: boolean) => void
-  open: boolean
   saveWorkflowScheduleAction: ScopedAction<
     typeof createWorkflowScheduleFormAction | typeof updateWorkflowScheduleFormAction
   >
   scheduleItem?: WorkflowSchedule
-  workflows: WorkflowSummary[]
+  workflowName: string
 }) {
   const { orgSlug, workspaceSlug } = useParams<{ orgSlug: string; workspaceSlug: string }>()
   const isUpdate = scheduleItem !== undefined
   const [timeZoneOpen, setTimeZoneOpen] = React.useState(false)
-  const initialValues = React.useMemo<WorkflowScheduleFormValues>(() => {
-    if (scheduleItem) return scheduleValuesFromItem(scheduleItem)
-    return {
-      ...createDefaults,
-      workflow_name: workflows[0]?.workflow_name ?? "",
-      time_zone: guessTimeZone(),
-    }
-  }, [scheduleItem, workflows])
+  const initialValues = React.useMemo<WorkflowScheduleFormValues>(
+    () => ({
+      name: scheduleItem?.name ?? "",
+      workflow_name: workflowName,
+      schedule: scheduleItem?.schedule ?? "",
+      time_zone: scheduleItem ? (scheduleItem.time_zone ?? "UTC") : guessTimeZone(),
+      timeout_seconds: scheduleItem?.timeout_seconds ?? 3600,
+      successful_runs_history_limit: scheduleItem?.successful_runs_history_limit ?? 3,
+      failed_runs_history_limit: scheduleItem?.failed_runs_history_limit ?? 3,
+    }),
+    [scheduleItem, workflowName]
+  )
   const form = useForm<WorkflowScheduleFormValues>({
     resolver: scheduleResolver,
-    mode: "onSubmit",
-    reValidateMode: "onChange",
     values: initialValues,
   })
-  const workflowName = useWatch({ control: form.control, name: "workflow_name" })
-  const { data: contract, error: contractError } = useQuery(
+  const {
+    data: contract,
+    error: contractError,
+    isPending: schemaPending,
+  } = useQuery(
     queryOptions({
       queryKey: ["workflow-input-contract", workspaceId, agentName, workflowName],
-      enabled: open && Boolean(workflowName),
       gcTime: 0,
       retry: false,
       refetchOnWindowFocus: false,
@@ -163,7 +145,6 @@ export function ScheduleSheet({
       },
     })
   )
-  const schemaError = contractError?.message
   const inputsForm = useWorkflowInputsForm(contract ?? noInputs)
   const { errors } = form.formState
   const [, action, isPending] = React.useActionState<FormState, CreateWorkflowScheduleFormValues>(
@@ -174,7 +155,7 @@ export function ScheduleSheet({
       })
       if (result.success) {
         toast.success(isUpdate ? "Schedule updated" : "Schedule created")
-        onSheetOpenChange(false)
+        onOpenChangeAction(false)
       }
       if (!result.error) return result
       form.clearErrors("root")
@@ -203,22 +184,23 @@ export function ScheduleSheet({
   )
   const { reset: resetInputs } = inputsForm
   React.useEffect(() => {
-    if (!open || !contract) return
-    if (!scheduleItem) {
-      resetInputs(workflowInputFormDefaults(contract))
-      return
+    if (!contract) return
+    const values = workflowInputFormDefaults(contract)
+    if (scheduleItem && contract.arbitrary_json) {
+      values.arbitrary_json = jsonText(scheduleItem.inputs)
+    } else if (scheduleItem) {
+      const current = workflowScheduleInputsSchema.catch({}).parse(scheduleItem.inputs)
+      for (const [name, value] of Object.entries(current)) {
+        if (value !== undefined && Object.hasOwn(contract.inputs, name)) {
+          values.inputs[workflowInputKey(name)] = value
+        }
+      }
     }
-    const current = scheduleInputValuesFromItem(scheduleItem)
-    resetInputs({
-      inputs: contract.arbitrary_json
-        ? {}
-        : mergeWorkflowInputValues(contract.inputs, current.inputs),
-      arbitrary_json: contract.arbitrary_json ? current.arbitrary_json : "",
-    })
-  }, [open, contract, scheduleItem, resetInputs])
+    resetInputs(values)
+  }, [contract, scheduleItem, resetInputs])
 
-  const generalErrorMessage = schemaError ?? errors.root?.message
-  const schemaPending = contract === undefined && !schemaError
+  const generalErrorMessage =
+    contractError?.message ?? errors.workflow_name?.message ?? errors.root?.message
 
   async function submitAction(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -228,30 +210,13 @@ export function ScheduleSheet({
       React.startTransition(() => action({ ...form.getValues(), ...inputsForm.getValues() }))
   }
 
-  function onSheetOpenChange(nextOpen: boolean) {
-    if (!nextOpen) {
-      setTimeZoneOpen(false)
-      form.reset(initialValues)
-    }
-    onOpenChangeAction(nextOpen)
-  }
-
-  function onWorkflowChange(nextWorkflowName: string) {
-    form.clearErrors("workflow_name")
-    form.setValue("workflow_name", nextWorkflowName, {
-      shouldDirty: true,
-      shouldTouch: true,
-      shouldValidate: true,
-    })
-  }
-
   const title = isUpdate ? "Edit schedule" : "New schedule"
   const description = scheduleItem
     ? `Update the "${scheduleItem.name}" schedule. The schedule name cannot be changed.`
-    : "Create a workflow schedule for this agent."
+    : `Choose when to run ${workflowName}.`
 
   return (
-    <Sheet open={open} onOpenChange={onSheetOpenChange}>
+    <Sheet open onOpenChange={onOpenChangeAction}>
       <SheetContent size="half">
         <SheetHeader>
           <SheetTitle>{title}</SheetTitle>
@@ -298,50 +263,6 @@ export function ScheduleSheet({
                     </FieldDescription>
                     {fieldState.invalid ? (
                       <FieldError errors={[fieldState.error]} id="schedule-name-error" />
-                    ) : null}
-                  </Field>
-                )}
-              />
-              <Controller
-                name="workflow_name"
-                control={form.control}
-                render={({ field, fieldState }) => (
-                  <Field data-invalid={fieldState.invalid}>
-                    <FieldLabel htmlFor="schedule-workflow" required>
-                      Workflow name
-                    </FieldLabel>
-
-                    <Select
-                      value={field.value}
-                      onValueChange={onWorkflowChange}
-                      disabled={isPending || schemaPending || workflows.length === 0}
-                    >
-                      <SelectTrigger
-                        id="schedule-workflow"
-                        ref={field.ref}
-                        className="w-full"
-                        aria-invalid={fieldState.invalid}
-                        aria-required="true"
-                        aria-describedby="schedule-workflow-error"
-                      >
-                        <SelectValue placeholder="Select a workflow" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {workflows.map((workflow) => (
-                            <SelectItem key={workflow.workflow_name} value={workflow.workflow_name}>
-                              <Workflow />
-                              {workflow.workflow_name}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FieldDescription>
-                      Choose the saved Workflow this schedule will run.
-                    </FieldDescription>
-                    {fieldState.invalid ? (
-                      <FieldError errors={[fieldState.error]} id="schedule-workflow-error" />
                     ) : null}
                   </Field>
                 )}
@@ -485,7 +406,7 @@ export function ScheduleSheet({
                   )}
                 />
               ))}
-              {schemaError ? null : (
+              {contractError ? null : (
                 <WorkflowInputsFields control={inputsForm.control} contract={contract} />
               )}
             </FieldGroup>
@@ -512,37 +433,5 @@ export function ScheduleSheet({
         </form>
       </SheetContent>
     </Sheet>
-  )
-}
-
-function scheduleValuesFromItem(item: WorkflowSchedule): WorkflowScheduleFormValues {
-  return {
-    name: item.name,
-    workflow_name: item.workflow_name,
-    schedule: item.schedule,
-    time_zone: item.time_zone ?? "UTC",
-    timeout_seconds: item.timeout_seconds,
-    successful_runs_history_limit: item.successful_runs_history_limit,
-    failed_runs_history_limit: item.failed_runs_history_limit,
-  }
-}
-
-function scheduleInputValuesFromItem(item: WorkflowSchedule) {
-  return {
-    inputs: workflowScheduleInputsSchema.catch({}).parse(item.inputs),
-    arbitrary_json: jsonText(item.inputs),
-  }
-}
-
-function mergeWorkflowInputValues(
-  inputSchema: WorkflowInputContract["inputs"],
-  currentInputs: ReturnType<typeof scheduleInputValuesFromItem>["inputs"]
-): WorkflowInputFormValues["inputs"] {
-  const defaults = workflowInputDefaultValues(inputSchema)
-  return Object.fromEntries(
-    Object.keys(inputSchema).map((name) => {
-      const key = workflowInputKey(name)
-      return [key, currentInputs[name] ?? defaults[key]]
-    })
   )
 }

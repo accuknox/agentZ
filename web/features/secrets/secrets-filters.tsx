@@ -30,7 +30,7 @@ export function SecretsFilters({
   agents: Agent[]
   selectedAgentName?: string
 }) {
-  const { pending, select } = useSelectResource(true)
+  const { pending, select } = useSelectResource()
 
   return (
     <div

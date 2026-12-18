@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "bun --bun next dev",
+    "dev": "next dev",
     "build": "bun --bun next build",
     "start": "bun --bun next start",
     "lint": "eslint",

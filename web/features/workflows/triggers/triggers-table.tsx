@@ -20,7 +20,6 @@ import type {
   SortOrderQuery,
   WorkflowSchedule,
   WorkflowScheduleSortByQuery,
-  WorkflowSummary,
 } from "@/lib/gateway/client"
 import { TokenTablePagination } from "@/components/table-pagination"
 import {
@@ -71,7 +70,6 @@ const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.Sch
 // Narrow tables fold the hidden columns into the name cell.
 const layout = {
   name: { minWidth: 192, contentMaxWidth: 288 },
-  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@4xl", fold: true },
   schedule: { minWidth: 192, contentMaxWidth: 272, hiddenBelow: "@2xl", fold: true, lines: 2 },
   next_run_at: { minWidth: 112, width: 128, hiddenBelow: "@2xl" },
   created_at: { minWidth: 112, width: 128, hiddenBelow: "@2xl" },
@@ -91,21 +89,16 @@ export function ScheduleTriggersTable({
   actions,
   agentName,
   basePath,
-  workflows,
   workflowSchedules,
   nextPageToken,
-  scoped,
   sortBy,
   sortOrder,
 }: {
   actions: ScheduleActions
   agentName: string
   basePath: string
-  workflows: WorkflowSummary[]
   workflowSchedules: WorkflowSchedule[]
   nextPageToken: string
-  /** Lists one workflow's schedules, so the workflow column is redundant. */
-  scoped: boolean
   sortBy: WorkflowScheduleSortByQuery
   sortOrder: SortOrderQuery
 }) {
@@ -115,7 +108,6 @@ export function ScheduleTriggersTable({
   const { onSortingChange } = useServerSorting({
     fields: {
       name: "name",
-      workflow_name: "workflow_name",
       schedule: "schedule",
       created_at: "created_at",
     } satisfies Record<string, WorkflowScheduleSortByQuery>,
@@ -170,31 +162,19 @@ export function ScheduleTriggersTable({
                 />
               ) : null}
             </span>
-            <span className="truncate text-xs text-muted-foreground">
-              {scoped ? null : (
-                <span className={cn("font-mono", whileHidden(layout.workflow_name))}>
-                  {original.workflow_name}
-                </span>
-              )}
-              <span className={whileHidden(layout.schedule)}>
-                {scoped ? null : " · "}
-                {describeCron(original.schedule, original.time_zone ?? "UTC") ?? original.schedule}
-                {original.next_run_at ? (
-                  <>
-                    {" · "}
-                    <RelativeDateTime value={original.next_run_at} />
-                  </>
-                ) : null}
-              </span>
+            <span
+              className={cn("truncate text-xs text-muted-foreground", whileHidden(layout.schedule))}
+            >
+              {describeCron(original.schedule, original.time_zone ?? "UTC") ?? original.schedule}
+              {original.next_run_at ? (
+                <>
+                  {" · "}
+                  <RelativeDateTime value={original.next_run_at} />
+                </>
+              ) : null}
             </span>
           </span>
         ),
-      },
-      {
-        accessorKey: "workflow_name",
-        enableSorting: true,
-        header: "Workflow",
-        cell: ({ row }) => <span className="font-mono text-sm">{row.original.workflow_name}</span>,
       },
       {
         accessorKey: "schedule",
@@ -224,14 +204,13 @@ export function ScheduleTriggersTable({
           <ScheduleRowActions
             actions={actions}
             agentName={agentName}
-            workflows={workflows}
             item={row.original}
             toggleSuspend={toggleSuspend}
           />
         ),
       },
     ],
-    [actions, agentName, scoped, toggleSuspend, workflows]
+    [actions, agentName, toggleSuspend]
   )
 
   const table = useTable({
@@ -240,7 +219,7 @@ export function ScheduleTriggersTable({
     features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
-    state: { sorting, columnVisibility: { workflow_name: !scoped } },
+    state: { sorting },
   })
 
   return (
@@ -266,21 +245,19 @@ export function ScheduleTriggersTable({
 
 const skeletonColumns: ColumnDef<AdminTableFeatures, WorkflowSchedule>[] = [
   { id: "name", header: "Name", enableSorting: true },
-  { id: "workflow_name", header: "Workflow", enableSorting: true },
   { id: "schedule", header: "Schedule", enableSorting: true },
   { id: "next_run_at", header: "Next run" },
   { id: "created_at", header: "Age", enableSorting: true },
   { id: "actions" },
 ]
 
-export function ScheduleTriggersTableSkeleton({ scoped }: { scoped: boolean }) {
+export function ScheduleTriggersTableSkeleton() {
   "use no memo"
 
   const table = useTable({
     data: [],
     columns: skeletonColumns,
     features: adminTableFeatures,
-    state: { columnVisibility: { workflow_name: !scoped } },
   })
   return (
     <AdminDataGrid
@@ -309,13 +286,11 @@ function ScheduleDescription({ schedule, time_zone, suspend }: WorkflowSchedule)
 function ScheduleRowActions({
   actions,
   agentName,
-  workflows,
   item,
   toggleSuspend,
 }: {
   actions: ScheduleActions
   agentName: string
-  workflows: WorkflowSummary[]
   item: WorkflowSchedule
   toggleSuspend: (schedule: WorkflowSchedule) => void
 }) {
@@ -359,11 +334,10 @@ function ScheduleRowActions({
         <React.Suspense fallback={<ScheduleSheetSkeleton editing onOpenChange={setEditOpen} />}>
           <ScheduleSheet
             agentName={agentName}
-            workflows={workflows}
+            workflowName={item.workflow_name}
             scheduleItem={item}
             saveWorkflowScheduleAction={actions.updateWorkflowScheduleAction}
             workspaceId={actions.workspaceId}
-            open={editOpen}
             onOpenChangeAction={setEditOpen}
           />
         </React.Suspense>

@@ -147,13 +147,7 @@ export async function resolvePageSelection(
     for (const field of groups.slice(0, index + 1).flat()) {
       if (state.requested[field] !== undefined) resource[field] = state.requested[field]
     }
-    // Trigger kind is a view preference, not part of a resource's identity.
-    delete resource.type
-    if (
-      missing.some(
-        (field) => field !== "type" && field !== "agent_name" && field !== "app_client_id"
-      )
-    ) {
+    if (missing.some((field) => field !== "agent_name" && field !== "app_client_id")) {
       state.invalid.push(resource)
     }
     if (missing.some((field) => search[field] !== undefined && !remembered.has(field))) {
@@ -318,41 +312,34 @@ async function resolveSelection(
   if (!agent) return state
   state.selected.agent_name = agent.name
   state.subject = { kind: "agent", name: agent.name }
-  // A fallback parent must not inherit descendants from the missing resource.
-  const children =
-    requested.app_client_id ||
-    (requested.agent_name !== undefined && agent.name !== requested.agent_name)
-      ? {}
-      : requested
+  if (!isLens) return state
 
-  if (isLens) {
-    // Hosted MCP activity is agent-wide. Its transport IDs are not
-    // conversations.
-    if (page === "lens/mcp" && workspace.workspace.type !== "coding") {
-      delete state.requested.session_id
-      return state
-    }
-    const result = await listTraceSessionFilter(agent.name, workspaceId)
-    if (result.error && page !== "lens/mcp") return { ...state, error: result.error }
-    if (result.error?.code === "not_found" && page === "lens/mcp") {
-      const exact = await listAgentsCachedQuery({ agent_name: [agent.name], limit: 1 }, workspaceId)
-      if (!exact.error && !exact.agents.length) return { ...state, error: result.error }
-    }
-    state.sessions = result.data ?? []
-    if (result.error && children.session_id) {
-      state.sessions.push({ sessionId: children.session_id, title: children.session_id })
-    }
-    state.selected.session_id = (
-      state.sessions.find((session) => session.sessionId === children.session_id) ??
-      state.sessions[0]
-    )?.sessionId
-    state.subject.sessionId = state.selected.session_id
+  // Hosted MCP activity is agent-wide. Its transport IDs are not conversations.
+  if (page === "lens/mcp" && workspace.workspace.type !== "coding") {
+    delete state.requested.session_id
     return state
   }
+  // A fallback parent must not inherit descendants from the missing resource.
+  const sessionId =
+    requested.app_client_id ||
+    (requested.agent_name !== undefined && agent.name !== requested.agent_name)
+      ? undefined
+      : requested.session_id
 
-  if (page === "workflows/triggers") {
-    state.selected.type = children.type === "webhook" ? "webhook" : "schedule"
+  const result = await listTraceSessionFilter(agent.name, workspaceId)
+  if (result.error && page !== "lens/mcp") return { ...state, error: result.error }
+  if (result.error?.code === "not_found" && page === "lens/mcp") {
+    const exact = await listAgentsCachedQuery({ agent_name: [agent.name], limit: 1 }, workspaceId)
+    if (!exact.error && !exact.agents.length) return { ...state, error: result.error }
   }
+  state.sessions = result.data ?? []
+  if (result.error && sessionId) {
+    state.sessions.push({ sessionId, title: sessionId })
+  }
+  state.selected.session_id = (
+    state.sessions.find((session) => session.sessionId === sessionId) ?? state.sessions[0]
+  )?.sessionId
+  state.subject.sessionId = state.selected.session_id
   return state
 }
 

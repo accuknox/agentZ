@@ -1,15 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import {
-  AppWindow,
-  ChevronsUpDown,
-  KeyRound,
-  LogOut,
-  Monitor,
-  SlidersHorizontal,
-  User2,
-} from "lucide-react"
+import { AppWindow, ChevronsUpDown, LogOut, Monitor, SlidersHorizontal, User2 } from "lucide-react"
 import { useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { chatCache } from "@/features/chat/cache"
@@ -37,7 +29,6 @@ import { SidebarNavigationLink } from "./navigation-link"
 
 const personalDestinations = [
   { href: "/settings/account", label: "Account", icon: User2 },
-  { href: "/settings/api-keys", label: "API keys", icon: KeyRound },
   { href: "/settings/sessions", label: "Sessions", icon: Monitor },
   { href: "/settings/applications", label: "Connected applications", icon: AppWindow },
   { href: "/settings/preferences", label: "Preferences", icon: SlidersHorizontal },

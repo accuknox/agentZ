@@ -503,6 +503,9 @@ gateway:
     # Gateway HTTP port.
     port: 8090
 
+    # Dedicated HTTP port for OpenCode mobile.
+    opencodePort: 8091
+
   waitForJWKS:
     # Fail startup instead of waiting forever for a misconfigured JWKS URL.
     timeoutSeconds: 300
@@ -870,7 +873,10 @@ ingress:
   hosts:
   - host: agentz.local
 
-  # TLS blocks passed through directly to the Ingress.
+  # Optional hostname for OpenCode mobile, which drops paths from server URLs.
+  opencodeHost: ""
+
+  # The first TLS block also covers opencodeHost when set.
   tls: []
   # - secretName: tls
   #   hosts:

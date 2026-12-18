@@ -1826,7 +1826,7 @@ WHERE api_key_scopes.api_key_id = sqlc.arg(api_key_id)
   AND api_key_scopes.organization_id = sqlc.arg(organization_id);
 
 -- name: GatewayListAPIKeyTargets :many
-SELECT target_type, agent_name, workflow_name
+SELECT target_type, agent_name, workflow_name, created_at
 FROM api_key_targets
 WHERE api_key_id = sqlc.arg(api_key_id)
 ORDER BY target_type, agent_name, workflow_name;
@@ -4274,3 +4274,30 @@ WITH released AS (
 UPDATE chat_step_deliveries SET state = 'received'
 WHERE run_uid = @run_uid::text AND state = 'receiving' AND message_id = @message_id::text
   AND call_id = @call_id::text AND step_id = ANY(@received::text[]);
+
+-- name: GatewayCreateOpenCodeTicket :exec
+WITH expired AS (
+  DELETE FROM opencode_tickets WHERE expires_at <= now()
+)
+INSERT INTO opencode_tickets (ticket_hash, api_key_id, agent_name, connect_route, pty_id, expires_at)
+VALUES (
+  @ticket_hash, @api_key_id, @agent_name, @connect_route, @pty_id,
+  now() + make_interval(secs => @lifetime_seconds::int)
+);
+
+-- name: GatewayConsumeOpenCodeTicket :one
+-- The ticket is spent even when a check below rejects it.
+WITH spent AS (
+  DELETE FROM opencode_tickets
+  WHERE ticket_hash = @ticket_hash
+  RETURNING api_key_id, agent_name, connect_route, pty_id, expires_at
+)
+SELECT apikeys.id, apikeys.reference_id, apikeys.name, apikeys.expires_at, spent.agent_name
+FROM spent
+JOIN apikeys ON apikeys.id = spent.api_key_id
+WHERE spent.expires_at > now()
+  AND spent.connect_route = @connect_route::text
+  AND spent.pty_id = @pty_id::text
+  AND apikeys.config_id = @config_id
+  AND apikeys.enabled = true
+  AND (apikeys.expires_at IS NULL OR apikeys.expires_at > @now_at);

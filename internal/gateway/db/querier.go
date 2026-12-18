@@ -39,6 +39,8 @@ type Querier interface {
 	GatewayCodingWorktreeBound(ctx context.Context, worktreeID string) (bool, error)
 	GatewayCompleteBackgroundInput(ctx context.Context, arg GatewayCompleteBackgroundInputParams) (ChatInput, error)
 	GatewayCompleteCleanupRequest(ctx context.Context, arg GatewayCompleteCleanupRequestParams) (string, error)
+	// The ticket is spent even when a check below rejects it.
+	GatewayConsumeOpenCodeTicket(ctx context.Context, arg GatewayConsumeOpenCodeTicketParams) (GatewayConsumeOpenCodeTicketRow, error)
 	GatewayContinuedSteps(ctx context.Context, inputID uuid.UUID) (GatewayContinuedStepsRow, error)
 	GatewayCopilotStudioRuntimeSubjects(ctx context.Context) ([]GatewayCopilotStudioRuntimeSubjectsRow, error)
 	GatewayCopilotStudioTenants(ctx context.Context) ([]string, error)
@@ -51,6 +53,7 @@ type Querier interface {
 	GatewayCreateCodingProject(ctx context.Context, arg GatewayCreateCodingProjectParams) (CodingProject, error)
 	GatewayCreateCodingWorktree(ctx context.Context, arg GatewayCreateCodingWorktreeParams) (CodingWorktree, error)
 	GatewayCreateEventTrailEvent(ctx context.Context, arg GatewayCreateEventTrailEventParams) (EventTrailEvent, error)
+	GatewayCreateOpenCodeTicket(ctx context.Context, arg GatewayCreateOpenCodeTicketParams) error
 	GatewayCreateWorkspace(ctx context.Context, arg GatewayCreateWorkspaceParams) error
 	GatewayCreateWorkspaceAdminRole(ctx context.Context, arg GatewayCreateWorkspaceAdminRoleParams) (RoleScope, error)
 	GatewayDelayCodingGitHub(ctx context.Context, arg GatewayDelayCodingGitHubParams) error

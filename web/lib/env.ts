@@ -54,6 +54,7 @@ const envSchema = z
   .object({
     DATABASE_URL: z.string().min(1),
     BETTER_AUTH_URL: z.url(),
+    OPENCODE_BASE_URL: z.url({ protocol: /^https?$/ }).optional(),
     BETTER_AUTH_SECRET: z.string().min(32),
     MCP_OAUTH_COOKIE_SECRET: z.string().min(32),
     GATEWAY_JWT_AUDIENCE: z.string().trim().min(1).default("agentz-gateway"),

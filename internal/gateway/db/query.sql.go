@@ -702,6 +702,59 @@ func (q *Queries) GatewayCompleteCleanupRequest(ctx context.Context, arg Gateway
 	return id, err
 }
 
+const gatewayConsumeOpenCodeTicket = `-- name: GatewayConsumeOpenCodeTicket :one
+WITH spent AS (
+  DELETE FROM opencode_tickets
+  WHERE ticket_hash = $5
+  RETURNING api_key_id, agent_name, connect_route, pty_id, expires_at
+)
+SELECT apikeys.id, apikeys.reference_id, apikeys.name, apikeys.expires_at, spent.agent_name
+FROM spent
+JOIN apikeys ON apikeys.id = spent.api_key_id
+WHERE spent.expires_at > now()
+  AND spent.connect_route = $1::text
+  AND spent.pty_id = $2::text
+  AND apikeys.config_id = $3
+  AND apikeys.enabled = true
+  AND (apikeys.expires_at IS NULL OR apikeys.expires_at > $4)
+`
+
+type GatewayConsumeOpenCodeTicketParams struct {
+	ConnectRoute string           `json:"connect_route"`
+	PtyID        string           `json:"pty_id"`
+	ConfigID     string           `json:"config_id"`
+	NowAt        pgtype.Timestamp `json:"now_at"`
+	TicketHash   []byte           `json:"ticket_hash"`
+}
+
+type GatewayConsumeOpenCodeTicketRow struct {
+	ID          string           `json:"id"`
+	ReferenceID string           `json:"reference_id"`
+	Name        pgtype.Text      `json:"name"`
+	ExpiresAt   pgtype.Timestamp `json:"expires_at"`
+	AgentName   string           `json:"agent_name"`
+}
+
+// The ticket is spent even when a check below rejects it.
+func (q *Queries) GatewayConsumeOpenCodeTicket(ctx context.Context, arg GatewayConsumeOpenCodeTicketParams) (GatewayConsumeOpenCodeTicketRow, error) {
+	row := q.db.QueryRow(ctx, gatewayConsumeOpenCodeTicket,
+		arg.ConnectRoute,
+		arg.PtyID,
+		arg.ConfigID,
+		arg.NowAt,
+		arg.TicketHash,
+	)
+	var i GatewayConsumeOpenCodeTicketRow
+	err := row.Scan(
+		&i.ID,
+		&i.ReferenceID,
+		&i.Name,
+		&i.ExpiresAt,
+		&i.AgentName,
+	)
+	return i, err
+}
+
 const gatewayContinuedSteps = `-- name: GatewayContinuedSteps :one
 SELECT run_uid, array_agg(step_id ORDER BY step_id)::text[] AS step_ids
 FROM chat_step_deliveries WHERE input_id = $1::uuid AND state = 'continued'
@@ -1324,6 +1377,38 @@ func (q *Queries) GatewayCreateEventTrailEvent(ctx context.Context, arg GatewayC
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const gatewayCreateOpenCodeTicket = `-- name: GatewayCreateOpenCodeTicket :exec
+WITH expired AS (
+  DELETE FROM opencode_tickets WHERE expires_at <= now()
+)
+INSERT INTO opencode_tickets (ticket_hash, api_key_id, agent_name, connect_route, pty_id, expires_at)
+VALUES (
+  $1, $2, $3, $4, $5,
+  now() + make_interval(secs => $6::int)
+)
+`
+
+type GatewayCreateOpenCodeTicketParams struct {
+	TicketHash      []byte `json:"ticket_hash"`
+	ApiKeyID        string `json:"api_key_id"`
+	AgentName       string `json:"agent_name"`
+	ConnectRoute    string `json:"connect_route"`
+	PtyID           string `json:"pty_id"`
+	LifetimeSeconds int32  `json:"lifetime_seconds"`
+}
+
+func (q *Queries) GatewayCreateOpenCodeTicket(ctx context.Context, arg GatewayCreateOpenCodeTicketParams) error {
+	_, err := q.db.Exec(ctx, gatewayCreateOpenCodeTicket,
+		arg.TicketHash,
+		arg.ApiKeyID,
+		arg.AgentName,
+		arg.ConnectRoute,
+		arg.PtyID,
+		arg.LifetimeSeconds,
+	)
+	return err
 }
 
 const gatewayCreateWorkspace = `-- name: GatewayCreateWorkspace :exec
@@ -4208,16 +4293,17 @@ func (q *Queries) GatewayLensAppExists(ctx context.Context, arg GatewayLensAppEx
 }
 
 const gatewayListAPIKeyTargets = `-- name: GatewayListAPIKeyTargets :many
-SELECT target_type, agent_name, workflow_name
+SELECT target_type, agent_name, workflow_name, created_at
 FROM api_key_targets
 WHERE api_key_id = $1
 ORDER BY target_type, agent_name, workflow_name
 `
 
 type GatewayListAPIKeyTargetsRow struct {
-	TargetType   ApiKeyTargetType `json:"target_type"`
-	AgentName    string           `json:"agent_name"`
-	WorkflowName string           `json:"workflow_name"`
+	TargetType   ApiKeyTargetType   `json:"target_type"`
+	AgentName    string             `json:"agent_name"`
+	WorkflowName string             `json:"workflow_name"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 func (q *Queries) GatewayListAPIKeyTargets(ctx context.Context, apiKeyID string) ([]GatewayListAPIKeyTargetsRow, error) {
@@ -4229,7 +4315,12 @@ func (q *Queries) GatewayListAPIKeyTargets(ctx context.Context, apiKeyID string)
 	items := []GatewayListAPIKeyTargetsRow{}
 	for rows.Next() {
 		var i GatewayListAPIKeyTargetsRow
-		if err := rows.Scan(&i.TargetType, &i.AgentName, &i.WorkflowName); err != nil {
+		if err := rows.Scan(
+			&i.TargetType,
+			&i.AgentName,
+			&i.WorkflowName,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

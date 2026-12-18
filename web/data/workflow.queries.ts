@@ -4,10 +4,8 @@ import { privateCall } from "./gateway"
 import { cacheLife, cacheTag } from "next/cache"
 import {
   getWorkflow,
-  listWorkflowSummaries,
   listWorkspaceWorkflows,
   type GetWorkflowData,
-  type ListWorkflowSummariesData,
   type ListWorkspaceWorkflowsData,
 } from "@/lib/gateway/client"
 import {
@@ -18,21 +16,6 @@ import {
   workflowsTag,
   workflowTag,
 } from "@/data/cache"
-
-export async function listWorkflowSummariesCachedQuery(
-  agentName: ListWorkflowSummariesData["path"]["agentName"],
-  workspaceId: string
-) {
-  "use cache: private"
-  cacheLife("minutes")
-  cacheTag(agentWorkflowsTag(agentName), `${agentWorkflowsTag(agentName)}:${workspaceId}`)
-
-  const { data, error } = await listWorkflowSummaries({
-    ...privateCall(workspaceId),
-    path: { agentName },
-  })
-  return error ? { error, summaries: undefined } : { summaries: data, error: undefined }
-}
 
 export async function listWorkspaceWorkflowsCachedQuery(
   workspaceId: string,

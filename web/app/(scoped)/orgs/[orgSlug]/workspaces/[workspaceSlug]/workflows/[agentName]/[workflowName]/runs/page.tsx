@@ -70,7 +70,7 @@ async function Runs({ params, searchParams }: Props) {
       page_token,
     }),
     listWorkflowSchedulesCachedQuery(agentName, workflowName, workspaceId, { limit: 200 }),
-    listWorkflowWebhookTriggersCachedQuery(agentName, workspaceId, { limit: 200 }),
+    listWorkflowWebhookTriggersCachedQuery(agentName, workflowName, workspaceId),
     listWebhookAPIKeyDisplaysCachedQuery(workspaceId, agentName),
   ])
   if (runs.error) return <RequestError title="Could not load workflow runs" error={runs.error} />
@@ -79,12 +79,7 @@ async function Runs({ params, searchParams }: Props) {
   if (webhooks.error)
     return <RequestError title="Could not load webhook triggers" error={webhooks.error} />
   const webhookKeys = Object.fromEntries(
-    webhooks.webhookTriggers
-      .filter((trigger) => trigger.workflow_name === workflowName)
-      .map(({ api_key_id }) => [
-        api_key_id,
-        keys[api_key_id]?.name || keys[api_key_id]?.display || "Deleted key",
-      ])
+    webhooks.data.map(({ api_key_id }) => [api_key_id, keys[api_key_id] ?? "Deleted key"])
   )
 
   return (

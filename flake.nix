@@ -34,12 +34,26 @@
                 x86_64-linux = {
                   arch = "x64-baseline";
                   hash = "sha256-G/UJ6AVbAGk78U0WI/10cSp8bBB1ZeKs84BElE51Ndc=";
+                  pty = {
+                    arch = "x64";
+                    hash = "sha256-v/JXlVet6T/gUhMhm2CzfyGsyU1Rn92o9c4FLC7p9AU=";
+                  };
                 };
                 aarch64-linux = {
                   arch = "arm64";
                   hash = "sha256-bHOQo5GRewwkGhUwsu+0CsclXZosSd02P1x9yBeK2us=";
+                  pty = {
+                    arch = "arm64";
+                    hash = "sha256-XAy5MQMrmujiYfsT7ZW5qiuGIoPm/5pCz4t49XtMHc0=";
+                  };
                 };
               }.${system};
+              # OpenCode extracts its embedded terminal daemon at runtime, where
+              # autoPatchelfHook cannot reach it, so ship the same build patched.
+              pty = pkgs.fetchurl {
+                url = "https://registry.npmjs.org/@opencode/pty-linux-${release.pty.arch}-gnu/-/pty-linux-${release.pty.arch}-gnu-0.6.0.tgz";
+                inherit (release.pty) hash;
+              };
             in
             {
               pname = "opencode";
@@ -55,11 +69,18 @@
               installPhase = ''
                 runHook preInstall
                 install -Dm755 opencode "$out/bin/opencode"
+                tar -xzf ${pty} package/bin/opencode-pty
+                if ! grep -qaF "$(sha256sum package/bin/opencode-pty | cut -d' ' -f1)" opencode; then
+                  echo "opencode-pty differs from the build embedded in OpenCode ${finalAttrs.version}" >&2
+                  exit 1
+                fi
+                install -Dm755 package/bin/opencode-pty "$out/libexec/opencode-pty"
                 runHook postInstall
               '';
               postFixup = ''
                 wrapProgram "$out/bin/opencode" \
                   --set OPENCODE_DISABLE_AUTOUPDATE true \
+                  --set OPENCODE_PTY_BIN "$out/libexec/opencode-pty" \
                   --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.ripgrep ]} \
                   --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.wayland ]}
               '';
@@ -384,7 +405,7 @@
               postgresql_18
               bun
               python3
-              nodejs
+              nodejs_26
               package-version-server
               yq-go
               kind

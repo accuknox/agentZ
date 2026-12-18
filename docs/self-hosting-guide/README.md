@@ -21,7 +21,7 @@
 Replace the example values:
 
 ```bash
-AGENTZ_VERSION=v0.39.0
+AGENTZ_VERSION=v0.41.0
 AGENTZ_HOST=agentz.example.com
 S3_HOST=s3.agentz.example.com
 ACME_EMAIL=ops@example.com

@@ -234,7 +234,7 @@ export function SelectionLink<T extends string>({
 }
 
 /** Resource changes are GET navigation. The server validates before rendering any content. */
-export function useSelectResource(replace = false) {
+export function useSelectResource() {
   const context = useContext(SelectionContext)
   const pathname = usePathname()
   const search = useSearchParams()
@@ -247,10 +247,7 @@ export function useSelectResource(replace = false) {
     const selected =
       context && page ? restoreSelection(context.read(), context.scope, page, requested) : requested
     const href = selectionURL(pathname, search, selected, true, requested)
-    startTransition(() => {
-      if (replace) router.replace(href)
-      else router.push(href)
-    })
+    startTransition(() => router.replace(href))
   }
 
   return { pending, select }

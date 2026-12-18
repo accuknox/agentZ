@@ -43,7 +43,22 @@ export async function testMetrics(browser, css) {
       const points = Array.from({ length: count }, (_, i) => {
         const at = 1774116000 - (count - 1 - i) * step
         const t = i / count
-        if ((i > 40 && i < 47) || mode === "empty") return { at }
+        if (mode === "empty" || i === 55) return { at }
+        if (i > 40 && i < 47) return { at, sleeping: true }
+        if (i === 35 && mode !== "partial")
+          return {
+            at,
+            cpu: 0,
+            memory: 0,
+            memory_limit: 2 ** 30,
+            disk: 0,
+            capacity: 5 * 2 ** 30,
+            received: 0,
+            sent: 0,
+          }
+        if (i === 71 || i === 72) return { at }
+        if (i === 81) return { at, restart: true }
+        if (i === 82) return { at, sleeping: true }
         const wave = 0.1 * Math.sin(t * 21) + 0.05 * Math.cos(t * 54) + 0.02 * Math.sin(t * 99)
         const peak = Math.exp(-((t - 0.58) ** 2) / 0.001)
         return {
@@ -90,7 +105,24 @@ export async function testMetrics(browser, css) {
     await inspect(20, 40)
     const time = await timeline.getAttribute("aria-valuetext")
     const readings = await cards.allInnerTexts()
+    assert.equal(await page.locator("time").count(), 0)
+    assert.equal(await page.getByText("Reading", { exact: true }).count(), 0)
+    assert.match(readings[1], /MiB\s*\/ 1 GiB/)
+    assert.match(readings[2], /GiB\s*\/ 5 GiB/)
+    assert.match(readings[1], /1 GiB\s*512 MiB\s*0/)
+    assert.doesNotMatch(readings[0], /cores\s*\//)
+    await inspect(35, 40)
+    const zeros = await cards.allInnerTexts()
+    assert.match(zeros[0], /0 cores/)
+    assert.match(zeros[1], /0 B\s*\/ 1 GiB/)
+    assert.match(zeros[1], /0%/)
+    assert.match(zeros[3], /0 B\/s/)
+    assert.equal(await page.locator('section span[style*="100cqh"]').count(), 5)
+    await inspect(55, 40)
+    await cards.first().getByText("No sample", { exact: true }).waitFor()
     await inspect(43, bounds.height - 30)
+    await cards.last().getByText("Sleeping", { exact: true }).waitFor()
+    assert.equal(await page.locator('section span[style*="cqh"]').count(), 0)
     for (const text of await cards.allInnerTexts()) assert.match(text, /—/)
     await inspect(20, bounds.height - 30)
     assert.deepEqual(await cards.allInnerTexts(), readings)
@@ -109,8 +141,16 @@ export async function testMetrics(browser, css) {
     assert.equal(await timeline.getAttribute("aria-valuenow"), "21")
     await timeline.press("Escape")
     assert.equal(await timeline.getAttribute("aria-valuenow"), "119")
-    await page.getByRole("button", { name: "1 event" }).click()
-    await page.getByRole("dialog").getByText("Out of memory").click()
+    await inspect(81, 40)
+    await cards.nth(1).getByText("Restarted", { exact: true }).waitFor()
+    await inspect(82, 40)
+    await cards.first().getByText("Sleeping", { exact: true }).waitFor()
+    await inspect(71, 40)
+    await cards.first().getByText("After OOM kill", { exact: true }).waitFor()
+    await inspect(73, 40)
+    assert.equal(await page.getByText("After OOM kill").count(), 0)
+    await page.getByRole("button", { name: /OOM killed at/ }).click()
+    await cards.nth(1).getByText("OOM killed", { exact: true }).waitFor()
     assert.equal(await timeline.getAttribute("aria-valuenow"), "70")
     await page.getByRole("button", { name: "Return to latest reading" }).click()
     assert.deepEqual(requests, ["1h"])
@@ -142,6 +182,8 @@ export async function testMetrics(browser, css) {
     await refresh.click()
     await page.getByText("Sleeping").waitFor()
     await page.getByText("No volume statistics", { exact: false }).waitFor()
+    await inspect(55, 40)
+    await cards.first().getByText("No sample", { exact: true }).waitFor()
     mode = "error"
     await refresh.click()
     await page.getByRole("alert").waitFor()

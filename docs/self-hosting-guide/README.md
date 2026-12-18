@@ -791,6 +791,9 @@ helm upgrade --install agentz deploy/helm \
 Open **Compute** on a running agent after a few scrapes. CPU and network rates need two distinct
 samples per interval. Slow kubelet updates can leave gaps in the one-hour view.
 
+- Sleep history uses the controller’s `agentz.accuknox.com/asleep` Deployment label. Allow
+  this label on `kube_deployment_labels` in kube-state-metrics. After upgrading the controller
+  and monitoring profile, only newly observed sleep intervals can be identified.
 - Disk uses the kubelet's reported PVC usage and capacity. Some drivers omit volume statistics
   or report the entire backing filesystem. The requested claim size cannot establish usage.
 - CPU and memory limits require `kube_pod_resource_limit` from the scheduler's

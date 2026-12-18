@@ -52,7 +52,7 @@ func TestAgentCompute(t *testing.T) {
 		if start-step < agent.CreationTimestamp.Unix() {
 			t.Error("read earlier agent's metrics")
 		}
-		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"field":"cpu"},"values":[[%d,"0"],[%d,"NaN"],[%d,"0.3"]]},{"metric":{"field":"oom"},"values":[[%d,"%d"]]}]}}`, start, end-step, end, end, end-step)
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"field":"cpu"},"values":[[%d,"0"],[%d,"NaN"],[%d,"0.3"]]},{"metric":{"field":"sleeping"},"values":[[%d,"1"]]},{"metric":{"field":"oom"},"values":[[%d,"%d"]]}]}}`, start, end-step, end, end-2*step, end, end-step)
 	}))
 	defer server.Close()
 	var err error
@@ -73,7 +73,7 @@ func TestAgentCompute(t *testing.T) {
 			t.Fatalf("%d: %s", w.Code, w.Body)
 		}
 		last := body.Points[count-1]
-		if last.Cpu == nil || *last.Cpu != 0.3 || body.Points[count-2].Oom == nil || last.Disk != nil || body.Points[count-2].Cpu != nil {
+		if last.Cpu == nil || *last.Cpu != 0.3 || body.Points[count-3].Sleeping == nil || last.Sleeping != nil || body.Points[count-2].Oom == nil || last.Disk != nil || body.Points[count-2].Cpu != nil {
 			t.Fatalf("bad reading %+v", last)
 		}
 		var zero bool

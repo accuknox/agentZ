@@ -62,8 +62,11 @@ kubelet:
       regex: container_(cpu_usage_seconds_total|memory_working_set_bytes);;|container_network_(receive|transmit)_bytes_total;.*
 
 kube-state-metrics:
-  collectors: [pods]
+  collectors: [pods, deployments]
+  metricLabelsAllowlist:
+  - deployments=[agentz.accuknox.com/asleep]
   metricAllowlist:
+  - kube_deployment_labels
   - kube_pod_owner
   - kube_pod_container_status_restarts_total
   - kube_pod_container_status_last_terminated_timestamp
@@ -71,6 +74,9 @@ kube-state-metrics:
   prometheus:
     monitor:
       metricRelabelings:
+      - action: drop
+        sourceLabels: [__name__, label_agentz_accuknox_com_asleep]
+        regex: kube_deployment_labels;(|false)
       - action: keep
         sourceLabels: [namespace]
         regex: ws-.+

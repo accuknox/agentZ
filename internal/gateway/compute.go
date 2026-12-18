@@ -146,6 +146,7 @@ func computeQuery(namespace, name string, step int64) string {
 	// excludes unrelated jobs and steps even when they share the Agent label.
 	pod := fmt.Sprintf(`namespace=%q,pod=~%q`, namespace, name+"-[a-z0-9]{1,10}-[a-z0-9]{5}")
 	owner := fmt.Sprintf(`%s,owner_kind="ReplicaSet",owner_name=~%q`, pod, name+"-[a-z0-9]{1,10}")
+	sleep := fmt.Sprintf(`namespace=%q,deployment=%q,label_agentz_accuknox_com_asleep="true"`, namespace, name)
 	claim := fmt.Sprintf("namespace=%q,persistentvolumeclaim=%q", namespace, name+"-nix")
 	bucket := fmt.Sprintf("[%ds]", step)
 	field := func(key, expr string) string {
@@ -191,6 +192,7 @@ func computeQuery(namespace, name string, step int64) string {
 		"sum by(field) (" + rates + ")",
 		"max by(field) (" + gauges + ")",
 		"(" + events + ")",
+		field("sleeping", "max("+last("kube_deployment_labels", sleep)+")"),
 		field("disk", volume("used")),
 		field("capacity", volume("capacity")),
 	}, " or ")
@@ -280,6 +282,8 @@ func (c *computeClient) query(ctx context.Context, a *agentzv1alpha1.Agent, w co
 				p.Restart = new(true)
 			case "oom":
 				p.Oom = new(true)
+			case "sleeping":
+				p.Sleeping = new(true)
 			}
 		}
 	}

@@ -842,6 +842,9 @@ components:
           description: Outgoing bytes per second.
           format: double
           type: number
+        sleeping:
+          description: Agent sleep observed during this interval.
+          type: boolean
       required:
       - at
       type: object

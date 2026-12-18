@@ -1689,6 +1689,10 @@ export type AgentComputePoint = {
   sent?: number
   restart?: boolean
   oom?: boolean
+  /**
+   * Agent sleep observed during this interval.
+   */
+  sleeping?: boolean
 }
 
 export type AgentCapabilities = {

@@ -1601,6 +1601,7 @@ export const zAgentComputePoint = z.object({
   sent: z.number().optional(),
   restart: z.boolean().optional(),
   oom: z.boolean().optional(),
+  sleeping: z.boolean().optional(),
 })
 
 export const zAgentCapabilities = z.object({

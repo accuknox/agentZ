@@ -245,7 +245,7 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 			return ctrl.Result{}, err
 		}
 	}
-	environment, err := r.reconcileDeployment(ctx, agt, cfg.tier, replicas, hash, cfg.sandbox)
+	environment, err := r.reconcileDeployment(ctx, agt, cfg.tier, replicas, awake, hash, cfg.sandbox)
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile deployment", err)
 	}

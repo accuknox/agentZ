@@ -149,20 +149,16 @@ export function ComputeSkeleton() {
 function ChartSkeletons() {
   return (
     <div role="status" aria-label="Loading compute metrics">
-      <div className="flex h-11 justify-between border-b">
-        <Skeleton className="h-6 w-32" />
-      </div>
       {Array.from({ length: 5 }, (_, index) => (
-        <div key={index} className="flex h-[98px] items-center gap-6 border-b">
+        <div key={index} className="flex h-32 items-center gap-6 border-b @lg:h-[108px]">
           <div className="space-y-2">
             <Skeleton className="h-4 w-16" />
             <Skeleton className="h-6 w-20" />
           </div>
           <Skeleton className="h-14 flex-1" />
-          <Skeleton className="hidden h-6 w-16 @lg:block" />
         </div>
       ))}
-      <Skeleton className="mt-3 h-4 w-full" />
+      <Skeleton className="mt-3 h-5 w-full" />
     </div>
   )
 }

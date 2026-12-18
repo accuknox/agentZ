@@ -6,10 +6,8 @@ import {
   HardDrive,
   MemoryStick,
   OctagonAlert,
-  Pin,
-  X,
+  PinOff,
 } from "lucide-react"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { dayjs } from "@/lib/format"
 import type { AgentComputePoint as Point } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
@@ -60,16 +58,17 @@ type Metric = (typeof metrics)[number]
 
 const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
 const reading = new Intl.NumberFormat("en", { maximumSignificantDigits: 4, useGrouping: false })
+const axis = new Intl.NumberFormat("en", { maximumSignificantDigits: 3, useGrouping: false })
 const percent = new Intl.NumberFormat("en", { style: "percent", maximumSignificantDigits: 3 })
 
-function format(value: number | undefined, metric: Metric) {
+function format(value: number | undefined, metric: Metric, formatter = reading) {
   if (value === undefined) return { number: "—", unit: "" }
   let index = 0
   while (metric.key !== "cpu" && value >= 1024 && index < units.length - 1) {
     value /= 1024
     index++
   }
-  const number = value > 0 && value < 0.001 ? value.toExponential(2) : reading.format(value)
+  const number = value > 0 && value < 0.001 ? value.toExponential(2) : formatter.format(value)
   const unit =
     metric.key === "cpu"
       ? value === 1
@@ -83,54 +82,45 @@ function timestamp(point: Point) {
   return dayjs.unix(point.at).format("MMM D, HH:mm:ss")
 }
 
-function eventLabel(point: Point) {
-  return [point.restart && "Restart", point.oom && "Out of memory"].filter(Boolean).join(" · ")
-}
-
-function Events({ events, pin }: { events: Point[]; pin: (at: number) => void }) {
-  const [open, setOpen] = useState(false)
-  const first = events[0]
-  if (!first) return null
-  const label = events.length === 1 ? "1 event" : `${events.length} events`
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger
-        aria-label={label}
-        className="flex h-7 items-center gap-1.5 rounded-md bg-amber-500/10 px-2 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
-      >
-        <OctagonAlert className="size-3.5" />
-        {events.length === 1 ? (
-          <>
-            <span className="hidden @lg:inline">
-              {eventLabel(first)} · {dayjs.unix(first.at).format("HH:mm:ss")}
-            </span>
-            <span className="@lg:hidden">{label}</span>
-          </>
-        ) : (
-          label
-        )}
-      </PopoverTrigger>
-      <PopoverContent
-        aria-label="Agent events"
-        align="end"
-        className="max-h-64 max-w-[90vw] gap-0 overflow-auto p-1"
-      >
-        {events.map((point) => (
-          <button
-            key={point.at}
-            className="flex flex-col gap-0.5 rounded-md p-2 text-left hover:bg-muted"
-            onClick={() => {
-              pin(point.at)
-              setOpen(false)
-            }}
-          >
-            <span className="text-xs text-muted-foreground">{timestamp(point)}</span>
-            {eventLabel(point)}
-          </button>
-        ))}
-      </PopoverContent>
-    </Popover>
+function history(points: Point[]) {
+  const events: { at: number; index: number; label: string }[] = []
+  let sleep = ""
+  let lines = ""
+  let after: string | undefined
+  const reasons = points.map((point, index) => {
+    const event = point.oom ? "OOM killed" : point.restart ? "Restarted" : undefined
+    const running =
+      point.cpu !== undefined ||
+      point.memory !== undefined ||
+      point.received !== undefined ||
+      point.sent !== undefined
+    if (point.sleeping || running) after = undefined
+    const reason = event ?? (point.sleeping ? "Sleeping" : after)
+    if (point.sleeping) sleep += `M${index - 0.5} 0h1v1h-1Z`
+    if (event) {
+      events.push({ at: point.at, index, label: event })
+      lines += `M${index} 0v1`
+      after = point.oom ? "After OOM kill" : "After restart"
+    }
+    return reason
+  })
+  const markers = (
+    <svg
+      aria-hidden
+      className="absolute inset-0 size-full"
+      viewBox={`0 0 ${points.length - 1} 1`}
+      preserveAspectRatio="none"
+    >
+      <path d={sleep} className="fill-muted-foreground/10" />
+      <path
+        d={lines}
+        className="stroke-amber-500"
+        strokeDasharray="3 2"
+        vectorEffect="non-scaling-stroke"
+      />
+    </svg>
   )
+  return { reasons, events, markers }
 }
 
 function series(points: Point[], metric: Metric) {
@@ -142,7 +132,13 @@ function series(points: Point[], metric: Metric) {
     if (value !== undefined) peak = Math.max(peak ?? 0, value)
     if (limit) ceiling = Math.max(ceiling, point[limit] ?? 0)
   }
-  return { metric, peak, top: Math.max(ceiling, peak ?? 0) || 1 }
+  const maximum = Math.max(ceiling, peak ?? 0) || 1
+  const top = limit ? maximum : 2 ** Math.ceil(Math.log2(maximum))
+  const ticks = [top, top / 2, 0].map((value) => {
+    const { number, unit } = format(value, metric, axis)
+    return value ? `${number} ${unit}` : "0"
+  })
+  return { metric, peak, top, ticks }
 }
 
 // The API returns evenly spaced buckets. Start a new path after each missing interval.
@@ -196,6 +192,11 @@ const Trace = memo(function Trace({
           <stop offset="1" stopColor="currentColor" stopOpacity=".015" />
         </linearGradient>
       </defs>
+      <path
+        d={`M0 0H${points.length - 1}M0 50H${points.length - 1}M0 100H${points.length - 1}`}
+        stroke="var(--border)"
+        vectorEffect="non-scaling-stroke"
+      />
       <path d={fill} fill={`url(#${gradient})`} />
       <path
         d={line}
@@ -223,46 +224,65 @@ function MetricRow({
   points,
   cursor,
   row,
+  markers,
 }: {
   points: Point[]
-  cursor: { point: Point; x: string; date: string; inspecting: boolean; flip: boolean }
+  cursor: {
+    point: Point
+    x: string
+    date: string
+    inspecting: boolean
+    flip: boolean
+    reason?: string
+    lane: Metric["key"]
+  }
   row: ReturnType<typeof series>
+  markers: React.ReactNode
 }) {
-  const { metric, peak, top } = row
-  const { point, x, date, inspecting, flip } = cursor
+  const { metric, peak, top, ticks } = row
+  const { point, x, date, inspecting, flip, lane, reason } = cursor
   const { key, title, icon: Icon, color, limit } = metric
   const value = point[key]
   const ceiling = limit ? point[limit] : peak
-  const label = limit === "capacity" ? "Capacity" : limit ? "Limit" : "Peak"
   const { number, unit } = format(value, metric)
   const reference = format(ceiling, metric)
   const ratio =
     limit && ceiling && value !== undefined ? percent.format(value / ceiling) : undefined
+  const note = lane === key && (reason ?? (value === undefined && "No sample"))
   return (
     <section
       aria-label={title}
-      className="col-span-full grid h-[98px] grid-cols-subgrid items-center border-b"
+      className="col-span-full grid h-32 grid-cols-subgrid items-center border-b pb-3 @lg:h-[108px] @lg:pb-0"
     >
-      <div>
-        <h3 className="flex items-center gap-2 text-[13px] font-medium">
+      <div className="col-span-full flex items-center justify-between gap-1 @lg:col-span-1 @lg:block">
+        <h3 className="flex items-center gap-1.5 text-[13px] font-medium">
           <Icon size={16} color={color} />
           {title}
         </h3>
-        <div className="mt-1 text-lg leading-tight font-semibold tracking-tight @lg:text-2xl">
-          <span
-            className={cn(
-              "inline-block",
-              value !== 0 && (key === "cpu" ? "min-w-[5.25ch]" : "min-w-[4.25ch]")
+        <div className="text-right text-lg leading-tight font-semibold tracking-tight @lg:mt-1 @lg:text-left @lg:text-2xl">
+          {number}{" "}
+          <span className="text-xs font-normal tracking-normal text-muted-foreground">
+            {unit}
+            {value !== undefined && ceiling !== undefined && (
+              <span className="inline-block whitespace-nowrap">
+                &nbsp;/ {reference.number} {reference.unit}
+                {!limit && " peak"}
+              </span>
             )}
-          >
-            {number}
-          </span>{" "}
-          <span className="text-xs font-normal tracking-normal text-muted-foreground">{unit}</span>
+            {ratio && <span className="@[40rem]:hidden"> · {ratio}</span>}
+          </span>
         </div>
-        <div className="text-[11px] leading-4 text-muted-foreground @lg:hidden">
-          {label} {reference.number} {reference.unit}
-          {inspecting && ratio && ` · ${ratio}`}
-        </div>
+      </div>
+      <div
+        aria-hidden
+        className="col-start-2 flex h-[70px] flex-col justify-between pr-2 text-right text-[10px] leading-none whitespace-nowrap text-muted-foreground @lg:pr-3 @lg:text-[11px]"
+      >
+        {peak !== undefined &&
+          ticks.map((tick) => (
+            <span key={tick} className="h-0 -translate-y-[0.5em]">
+              {tick}
+            </span>
+          ))}
       </div>
       <div className="[container-type:size] relative h-[70px]" style={{ color }}>
         {peak === undefined ? (
@@ -280,36 +300,42 @@ function MetricRow({
                 style={{ transform: `translate(${x},${100 * (1 - value / top)}cqh)` }}
               />
             )}
-            {inspecting && (
-              <div
-                role="tooltip"
-                className={cn(
-                  "absolute top-1/2 z-10 hidden -translate-y-1/2 rounded-md border bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground shadow-sm @min-[16.5rem]:block",
-                  flip ? "-translate-x-[calc(100%+0.75rem)]" : "translate-x-3"
-                )}
-                style={{ transform: `translateX(${x})` }}
-              >
-                <span className="sr-only">{date} </span>
+          </>
+        )}
+        {markers}
+        <span
+          className="absolute inset-y-0 border-l border-dashed border-muted-foreground/60"
+          style={{ transform: `translateX(${x})` }}
+        />
+        {inspecting && (value !== undefined || note) && (
+          <div
+            role="tooltip"
+            className={cn(
+              "absolute top-1/2 z-10 -translate-y-1/2 rounded-md border bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground shadow-sm",
+              note
+                ? "@max-[18rem]:left-1/2 @max-[18rem]:-translate-x-1/2 @max-[18rem]:transform-none!"
+                : "hidden @min-[18rem]:block",
+              flip ? "@min-[18rem]:-translate-x-[calc(100%+0.75rem)]" : "@min-[18rem]:translate-x-3"
+            )}
+            style={{ transform: `translateX(${x})` }}
+          >
+            <span className="sr-only">{date} </span>
+            {note && <div className="font-medium">{note}</div>}
+            {value !== undefined && (
+              <div className="hidden @min-[18rem]:block">
                 {metric.label}{" "}
                 <strong>
                   {number} {unit}
                 </strong>
                 {ratio && (
                   <div className="text-muted-foreground">
-                    {ratio} of {label.toLowerCase()}
+                    {ratio} of {limit === "capacity" ? "capacity" : "limit"}
                   </div>
-                )}
-                {key === "memory" && (point.restart || point.oom) && (
-                  <div className="text-destructive">{eventLabel(point)}</div>
                 )}
               </div>
             )}
-          </>
+          </div>
         )}
-      </div>
-      <div className="hidden text-right text-sm font-medium @lg:block">
-        <div className="mb-1 text-xs font-normal text-muted-foreground">{label}</div>
-        {reference.number} {reference.unit}
       </div>
     </section>
   )
@@ -317,14 +343,19 @@ function MetricRow({
 
 function locationInPlot(e: MouseEvent<HTMLDivElement>, last: number) {
   const box = e.currentTarget.getBoundingClientRect()
-  return Math.max(0, Math.min(last, Math.round(((e.clientX - box.left) / box.width) * last)))
+  const x = (e.clientX - box.left) / box.width
+  const y = (e.clientY - box.top) / box.height
+  const index = Math.max(0, Math.min(last, Math.round(x * last)))
+  const lane = metrics[Math.floor(y * metrics.length)]?.key ?? "memory"
+  return { index, lane }
 }
 
 export default memo(function ComputeCharts({ points }: { points: Point[] }) {
   const [hover, setHover] = useState<number>()
   const [pinnedAt, pin] = useState<number>()
   const rows = useMemo(() => metrics.map((metric) => series(points, metric)), [points])
-  const events = useMemo(() => points.filter((p) => p.oom || p.restart), [points])
+  const { reasons, events, markers } = useMemo(() => history(points), [points])
+  const [lane, setLane] = useState<Metric["key"]>("memory")
   const last = points.length - 1
   const latest = useMemo(
     () => points.findLastIndex((p) => metrics.some((m) => p[m.key] !== undefined)),
@@ -340,7 +371,16 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
   const point = points[index]!
   const date = timestamp(point)
   const x = `${(index / last) * 100}cqw`
-  const cursor = { point, x, date, inspecting: active !== undefined, flip: index > last / 2 }
+  const reason = reasons[index]
+  const cursor = {
+    point,
+    x,
+    date,
+    reason,
+    lane: point.oom || point.restart ? "memory" : lane,
+    inspecting: active !== undefined,
+    flip: index > last / 2,
+  }
   function reset() {
     pin(undefined)
     setHover(undefined)
@@ -348,47 +388,15 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
 
   return (
     <div className="metrics-palette tabular-nums">
-      <div className="flex h-11 items-start justify-between gap-1 border-b text-xs">
-        <div className="flex h-7 items-center gap-2">
-          <span className="grid size-3.5 place-items-center">
-            {pinned >= 0 ? (
-              <Pin className="size-3.5" />
-            ) : (
-              latest >= 0 && (
-                <span
-                  className={cn(
-                    "size-2 rounded-full bg-chart-4 ring-3 ring-chart-4/15",
-                    active !== undefined && "bg-chart-2 ring-chart-2/15"
-                  )}
-                />
-              )
-            )}
-          </span>
-          <span className="hidden min-w-11 text-muted-foreground @sm:inline">
-            {pinned >= 0
-              ? "Pinned"
-              : active !== undefined
-                ? "Reading"
-                : latest >= 0
-                  ? "Latest"
-                  : "Window end"}
-          </span>
-          <time className="font-medium">{date}</time>
-          {pinned >= 0 && (
-            <button
-              aria-label="Return to latest reading"
-              onClick={reset}
-              className="rounded p-1 hover:bg-muted"
-            >
-              <X className="size-3.5" />
-            </button>
-          )}
-        </div>
-        <Events events={events} pin={pin} />
-      </div>
-      <div className="relative grid grid-cols-[7rem_minmax(0,1fr)] pr-4 @lg:grid-cols-[clamp(137px,18%,190px)_minmax(0,1fr)_clamp(110px,14%,155px)] @lg:pr-0">
+      <div className="relative grid grid-cols-[0_4.5rem_minmax(0,1fr)] border-t pr-4 @lg:grid-cols-[clamp(186px,24%,236px)_5.5rem_minmax(0,1fr)]">
         {rows.map((row) => (
-          <MetricRow key={row.metric.key} row={row} points={points} cursor={cursor} />
+          <MetricRow
+            key={row.metric.key}
+            row={row}
+            points={points}
+            cursor={cursor}
+            markers={markers}
+          />
         ))}
         <div
           role="slider"
@@ -397,16 +405,20 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
           aria-valuemin={0}
           aria-valuemax={last}
           aria-valuenow={index}
-          aria-valuetext={date}
-          className="@container absolute inset-0 bottom-7 z-20 col-start-2 col-end-3 cursor-crosshair touch-pan-y focus-visible:ring-2 focus-visible:ring-ring"
+          aria-valuetext={reason ? `${date}, ${reason}` : date}
+          className="@container absolute inset-0 bottom-8 z-20 col-start-3 col-end-4 cursor-crosshair touch-pan-y focus-visible:ring-2 focus-visible:ring-ring"
           onPointerMove={(e) => {
-            if (pinned < 0) setHover(locationInPlot(e, last))
+            if (pinned >= 0) return
+            const { index, lane } = locationInPlot(e, last)
+            setHover(index)
+            setLane(lane)
           }}
           onPointerLeave={() => setHover(undefined)}
           onClick={(e) => {
-            const i = locationInPlot(e, last)
+            const { index, lane } = locationInPlot(e, last)
+            setLane(lane)
             setHover(undefined)
-            pin(i === pinned ? undefined : points[i]?.at)
+            pin(index === pinned ? undefined : points[index]?.at)
           }}
           onKeyDown={(e) => {
             const positions: Record<string, number> = {
@@ -421,26 +433,40 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
             if (e.key === "Escape") reset()
             if (next === undefined) return
             e.preventDefault()
+            setLane("memory")
             pin(points[Math.max(0, Math.min(last, next))]?.at)
           }}
-        >
-          {events.map((event) => (
-            <span
-              key={event.at}
-              className="absolute inset-y-0 border-l border-dashed border-chart-3"
-              style={{
-                left: `${((event.at - first.at) / (points[last]!.at - first.at)) * 100}%`,
-              }}
-            />
-          ))}
-          <span
-            className="absolute inset-y-0 border-l border-dashed border-muted-foreground/60"
-            style={{ transform: `translateX(${x})` }}
-          />
+        />
+        <div className="col-span-2 flex h-8 items-end">
+          {pinned >= 0 && (
+            <button
+              aria-label="Return to latest reading"
+              onClick={reset}
+              className="flex items-center gap-1 rounded px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted"
+            >
+              <PinOff className="size-3.5" /> Unpin
+            </button>
+          )}
         </div>
-        <div className="col-start-2 flex h-7 justify-between pt-3 text-[11px] text-muted-foreground">
+        <div className="relative col-start-3 flex h-8 justify-between pt-3 text-[11px] text-muted-foreground">
+          {events.map(({ at, label, index }) => (
+            <button
+              key={at}
+              aria-label={`${label} at ${timestamp(points[index]!)}`}
+              className="absolute -top-3 z-30 grid size-6 -translate-x-1/2 place-items-center text-amber-600 dark:text-amber-400"
+              style={{ left: `${(index / last) * 100}%` }}
+              onPointerEnter={() => setHover(index)}
+              onPointerLeave={() => setHover(undefined)}
+              onClick={() => pin(at)}
+            >
+              <OctagonAlert className="size-4 bg-background" />
+            </button>
+          ))}
           {Array.from({ length: 7 }, (_, i) => (
-            <span key={i} className="relative flex w-0 justify-center even:hidden @2xl:even:flex">
+            <span
+              key={i}
+              className={cn("relative flex w-0 justify-center", i % 2 !== 0 && "hidden @2xl:flex")}
+            >
               {dayjs.unix(points[Math.round((last * i) / 6)]!.at).format("HH:mm")}
             </span>
           ))}

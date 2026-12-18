@@ -10297,6 +10297,7 @@ components:
         sent: {type: number, format: double, description: Outgoing bytes per second.}
         restart: {type: boolean}
         oom: {type: boolean}
+        sleeping: {type: boolean, description: Agent sleep observed during this interval.}
 
     AgentCapabilities:
       type: object

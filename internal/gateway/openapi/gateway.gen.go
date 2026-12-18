@@ -3830,6 +3830,9 @@ type AgentComputePoint struct {
 
 	// Sent Outgoing bytes per second.
 	Sent *float64 `json:"sent,omitempty"`
+
+	// Sleeping Agent sleep observed during this interval.
+	Sleeping *bool `json:"sleeping,omitempty"`
 }
 
 // AgentFile defines model for AgentFile.

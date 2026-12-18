@@ -365,6 +365,16 @@ func (h *hibernation) renewBefore(matches func(client.Object) bool) *atomic.Bool
 func TestIdleAgentSleepsAndWakes(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout)
+	checkSleepLabel := func(want string) {
+		t.Helper()
+		var dep appsv1.Deployment
+		if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), &dep); err != nil {
+			t.Fatal(err)
+		}
+		if got := dep.Labels["agentz.accuknox.com/asleep"]; got != want {
+			t.Errorf("asleep label = %q, want %q", got, want)
+		}
+	}
 	h.settle()
 	h.assertReplicas(1)
 	lease := h.lease()
@@ -382,6 +392,7 @@ func TestIdleAgentSleepsAndWakes(t *testing.T) {
 	}
 	h.assertReplicas(0)
 	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonAsleep)
+	checkSleepLabel("true")
 	calls := h.gateway.calls.Load()
 	h.settle()
 	if h.gateway.calls.Load() != calls {
@@ -398,6 +409,7 @@ func TestIdleAgentSleepsAndWakes(t *testing.T) {
 	h.settle()
 	h.assertReplicas(1)
 	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+	checkSleepLabel("false")
 }
 
 // TestActivityDecision derives every decision from the Lease's age, so a

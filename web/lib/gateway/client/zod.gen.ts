@@ -1604,7 +1604,7 @@ export const zAgentComputePoint = z.object({
 })
 
 export const zAgentCapabilities = z.object({
-  compute: z.boolean().optional(),
+  compute: z.boolean(),
   use: z.boolean(),
   modify: z.boolean(),
   delete: z.boolean(),

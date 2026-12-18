@@ -9,7 +9,7 @@ import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query"
 import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
-import { ArrowLeft, ArrowRight, LayoutDashboard, RefreshCw, CircleAlert } from "lucide-react"
+import { LayoutDashboard, RefreshCw, CircleAlert } from "lucide-react"
 import {
   listDashboardTableRows,
   queryDashboard,
@@ -27,6 +27,7 @@ import {
   adminTableFeatures,
   type AdminTableFeatures,
 } from "@/components/admin-data-grid"
+import { TablePagination } from "@/components/table-pagination"
 import { Button } from "@/components/ui/button"
 import { useDateRangeLabel } from "@/features/preferences/use-local-time"
 import { DateRangePicker } from "@/components/ui/calendar"
@@ -472,8 +473,7 @@ function DashboardTable({
       />
     )
 
-  const previous = !query.isFetching && pageTokens.length > 1
-  const next = !query.isFetching && data?.next_page_token
+  const next = data?.next_page_token
   return (
     <div className="flex h-full flex-col" aria-busy={query.isFetching}>
       {query.error || data?.status === "query_failed" || data?.status === "limit_exceeded" ? (
@@ -495,31 +495,17 @@ function DashboardTable({
         table={table}
         viewportClassName="min-h-0 flex-1 overflow-y-auto"
       />
-      {data && (pageTokens.length > 1 || data.next_page_token) ? (
-        <nav
-          aria-label="Table pagination"
-          className="flex h-11 shrink-0 items-center gap-1 px-2 text-xs tabular-nums [&_button[aria-disabled=true]]:opacity-50"
-        >
-          <span className="mr-auto pl-2 text-muted-foreground">Page {pageTokens.length}</span>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-disabled={!previous}
-            onClick={previous ? () => setPageTokens((tokens) => tokens.slice(0, -1)) : undefined}
-          >
-            <ArrowLeft data-icon="inline-start" />
-            Previous
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-disabled={!next}
-            onClick={next ? () => setPageTokens((tokens) => [...tokens, next]) : undefined}
-          >
-            Next
-            <ArrowRight data-icon="inline-end" />
-          </Button>
-        </nav>
+      {pageTokens.length > 1 || next ? (
+        <div className="py-2">
+          <TablePagination
+            page={pageTokens.length}
+            canGoPrevious={pageTokens.length > 1}
+            canGoNext={!!next}
+            pending={query.isFetching}
+            goPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
+            goNext={() => setPageTokens((tokens) => [...tokens, next])}
+          />
+        </div>
       ) : null}
     </div>
   )

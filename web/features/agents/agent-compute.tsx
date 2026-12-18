@@ -31,12 +31,12 @@ export function AgentComputeView({
     () => focusManager.isFocused(),
     () => false
   )
-  const queryKey = ["agent-compute", workspaceId, agentName, createdAt, range]
+  const agentKey = ["agent-compute", workspaceId, agentName, createdAt] as const
   const { data, isError, isFetching, isPlaceholderData, refetch } = useQuery(
     queryOptions({
-      queryKey,
+      queryKey: [...agentKey, range] as const,
       subscribed: visible,
-      queryFn: async ({ client, signal, queryKey }) => {
+      queryFn: async ({ client, signal, queryKey: [, workspaceId, agentName] }) => {
         const { data, error, response } = await getAgentCompute({
           ...browserCall(workspaceId, signal),
           path: { agentName },
@@ -49,13 +49,13 @@ export function AgentComputeView({
           response?.status === 404 ||
           error.code === "forbidden"
         ) {
-          client.setQueriesData({ queryKey: queryKey.slice(0, -1) }, null)
+          client.setQueriesData({ queryKey: agentKey }, null)
           return null
         }
         throw error
       },
       placeholderData: (previous, query) =>
-        query && partialMatchKey(query.queryKey, queryKey.slice(0, -1)) ? previous : undefined,
+        query && partialMatchKey(query.queryKey, agentKey) ? previous : undefined,
       retry: false,
       staleTime: (query) => (query.state.data === null ? 0 : interval),
       refetchInterval: (query) => (query.state.data === null ? false : interval),

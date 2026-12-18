@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	lru "github.com/hashicorp/golang-lru/v2"
+	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"github.com/prometheus/common/model"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -40,12 +40,17 @@ type computeKey struct {
 	end    int64
 }
 
-type computeRead func() ([]gatewayapi.AgentComputePoint, error)
+type computeRead struct {
+	done   chan struct{}
+	points []gatewayapi.AgentComputePoint
+	err    error
+}
 
 type computeClient struct {
 	endpoint string
 	http     *http.Client
-	cache    *lru.Cache[computeKey, computeRead]
+	mu       sync.Mutex
+	cache    *simplelru.LRU[computeKey, *computeRead]
 }
 
 func newComputeClient(base string) (*computeClient, error) {
@@ -56,7 +61,7 @@ func newComputeClient(base string) (*computeClient, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("invalid Prometheus service URL")
 	}
-	cache, err := lru.New[computeKey, computeRead](256)
+	cache, err := simplelru.NewLRU[computeKey, *computeRead](256, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -109,18 +114,31 @@ func (s *Service) GetAgentCompute(w http.ResponseWriter, r *http.Request, name s
 
 func (c *computeClient) points(ctx context.Context, a *agentzv1alpha1.Agent, w computeRange, now int64) ([]gatewayapi.AgentComputePoint, error) {
 	key := computeKey{a.UID, w, now - now%w.refresh}
-	// Each refresh interval shares one bounded read, even if the first viewer leaves.
-	load := sync.OnceValues(func() ([]gatewayapi.AgentComputePoint, error) {
-		points, err := c.query(context.WithoutCancel(ctx), a, w, key.end)
-		if err != nil {
+	c.mu.Lock()
+	if read, ok := c.cache.Get(key); ok {
+		c.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-read.done:
+			return read.points, read.err
+		}
+	}
+	read := &computeRead{done: make(chan struct{})}
+	c.cache.Add(key, read)
+	c.mu.Unlock()
+
+	// The first viewer can leave while others still need this bounded read.
+	read.points, read.err = c.query(context.WithoutCancel(ctx), a, w, key.end)
+	if read.err != nil {
+		c.mu.Lock()
+		if current, _ := c.cache.Peek(key); current == read {
 			c.cache.Remove(key)
 		}
-		return points, err
-	})
-	if previous, found, _ := c.cache.PeekOrAdd(key, load); found {
-		return previous()
+		c.mu.Unlock()
 	}
-	return load()
+	close(read.done)
+	return read.points, read.err
 }
 
 func computeQuery(namespace, name string, step int64) string {
@@ -137,7 +155,7 @@ func computeQuery(namespace, name string, step int64) string {
 	group := pod + `,container="",image=""`
 	network := pod + `,interface!="lo"`
 	rate := func(metric, filter string) string {
-		return "sum by(pod) (rate(" + metric + "{" + filter + "}" + bucket + "))"
+		return "rate(" + metric + "{" + filter + "}" + bucket + ")"
 	}
 	last := func(metric, filter string) string {
 		return "last_over_time(" + metric + "{" + filter + "}" + bucket + ")"
@@ -145,24 +163,37 @@ func computeQuery(namespace, name string, step int64) string {
 	// KSM may first report a termination in the following bucket.
 	terminated := last("kube_pod_container_status_last_terminated_timestamp", pod) + " > time() - " + strconv.FormatInt(2*step, 10)
 	reason := last("kube_pod_container_status_last_terminated_reason", pod+`,reason="OOMKilled"`)
-	podFields := []string{
+	owned := func(fields ...string) string {
+		return "(" + strings.Join(fields, " or ") + ") and on(pod) " + last("kube_pod_owner", owner)
+	}
+	rates := owned(
 		field("cpu", rate("container_cpu_usage_seconds_total", group)),
-		field("memory", "max_over_time(container_memory_working_set_bytes{"+group+"}"+bucket+")"),
 		field("received", rate("container_network_receive_bytes_total", network)),
 		field("sent", rate("container_network_transmit_bytes_total", network)),
+	)
+	gauges := owned(
+		field("memory", "max_over_time(container_memory_working_set_bytes{"+group+"}"+bucket+")"),
 		field("cpu_limit", last("kube_pod_resource_limit", pod+`,resource="cpu"`)+" > 0"),
 		field("memory_limit", last("kube_pod_resource_limit", pod+`,resource="memory"`)+" > 0"),
+	)
+	events := owned(
 		field("terminated", terminated),
 		field("restart", "(increase(kube_pod_container_status_restarts_total{"+pod+"}"+bucket+") > 0) unless on(pod,container) ("+terminated+")"),
 		field("oom", "("+terminated+") and on(pod,container) ("+reason+" == 1)"),
+	)
+	// A claim can move between kubelets. Keep the series with the newest sample.
+	volume := func(metric string) string {
+		selector := "kubelet_volume_stats_" + metric + "_bytes{" + claim + "}"
+		newest := fmt.Sprintf("topk(1, max_over_time(timestamp(%s)[%ds:15s]))", selector, step)
+		return "max(last_over_time(" + selector + bucket + ") and " + newest + ")"
 	}
-	return fmt.Sprintf(`max by(field) (
- (%s) and on(pod) %s
- or %s
- or %s
-)`, strings.Join(podFields, " or "), last("kube_pod_owner", owner),
-		field("disk", last("kubelet_volume_stats_used_bytes", claim)),
-		field("capacity", last("kubelet_volume_stats_capacity_bytes", claim)))
+	return strings.Join([]string{
+		"sum by(field) (" + rates + ")",
+		"max by(field) (" + gauges + ")",
+		"(" + events + ")",
+		field("disk", volume("used")),
+		field("capacity", volume("capacity")),
+	}, " or ")
 }
 
 func (c *computeClient) query(ctx context.Context, a *agentzv1alpha1.Agent, w computeRange, end int64) ([]gatewayapi.AgentComputePoint, error) {

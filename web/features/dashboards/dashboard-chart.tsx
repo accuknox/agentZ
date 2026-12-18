@@ -115,7 +115,7 @@ export function DashboardChart({ result, widget }: ChartProps) {
     return (
       <SeriesPlot widget={widget}>
         <ChartContainer className="h-full w-full" resizeDebounce={resizeDebounce}>
-          <ComposedChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+          <ComposedChart data={data} margin={{ top: 8, right: format === "MMM D HH:mm" ? 40 : 24 }}>
             <CartesianGrid stroke="var(--border)" strokeDasharray="3 4" vertical={false} />
             <XAxis
               {...axis}
@@ -233,10 +233,16 @@ export function DashboardChart({ result, widget }: ChartProps) {
     const data = result.categories.map(({ label, values }, i) => ({
       fill: color(i),
       name: label,
-      value: values.reduce((sum, value) => sum + value, 0),
+      value: values[0] ?? 0,
     }))
     if (widget.kind !== "pie")
       return <StageFunnel data={data} horizontal={widget.kind === "horizontal_funnel"} />
+    if (data.some(({ value }) => value < 0))
+      return (
+        <div role="alert" className="text-sm text-destructive">
+          Pie charts require non-negative values.
+        </div>
+      )
     const total = data.reduce((sum, item) => sum + item.value, 0)
     return (
       <ScrollablePlot>

@@ -10,20 +10,42 @@ export function TablePagination({
   goNext,
   goPrevious,
   pending = false,
+  page,
 }: {
   canGoNext: boolean
   canGoPrevious: boolean
   goNext: () => void
   goPrevious: () => void
   pending?: boolean
+  page?: number
 }) {
+  const previous = canGoPrevious && !pending
+  const next = canGoNext && !pending
   return (
-    <nav aria-label="Table pagination" className="flex items-center justify-end gap-2 px-2">
-      <Button variant="ghost" size="sm" onClick={goPrevious} disabled={!canGoPrevious || pending}>
+    <nav
+      aria-label="Table pagination"
+      className="flex items-center justify-end gap-2 px-2 [&_button[aria-disabled=true]]:opacity-50"
+    >
+      {page !== undefined && (
+        <span className="mr-auto pl-2 text-xs text-muted-foreground tabular-nums">Page {page}</span>
+      )}
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-disabled={!previous}
+        tabIndex={previous ? 0 : -1}
+        onClick={previous ? goPrevious : undefined}
+      >
         <ArrowLeft data-icon="inline-start" />
         Previous
       </Button>
-      <Button variant="ghost" size="sm" onClick={goNext} disabled={!canGoNext || pending}>
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-disabled={!next}
+        tabIndex={next ? 0 : -1}
+        onClick={next ? goNext : undefined}
+      >
         Next
         <ArrowRight data-icon="inline-end" />
       </Button>

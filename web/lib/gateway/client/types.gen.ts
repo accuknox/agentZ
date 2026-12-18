@@ -1695,7 +1695,7 @@ export type AgentCapabilities = {
   /**
    * Compute monitoring is configured and the caller can use the agent.
    */
-  compute?: boolean
+  compute: boolean
   use: boolean
   modify: boolean
   delete: boolean

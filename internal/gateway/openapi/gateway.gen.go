@@ -3783,15 +3783,15 @@ type AgentBrowserConfig struct {
 // AgentCapabilities defines model for AgentCapabilities.
 type AgentCapabilities struct {
 	// Compute Compute monitoring is configured and the caller can use the agent.
-	Compute         *bool `json:"compute,omitempty"`
-	Delete          bool  `json:"delete"`
-	DeleteSecrets   bool  `json:"delete_secrets"`
-	ManageOwnership bool  `json:"manage_ownership"`
-	Modify          bool  `json:"modify"`
-	ReadSecrets     bool  `json:"read_secrets"`
-	Share           bool  `json:"share"`
-	Use             bool  `json:"use"`
-	WriteSecrets    bool  `json:"write_secrets"`
+	Compute         bool `json:"compute"`
+	Delete          bool `json:"delete"`
+	DeleteSecrets   bool `json:"delete_secrets"`
+	ManageOwnership bool `json:"manage_ownership"`
+	Modify          bool `json:"modify"`
+	ReadSecrets     bool `json:"read_secrets"`
+	Share           bool `json:"share"`
+	Use             bool `json:"use"`
+	WriteSecrets    bool `json:"write_secrets"`
 }
 
 // AgentCompute defines model for AgentCompute.

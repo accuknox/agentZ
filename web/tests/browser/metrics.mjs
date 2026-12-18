@@ -10,6 +10,7 @@ export async function testMetrics(browser, css) {
   for (const width of [1280, 390]) {
     const page = await browser.newPage({ viewport: { width, height: 900 } })
     page.setDefaultTimeout(8000)
+    await page.clock.install()
     const errors = []
     page.on("pageerror", (error) => errors.push(error))
     const requests = []
@@ -18,6 +19,8 @@ export async function testMetrics(browser, css) {
       const url = new URL(route.request().url())
       if (!url.pathname.endsWith("/compute")) {
         const page = url.searchParams.has("page_token") ? 2 : 1
+        if (mode === "page-error" && page === 2)
+          return route.fulfill({ status: 503, json: { message: "Page unavailable" } })
         return route.fulfill({
           json: {
             status: "ok",
@@ -96,6 +99,22 @@ export async function testMetrics(browser, css) {
       else assert.equal(requests.at(-1), range)
       assert.deepEqual(await layout(), before)
     }
+    const setVisibility = (state) =>
+      page.evaluate((value) => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, value })
+        window.dispatchEvent(new Event("visibilitychange"))
+      }, state)
+    await setVisibility("hidden")
+    await page.clock.fastForward(90_000)
+    assert.equal(requests.length, 3)
+    const resumed = page.waitForResponse("**/compute?range=1h")
+    await setVisibility("visible")
+    await resumed
+    await page.locator("[aria-busy=false]").first().waitFor()
+    const polled = page.waitForResponse("**/compute?range=1h")
+    await page.clock.fastForward(30_000)
+    await polled
+    assert.deepEqual(requests.slice(3), ["1h", "1h"])
     mode = "partial"
     await refresh.click()
     await page.getByText("Sleeping").waitFor()
@@ -124,6 +143,11 @@ export async function testMetrics(browser, css) {
     await table.getByText("Run #2").waitFor()
     assert.ok(await next.and(page.locator(":focus")).isVisible())
     await table.getByRole("button", { name: /Value/ }).press("Enter")
+    await table.getByText("Run #1").waitFor()
+    mode = "page-error"
+    await next.press("Enter")
+    await table.getByText("Page unavailable").waitFor()
+    await table.getByRole("button", { name: "Previous" }).press("Enter")
     await table.getByText("Run #1").waitFor()
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
     await page.evaluate(() => document.documentElement.classList.add("dark"))

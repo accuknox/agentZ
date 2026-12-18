@@ -24,6 +24,7 @@ import type { AgentComputePoint as Point } from "@/lib/gateway/client"
 
 type Metric = {
   title: string
+  heading?: string
   icon: LucideIcon
   key: "cpu" | "memory" | "disk" | "received"
   label: string
@@ -34,6 +35,7 @@ type Metric = {
 const metrics: Metric[] = [
   {
     title: "CPU",
+    heading: "Average CPU",
     icon: Cpu,
     key: "cpu",
     label: "Average",
@@ -42,6 +44,7 @@ const metrics: Metric[] = [
   },
   {
     title: "Memory",
+    heading: "Peak memory",
     icon: MemoryStick,
     key: "memory",
     label: "Peak",
@@ -184,6 +187,9 @@ function ReadingTooltip({ point, metric }: { point: Point; metric: Metric }) {
 
 export default memo(function ComputeCharts({ points }: { points: Point[] }) {
   const syncId = useId()
+  const ticks = points
+    .filter((_, i) => i % Math.ceil(points.length / 8) === 0 || i === points.length - 1)
+    .map((point) => point.at)
   const byTime = new Map<number | string, Point>(points.map((point) => [point.at, point]))
   return metrics.map((metric) => {
     const { title, icon: Icon, key, limit, color } = metric
@@ -202,9 +208,7 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
       >
         <header className="flex items-center gap-2 whitespace-nowrap">
           <Icon className="hidden size-4 text-muted-foreground @xs:block" />
-          <h3 className="mr-auto text-sm font-medium">
-            {key === "cpu" ? "Average CPU" : key === "memory" ? "Peak memory" : title}
-          </h3>
+          <h3 className="mr-auto text-sm font-medium">{metric.heading ?? title}</h3>
           {events.length > 0 && <Events events={events} />}
           {lastReading && (
             <span className="text-xs text-muted-foreground tabular-nums">
@@ -270,7 +274,8 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
                 {...axis}
                 dataKey="at"
                 interval="preserveStartEnd"
-                minTickGap={26}
+                ticks={ticks}
+                minTickGap={20}
                 tickFormatter={(at) => dayjs.unix(at).format("HH:mm")}
               />
               <YAxis {...axis} width={76} tickFormatter={(value) => format(value, metric, true)} />

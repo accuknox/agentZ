@@ -10322,6 +10322,7 @@ components:
         delete_secrets:
           type: boolean
       required:
+      - compute
       - use
       - modify
       - delete

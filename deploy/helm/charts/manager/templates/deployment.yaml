@@ -15,13 +15,7 @@
 {{- if and $umbrella (not $traceServiceNamespace) }}
 {{- $traceServiceNamespace = .Release.Namespace }}
 {{- end }}
-{{- $delegationNamespace := .Values.delegation.namespace }}
-{{- if $umbrella }}
-{{- $delegationNamespace = "" }}
-{{- if (or (dig "agentz" "delegationEnabled" false (.Values.global | default dict)) (dig "agentz" "copilotStudioEnabled" false (.Values.global | default dict))) }}
-{{- $delegationNamespace = default (printf "%s-gateway-delegations" .Release.Name | trunc 63 | trimSuffix "-") .Values.delegation.namespace }}
-{{- end }}
-{{- end }}
+{{- $delegationNamespace := include "manager.delegationNamespace" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

@@ -30,7 +30,7 @@
 {{- end }}
 {{- if and .Values.manager.enabled .Values.gateway.enabled (or .Values.global.agentz.delegationEnabled .Values.global.agentz.copilotStudioEnabled) }}
 {{- $namespace := include "gateway.delegationNamespace" .Subcharts.gateway }}
-{{- $managerNamespace := default (printf "%s-gateway-delegations" .Release.Name | trunc 63 | trimSuffix "-") .Values.manager.delegation.namespace }}
+{{- $managerNamespace := include "manager.delegationNamespace" .Subcharts.manager }}
 {{- if ne $managerNamespace $namespace }}
 {{- fail (printf "manager.delegation.namespace must be %s to match the gateway delegation namespace" $namespace) }}
 {{- end }}

@@ -108,3 +108,12 @@ control-plane: controller-manager
 {{- define "manager.inferenceSecretStoreName" -}}
 {{- default (printf "%s-inference" .Release.Name) .Values.inference.externalSecrets.storeName | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
+
+{{- define "manager.delegationNamespace" -}}
+{{- $agentz := .Values.global.agentz | default dict -}}
+{{- if not $agentz.umbrella -}}
+{{- .Values.delegation.namespace -}}
+{{- else if or $agentz.delegationEnabled $agentz.copilotStudioEnabled -}}
+{{- default (printf "%s-gateway-delegations" .Release.Name | trunc 63 | trimSuffix "-") .Values.delegation.namespace -}}
+{{- end -}}
+{{- end -}}

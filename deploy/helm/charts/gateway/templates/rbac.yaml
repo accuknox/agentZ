@@ -61,4 +61,34 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "gateway.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- if .Values.global.agentz.copilotStudioEnabled }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "gateway.clusterFullname" . }}-guardrails
+  namespace: {{ include "gateway.delegationNamespace" . }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get", "create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "gateway.clusterFullname" . }}-guardrails
+  namespace: {{ include "gateway.delegationNamespace" . }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "gateway.clusterFullname" . }}-guardrails
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "gateway.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

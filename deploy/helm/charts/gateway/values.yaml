@@ -101,6 +101,7 @@ waitContainerSecurityContext:
 service:
   type: ClusterIP
   port: 8090
+  opencodePort: 8091
 
 waitForJWKS:
   # timeoutSeconds bounds how long startup waits for the JWKS endpoint.

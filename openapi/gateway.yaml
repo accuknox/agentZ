@@ -4914,6 +4914,7 @@ components:
           - role
           - slug
           - state
+          - targets
           - user_id
           type: string
           x-enum-varnames:
@@ -4923,6 +4924,7 @@ components:
           - EventTrailFieldRole
           - EventTrailFieldSlug
           - EventTrailFieldState
+          - EventTrailFieldTargets
           - EventTrailFieldUserID
         value:
           type: string

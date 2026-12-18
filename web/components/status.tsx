@@ -201,8 +201,6 @@ export const statuses = {
     },
   },
   apiKey: {
-    active: { status: "succeeded", label: "Active" },
-    disabled: { status: "canceled", label: "Disabled" },
     expired: { status: "canceled", label: "Expired" },
     revoked: { status: "failed", label: "Revoked" },
   },

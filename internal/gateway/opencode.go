@@ -42,6 +42,7 @@ import (
 
 const (
 	opencodePrefix              = "/api/opencode"
+	opencodeAgentPath           = opencodePrefix + "/{agentName}"
 	opencodeProxyBodyLimitBytes = 16 * 1024 * 1024
 	opencodeActorMetadataKey    = "agentz.dev/actor"
 	opencodeInputMetadataKey    = "agentz.dev/input-id"
@@ -52,21 +53,15 @@ const (
 	opencodeUser                   = "opencode"
 )
 
-var opencodeRouteMatcher = func() chi.Routes {
+var opencodeRouteMatcher, opencodeRouteIndex = func() (chi.Routes, map[opencodeRouteKey]opencodeRoute) {
 	r := chi.NewRouter()
-	for _, route := range opencodeRoutes {
-		r.MethodFunc(route.Method, route.Path, func(http.ResponseWriter, *http.Request) {})
-	}
-	return r
-}()
-
-var opencodeRouteIndex = func() map[opencodeRouteKey]opencodeRoute {
 	routes := make(map[opencodeRouteKey]opencodeRoute, len(opencodeRoutes))
 	for _, route := range opencodeRoutes {
-		key := opencodeRouteKey{method: route.Method, path: route.Path}
-		routes[key] = route
+		route.Path = strings.TrimPrefix(route.Path, opencodeAgentPath)
+		r.MethodFunc(route.Method, route.Path, func(http.ResponseWriter, *http.Request) {})
+		routes[opencodeRouteKey{method: route.Method, path: route.Path}] = route
 	}
-	return routes
+	return r, routes
 }()
 
 type opencodeRouteKey struct {
@@ -91,13 +86,21 @@ type opencodeRouteMatch struct {
 
 // handleOpenCodeProxy resolves and proxies supported OpenCode requests.
 func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
-	agentName, apiErr := validAgentName(chi.URLParam(r, "agentName"), "agentName")
+	scopeAuth, _ := requestAuthState(r.Context())
+	agentName := scopeAuth.apiKeyAgent
+	prefix := ""
+	if pathAgent := chi.URLParam(r, "agentName"); pathAgent != "" {
+		agentName = pathAgent
+		prefix = opencodePrefix + "/" + pathAgent
+	}
+	agentName, apiErr := validAgentName(agentName, "agentName")
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
-	route, methodAllowed := matchOpenCodeRoute(r.Method, r.URL.Path)
+	path := strings.TrimPrefix(r.URL.Path, prefix)
+	route, methodAllowed := matchOpenCodeRoute(r.Method, path)
 	if route == nil {
 		if methodAllowed {
 			apiErr := apiutil.NewError(http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil)
@@ -107,8 +110,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.NotFound("route not found", nil))
 		return
 	}
-	endpoint := strings.TrimPrefix(route.Path, opencodePrefix+"/{agentName}")
-	endpoint = strings.TrimPrefix(endpoint, "/api")
+	endpoint := strings.TrimPrefix(route.Path, "/api")
 	pty := endpoint == "/pty" || strings.HasPrefix(endpoint, "/pty/")
 	if pty {
 		origin := r.Header.Get("Origin")
@@ -131,7 +133,6 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	scopeAuth, _ := requestAuthState(r.Context())
 	scopeAuth.workspaceID = access.workspaceID
 	scopeAuth.tenantNamespace = access.namespace
 	r = r.WithContext(context.WithValue(r.Context(), authContextKey{}, scopeAuth))
@@ -376,19 +377,11 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The matched route pattern puts /api after the agent prefix.
-	prefix := opencodePrefix + "/" + agentName
-	path, ok := strings.CutPrefix(r.URL.Path, prefix)
-	if !ok {
-		apiutil.WriteError(w, r, apiutil.NotFound("route not found", nil))
-		return
-	}
-	rawPath := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
-
 	if err := attributeOpenCodePrompt(r, route, auth); err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "bad_request", "invalid OpenCode prompt", err))
 		return
 	}
+	rawPath := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 	modify := s.openCodeModifyResponse(r.Context(), route, target, auth, access.workspaceID, agentName)
 	proxy := &httputil.ReverseProxy{
 		BufferPool: &proxyBuffers,

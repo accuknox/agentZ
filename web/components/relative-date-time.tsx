@@ -41,6 +41,14 @@ function subscribe(listener: () => void) {
   }
 }
 
+export function useIsPast(value: Date) {
+  return React.useSyncExternalStore(
+    subscribe,
+    () => value.getTime() <= Date.now(),
+    () => false
+  )
+}
+
 export function RelativeDateTime({
   value,
   className,

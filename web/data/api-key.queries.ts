@@ -1,12 +1,15 @@
 import "server-only"
 
 import { cacheLife, cacheTag } from "next/cache"
-import { and, desc, eq, inArray } from "drizzle-orm"
-import { apiKeysTag } from "@/data/cache"
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm"
+import { apiKeysTag, workflowRunsTag, workspaceWorkflowRunsTag } from "@/data/cache"
+import { privateCall } from "@/data/gateway"
+import { isActiveSuperadmin } from "@/data/organizations"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
+import { allPages } from "@/lib/gateway/call"
+import { listWorkflowWebhookTriggers } from "@/lib/gateway/client"
 import { privateGatewayAuthContext } from "@/lib/gateway/auth"
-import { dayjs } from "@/lib/format"
 
 type APIKeySummaryByID = Record<
   string,
@@ -17,67 +20,101 @@ type APIKeySummaryByID = Record<
   }
 >
 
-type WorkspaceAPIKeyTarget = {
-  targetType: "agent" | "workflow"
-  agentName: string
-  workflowName: string
-}
-
-type WorkspaceAPIKey = {
+export type APIKeyRow = {
   id: string
-  name: string | null
-  prefix: string | null
-  expiresAt: Date | null
+  name: string
+  start: string
   createdAt: Date
-  creatorUserId: string
-  creatorName: string
-  creatorEmail: string
-  enabled: boolean | null
-  expired: boolean
-  revokedAt: string | null
-  revokedReason: string | null
-  targets: WorkspaceAPIKeyTarget[]
+  expiresAt: Date | null
+  lastTriggeredAt?: string | null
+  owned: boolean
+  owner: { name: string; email: string; image: string | null }
+  targets: Array<{ agentName: string; workflowName: string }>
 }
 
-export type UserAPIKey = WorkspaceAPIKey & {
-  workspaceId: string
-  workspaceName: string
-  workspaceSlug: string
-}
-
-export async function listUserAPIKeysCachedQuery() {
+/**
+ * The viewer's unrevoked OpenCode keys in the Workspace, each with every Agent it reaches. A
+ * superadmin also sees everyone else's keys that reach agentName.
+ */
+export async function listOpenCodeAPIKeysCachedQuery(
+  workspaceId: string,
+  agentName: string
+): Promise<APIKeyRow[]> {
   "use cache: private"
 
   cacheLife("minutes")
   cacheTag(apiKeysTag)
 
+  return listAPIKeys(workspaceId, agentAPIKeyConfigID, { agentName, workflowName: "" })
+}
+
+/** The viewer's unrevoked webhook keys that can start the workflow, or everyone's for a superadmin. */
+export async function listWebhookAPIKeysCachedQuery(
+  workspaceId: string,
+  agentName: string,
+  workflowName: string
+): Promise<APIKeyRow[]> {
+  "use cache: private"
+
+  cacheLife("minutes")
+  cacheTag(apiKeysTag, workflowRunsTag, workspaceWorkflowRunsTag(workspaceId))
+
+  const keys = await listAPIKeys(workspaceId, webhookAPIKeyConfigID, { agentName, workflowName })
+  if (!keys.length) return keys
+
+  const call = privateCall(workspaceId)
+  const { data, error } = await allPages(
+    (query) =>
+      listWorkflowWebhookTriggers({
+        ...call,
+        path: { agentName },
+        query: { ...query, workflow_name: workflowName },
+      }),
+    (page) => page.webhook_triggers
+  )
+  if (error) return keys
+  const lastTriggered = new Map(data.map((row) => [row.api_key_id, row.last_triggered_at]))
+  return keys.map((key) => ({ ...key, lastTriggeredAt: lastTriggered.get(key.id) ?? null }))
+}
+
+async function listAPIKeys(
+  workspaceId: string,
+  configId: typeof agentAPIKeyConfigID | typeof webhookAPIKeyConfigID,
+  resource: { agentName: string; workflowName: string }
+) {
   const auth = await privateGatewayAuthContext()
-  const rows = await getDB()
+  const db = getDB()
+  const superadmin = await isActiveSuperadmin(db, auth.organizationId, auth.userId)
+  const mine = eq(schema.apiKeyScopes.creatorUserId, auth.userId)
+  const reaching = inArray(
+    schema.apiKeyScopes.apiKeyId,
+    db
+      .select({ id: schema.apiKeyTargets.apiKeyId })
+      .from(schema.apiKeyTargets)
+      .where(
+        and(
+          eq(schema.apiKeyTargets.agentName, resource.agentName),
+          eq(schema.apiKeyTargets.workflowName, resource.workflowName)
+        )
+      )
+  )
+  const rows = await db
     .select({
       id: schema.apikeys.id,
       name: schema.apikeys.name,
-      prefix: schema.apikeys.prefix,
-      expiresAt: schema.apikeys.expiresAt,
+      start: schema.apikeys.start,
       createdAt: schema.apikeys.createdAt,
-      creatorUserId: schema.apiKeyScopes.creatorUserId,
-      creatorName: schema.users.name,
-      creatorEmail: schema.users.email,
-      enabled: schema.apikeys.enabled,
-      revokedAt: schema.apiKeyScopes.revokedAt,
-      revokedReason: schema.apiKeyScopes.revokedReason,
+      expiresAt: schema.apikeys.expiresAt,
+      ownerID: schema.apiKeyScopes.creatorUserId,
+      owner: { name: schema.users.name, email: schema.users.email, image: schema.users.image },
       target: {
-        targetType: schema.apiKeyTargets.targetType,
         agentName: schema.apiKeyTargets.agentName,
         workflowName: schema.apiKeyTargets.workflowName,
       },
-      workspaceId: schema.workspaces.id,
-      workspaceName: schema.workspaces.name,
-      workspaceSlug: schema.workspaces.slug,
     })
     .from(schema.apiKeyScopes)
     .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
     .innerJoin(schema.users, eq(schema.users.id, schema.apiKeyScopes.creatorUserId))
-    .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.apiKeyScopes.workspaceId))
     .innerJoin(
       schema.apiKeyTargets,
       eq(schema.apiKeyTargets.apiKeyId, schema.apiKeyScopes.apiKeyId)
@@ -85,24 +122,40 @@ export async function listUserAPIKeysCachedQuery() {
     .where(
       and(
         eq(schema.apiKeyScopes.organizationId, auth.organizationId),
-        eq(schema.apiKeyScopes.creatorUserId, auth.userId),
-        inArray(schema.apikeys.configId, [agentAPIKeyConfigID, webhookAPIKeyConfigID])
+        eq(schema.apiKeyScopes.workspaceId, workspaceId),
+        isNull(schema.apiKeyScopes.revokedAt),
+        eq(schema.apikeys.configId, configId),
+        superadmin ? or(mine, reaching) : mine,
+        // The OpenCode create sheet offers the viewer's keys that don't reach the Agent yet.
+        configId === webhookAPIKeyConfigID ? reaching : undefined
       )
     )
-    .orderBy(desc(schema.apikeys.createdAt), desc(schema.apikeys.id))
+    .orderBy(
+      desc(schema.apikeys.createdAt),
+      desc(schema.apikeys.id),
+      asc(schema.apiKeyTargets.agentName),
+      asc(schema.apiKeyTargets.workflowName)
+    )
 
-  const now = Date.now()
-  const keys = new Map<string, UserAPIKey>()
-  for (const { target, ...key } of rows) {
+  const keys = new Map<string, APIKeyRow>()
+  for (const { target, ownerID, ...key } of rows) {
     const existing = keys.get(key.id)
     if (existing) {
-      existing.targets.push(target)
+      if (
+        target.agentName === resource.agentName &&
+        target.workflowName === resource.workflowName
+      ) {
+        existing.targets.unshift(target)
+      } else {
+        existing.targets.push(target)
+      }
       continue
     }
     keys.set(key.id, {
       ...key,
-      expired: key.expiresAt !== null && key.expiresAt.getTime() <= now,
-      revokedAt: key.revokedAt ? dayjs(key.revokedAt).toISOString() : null,
+      name: key.name ?? "API key",
+      owned: ownerID === auth.userId,
+      start: key.start ?? "",
       targets: [target],
     })
   }

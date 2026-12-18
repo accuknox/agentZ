@@ -49,8 +49,32 @@ spec:
                 port:
                   number: {{ $.Values.web.service.port }}
     {{- end }}
+    {{- with .Values.ingress.opencodeHost }}
+    - host: {{ . | quote }}
+      http:
+        paths:
+          - path: /auth/connect
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "web.fullname" $.Subcharts.web }}
+                port:
+                  number: {{ $.Values.web.service.port }}
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "gateway.fullname" $.Subcharts.gateway }}
+                port:
+                  number: {{ $.Values.gateway.service.opencodePort }}
+    {{- end }}
   {{- with .Values.ingress.tls }}
+  {{- $tls := deepCopy . }}
+  {{- with $.Values.ingress.opencodeHost }}
+  {{- $first := first $tls }}
+  {{- $_ := set $first "hosts" (append ($first.hosts | default list) . | uniq) }}
+  {{- end }}
   tls:
-    {{- toYaml . | nindent 4 }}
+    {{- toYaml $tls | nindent 4 }}
   {{- end }}
 {{- end }}

@@ -81,6 +81,14 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 	return r.ResponseWriter
 }
 
+// openCodeRoutes serves native OpenCode clients, which authenticate with Basic auth only.
+func (s *Service) openCodeRoutes() http.Handler {
+	r := chi.NewRouter()
+	r.Use(requestLog, s.tenantRequestWithAuth(s.resolveOpenCodePortAuth))
+	r.HandleFunc("/*", s.handleOpenCodeProxy)
+	return r
+}
+
 func (s *Service) routes() http.Handler {
 	r := chi.NewRouter()
 	r.Use(requestLog)
@@ -117,8 +125,8 @@ func (s *Service) routes() http.Handler {
 		MaxAge:           300,
 	})
 	openCode := r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s))
-	openCode.HandleFunc(opencodePrefix+"/{agentName}", s.handleOpenCodeProxy)
-	openCode.HandleFunc(opencodePrefix+"/{agentName}/*", s.handleOpenCodeProxy)
+	openCode.HandleFunc(opencodeAgentPath, s.handleOpenCodeProxy)
+	openCode.HandleFunc(opencodeAgentPath+"/*", s.handleOpenCodeProxy)
 
 	if s.cfg.DelegationNamespace != "" {
 		preflight := func(w http.ResponseWriter, _ *http.Request) {

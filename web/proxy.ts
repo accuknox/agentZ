@@ -17,6 +17,17 @@ import { signInURL } from "@/lib/sign-in-redirect"
  */
 export function proxy(request: NextRequest) {
   const path = request.nextUrl.pathname
+  if (path.startsWith("/auth/connect/")) {
+    const baseURL = process.env.OPENCODE_BASE_URL
+    if (!baseURL) return new NextResponse(null, { status: 404 })
+    const base = new URL(baseURL)
+    const port = base.port || (base.protocol === "https:" ? "443" : "80")
+    const host = (request.headers.get("host") ?? request.nextUrl.host).toLowerCase()
+    if (host !== base.host && host !== `${base.hostname}:${port}`) {
+      return new NextResponse(null, { status: 404 })
+    }
+    return NextResponse.next()
+  }
   if (
     path === "/api/mcp" ||
     path === "/api/inference/v1" ||

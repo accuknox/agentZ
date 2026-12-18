@@ -241,14 +241,13 @@ export function Results({
   const completed = rows.filter((row) =>
     ["completed", "error", "cancelled"].includes(row.state)
   ).length
-  const pending = ["queued", "running", "cancelling"].includes(evaluation.state)
+  const pending = ["queued", "running"].includes(evaluation.state)
   const queued = rows.filter((row) => row.state === "queued").length
   const running = rows.filter((row) => row.state === "running").length
   const judging = rows.filter((row) => row.state === "judging").length
   const waitingForMetrics = queued + running > 0
   let progressLabel = "Waiting to start"
-  if (evaluation.state === "cancelling") progressLabel = "Canceling"
-  else if (running && judging) progressLabel = "Running and judging"
+  if (running && judging) progressLabel = "Running and judging"
   else if (running) progressLabel = "Running workflows"
   else if (judging) progressLabel = "Judging executions"
   else if (rows.length > 0 && completed === rows.length) progressLabel = "Finalizing evaluation"

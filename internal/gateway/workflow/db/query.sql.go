@@ -24,9 +24,9 @@ WHERE id=(
     AND EXISTS (
       SELECT FROM agents a WHERE a.tenant_namespace=e.tenant_namespace AND a.agent_name=e.agent_name AND a.deleting_at IS NULL
     )
-    AND (e.cancel_requested OR e.delete_requested)=$2::boolean
+    AND e.delete_requested=$2::boolean
   ORDER BY e.lease_until FOR UPDATE SKIP LOCKED LIMIT 1
-) RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, cancel_requested, delete_requested, lease_token, lease_until, created_at, updated_at
+) RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at
 `
 
 type RunEvaluationClaimParams struct {
@@ -48,8 +48,8 @@ func (q *Queries) RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaim
 		&i.State,
 		&i.Request,
 		&i.Result,
-		&i.CancelRequested,
 		&i.DeleteRequested,
+		&i.JudgeKey,
 		&i.LeaseToken,
 		&i.LeaseUntil,
 		&i.CreatedAt,
@@ -65,7 +65,7 @@ WHERE EXISTS (
   SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.deleting_at IS NULL
   FOR KEY SHARE
 )
-ON CONFLICT (id) DO NOTHING RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, cancel_requested, delete_requested, lease_token, lease_until, created_at, updated_at
+ON CONFLICT (id) DO NOTHING RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at
 `
 
 type RunEvaluationCreateParams struct {
@@ -104,8 +104,8 @@ func (q *Queries) RunEvaluationCreate(ctx context.Context, arg RunEvaluationCrea
 		&i.State,
 		&i.Request,
 		&i.Result,
-		&i.CancelRequested,
 		&i.DeleteRequested,
+		&i.JudgeKey,
 		&i.LeaseToken,
 		&i.LeaseUntil,
 		&i.CreatedAt,
@@ -133,7 +133,7 @@ func (q *Queries) RunEvaluationDelete(ctx context.Context, arg RunEvaluationDele
 }
 
 const runEvaluationGet = `-- name: RunEvaluationGet :one
-SELECT id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, cancel_requested, delete_requested, lease_token, lease_until, created_at, updated_at FROM workflow_run_evaluations WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND NOT delete_requested
+SELECT id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at FROM workflow_run_evaluations WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND NOT delete_requested
 `
 
 type RunEvaluationGetParams struct {
@@ -162,8 +162,8 @@ func (q *Queries) RunEvaluationGet(ctx context.Context, arg RunEvaluationGetPara
 		&i.State,
 		&i.Request,
 		&i.Result,
-		&i.CancelRequested,
 		&i.DeleteRequested,
+		&i.JudgeKey,
 		&i.LeaseToken,
 		&i.LeaseUntil,
 		&i.CreatedAt,
@@ -173,7 +173,7 @@ func (q *Queries) RunEvaluationGet(ctx context.Context, arg RunEvaluationGetPara
 }
 
 const runEvaluationList = `-- name: RunEvaluationList :many
-SELECT (result - ARRAY['workflow', 'request', 'executions'] || jsonb_build_object('judge', result->'request'->'judge', 'state', CASE WHEN cancel_requested AND state <> 'cancelled' THEN 'cancelling' ELSE state END, 'executions',
+SELECT (result - ARRAY['workflow', 'request', 'executions'] || jsonb_build_object('judge', result->'request'->'judge', 'state', state, 'executions',
   (SELECT jsonb_agg(e - ARRAY['transcript', 'run']) FROM jsonb_array_elements(result->'executions') AS e)))::jsonb AS summary
 FROM workflow_run_evaluations WHERE tenant_namespace=$1 AND agent_name=$2 AND workflow_name=$3 AND NOT delete_requested
 ORDER BY created_at DESC LIMIT 50
@@ -207,7 +207,7 @@ func (q *Queries) RunEvaluationList(ctx context.Context, arg RunEvaluationListPa
 
 const runEvaluationRelease = `-- name: RunEvaluationRelease :exec
 UPDATE workflow_run_evaluations
-SET lease_token='', lease_until=now()+interval '1 second'
+SET lease_token='', lease_until=now()+interval '5 seconds'
 WHERE id=$1 AND lease_token=$2
 `
 
@@ -245,7 +245,7 @@ func (q *Queries) RunEvaluationRequestDeletion(ctx context.Context, arg RunEvalu
 }
 
 const runEvaluationRetryJudge = `-- name: RunEvaluationRetryJudge :execrows
-UPDATE workflow_run_evaluations SET result=$5, state='queued', lease_until=now(), updated_at=now()
+UPDATE workflow_run_evaluations SET result=$5, state='queued', judge_key=gen_random_uuid(), lease_until=now(), updated_at=now()
 WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND state='completed' AND updated_at=$6 AND NOT delete_requested
 `
 
@@ -276,17 +276,16 @@ func (q *Queries) RunEvaluationRetryJudge(ctx context.Context, arg RunEvaluation
 const runEvaluationSave = `-- name: RunEvaluationSave :execrows
 UPDATE workflow_run_evaluations SET
   result=$1,
-  state=CASE WHEN cancel_requested AND $2::text <> 'cancelled' THEN 'running' ELSE $2::text END,
+  state=$2,
   updated_at=now(),
-  lease_until=now()+CASE WHEN $3::boolean THEN interval '1 second' ELSE interval '3 minutes' END,
-  lease_token=CASE WHEN $3::boolean THEN '' ELSE lease_token END
-WHERE id=$4 AND lease_token=$5
+  lease_until=now()+interval '5 seconds',
+  lease_token=''
+WHERE id=$3 AND lease_token=$4
 `
 
 type RunEvaluationSaveParams struct {
 	Result     []byte    `json:"result"`
 	State      string    `json:"state"`
-	Release    bool      `json:"release"`
 	ID         uuid.UUID `json:"id"`
 	LeaseToken string    `json:"lease_token"`
 }
@@ -295,7 +294,6 @@ func (q *Queries) RunEvaluationSave(ctx context.Context, arg RunEvaluationSavePa
 	result, err := q.db.Exec(ctx, runEvaluationSave,
 		arg.Result,
 		arg.State,
-		arg.Release,
 		arg.ID,
 		arg.LeaseToken,
 	)
@@ -305,25 +303,8 @@ func (q *Queries) RunEvaluationSave(ctx context.Context, arg RunEvaluationSavePa
 	return result.RowsAffected(), nil
 }
 
-const runEvaluationStopped = `-- name: RunEvaluationStopped :one
-SELECT cancel_requested, delete_requested
-FROM workflow_run_evaluations WHERE id=$1
-`
-
-type RunEvaluationStoppedRow struct {
-	CancelRequested bool `json:"cancel_requested"`
-	DeleteRequested bool `json:"delete_requested"`
-}
-
-func (q *Queries) RunEvaluationStopped(ctx context.Context, id uuid.UUID) (RunEvaluationStoppedRow, error) {
-	row := q.db.QueryRow(ctx, runEvaluationStopped, id)
-	var i RunEvaluationStoppedRow
-	err := row.Scan(&i.CancelRequested, &i.DeleteRequested)
-	return i, err
-}
-
 const runEvaluationView = `-- name: RunEvaluationView :one
-SELECT state, cancel_requested,
+SELECT state,
   jsonb_set(result, '{executions}',
     (SELECT jsonb_agg(CASE WHEN e->>'run_name' = $1::text
       THEN e ELSE e - ARRAY['transcript', 'run'] END)
@@ -343,9 +324,8 @@ type RunEvaluationViewParams struct {
 }
 
 type RunEvaluationViewRow struct {
-	State           string `json:"state"`
-	CancelRequested bool   `json:"cancel_requested"`
-	Result          []byte `json:"result"`
+	State  string `json:"state"`
+	Result []byte `json:"result"`
 }
 
 func (q *Queries) RunEvaluationView(ctx context.Context, arg RunEvaluationViewParams) (RunEvaluationViewRow, error) {
@@ -357,7 +337,7 @@ func (q *Queries) RunEvaluationView(ctx context.Context, arg RunEvaluationViewPa
 		arg.WorkflowName,
 	)
 	var i RunEvaluationViewRow
-	err := row.Scan(&i.State, &i.CancelRequested, &i.Result)
+	err := row.Scan(&i.State, &i.Result)
 	return i, err
 }
 

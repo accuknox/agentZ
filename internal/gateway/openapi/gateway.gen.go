@@ -3363,11 +3363,10 @@ const (
 
 // Defines values for WorkflowEvaluationState.
 const (
-	WorkflowEvaluationStateCancelled  WorkflowEvaluationState = "cancelled"
-	WorkflowEvaluationStateCancelling WorkflowEvaluationState = "cancelling"
-	WorkflowEvaluationStateCompleted  WorkflowEvaluationState = "completed"
-	WorkflowEvaluationStateQueued     WorkflowEvaluationState = "queued"
-	WorkflowEvaluationStateRunning    WorkflowEvaluationState = "running"
+	WorkflowEvaluationStateCancelled WorkflowEvaluationState = "cancelled"
+	WorkflowEvaluationStateCompleted WorkflowEvaluationState = "completed"
+	WorkflowEvaluationStateQueued    WorkflowEvaluationState = "queued"
+	WorkflowEvaluationStateRunning   WorkflowEvaluationState = "running"
 )
 
 // Defines values for WorkflowInputStringFormat.

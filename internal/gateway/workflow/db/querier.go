@@ -6,8 +6,6 @@ package workflowdb
 
 import (
 	"context"
-
-	"github.com/google/uuid"
 )
 
 type Querier interface {
@@ -20,7 +18,6 @@ type Querier interface {
 	RunEvaluationRequestDeletion(ctx context.Context, arg RunEvaluationRequestDeletionParams) error
 	RunEvaluationRetryJudge(ctx context.Context, arg RunEvaluationRetryJudgeParams) (int64, error)
 	RunEvaluationSave(ctx context.Context, arg RunEvaluationSaveParams) (int64, error)
-	RunEvaluationStopped(ctx context.Context, id uuid.UUID) (RunEvaluationStoppedRow, error)
 	RunEvaluationView(ctx context.Context, arg RunEvaluationViewParams) (RunEvaluationViewRow, error)
 	WorkflowClearNodes(ctx context.Context, arg WorkflowClearNodesParams) error
 	WorkflowCreate(ctx context.Context, arg WorkflowCreateParams) (Workflow, error)

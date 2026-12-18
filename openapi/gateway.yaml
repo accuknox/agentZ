@@ -23758,7 +23758,6 @@ components:
       enum:
       - queued
       - running
-      - cancelling
       - completed
       - cancelled
       type: string

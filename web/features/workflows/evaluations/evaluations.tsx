@@ -63,7 +63,7 @@ import { Results, ResultsSkeleton } from "./results"
 
 const EvaluationForm = dynamic(() => import("./evaluation-form").then((m) => m.EvaluationForm))
 
-const unfinished: WorkflowEvaluationState[] = ["queued", "running", "cancelling"]
+const unfinished: WorkflowEvaluationState[] = ["queued", "running"]
 
 function EvaluationFormSkeleton({ retrying = false }: { retrying?: boolean }) {
   return (

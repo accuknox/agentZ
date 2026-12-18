@@ -362,8 +362,9 @@ func Serve(ctx context.Context, cfg Config) error {
 	for _, job := range backgroundJobs {
 		workers.Go(func() { job(runCtx) })
 	}
-	// Reserve a cleanup worker so judge requests cannot delay deletion.
-	cleanupModes := []bool{false, true}
+	// One slow agent holds a worker for up to a step's timeout, so a second
+	// keeps other evaluations moving. Cleanup has its own so neither delays deletion.
+	cleanupModes := []bool{false, false, true}
 	for _, cleanup := range cleanupModes {
 		workers.Go(func() { svc.runEvaluations(runCtx, cleanup) })
 	}

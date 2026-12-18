@@ -78,8 +78,8 @@ type WorkflowRunEvaluation struct {
 	State           string    `json:"state"`
 	Request         []byte    `json:"request"`
 	Result          []byte    `json:"result"`
-	CancelRequested bool      `json:"cancel_requested"`
 	DeleteRequested bool      `json:"delete_requested"`
+	JudgeKey        uuid.UUID `json:"judge_key"`
 	LeaseToken      string    `json:"lease_token"`
 	LeaseUntil      time.Time `json:"lease_until"`
 	CreatedAt       time.Time `json:"created_at"`

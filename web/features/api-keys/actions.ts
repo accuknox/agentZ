@@ -123,16 +123,12 @@ export async function revokeAPIKeyFormAction(_: FormState, formData: FormData): 
       )
       .for("update")
       .limit(1)
-    const owned = key?.creatorUserId === authContext.userId
-    if (
-      !key ||
-      (!owned && !(await isActiveSuperadmin(tx, authContext.organizationId, authContext.userId)))
-    ) {
+    if (!key) return "not-found" as const
+    const owned = key.creatorUserId === authContext.userId
+    if (!owned && !(await isActiveSuperadmin(tx, authContext.organizationId, authContext.userId))) {
       return "not-found" as const
     }
-    if (key.revokedAt) {
-      return "revoked" as const
-    }
+    if (key.revokedAt) return "revoked" as const
 
     const now = dayjs().toDate()
     await tx

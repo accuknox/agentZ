@@ -18,11 +18,10 @@ type APIKeyTargetSelection =
   | { type: "agent"; agentNames: string[] }
   | { type: "webhook"; workflows: Array<{ agentName: string; workflowName: string }> }
 
-type APIKeyTarget = {
-  targetType: "agent" | "workflow"
-  agentName: string
-  workflowName: string
-}
+type APIKeyTarget = Pick<
+  typeof schema.apiKeyTargets.$inferSelect,
+  "targetType" | "agentName" | "workflowName"
+>
 
 const targetCheckFailed = {
   code: "API_KEY_CREATE_FAILED",
@@ -329,13 +328,13 @@ export async function setAPIKeyTargets(
     const checked = await checkAPIKeyTargets(
       owner,
       workspaceId,
-      key.type === "agent"
-        ? { type: "agent", agentNames: added.map((target) => target.agentName) }
-        : { type: "webhook", workflows: added }
+      webhook
+        ? { type: "webhook", workflows: added }
+        : { type: "agent", agentNames: added.map((target) => target.agentName) }
     )
     if (checked.error) return { error: checked.error }
   }
-  const targetType: APIKeyTarget["targetType"] = key.type === "agent" ? "agent" : "workflow"
+  const targetType: APIKeyTarget["targetType"] = webhook ? "workflow" : "agent"
   const addedAgents = [...new Set(added.map((target) => target.agentName))]
 
   try {

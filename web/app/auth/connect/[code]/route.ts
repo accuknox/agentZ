@@ -36,7 +36,10 @@ async function redeemPairing(code: string) {
 
   try {
     return await db.transaction(async (tx) => {
-      const consumed = await tx.delete(pairings).where(unexpired).returning()
+      const consumed = await tx
+        .delete(pairings)
+        .where(unexpired)
+        .returning({ codeHash: pairings.codeHash })
       if (!consumed.length) return null
       const key = await insertAPIKey(tx, creator, workspaceId, input, checked.targets)
       return key.secret

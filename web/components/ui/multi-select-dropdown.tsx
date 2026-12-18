@@ -116,15 +116,15 @@ function MultiSelectDropdown({
     customValue.length > 0 &&
     !selectedValues.has(customValue) &&
     !options.some((option) => option.value === customValue)
-  const selectedOptions =
-    value.length <= 2 ? value.map((item) => options.find((option) => option.value === item)) : []
-  const wrapLabels = selectedOptions.some((option) => option?.selectedLabel)
+  const wrapLabels =
+    value.length <= 2 &&
+    options.some((option) => option.selectedLabel && selectedValues.has(option.value))
   const triggerLabel =
     value.length === 0
       ? placeholder
-      : selectedOptions.length > 0
-        ? selectedOptions.map((option, index) => {
-            const item = value[index]
+      : value.length <= 2
+        ? value.map((item, index) => {
+            const option = options.find((option) => option.value === item)
             if (!option) {
               return (
                 <Fragment key={item}>

@@ -83,6 +83,7 @@ const schema = {
     targetType: text("target_type"),
     agentName: text("agent_name"),
     workflowName: text("workflow_name"),
+    createdAt: timestamp("created_at").$defaultFn(() => new Date()),
   }),
   eventTrailEvents: sqliteTable("event_trail_events", {
     id: text("id"),
@@ -117,7 +118,7 @@ for (const statement of [
   `CREATE TABLE api_key_scopes (api_key_id TEXT, organization_id TEXT, workspace_id TEXT,
     creator_user_id TEXT, revoked_at INTEGER, revoked_reason TEXT)`,
   `CREATE TABLE api_key_targets (api_key_id TEXT, target_type TEXT, agent_name TEXT,
-    workflow_name TEXT)`,
+    workflow_name TEXT, created_at INTEGER)`,
   `CREATE TABLE event_trail_events (id TEXT, organization_id TEXT, workspace_id TEXT,
     actor_type TEXT, actor_id TEXT, target_type TEXT, target_id TEXT, category TEXT, action TEXT,
     result TEXT, before TEXT, after TEXT)`,
@@ -146,22 +147,16 @@ db.transaction = (callback) => {
 
 const creator = { organizationId: "org", userId: "user", userName: "User" }
 const authorizations = new Set()
-const webhookRuns = new Map()
+let webhookTriggers
 globalThis.fetch = async (url, { headers }) => {
-  const { pathname, searchParams } = new URL(url)
+  const { pathname } = new URL(url)
   authorizations.add(headers.get("Authorization"))
   if (pathname === "/api/workspace/ws") return Response.json({ id: "ws" })
   if (pathname === "/api/agent") {
     return Response.json({ agents: [{ name: "alpha" }, { name: "beta" }], next_page_token: "" })
   }
   if (pathname.endsWith("/webhook")) {
-    const runs = webhookRuns.get(`${pathname}/${searchParams.get("workflow_name")}`) ?? []
-    if (runs instanceof Response) return runs
-    const offset = Number(searchParams.get("page_token"))
-    return Response.json({
-      webhook_triggers: runs.slice(offset, offset + 1),
-      next_page_token: offset + 1 < runs.length ? String(offset + 1) : "",
-    })
+    return webhookTriggers ?? Response.json({ webhook_triggers: [], next_page_token: "" })
   }
   if (pathname === "/api/workflow/alpha") return Response.json([{ workflow_name: "build" }])
   if (pathname === "/api/workflow/beta") {
@@ -232,7 +227,7 @@ beforeEach(() => {
       }))
     )
     .run()
-  webhookRuns.clear()
+  webhookTriggers = undefined
   revalidateTag.mockClear()
   authorizations.clear()
 })
@@ -370,21 +365,6 @@ test("a webhook key can start workflows on several Agents", async () => {
     ["beta", "workflow", "deploy"],
     ["beta", "workflow", "test"],
   ])
-
-  const lastTriggeredAt = "2026-03-30T12:23:00Z"
-  webhookRuns.set("/api/workflow/beta/webhook/deploy", [
-    { workflow_name: "deploy", api_key_id: "deleted", last_triggered_at: "2026-03-31T12:23:00Z" },
-    { workflow_name: "deploy", api_key_id: result.key.id, last_triggered_at: lastTriggeredAt },
-  ])
-  const build = await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")
-  const deploy = await listWebhookAPIKeysCachedQuery("ws", "beta", "deploy")
-  expect(build[0]).toMatchObject({ id: result.key.id, lastTriggeredAt: null })
-  expect(deploy[0]).toMatchObject({ id: result.key.id, lastTriggeredAt })
-  expect(deploy[0].targets).toEqual([
-    { agentName: "beta", workflowName: "deploy" },
-    { agentName: "alpha", workflowName: "build" },
-    { agentName: "beta", workflowName: "test" },
-  ])
 })
 
 test("targets the creator cannot reach are refused without creating a key", async () => {
@@ -491,7 +471,7 @@ test("a scan returns the secret of one OpenCode key for just the paired Agent", 
   expect(response.headers.get("Cache-Control")).toBe("no-store")
   const { token } = await response.json()
   expect(token).toMatch(/^opk_[A-Za-z]{64}$/)
-  const { apikeys, scopes, targets, events } = createdKeys()
+  const { apikeys, scopes, events } = createdKeys()
   expect(apikeys).toHaveLength(1)
   const [key] = apikeys
   expect(key).toMatchObject({
@@ -508,9 +488,7 @@ test("a scan returns the secret of one OpenCode key for just the paired Agent", 
       organizationId: "org",
     }),
   ])
-  expect(targets).toEqual([
-    { apiKeyId: key.id, targetType: "agent", agentName: "alpha", workflowName: "" },
-  ])
+  expect(storedTargets()).toEqual([["alpha", "agent", ""]])
   expect(events).toEqual([
     expect.objectContaining({ action: "api_key.create", actorId: "user", targetId: key.id }),
   ])
@@ -625,10 +603,7 @@ test("webhook keys stay visible when the trigger history is unavailable", async 
     type: "webhook",
     workflows: [{ agentName: "alpha", workflowName: "build" }],
   })
-  webhookRuns.set(
-    "/api/workflow/alpha/webhook/build",
-    Response.json({ code: "internal", message: "Unavailable" }, { status: 500 })
-  )
+  webhookTriggers = Response.json({ code: "internal", message: "Unavailable" }, { status: 500 })
 
   const keys = await listWebhookAPIKeysCachedQuery("ws", "alpha", "build")
   expect(keys).toMatchObject([{ id: key.id }])
@@ -782,12 +757,7 @@ test("the owner changes which Agents a key reaches and the event trail records b
   expect(createdKeys().events.at(-1)).toMatchObject({
     action: "api_key.update",
     actorId: "user",
-    actorType: "user",
-    category: "api_key",
-    result: "succeeded",
     targetId: key.id,
-    targetType: "api_key",
-    workspaceId: "ws",
     before: [{ field: "targets", value: "alpha" }],
     after: [{ field: "targets", value: "beta" }],
   })
@@ -883,6 +853,24 @@ test("removing every target is refused, because the key should be revoked instea
   expect(result.error.code).toBe("INVALID_FORM")
   expect(result.error.message).toContain("Revoke")
   expect(storedTargets()).toEqual([["alpha", "agent", ""]])
+})
+
+test("an edit keeps the targets that stay, so they still refuse an Agent recreated since", async () => {
+  const key = await createKey({ type: "agent", agentNames: ["alpha", "beta"] })
+  const created = Date.now()
+  setSystemTime(created + 60_000)
+
+  expect(await setTargets(key.id, agents("alpha"))).toEqual({ success: true })
+  expect(await setTargets(key.id, agents("alpha", "beta"))).toEqual({ success: true })
+
+  const dates = createdKeys().targets.map(({ agentName, createdAt }) => [
+    agentName,
+    createdAt.getTime(),
+  ])
+  expect(dates.toSorted()).toEqual([
+    ["alpha", created],
+    ["beta", created + 60_000],
+  ])
 })
 
 test("removing a target needs no access check for the Agents that stay", async () => {

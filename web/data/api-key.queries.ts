@@ -124,24 +124,20 @@ async function listAPIKeys(
   const keys = new Map<string, APIKeyRow>()
   for (const { target, ownerID, ...key } of rows) {
     const existing = keys.get(key.id)
-    if (existing) {
-      if (
-        target.agentName === resource.agentName &&
-        target.workflowName === resource.workflowName
-      ) {
-        existing.targets.unshift(target)
-      } else {
-        existing.targets.push(target)
-      }
+    if (!existing) {
+      keys.set(key.id, {
+        ...key,
+        name: key.name ?? "API key",
+        owned: ownerID === auth.userId,
+        start: key.start ?? "",
+        targets: [target],
+      })
       continue
     }
-    keys.set(key.id, {
-      ...key,
-      name: key.name ?? "API key",
-      owned: ownerID === auth.userId,
-      start: key.start ?? "",
-      targets: [target],
-    })
+    const current =
+      target.agentName === resource.agentName && target.workflowName === resource.workflowName
+    if (current) existing.targets.unshift(target)
+    else existing.targets.push(target)
   }
   return [...keys.values()]
 }

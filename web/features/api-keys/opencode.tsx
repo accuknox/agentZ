@@ -134,7 +134,7 @@ function OpenCodeSetup({
   secret?: string
 }) {
   const [os, setOS] = useState<"unix" | "windows">("unix")
-  if (connectionType === "desktop")
+  if (connectionType === "desktop") {
     return (
       <>
         <Field>
@@ -157,6 +157,7 @@ function OpenCodeSetup({
         </Field>
       </>
     )
+  }
 
   const password = secret ?? "<your key>"
   const connect =
@@ -240,9 +241,7 @@ function KeySourceField({
                   <span className="text-muted-foreground">
                     {reachesAgent(key, agentName)
                       ? `Already reaches ${agentName}`
-                      : key.targets.length === 1
-                        ? "1 Agent"
-                        : `${key.targets.length} Agents`}
+                      : `${key.targets.length} ${key.targets.length === 1 ? "Agent" : "Agents"}`}
                   </span>
                 </SelectItem>
               ))}
@@ -411,7 +410,8 @@ export function CreateOpenCodeKeySheet({
             onRenew={create}
             onClose={onClose}
           />
-        ) : state.phase === "done" ? (
+        ) : null}
+        {state.phase === "done" ? (
           <>
             <SheetBody>
               <FieldGroup>
@@ -429,7 +429,8 @@ export function CreateOpenCodeKeySheet({
               </Button>
             </SheetFooter>
           </>
-        ) : (
+        ) : null}
+        {state.phase === "form" ? (
           <form className="flex min-h-0 flex-1 flex-col" onSubmit={submit} noValidate>
             <SheetBody>
               <FieldGroup>
@@ -477,7 +478,7 @@ export function CreateOpenCodeKeySheet({
               </LoadingButton>
             </SheetFooter>
           </form>
-        )}
+        ) : null}
       </SheetContent>
     </Sheet>
   )

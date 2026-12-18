@@ -314,8 +314,7 @@ async function resolveSelection(
   state.subject = { kind: "agent", name: agent.name }
   if (!isLens) return state
 
-  // Hosted MCP activity is agent-wide. Its transport IDs are not
-  // conversations.
+  // Hosted MCP activity is agent-wide. Its transport IDs are not conversations.
   if (page === "lens/mcp" && workspace.workspace.type !== "coding") {
     delete state.requested.session_id
     return state

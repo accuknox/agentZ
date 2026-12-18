@@ -9,7 +9,7 @@ import Link from "next/link"
 import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { keepPreviousData, queryOptions, useQuery } from "@tanstack/react-query"
 import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
-import { LayoutDashboard, RefreshCw, CircleAlert } from "lucide-react"
+import { ArrowLeft, ArrowRight, LayoutDashboard, RefreshCw, CircleAlert } from "lucide-react"
 import {
   listDashboardTableRows,
   queryDashboard,
@@ -27,7 +27,6 @@ import {
   adminTableFeatures,
   type AdminTableFeatures,
 } from "@/components/admin-data-grid"
-import { TablePagination } from "@/components/table-pagination"
 import { Button } from "@/components/ui/button"
 import { useDateRangeLabel } from "@/features/preferences/use-local-time"
 import { DateRangePicker } from "@/components/ui/calendar"
@@ -46,7 +45,8 @@ import { cn } from "@/lib/utils"
 import {
   DashboardTableSkeleton,
   DashboardWidgetBodySkeleton,
-  dashboardWidgetWidthClasses,
+  dashboardGridClass,
+  DashboardWidgetFrame,
 } from "./dashboard-skeleton"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { RequestError } from "@/components/request-error"
@@ -222,9 +222,9 @@ export function DashboardView({
           }}
         />
       ) : null}
-      <div className="grid grid-cols-12 gap-2 bg-muted/30 p-2">
+      <div className={dashboardGridClass}>
         {dashboard.widgets.map((widget) => (
-          <Widget
+          <DashboardWidgetCard
             key={widget.name}
             dashboard={dashboard}
             from={from}
@@ -241,7 +241,7 @@ export function DashboardView({
   )
 }
 
-function Widget({
+export const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
   dashboard,
   from,
   pending,
@@ -282,34 +282,32 @@ function Widget({
       />
     )
   } else if (pending) {
-    body = <DashboardWidgetBodySkeleton />
+    body = null
   } else if (!result || result.status === "empty") {
     body = (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
         No data
       </div>
     )
+  } else if (result.status !== "ok") {
+    body = <WidgetError message={result.error?.message} />
   } else {
     body = <DashboardChart widget={widget} result={result} />
   }
 
   return (
-    <section
-      aria-busy={pending}
-      className={cn(
-        "flex min-w-0 flex-col overflow-hidden rounded-lg border bg-card",
-        widget.kind === "gauge" ? "h-56" : "h-80",
-        widget.kind !== "scatter" && "[content-visibility:auto]",
-        dashboardWidgetWidthClasses[widget.width]
-      )}
-    >
-      <header className="flex h-11 shrink-0 items-center border-b px-4">
-        <h2 className="truncate text-sm font-medium">{widget.title}</h2>
-      </header>
-      <div className={cn("min-h-0 min-w-0 flex-1 overflow-auto", widget.kind !== "table" && "p-3")}>
-        {body}
-      </div>
-    </section>
+    <DashboardWidgetFrame widget={widget} pending={pending && widget.kind !== "table"}>
+      {body}
+    </DashboardWidgetFrame>
+  )
+})
+
+function WidgetError({ message }: { message?: string }) {
+  return (
+    <Alert variant="destructive" className="p-4">
+      <CircleAlert aria-hidden="true" />
+      <AlertDescription>{message ?? "Could not load widget data."}</AlertDescription>
+    </Alert>
   )
 }
 
@@ -474,37 +472,55 @@ function DashboardTable({
       />
     )
 
+  const previous = !query.isFetching && pageTokens.length > 1
+  const next = !query.isFetching && data?.next_page_token
   return (
-    <AdminDataGrid
-      ariaLabel={widget.title}
-      className="h-full gap-0 [&_[data-slot=table-head]]:h-8 [&_[data-slot=table-head]]:px-4 [&>nav]:h-14 [&>nav]:shrink-0"
-      emptyState={
-        <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-          {query.error || data?.error ? (
-            <Alert variant="destructive" className="p-4">
-              <CircleAlert aria-hidden="true" />
-              <AlertDescription>{query.error?.message ?? data?.error?.message}</AlertDescription>
-            </Alert>
-          ) : (
-            "No data"
-          )}
-        </div>
-      }
-      layout={layout}
-      pagination={
-        data ? (
-          <TablePagination
-            canGoNext={data.next_page_token !== ""}
-            canGoPrevious={pageTokens.length > 1}
-            goNext={() => setPageTokens((tokens) => [...tokens, data.next_page_token])}
-            goPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
-            pending={query.isFetching}
-          />
-        ) : null
-      }
-      rows={rows}
-      table={table}
-      viewportClassName="min-h-0 flex-1 overflow-y-auto"
-    />
+    <div className="flex h-full flex-col" aria-busy={query.isFetching}>
+      {query.error || data?.status === "query_failed" || data?.status === "limit_exceeded" ? (
+        <WidgetError message={query.error?.message ?? data?.error?.message} />
+      ) : null}
+      <AdminDataGrid
+        ariaLabel={widget.title}
+        className="min-h-0 flex-1 gap-0"
+        tableClassName="tabular-nums [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-muted [&_td]:h-9 [&_td]:text-[13px]"
+        emptyState={
+          data?.status === "empty" || data?.status === "ok" ? (
+            <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+              No data
+            </div>
+          ) : null
+        }
+        layout={layout}
+        rows={rows}
+        table={table}
+        viewportClassName="min-h-0 flex-1 overflow-y-auto"
+      />
+      {data && (pageTokens.length > 1 || data.next_page_token) ? (
+        <nav
+          aria-label="Table pagination"
+          className="flex h-11 shrink-0 items-center gap-1 px-2 text-xs tabular-nums [&_button[aria-disabled=true]]:opacity-50"
+        >
+          <span className="mr-auto pl-2 text-muted-foreground">Page {pageTokens.length}</span>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-disabled={!previous}
+            onClick={previous ? () => setPageTokens((tokens) => tokens.slice(0, -1)) : undefined}
+          >
+            <ArrowLeft data-icon="inline-start" />
+            Previous
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-disabled={!next}
+            onClick={next ? () => setPageTokens((tokens) => [...tokens, next]) : undefined}
+          >
+            Next
+            <ArrowRight data-icon="inline-end" />
+          </Button>
+        </nav>
+      ) : null}
+    </div>
   )
 }

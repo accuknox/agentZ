@@ -76,7 +76,7 @@ async function Header({
   if (!agent) return missingRoute()
 
   const root = `${workspacePath}/agents/${encodeURIComponent(agentName)}` as const
-  const tabs: RouteTab<`${typeof root}${"" | "/ownership" | "/sharing" | "/tools" | "/connect"}`>[] =
+  const tabs: RouteTab<`${typeof root}${"" | "/ownership" | "/sharing" | "/tools" | "/compute" | "/connect"}`>[] =
     [{ href: root, label: "Summary" }]
   if (agent.capabilities.manage_ownership) {
     tabs.push({ href: `${root}/ownership`, label: "Ownership" })
@@ -86,6 +86,7 @@ async function Header({
   }
   if (agent.capabilities.use) {
     tabs.push({ href: `${root}/tools`, label: "Tools" })
+    if (agent.capabilities.compute) tabs.push({ href: `${root}/compute`, label: "Compute" })
     tabs.push({ href: `${root}/connect`, label: "Connect" })
   }
   const canViewTraces = scope.workspace.capabilities.observability.read

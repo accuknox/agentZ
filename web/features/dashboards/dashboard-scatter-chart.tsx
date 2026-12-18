@@ -3,7 +3,6 @@
 import * as React from "react"
 import {
   Chart as CanvasChart,
-  Legend as CanvasLegend,
   LinearScale,
   PointElement,
   ScatterController,
@@ -13,13 +12,14 @@ import {
 } from "chart.js"
 import { chartTooltipStyle, chartColorProperty } from "@/components/ui/chart"
 import type {
+  DashboardScatterAxis,
   DashboardScatterAxes,
   DashboardScatterPoint,
   DashboardWidget,
   DashboardWidgetQueryResult,
 } from "@/lib/gateway/client"
 
-CanvasChart.register(ScatterController, PointElement, LinearScale, CanvasLegend, CanvasTooltip)
+CanvasChart.register(ScatterController, PointElement, LinearScale, CanvasTooltip)
 
 export default function DashboardScatterChart({
   axes,
@@ -36,28 +36,36 @@ export default function DashboardScatterChart({
   const containerRef = React.useRef<HTMLDivElement>(null)
   const tooltipRef = React.useRef<HTMLDivElement>(null)
 
+  const titleRef = React.useRef<HTMLDivElement>(null)
+  const xRef = React.useRef<HTMLSpanElement>(null)
+  const yRef = React.useRef<HTMLSpanElement>(null)
+
   React.useEffect(() => {
     const canvas = canvasRef.current
     const container = containerRef.current
     const tooltipElement = tooltipRef.current
-    if (!canvas || !container || !tooltipElement) return
-
-    const title = document.createElement("div")
-    title.className = "mb-2 font-medium"
-    const coordinates = document.createElement("div")
-    coordinates.className = "grid grid-cols-[auto_1fr] gap-x-3 tabular-nums"
-    const xLabel = document.createElement("span")
-    xLabel.className = "text-muted-foreground"
-    const xValue = document.createElement("span")
-    xValue.className = "text-right"
-    const yLabel = document.createElement("span")
-    yLabel.className = "text-muted-foreground"
-    const yValue = document.createElement("span")
-    yValue.className = "text-right"
-    coordinates.append(xLabel, xValue, yLabel, yValue)
-    tooltipElement.replaceChildren(title, coordinates)
+    const title = titleRef.current
+    const xValue = xRef.current
+    const yValue = yRef.current
+    if (!canvas || !container || !tooltipElement || !title || !xValue || !yValue) return
 
     const style = getComputedStyle(canvas)
+    const axis = ({ label, unit }: DashboardScatterAxis) => ({
+      border: { display: false },
+      ticks: {
+        color: style.getPropertyValue("--muted-foreground"),
+        maxTicksLimit: 6,
+        font: { size: 11 },
+      },
+      grid: { color: style.getPropertyValue("--border") },
+      title: {
+        display: true,
+        text: unit ? `${label} (${unit})` : label,
+        color: style.getPropertyValue("--muted-foreground"),
+        padding: 2,
+      },
+    })
+    const format = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 8 })
     const datasets: ChartDataset<"scatter", DashboardScatterPoint[]>[] = widget.series.map(
       (series, index) => ({
         backgroundColor: style.getPropertyValue(chartColorProperty(index)),
@@ -72,24 +80,14 @@ export default function DashboardScatterChart({
       data: { datasets },
       options: {
         animation: false,
-        borderColor: style.getPropertyValue("--border"),
-        color: style.getPropertyValue("--muted-foreground"),
         maintainAspectRatio: false,
         parsing: false,
         // Chart.js still renders every observer tick when resizeDelay is set.
         responsive: false,
         plugins: {
-          legend: {
-            labels: {
-              boxHeight: 8,
-              boxWidth: 8,
-              padding: 12,
-              usePointStyle: true,
-            },
-          },
           tooltip: {
             enabled: false,
-            external: ({ tooltip }) => {
+            external: ({ tooltip, chart }) => {
               const item = tooltip.opacity === 0 ? undefined : tooltip.dataPoints[0]
               const point = item && datasets[item.datasetIndex]?.data[item.dataIndex]
               if (!point) {
@@ -97,29 +95,19 @@ export default function DashboardScatterChart({
                 return
               }
 
-              title.hidden = !point.label
-              title.textContent = point.label ?? ""
-              xLabel.textContent = `${axes.x.label}:`
-              xValue.textContent = `${point.x}${axes.x.unit ?? ""}`
-              yLabel.textContent = `${axes.y.label}:`
-              yValue.textContent = `${point.y}${axes.y.unit ?? ""}`
+              title.textContent = [item.dataset.label, point.label].filter(Boolean).join(" · ")
+              xValue.textContent = format.format(point.x)
+              yValue.textContent = format.format(point.y)
+              tooltipElement.hidden = false
               tooltipElement.style.left = `${tooltip.caretX}px`
               tooltipElement.style.top = `${tooltip.caretY}px`
-              const translateX = { left: "0", center: "-50%", right: "-100%" }[tooltip.xAlign]
-              const translateY = tooltip.yAlign === "top" ? "8px" : "calc(-100% - 8px)"
-              tooltipElement.style.transform = `translate(${translateX}, ${translateY})`
-              tooltipElement.hidden = false
+              const x = (-100 * tooltip.caretX) / chart.width
+              const y = tooltip.caretY < chart.height / 2 ? "10px" : "calc(-100% - 10px)"
+              tooltipElement.style.transform = `translate(${x}%, ${y})`
             },
           },
         },
-        scales: {
-          x: {
-            border: { display: false },
-          },
-          y: {
-            border: { display: false },
-          },
-        },
+        scales: { x: axis(axes.x), y: axis(axes.y) },
       },
     }
     const chart = new CanvasChart(canvas, config)
@@ -186,11 +174,9 @@ export default function DashboardScatterChart({
       { rootMargin: `${container.clientHeight}px 0px` }
     )
     const themeObserver = new MutationObserver(() => {
-      const nextStyle = getComputedStyle(canvas)
-      chart.options.borderColor = nextStyle.getPropertyValue("--border")
-      chart.options.color = nextStyle.getPropertyValue("--muted-foreground")
+      chart.options.scales = { x: axis(axes.x), y: axis(axes.y) }
       for (const [index, dataset] of chart.data.datasets.entries()) {
-        dataset.backgroundColor = nextStyle.getPropertyValue(chartColorProperty(index))
+        dataset.backgroundColor = style.getPropertyValue(chartColorProperty(index))
       }
       themePending = true
       if (!nearViewport) return
@@ -212,7 +198,7 @@ export default function DashboardScatterChart({
       themeObserver.disconnect()
       window.removeEventListener("resize", handleWindowResize)
       chart.destroy()
-      tooltipElement.replaceChildren()
+      tooltipElement.hidden = true
     }
   }, [axes, resizeDebounce, result.scatter, widget])
 
@@ -226,12 +212,26 @@ export default function DashboardScatterChart({
       />
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute z-10 border text-xs"
+        className="pointer-events-none absolute z-10 w-max max-w-full border text-xs tabular-nums"
         data-slot="dashboard-scatter-tooltip"
         hidden
         ref={tooltipRef}
         style={chartTooltipStyle}
-      />
+      >
+        <div ref={titleRef} className="mb-1 truncate font-medium" />
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-1">
+          <span className="truncate text-muted-foreground">{axes.x.label}</span>
+          <span className="text-right">
+            <span ref={xRef} />
+            {axes.x.unit}
+          </span>
+          <span className="truncate text-muted-foreground">{axes.y.label}</span>
+          <span className="text-right">
+            <span ref={yRef} />
+            {axes.y.unit}
+          </span>
+        </div>
+      </div>
     </div>
   )
 }

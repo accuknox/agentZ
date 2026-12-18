@@ -468,6 +468,12 @@ type openCodeEventData struct {
 	SessionID string `json:"sessionID"`
 }
 
+// openCodeEventRead is one frame or error read from an Agent's event stream.
+type openCodeEventRead struct {
+	frame sse.Event
+	err   error
+}
+
 // streamOpenCodeEvents relays the agent's event stream. v2 has one stream for
 // every location, so Coding clients only receive their own checkout's events.
 func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, target *url.URL, access resourceAccess, agentName string) {
@@ -505,15 +511,11 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding {
 		directory = path.Clean(r.URL.Query().Get(opencodeLocationQuery))
 	}
-	type read struct {
-		frame sse.Event
-		err   error
-	}
-	reads := make(chan read)
+	reads := make(chan openCodeEventRead)
 	go func() {
 		defer close(reads)
 		for frame, err := range sse.Read(resp.Body, &sse.ReadConfig{MaxEventSize: opencodeProxyBodyLimitBytes}) {
-			reads <- read{frame, err}
+			reads <- openCodeEventRead{frame, err}
 		}
 	}()
 	// Closing the body ends a pending read and draining ends a pending send,

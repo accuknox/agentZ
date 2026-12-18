@@ -87,23 +87,17 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter {
 // own clients, such as the desktop app's oc://renderer.
 var openCodeClientOrigin = regexp.MustCompile(`^(oc://renderer|tauri://localhost|https?://tauri\.localhost|http://(localhost|127\.0\.0\.1):[0-9]+|https://([a-z0-9-]+\.)*opencode\.ai)$`)
 
-func corsOptions(allowed func(*http.Request, string) bool) cors.Options {
-	return cors.Options{
-		AllowOriginFunc:  allowed,
+// corsHandler answers preflights before authentication, since browsers send them without
+// credentials.
+func corsHandler(allowed func(origin string) bool) func(http.Handler) http.Handler {
+	return cors.Handler(cors.Options{
+		AllowOriginFunc:  func(_ *http.Request, origin string) bool { return allowed(origin) },
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"*"},
 		ExposedHeaders:   []string{"X-Next-Cursor"},
 		AllowCredentials: false,
 		MaxAge:           300,
-	}
-}
-
-// openCodeCORS answers preflights before authentication, since browsers send
-// them without credentials.
-func (s *Service) openCodeCORS() func(http.Handler) http.Handler {
-	return cors.Handler(corsOptions(func(_ *http.Request, origin string) bool {
-		return s.openCodeOrigin(origin)
-	}))
+	})
 }
 
 func (s *Service) openCodeOrigin(origin string) bool {
@@ -113,7 +107,7 @@ func (s *Service) openCodeOrigin(origin string) bool {
 // openCodeRoutes serves native OpenCode clients, which authenticate with Basic auth only.
 func (s *Service) openCodeRoutes() http.Handler {
 	r := chi.NewRouter()
-	r.Use(requestLog, s.openCodeCORS(), s.tenantRequestWithAuth(s.withOpenCodeTicket(s.resolveOpenCodePortAuth)))
+	r.Use(requestLog, corsHandler(s.openCodeOrigin), s.tenantRequestWithAuth(s.withOpenCodeTicket(s.resolveOpenCodePortAuth)))
 	r.HandleFunc("/*", s.handleOpenCodeProxy)
 	return r
 }
@@ -145,10 +139,10 @@ func (s *Service) routes() http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	})
-	managementCORS := cors.Handler(corsOptions(func(_ *http.Request, origin string) bool {
+	managementCORS := corsHandler(func(origin string) bool {
 		return slices.Contains(s.cfg.AllowedWebOrigins, origin)
-	}))
-	openCode := r.With(s.openCodeCORS(), s.ptyWebsocketAuth, s.tenantRequestWithAuth(s.withOpenCodeTicket(s.resolveRequestAuth)))
+	})
+	openCode := r.With(corsHandler(s.openCodeOrigin), s.ptyWebsocketAuth, s.tenantRequestWithAuth(s.withOpenCodeTicket(s.resolveRequestAuth)))
 	openCode.HandleFunc(opencodeAgentPath, s.handleOpenCodeProxy)
 	openCode.HandleFunc(opencodeAgentPath+"/*", s.handleOpenCodeProxy)
 

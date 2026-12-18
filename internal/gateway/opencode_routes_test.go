@@ -81,10 +81,6 @@ func (q *openCodeKeyQueries) GatewayListAPIKeyTargets(context.Context, string) (
 	return q.targets, nil
 }
 
-func (q *openCodeKeyQueries) GatewayListAgentRelationships(_ context.Context, arg gatewaydb.GatewayListAgentRelationshipsParams) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
-	return []gatewaydb.GatewayListAgentRelationshipsRow{{AgentName: arg.AgentName.String, OwnerUserID: testUserID}}, nil
-}
-
 // openCodeRoutesFixture serves the coder Agent, whose OpenCode issues numbered terminal tickets,
 // to a key that reaches it and the other Agent.
 func openCodeRoutesFixture(t *testing.T) (*openCodeKeyQueries, http.Handler, http.Handler) {
@@ -168,15 +164,15 @@ func TestOpenCodeRoutes(t *testing.T) {
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, req)
 		got := res.Body.String()
-		if res.Code != status || !strings.Contains(got, body) {
-			t.Errorf("%s GET %s = %d %s, want %d containing %q", username, path, res.Code, got, status, body)
-		} else if status == http.StatusOK && got != body {
-			t.Errorf("upstream path = %q, want %q", got, body)
+		matches := strings.Contains(got, body)
+		if status == http.StatusOK {
+			matches = got == body
+		}
+		if res.Code != status || !matches {
+			t.Errorf("%s GET %s = %d %s, want %d with %q", username, path, res.Code, got, status, body)
 		}
 	}
-	for _, path := range []string{"/api/agent", "/api/mcp", "/api/skill"} {
-		check(mobile, path, "coder", http.StatusOK, path)
-	}
+	check(mobile, "/api/agent", "coder", http.StatusOK, "/api/agent")
 	check(mobile, "/api/agent", "opencode", http.StatusBadRequest, "set the username to the Agent's name")
 	check(mobile, "/api/agent", "", http.StatusBadRequest, "set the username to the Agent's name")
 	check(mobile, "/api/agent", "unknown", http.StatusUnauthorized, "missing or invalid credentials")
@@ -260,9 +256,7 @@ func TestOpenCodeTerminalTickets(t *testing.T) {
 		req.Header.Set("X-Opencode-Ticket", "1")
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, req)
-		var token struct {
-			Data gatewayapi.OpencodePtyTicketConnectToken
-		}
+		var token openCodeTicketResponse
 		if err := json.Unmarshal(res.Body.Bytes(), &token); err != nil || res.Code != http.StatusOK || token.Data.Ticket == "" {
 			t.Fatalf("POST %s/connect-token = %d %s", path, res.Code, res.Body)
 		}

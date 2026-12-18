@@ -48,6 +48,7 @@ var (
 
 // Config describes how to start the gateway.
 type Config struct {
+	PrometheusURL                  string
 	CopilotStudioBaseURL           string
 	CopilotStudioAudience          string
 	GuardrailStubURL               string
@@ -84,6 +85,7 @@ type Config struct {
 
 // Service implements the agent gateway HTTP API.
 type Service struct {
+	compute            *computeClient
 	ctx                context.Context
 	cfg                Config
 	openAPI            *openapi3.T
@@ -313,9 +315,14 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("load gateway OpenAPI schema: %w", err)
 	}
 
+	compute, err := newComputeClient(cfg.PrometheusURL)
+	if err != nil {
+		return err
+	}
 	svc := &Service{
-		db:   db,
-		kube: kube,
+		compute: compute,
+		db:      db,
+		kube:    kube,
 		storage: objectStorage{
 			skills:       skillStore,
 			skillImports: make(chan struct{}, 4),

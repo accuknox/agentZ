@@ -170,6 +170,9 @@ import type {
   GetAgentActivityData,
   GetAgentActivityErrors,
   GetAgentActivityResponses,
+  GetAgentComputeData,
+  GetAgentComputeErrors,
+  GetAgentComputeResponses,
   GetAgentOwnerData,
   GetAgentOwnerErrors,
   GetAgentOwnerResponses,
@@ -1653,6 +1656,18 @@ export const updateAgent = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options.headers,
     },
+  })
+
+/**
+ * Read resource usage without waking the agent.
+ */
+export const getAgentCompute = <ThrowOnError extends boolean = false>(
+  options: Options<GetAgentComputeData, ThrowOnError>
+): RequestResult<GetAgentComputeResponses, GetAgentComputeErrors, ThrowOnError> =>
+  (options.client ?? client).get<GetAgentComputeResponses, GetAgentComputeErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/compute",
+    ...options,
   })
 
 /**

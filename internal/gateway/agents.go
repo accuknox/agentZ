@@ -1271,6 +1271,7 @@ func (s *Service) agentCapabilityProjections(ctx context.Context, access resourc
 			ReadSecrets:     capabilities.ReadSecrets,
 			Share:           capabilities.Share,
 			Use:             capabilities.Use,
+			Compute:         new(s.compute != nil && capabilities.Use),
 			WriteSecrets:    capabilities.WriteSecrets,
 		}
 	}

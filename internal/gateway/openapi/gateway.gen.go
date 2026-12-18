@@ -3528,6 +3528,13 @@ const (
 	ListAgentsParamsSortOrderDesc ListAgentsParamsSortOrder = "desc"
 )
 
+// Defines values for GetAgentComputeParamsRange.
+const (
+	N1h  GetAgentComputeParamsRange = "1h"
+	N24h GetAgentComputeParamsRange = "24h"
+	N6h  GetAgentComputeParamsRange = "6h"
+)
+
 // Defines values for ListAgentMutableSkillsParamsSortBy.
 const (
 	ListAgentMutableSkillsParamsSortByMutableSkillSortFileCount  ListAgentMutableSkillsParamsSortBy = "file_count"
@@ -3775,14 +3782,54 @@ type AgentBrowserConfig struct {
 
 // AgentCapabilities defines model for AgentCapabilities.
 type AgentCapabilities struct {
-	Delete          bool `json:"delete"`
-	DeleteSecrets   bool `json:"delete_secrets"`
-	ManageOwnership bool `json:"manage_ownership"`
-	Modify          bool `json:"modify"`
-	ReadSecrets     bool `json:"read_secrets"`
-	Share           bool `json:"share"`
-	Use             bool `json:"use"`
-	WriteSecrets    bool `json:"write_secrets"`
+	// Compute Compute monitoring is configured and the caller can use the agent.
+	Compute         *bool `json:"compute,omitempty"`
+	Delete          bool  `json:"delete"`
+	DeleteSecrets   bool  `json:"delete_secrets"`
+	ManageOwnership bool  `json:"manage_ownership"`
+	Modify          bool  `json:"modify"`
+	ReadSecrets     bool  `json:"read_secrets"`
+	Share           bool  `json:"share"`
+	Use             bool  `json:"use"`
+	WriteSecrets    bool  `json:"write_secrets"`
+}
+
+// AgentCompute defines model for AgentCompute.
+type AgentCompute struct {
+	Points []AgentComputePoint `json:"points"`
+	Status AgentStatus         `json:"status"`
+}
+
+// AgentComputePoint defines model for AgentComputePoint.
+type AgentComputePoint struct {
+	// At Unix seconds at the end of the interval.
+	At int64 `json:"at"`
+
+	// Capacity Persistent volume capacity in bytes.
+	Capacity *float64 `json:"capacity,omitempty"`
+
+	// Cpu Average CPU cores.
+	Cpu *float64 `json:"cpu,omitempty"`
+
+	// CpuLimit Pod CPU limit in cores.
+	CpuLimit *float64 `json:"cpu_limit,omitempty"`
+
+	// Disk Persistent volume bytes used.
+	Disk *float64 `json:"disk,omitempty"`
+
+	// Memory Peak working set in bytes.
+	Memory *float64 `json:"memory,omitempty"`
+
+	// MemoryLimit Pod memory limit in bytes.
+	MemoryLimit *float64 `json:"memory_limit,omitempty"`
+	Oom         *bool    `json:"oom,omitempty"`
+
+	// Received Incoming bytes per second.
+	Received *float64 `json:"received,omitempty"`
+	Restart  *bool    `json:"restart,omitempty"`
+
+	// Sent Outgoing bytes per second.
+	Sent *float64 `json:"sent,omitempty"`
 }
 
 // AgentFile defines model for AgentFile.
@@ -15821,6 +15868,14 @@ type UploadBrowserFileParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
 }
+
+// GetAgentComputeParams defines parameters for GetAgentCompute.
+type GetAgentComputeParams struct {
+	Range GetAgentComputeParamsRange `form:"range" json:"range"`
+}
+
+// GetAgentComputeParamsRange defines parameters for GetAgentCompute.
+type GetAgentComputeParamsRange string
 
 // ListAgentDashboardsParams defines parameters for ListAgentDashboards.
 type ListAgentDashboardsParams struct {

@@ -737,3 +737,64 @@ kubectl get deployments,pods,ingress -n agentz-system
 ```
 
 Open `https://${AGENTZ_HOST}/signup` and register with `ADMIN_EMAIL`.
+
+## Enable agent Compute history (optional)
+
+Compute is off by default. The gateway queries Prometheus on behalf of authorized users. Keep
+Prometheus private and leave agent egress policies unchanged.
+
+If you already run Prometheus, [connect the gateway](#connect-the-gateway) to a private endpoint
+that serves only this cluster's data. Restrict access to trusted clients and keep credentials
+out of the URL. Match the metrics and labels in [compute-values.yaml](compute-values.yaml), including
+pod-level cAdvisor CPU and memory samples with empty `container` and `image` labels, network
+counters, and kube-state-metrics pod owners and termination data. Preserve workload `namespace`
+and `pod` labels. Scrape cAdvisor every 10 seconds for the 30-second rate windows.
+
+### Install dedicated monitoring
+
+Use a fresh namespace and a CNI that enforces NetworkPolicy. This profile installs cluster-wide
+CRDs and RBAC, scopes the operator to its release namespace, and denies incoming pod traffic
+except for gateway queries and Prometheus scrapes of kube-state-metrics. If you changed the
+AgentZ release name or namespace above, update the gateway selectors in the profile first.
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm upgrade --install metrics prometheus-community/kube-prometheus-stack \
+  --version 96.8.1 --namespace agentz-monitoring --create-namespace \
+  -f docs/self-hosting-guide/compute-values.yaml --wait --timeout 10m
+
+kubectl get pods,pvc,networkpolicy -n agentz-monitoring
+```
+
+Prometheus requests a 5 GiB volume from the default StorageClass and keeps up to 24 hours of
+history. The `4GB` retention setting leaves about 20% for the write-ahead log and compaction.
+Prometheus evicts old blocks early if it reaches the size limit first. Check actual disk use
+under load and increase both the volume and retention size for larger deployments, keeping
+that headroom. Local storage survives pod restarts but depends on the node.
+
+### Connect the gateway
+
+Add `prometheusURL` to the existing `gateway.config` in `agentz-values.yaml`. Use your own
+private URL or the dedicated Service below. Reapply the AgentZ release after editing.
+
+```yaml
+gateway:
+  config:
+    prometheusURL: http://agentz-metrics-prometheus.agentz-monitoring.svc:9090
+```
+
+```bash
+helm upgrade --install agentz deploy/helm \
+  --namespace agentz-system -f agentz-values.yaml --wait --timeout 10m
+```
+
+Open **Compute** on a running agent after a few scrapes. CPU and network rates need two distinct
+samples per interval. Slow kubelet updates can leave gaps in the one-hour view.
+
+- Disk uses the kubelet's reported PVC usage and capacity. Some drivers omit volume statistics
+  or report the entire backing filesystem. The requested claim size cannot establish usage.
+- CPU and memory limits require `kube_pod_resource_limit` from the scheduler's
+  `/metrics/resources` endpoint. K3s and managed control planes may not expose it. Usage
+  remains available without limits.
+
+Set `prometheusURL` to `""` and reapply the release to disable Compute.

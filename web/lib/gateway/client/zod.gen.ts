@@ -1582,7 +1582,29 @@ export const zWriteAgentToolRequest = z.object({
   tool: zAgentTool,
 })
 
+export const zAgentComputePoint = z.object({
+  at: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+  cpu: z.number().optional(),
+  cpu_limit: z.number().optional(),
+  memory: z.number().optional(),
+  memory_limit: z.number().optional(),
+  disk: z.number().optional(),
+  capacity: z.number().optional(),
+  received: z.number().optional(),
+  sent: z.number().optional(),
+  restart: z.boolean().optional(),
+  oom: z.boolean().optional(),
+})
+
 export const zAgentCapabilities = z.object({
+  compute: z.boolean().optional(),
   use: z.boolean(),
   modify: z.boolean(),
   delete: z.boolean(),
@@ -1801,6 +1823,11 @@ export const zAgentTools = z.object({
   applied: z.boolean(),
   status: zAgentStatus,
   message: z.string(),
+})
+
+export const zAgentCompute = z.object({
+  status: zAgentStatus,
+  points: z.array(zAgentComputePoint),
 })
 
 /**
@@ -5478,6 +5505,11 @@ export const zUploadBrowserFileResponse = z.void()
  * Agent resource updated.
  */
 export const zUpdateAgentResponse = zAgent
+
+/**
+ * Rolling intervals ending at each timestamp. Missing fields mean no sample.
+ */
+export const zGetAgentComputeResponse = zAgentCompute
 
 /**
  * Agent tool configuration.

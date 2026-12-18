@@ -1645,7 +1645,57 @@ export type AgentTools = {
   message: string
 }
 
+export type AgentCompute = {
+  status: AgentStatus
+  points: Array<AgentComputePoint>
+}
+
+export type AgentComputePoint = {
+  /**
+   * Unix seconds at the end of the interval.
+   */
+  at: number
+  /**
+   * Average CPU cores.
+   */
+  cpu?: number
+  /**
+   * Pod CPU limit in cores.
+   */
+  cpu_limit?: number
+  /**
+   * Peak working set in bytes.
+   */
+  memory?: number
+  /**
+   * Pod memory limit in bytes.
+   */
+  memory_limit?: number
+  /**
+   * Persistent volume bytes used.
+   */
+  disk?: number
+  /**
+   * Persistent volume capacity in bytes.
+   */
+  capacity?: number
+  /**
+   * Incoming bytes per second.
+   */
+  received?: number
+  /**
+   * Outgoing bytes per second.
+   */
+  sent?: number
+  restart?: boolean
+  oom?: boolean
+}
+
 export type AgentCapabilities = {
+  /**
+   * Compute monitoring is configured and the caller can use the agent.
+   */
+  compute?: boolean
   use: boolean
   modify: boolean
   delete: boolean
@@ -7365,6 +7415,55 @@ export type UpdateAgentResponses = {
 }
 
 export type UpdateAgentResponse = UpdateAgentResponses[keyof UpdateAgentResponses]
+
+export type GetAgentComputeData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+  }
+  query: {
+    range: "1h" | "6h" | "24h"
+  }
+  url: "/api/agent/{agentName}/compute"
+}
+
+export type GetAgentComputeErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * Compute metrics temporarily unavailable.
+   */
+  503: Error
+}
+
+export type GetAgentComputeError = GetAgentComputeErrors[keyof GetAgentComputeErrors]
+
+export type GetAgentComputeResponses = {
+  /**
+   * Rolling intervals ending at each timestamp. Missing fields mean no sample.
+   */
+  200: AgentCompute
+}
+
+export type GetAgentComputeResponse = GetAgentComputeResponses[keyof GetAgentComputeResponses]
 
 export type ListAgentToolsData = {
   body?: never

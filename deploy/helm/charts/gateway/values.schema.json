@@ -101,6 +101,7 @@
         "openBaoK8sAuthRole": { "type": "string", "minLength": 1 },
         "openBaoK8sAuthMountPath": { "type": "string", "minLength": 1 },
         "mcpProbeStaleAfter": { "type": "string", "minLength": 1 },
+        "prometheusURL": { "type": "string" },
         "copilotStudioAudience": { "type": "string" },
         "copilotStudioBaseURL": { "type": "string" },
         "skillsS3Endpoint": { "type": "string" },

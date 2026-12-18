@@ -272,3 +272,11 @@ WHERE parent_session_id IS NOT NULL;
 CREATE INDEX chat_sessions_state_changed_by_idx ON chat_sessions(state_changed_by)
 WHERE state_changed_by IS NOT NULL;
 CREATE INDEX chat_session_participants_user_id_idx ON chat_session_participants(user_id);
+CREATE UNLOGGED TABLE opencode_tickets (
+  ticket_hash BYTEA PRIMARY KEY,
+  api_key_id TEXT NOT NULL REFERENCES apikeys(id) ON DELETE CASCADE,
+  agent_name TEXT NOT NULL,
+  connect_route TEXT NOT NULL,
+  pty_id TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL
+);

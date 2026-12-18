@@ -1,4 +1,5 @@
 import { Suspense, type ReactNode } from "react"
+import { connection } from "next/server"
 import { EventsChart } from "@/components/events-chart"
 import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
 import { dayjs } from "@/lib/format"
@@ -6,7 +7,11 @@ import { notFound } from "next/navigation"
 import { z } from "zod"
 import { AdministrationState } from "@/components/administration"
 import { GuardrailSheetSkeleton } from "./guardrail-sheet-skeleton"
-import { GuardrailEventsSkeleton, GuardrailSettingsSkeleton } from "./guardrails-skeleton"
+import {
+  GuardrailEventFiltersSkeleton,
+  GuardrailEventsSkeleton,
+  GuardrailSettingsSkeleton,
+} from "./guardrails-skeleton"
 import {
   listGuardrailConnectionsQuery,
   listGuardrailPoliciesQuery,
@@ -133,7 +138,7 @@ export function GuardrailsPage({
   )
 }
 
-function GuardrailEventsSection({
+async function GuardrailEventsSection({
   basePath,
   filters: { cursor, ...filters },
   orgSlug,
@@ -144,6 +149,7 @@ function GuardrailEventsSection({
   orgSlug: string
   workspaceId?: string
 }) {
+  if (!filters.from || !filters.to) await connection()
   const call = serverCall(workspaceId)
   const to = filters.to ?? dayjs().toISOString()
   const from = filters.from ?? dayjs(to).subtract(24, "hour").toISOString()
@@ -153,7 +159,7 @@ function GuardrailEventsSection({
   const sources = listGuardrailEventSourcesQuery(workspaceId ?? filters.workspace_id)
   return (
     <div className="flex min-w-0 flex-col">
-      <Suspense fallback={<div className="min-h-12 border-b" aria-busy="true" />}>
+      <Suspense fallback={<GuardrailEventFiltersSkeleton workspace={!!workspaceId} />}>
         <EventFilters query={query} orgSlug={orgSlug} workspaceId={workspaceId} sources={sources} />
       </Suspense>
       <Suspense key={`chart:${JSON.stringify(query)}`} fallback={<EventsChartSkeleton />}>

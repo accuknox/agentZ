@@ -10,10 +10,10 @@ export const metadata = { title: "New workspace" }
 
 export default function NewWorkspacePage(props: PageProps<"/orgs/[orgSlug]/workspaces/new">) {
   return (
-    <Suspense
-      fallback={
-        <div className="flex min-w-0 flex-col gap-6">
-          <AdministrationPageHeader title="Create workspace" />
+    <div className="flex min-w-0 flex-col gap-6">
+      <AdministrationPageHeader title="Create workspace" />
+      <Suspense
+        fallback={
           <div
             role="status"
             aria-label="Loading workspace form"
@@ -37,11 +37,11 @@ export default function NewWorkspacePage(props: PageProps<"/orgs/[orgSlug]/works
               <Skeleton className="h-8 w-36" />
             </div>
           </div>
-        </div>
-      }
-    >
-      <NewWorkspaceContent {...props} />
-    </Suspense>
+        }
+      >
+        <NewWorkspaceContent {...props} />
+      </Suspense>
+    </div>
   )
 }
 

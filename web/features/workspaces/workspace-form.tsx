@@ -13,7 +13,6 @@ import { GuardrailProviderIcon } from "@/features/guardrails/provider-shared"
 import { ProviderIcon } from "@/features/inference/providers/provider-shared"
 import { renderMcpServerIcon } from "@/features/mcps/catalog"
 import { createWorkspaceAction, type CreateWorkspaceFormState } from "@/features/workspaces/actions"
-import { AdministrationPageHeader } from "@/components/administration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -137,8 +136,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
   const errors = state.errors
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <AdministrationPageHeader title="Create workspace" />
+    <>
       <form
         noValidate
         onSubmit={form.handleSubmit((values) => {
@@ -354,7 +352,7 @@ export function WorkspaceForm(props: WorkspaceFormProps) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   )
 }
 

@@ -29,7 +29,7 @@ import {
   ContextMenuItem,
   ContextMenuTrigger,
 } from "@/components/ui/context-menu"
-import { SessionListSkeleton, SessionCardSkeleton } from "./session-skeleton"
+import { NavSessionsSkeleton, SessionListSkeleton, SessionCardSkeleton } from "./session-skeleton"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import { SessionToolbar } from "./session-toolbar"
@@ -40,7 +40,7 @@ import { SessionCard } from "./session-card"
 
 const Projects = dynamic(
   () => import("@/features/coding/projects").then((module) => module.Projects),
-  { loading: () => null }
+  { loading: () => <NavSessionsSkeleton groupBy="project" coding /> }
 )
 const ProjectPicker = dynamic(
   () => import("@/features/coding/projects").then((module) => module.ProjectPicker),

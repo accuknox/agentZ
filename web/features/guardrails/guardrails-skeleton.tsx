@@ -31,6 +31,20 @@ export function GuardrailsSkeleton() {
   )
 }
 
+export function GuardrailEventFiltersSkeleton({ workspace = false }: { workspace?: boolean }) {
+  return (
+    <div
+      aria-busy="true"
+      className="flex min-h-12 flex-wrap items-center gap-1.5 border-b px-4 py-2 md:px-6"
+    >
+      {workspace ? null : <Skeleton className="h-8 w-full sm:w-48" />}
+      <Skeleton className="h-8 w-full sm:w-64" />
+      <Skeleton className="h-7 w-42" />
+      <Skeleton className="h-7 w-21.5" />
+    </div>
+  )
+}
+
 export function GuardrailEventsSkeleton({
   basePath,
   workspaceId,
@@ -42,12 +56,7 @@ export function GuardrailEventsSkeleton({
 }) {
   return (
     <div className="flex min-w-0 flex-col">
-      <div className="flex min-h-12 flex-wrap items-center gap-1.5 border-b px-4 py-2 md:px-6">
-        {workspace ? null : <Skeleton className="h-8 w-full sm:w-48" />}
-        <Skeleton className="h-8 w-full sm:w-64" />
-        <Skeleton className="h-7 w-42" />
-        <Skeleton className="h-7 w-21.5" />
-      </div>
+      <GuardrailEventFiltersSkeleton workspace={workspace} />
       <EventsChartSkeleton />
       <GuardrailEvents basePath={basePath} workspaceId={workspaceId} />
     </div>

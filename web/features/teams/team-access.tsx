@@ -132,10 +132,10 @@ function TeamAccessTable({
       <Table aria-label={`${detail.team.name} authoritative access paths`}>
         <TableHeader>
           <TableRow>
-            <TableHead>Source</TableHead>
-            <TableHead className="hidden @2xl:table-cell">Scope</TableHead>
+            <TableHead className="w-36">Source</TableHead>
+            <TableHead className="hidden w-48 @2xl:table-cell">Scope</TableHead>
             <TableHead className="hidden @2xl:table-cell">Path</TableHead>
-            <TableHead>Effective grant</TableHead>
+            <TableHead className="w-64">Effective grant</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>

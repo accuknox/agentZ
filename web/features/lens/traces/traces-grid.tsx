@@ -18,11 +18,11 @@ import { formatCompactNumber } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 export const traceLayout = {
-  trace: { minWidth: 160, contentMaxWidth: 256 },
-  duration: { minWidth: 208, contentMaxWidth: 320 },
-  observed: { minWidth: 160, contentMaxWidth: 240 },
+  trace: { minWidth: 160, width: 176, contentMaxWidth: 256 },
+  duration: { minWidth: 208, width: 224, contentMaxWidth: 320, lines: 2 },
+  observed: { minWidth: 160, width: 160, contentMaxWidth: 240 },
   graph: { minWidth: 288, contentMaxWidth: 448, hiddenBelow: "@2xl", fold: true },
-  tokens: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@4xl" },
+  tokens: { minWidth: 192, width: 208, contentMaxWidth: 288, hiddenBelow: "@4xl" },
 } satisfies Record<string, AdminColumnLayout>
 
 function traceColumns(copilotStudio: boolean): ColumnDef<AdminTableFeatures, TraceListItem>[] {

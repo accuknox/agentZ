@@ -33,10 +33,12 @@ export function TablePagination({
 
 export function TokenTablePagination({
   nextPageToken,
+  onNavigate,
   pageTokenKey = "page_token",
   pinned,
 }: {
   nextPageToken: string
+  onNavigate?: () => void
   pageTokenKey?: string
   pinned?: Record<string, string>
 }) {
@@ -48,8 +50,14 @@ export function TokenTablePagination({
     <TablePagination
       canGoNext={hasNextPage}
       canGoPrevious={pagination.canGoPrevious}
-      goNext={() => pagination.goNext(nextPageToken, pinned)}
-      goPrevious={pagination.goPrevious}
+      goNext={() => {
+        onNavigate?.()
+        pagination.goNext(nextPageToken, pinned)
+      }}
+      goPrevious={() => {
+        onNavigate?.()
+        pagination.goPrevious()
+      }}
       pending={pagination.pending}
     />
   )

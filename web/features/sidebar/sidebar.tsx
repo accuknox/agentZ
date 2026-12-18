@@ -199,14 +199,32 @@ export function AppSidebar(props: AppSidebarProps) {
 }
 
 /** Holds the app sidebar's frame while its scope resolves. */
-export function AppSidebarSkeleton({ compact = false }: { compact?: boolean }) {
+export function AppSidebarSkeleton({
+  scope,
+}: {
+  scope: "settings" | "organization" | "workspace"
+}) {
   return (
-    <Sidebar aria-busy="true" data-app-sidebar data-sidebar-scope={compact ? "compact" : undefined}>
+    <Sidebar
+      aria-busy="true"
+      data-app-sidebar
+      data-sidebar-scope={scope === "workspace" ? undefined : "compact"}
+    >
       <SidebarHeader className="min-h-(--workspace-topbar-height) flex-row items-center p-2">
-        <div className="flex h-12 flex-1 items-center gap-2 px-2">
-          <Skeleton className="size-8 shrink-0 rounded-md bg-sidebar-border" />
-          <Skeleton className="h-4 w-28 bg-sidebar-border sidebar-collapsed:hidden" />
-        </div>
+        {scope === "settings" ? (
+          <div className="flex h-12 flex-1 items-center gap-2 px-2">
+            <Skeleton className="size-8 shrink-0 rounded-md bg-sidebar-border" />
+            <Skeleton className="h-4 w-28 bg-sidebar-border sidebar-collapsed:hidden" />
+          </div>
+        ) : (
+          <div className="flex h-9 flex-1 items-center gap-2 px-2">
+            <Skeleton className="size-7 shrink-0 rounded-md bg-sidebar-border" />
+            <div className="grid min-w-0 flex-1 gap-1 sidebar-collapsed:hidden">
+              <Skeleton className="h-3.5 w-24 bg-sidebar-border" />
+              <Skeleton className="h-3 w-16 bg-sidebar-border" />
+            </div>
+          </div>
+        )}
       </SidebarHeader>
       <SidebarContent className="overflow-hidden">
         <SidebarGroup className="px-2 py-2">
@@ -221,6 +239,12 @@ export function AppSidebarSkeleton({ compact = false }: { compact?: boolean }) {
         </SidebarGroup>
       </SidebarContent>
       <SidebarFooter className="border-t p-2">
+        {scope === "settings" ? null : (
+          <div className="hidden h-8 items-center gap-2 px-2 md:flex">
+            <Skeleton className="size-4 shrink-0 bg-sidebar-border" />
+            <Skeleton className="h-4 w-24 bg-sidebar-border sidebar-collapsed:hidden" />
+          </div>
+        )}
         <div className="flex h-12 items-center gap-2 px-2">
           <Skeleton className="size-8 shrink-0 rounded-lg bg-sidebar-border" />
           <Skeleton className="h-4 w-24 bg-sidebar-border sidebar-collapsed:hidden" />

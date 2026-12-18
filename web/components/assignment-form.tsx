@@ -9,6 +9,7 @@ import { saveTeamRolesAction } from "@/features/teams/actions"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Field, FieldError, FieldGroup, FieldLabel, RequiredIndicator } from "@/components/ui/field"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
+import { Skeleton } from "@/components/ui/skeleton"
 import type { AssignmentOption, ScopedAssignmentOption } from "@/data/members"
 
 type AssignmentFormProps = {
@@ -166,5 +167,35 @@ export function AssignmentForm(props: AssignmentFormProps) {
         </LoadingButton>
       </div>
     </form>
+  )
+}
+
+export function AssignmentFormSkeleton({ kind }: { kind: AssignmentFormProps["kind"] }) {
+  return (
+    <div
+      aria-label="Loading roles and access"
+      className="flex max-w-3xl min-w-0 flex-col gap-5 px-4 md:px-6"
+      role="status"
+    >
+      <div>
+        <h2 className="text-lg font-medium">
+          Assignments {kind === "member" ? <RequiredIndicator /> : null}
+        </h2>
+        <div className="mt-1 flex h-5 items-center">
+          <Skeleton className="h-3.5 w-80 max-w-full" />
+        </div>
+      </div>
+      <FieldGroup className={kind === "member" ? "grid sm:grid-cols-2" : undefined}>
+        {(kind === "member" ? ["Direct roles", "Teams"] : ["Roles"]).map((label) => (
+          <Field key={label}>
+            <FieldLabel>{label}</FieldLabel>
+            <Skeleton className="h-8 w-full" />
+          </Field>
+        ))}
+      </FieldGroup>
+      <div className="flex justify-end">
+        <Skeleton className="h-8 w-40" />
+      </div>
+    </div>
   )
 }

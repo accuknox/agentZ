@@ -42,7 +42,7 @@ export default function WorkspaceLayout(
   return (
     <Suspense
       fallback={
-        <AppShell sidebar={<AppSidebarSkeleton />}>
+        <AppShell sidebar={<AppSidebarSkeleton scope="workspace" />}>
           <AdministrationLoadingState />
         </AppShell>
       }

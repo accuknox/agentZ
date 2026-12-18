@@ -5,7 +5,7 @@ import { Suspense, type ReactNode } from "react"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { removeMembershipAction } from "@/features/members/actions"
 import { AdministrationState } from "@/components/administration"
-import { AssignmentForm } from "@/components/assignment-form"
+import { AssignmentForm, AssignmentFormSkeleton } from "@/components/assignment-form"
 import { DestructiveConfirmationDialog } from "@/components/destructive-confirmation-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -228,9 +228,9 @@ async function UserAccess({ data, orgSlug }: TabProps) {
 // Narrow tables fold the hidden columns under the first cell. The status or action stays visible.
 const agentColumns = {
   agent: "",
-  workspace: "hidden @md:table-cell",
-  updated: "hidden @lg:table-cell",
-  ownership: "text-right",
+  workspace: "hidden w-48 @md:table-cell",
+  updated: "hidden w-40 @lg:table-cell",
+  ownership: "w-28 text-right",
 }
 
 function AgentsTable({ children, label }: { children: ReactNode; label: string }) {
@@ -289,9 +289,9 @@ async function OwnedAgents({ data, orgSlug }: TabProps) {
 
 const keyColumns = {
   key: "",
-  workspace: "hidden @md:table-cell",
-  status: "",
-  created: "hidden @lg:table-cell",
+  workspace: "hidden w-48 @md:table-cell",
+  status: "w-28",
+  created: "hidden w-40 @lg:table-cell",
 }
 
 function KeysTable({ children, label }: { children: ReactNode; label: string }) {
@@ -302,7 +302,7 @@ function KeysTable({ children, label }: { children: ReactNode; label: string }) 
           <TableRow>
             <TableHead>Key</TableHead>
             <TableHead className={keyColumns.workspace}>Workspace</TableHead>
-            <TableHead>Status</TableHead>
+            <TableHead className={keyColumns.status}>Status</TableHead>
             <TableHead className={keyColumns.created}>Created</TableHead>
           </TableRow>
         </TableHeader>
@@ -328,7 +328,7 @@ async function APIKeys({ data, orgSlug }: TabProps) {
             </span>
           </TableCell>
           <TableCell className={keyColumns.workspace}>{key.workspace}</TableCell>
-          <TableCell>
+          <TableCell className={keyColumns.status}>
             <Badge variant={key.revokedAt ? "destructive" : "success"}>
               {key.revokedAt ? "Revoked" : "Active"}
             </Badge>
@@ -355,7 +355,7 @@ const tabs = {
 } satisfies Record<Tab, (props: TabProps) => ReactNode | Promise<ReactNode>>
 
 const cellSkeletons: Record<string, ReactNode> = {
-  ownership: <Skeleton className="ml-auto h-7 w-24" />,
+  ownership: <Skeleton className="ml-auto h-7 w-20" />,
   status: <Skeleton className="h-5 w-16 rounded-full" />,
 }
 
@@ -406,33 +406,7 @@ const skeletons = {
   ),
   access: (
     <div className="flex min-w-0 flex-col gap-8 pb-6">
-      <div
-        aria-label="Loading roles and access"
-        className="flex max-w-3xl min-w-0 flex-col gap-5 px-4 md:px-6"
-        role="status"
-      >
-        <div>
-          <div className="flex h-7 items-center">
-            <Skeleton className="h-5 w-32" />
-          </div>
-          <div className="mt-1 flex h-5 items-center">
-            <Skeleton className="h-3.5 w-80 max-w-full" />
-          </div>
-        </div>
-        <div className="grid gap-5 sm:grid-cols-2">
-          {["w-20", "w-12"].map((label) => (
-            <div className="flex flex-col gap-2" key={label}>
-              <div className="flex h-5 items-center">
-                <Skeleton className={`h-3.5 ${label}`} />
-              </div>
-              <Skeleton className="h-8 w-full" />
-            </div>
-          ))}
-        </div>
-        <div className="flex justify-end">
-          <Skeleton className="h-8 w-40" />
-        </div>
-      </div>
+      <AssignmentFormSkeleton kind="member" />
       <EffectiveAccessSkeleton />
     </div>
   ),

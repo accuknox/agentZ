@@ -62,13 +62,23 @@ const GitActions = dynamic(
   { ssr: false }
 )
 
+const workspaceRailSkeleton = (
+  <div
+    aria-hidden
+    className="flex w-12 shrink-0 flex-col items-center gap-1 border-l bg-sidebar py-2"
+  >
+    <Skeleton className="size-8 rounded-lg bg-sidebar-border" />
+  </div>
+)
+
 const CodingWorkspace = dynamic(
   () => import("@/features/coding/workspace").then((module) => module.CodingWorkspace),
-  { ssr: false }
+  { ssr: false, loading: () => workspaceRailSkeleton }
 )
 
 const Workspace = dynamic(() => import("./workspace").then((module) => module.Workspace), {
   ssr: false,
+  loading: () => workspaceRailSkeleton,
 })
 
 function ChatTopBar({ children }: { children: ReactNode }) {
@@ -136,22 +146,25 @@ const Chat = dynamic(() => import("./chat"), {
 
 export function ChatSkeleton({ draft }: { draft: boolean }) {
   return (
-    <ChatFrame
-      bar={
-        <>
-          <Skeleton className="size-8 shrink-0 rounded-full" />
-          <Skeleton className="h-4 w-20 max-w-1/3 min-w-0" />
-          <span aria-hidden="true" className="text-sm text-muted-foreground">
-            /
-          </span>
-          <Skeleton className={cn("h-4 min-w-0", draft ? "w-16" : "w-32")} />
-        </>
-      }
-    >
-      <div data-draft={draft || undefined} className="contents">
-        {chatBodySkeleton}
-      </div>
-    </ChatFrame>
+    <div className="relative flex h-full min-h-0 min-w-0 overflow-hidden">
+      <ChatFrame
+        bar={
+          <>
+            <Skeleton className="size-8 shrink-0 rounded-full" />
+            <Skeleton className="h-4 w-20 max-w-1/3 min-w-0" />
+            <span aria-hidden="true" className="text-sm text-muted-foreground">
+              /
+            </span>
+            <Skeleton className={cn("h-4 min-w-0", draft ? "w-16" : "w-32")} />
+          </>
+        }
+      >
+        <div data-draft={draft || undefined} className="contents">
+          {chatBodySkeleton}
+        </div>
+      </ChatFrame>
+      {workspaceRailSkeleton}
+    </div>
   )
 }
 

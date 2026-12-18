@@ -23,8 +23,9 @@ export function ResultBadge({ result }: { result: EventTrailResult }) {
   return <Badge variant="destructive">Failed</Badge>
 }
 
-const time = "hidden @xl:table-cell"
-const actor = "hidden @2xl:table-cell"
+const time = "hidden w-40 @xl:table-cell"
+const actor = "hidden w-56 @2xl:table-cell"
+const resultColumn = "w-28"
 
 /** Lists the Event Trail slice of one user or team, or its loading rows until `events` arrive. */
 export function ActivityTable({
@@ -50,7 +51,7 @@ export function ActivityTable({
             <TableHead className={time}>Time</TableHead>
             <TableHead className={actor}>Actor</TableHead>
             <TableHead>Event</TableHead>
-            <TableHead>Result</TableHead>
+            <TableHead className={resultColumn}>Result</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -77,7 +78,7 @@ export function ActivityTable({
                       </span>
                     </span>
                   </TableCell>
-                  <TableCell>
+                  <TableCell className={resultColumn}>
                     <ResultBadge result={event.result} />
                   </TableCell>
                 </TableRow>
@@ -97,7 +98,7 @@ export function ActivityTable({
                     <Skeleton className="inline-block h-4 w-40 align-middle" />
                     <Skeleton className="mt-2 h-3 w-32 @2xl:hidden" />
                   </TableCell>
-                  <TableCell>
+                  <TableCell className={resultColumn}>
                     <Skeleton className="h-5 w-20 rounded-4xl" />
                   </TableCell>
                 </TableRow>

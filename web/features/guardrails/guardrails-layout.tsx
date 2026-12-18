@@ -1,4 +1,3 @@
-import type { ReactNode } from "react"
 import type { Route } from "next"
 import {
   AdministrationPageHeader,
@@ -6,28 +5,17 @@ import {
   type AdministrationPageScope,
 } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
-import { GuardrailsSkeleton } from "./guardrails-skeleton"
 import { RouteTabs } from "@/components/route-tabs"
 import type { ResourceCapabilities } from "@/lib/gateway/client"
 
-type GuardrailsLayoutProps = {
+type GuardrailsHeaderProps = {
   basePath: `/orgs/${string}/guardrails`
   canAdminister: boolean
-  children: ReactNode
   connectionCapabilities: ResourceCapabilities
   eventCapabilities: ResourceCapabilities
   pageScope: AdministrationPageScope
   policyCapabilities: ResourceCapabilities
   workspaceId?: string
-}
-
-export function GuardrailsLayoutSkeleton({ workspace }: { workspace: boolean }) {
-  return (
-    <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <GuardrailsHeaderSkeleton workspace={workspace} />
-      <GuardrailsSkeleton />
-    </div>
-  )
 }
 
 export function GuardrailsHeaderSkeleton({ workspace }: { workspace: boolean }) {
@@ -57,16 +45,7 @@ export function GuardrailsHeaderSkeleton({ workspace }: { workspace: boolean }) 
   )
 }
 
-export function GuardrailsLayout(props: GuardrailsLayoutProps) {
-  return (
-    <div className="flex min-w-0 flex-1 flex-col gap-6">
-      <GuardrailsHeader {...props} />
-      {props.children}
-    </div>
-  )
-}
-
-export function GuardrailsHeader(props: Omit<GuardrailsLayoutProps, "children">) {
+export function GuardrailsHeader(props: GuardrailsHeaderProps) {
   const {
     basePath,
     canAdminister,

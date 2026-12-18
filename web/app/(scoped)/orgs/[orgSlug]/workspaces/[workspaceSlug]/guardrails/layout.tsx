@@ -1,7 +1,5 @@
-import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
-import { AdministrationState } from "@/components/administration"
-import { GuardrailsLayout, GuardrailsLayoutSkeleton } from "@/features/guardrails/guardrails-layout"
+import { GuardrailsHeader, GuardrailsHeaderSkeleton } from "@/features/guardrails/guardrails-layout"
 import { resolveWorkspace } from "@/data/workspaces"
 
 export const metadata = { title: "Guardrails" }
@@ -10,25 +8,26 @@ export default function WorkspaceGuardrailsLayout(
   props: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/guardrails">
 ) {
   return (
-    <Suspense fallback={<GuardrailsLayoutSkeleton workspace />}>
-      <WorkspaceGuardrails {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <Suspense fallback={<GuardrailsHeaderSkeleton workspace />}>
+        <WorkspaceGuardrails {...props} />
+      </Suspense>
+      {props.children}
+    </div>
   )
 }
 
 async function WorkspaceGuardrails(
   props: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/guardrails">
 ) {
-  const { params, children } = props
+  const { params } = props
 
   const { orgSlug, workspaceSlug } = await params
   const result = await resolveWorkspace(orgSlug, workspaceSlug)
-  if (result.kind === "error")
-    return <RequestError title="Could not load this workspace" error={result.error} />
-  if (result.kind !== "ready") return <AdministrationState kind="forbidden" />
+  if (result.kind !== "ready") return null
   const capabilities = result.workspace.capabilities
   return (
-    <GuardrailsLayout
+    <GuardrailsHeader
       basePath={`/orgs/${orgSlug}/workspaces/${workspaceSlug}/guardrails`}
       canAdminister={result.scope.organization.superadmin || capabilities.administer}
       connectionCapabilities={capabilities.guardrail_connections}
@@ -40,8 +39,6 @@ async function WorkspaceGuardrails(
       }}
       policyCapabilities={capabilities.guardrail_policies}
       workspaceId={result.workspace.id}
-    >
-      {children}
-    </GuardrailsLayout>
+    />
   )
 }

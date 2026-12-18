@@ -91,8 +91,8 @@ const ExternalAgentDetails = dynamic(
   { loading: () => null }
 )
 const layout = {
-  name: { minWidth: 184, contentMaxWidth: 300 },
-  user: { minWidth: 200, contentMaxWidth: 260, hiddenBelow: "@2xl" },
+  name: { minWidth: 184, contentMaxWidth: 300, lines: 2 },
+  user: { minWidth: 200, contentMaxWidth: 260, hiddenBelow: "@2xl", lines: 2 },
   status: { minWidth: 140, width: 160 },
   access: { minWidth: 180, contentMaxWidth: 260, hiddenBelow: "@4xl" },
   created: { minWidth: 120, width: 140, hiddenBelow: "@5xl" },

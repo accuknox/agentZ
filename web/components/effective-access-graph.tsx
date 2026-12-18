@@ -195,7 +195,7 @@ export function EffectiveAccessGraph<
               }}
               value={scope}
             >
-              <SelectTrigger aria-label="Access scope" className="max-w-64">
+              <SelectTrigger aria-label="Access scope" className="max-w-64 min-w-40">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>

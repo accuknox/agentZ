@@ -127,6 +127,19 @@ export function RuntimeTelemetryTable<T extends TelemetryOutcome>({
   data?: { rows: T[]; nextPageToken: string }
   emptyText: string
 }) {
+  if (!data) return <TelemetryTable columns={columns} />
+  return <PagedRuntimeTelemetryTable columns={columns} data={data} emptyText={emptyText} />
+}
+
+function PagedRuntimeTelemetryTable<T extends TelemetryOutcome>({
+  columns,
+  data,
+  emptyText,
+}: {
+  columns: TelemetryTableColumn<T>[]
+  data: { rows: T[]; nextPageToken: string }
+  emptyText: string
+}) {
   const { canGoPrevious, goNext, goPrevious, pending } = useTokenPagination({
     pageTokenKey: "telemetry_page_token",
     tokenStackKey: "telemetry_token_stack",
@@ -134,19 +147,17 @@ export function RuntimeTelemetryTable<T extends TelemetryOutcome>({
   return (
     <TelemetryTable
       columns={columns}
-      page={
-        data && {
-          rows: data.rows,
-          emptyText,
-          pagination: {
-            canGoNext: data.nextPageToken.length > 0,
-            canGoPrevious,
-            goNext: () => goNext(data.nextPageToken),
-            goPrevious,
-            pending,
-          },
-        }
-      }
+      page={{
+        rows: data.rows,
+        emptyText,
+        pagination: {
+          canGoNext: data.nextPageToken.length > 0,
+          canGoPrevious,
+          goNext: () => goNext(data.nextPageToken),
+          goPrevious,
+          pending,
+        },
+      }}
     />
   )
 }

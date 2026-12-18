@@ -41,7 +41,7 @@ import { ApplicationAccessSheet } from "./application-access-sheet"
 
 const layout = {
   application: { minWidth: 160, contentMaxWidth: 224 },
-  owner: { minWidth: 160, contentMaxWidth: 224, hiddenBelow: "@4xl" },
+  owner: { minWidth: 160, contentMaxWidth: 224, hiddenBelow: "@4xl", lines: 2 },
   key: { minWidth: 144, width: 144 },
   models: { minWidth: 208, contentMaxWidth: 288, hiddenBelow: "@lg" },
   created: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },

@@ -23,9 +23,15 @@ export default function AcceptInvitationPage(props: Props) {
     <FlowPage>
       <Suspense
         fallback={
-          <div role="status" aria-label="Loading invitation" className="mt-10">
-            <StateIllustration icon={MailOpen} badge="+" />
-            <Skeleton className="mt-8 h-9 w-64 max-w-full" />
+          <div
+            role="status"
+            aria-label="Loading invitation"
+            className="flex w-full flex-col items-center"
+          >
+            <StateIllustration icon={MailOpen} badge="+" className="mt-10" />
+            <Skeleton className="mt-8 h-5 w-28" />
+            <Skeleton className="mt-2 h-9 w-64 max-w-full" />
+            <Skeleton className="mt-4 h-6 w-72 max-w-full" />
             <Skeleton className="mt-8 h-10 w-full" />
           </div>
         }

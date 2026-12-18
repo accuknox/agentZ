@@ -100,6 +100,7 @@ export default function RootLayout({ children }: Readonly<{ children: React.Reac
 }
 
 async function RequestStateSync() {
+  await connection()
   const [preferences, authSession] = await Promise.all([
     getCurrentUserPreferences({ required: false }),
     getAuthSession(),

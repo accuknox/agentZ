@@ -130,7 +130,7 @@ export function EvaluationsSkeleton() {
         <Skeleton className="h-11 w-full min-w-0 sm:h-8 sm:w-[28rem]" />
         <Skeleton className="h-4 w-20" />
         <div className="ml-auto flex items-center gap-2">
-          <Skeleton className="h-7 w-20" />
+          <Skeleton className="h-7 w-18.5" />
           <Skeleton className="h-7 w-28" />
           <Skeleton className="h-7 w-32" />
         </div>
@@ -402,9 +402,15 @@ export function Evaluations({
     <>
       <div className="flex flex-wrap items-center gap-2 px-4 pt-4 pb-1 sm:px-6">
         {picker}
-        {shown ? <Status {...statuses.evaluation[shown.state]} /> : null}
+        {history.isPending ? (
+          <Skeleton className="h-4 w-20" />
+        ) : shown ? (
+          <Status {...statuses.evaluation[shown.state]} />
+        ) : null}
         <div className="ml-auto flex items-center gap-2">
-          {shown ? (
+          {history.isPending ? (
+            <Skeleton className="h-7 w-18.5" />
+          ) : shown ? (
             <Button
               variant="destructive"
               size="sm"

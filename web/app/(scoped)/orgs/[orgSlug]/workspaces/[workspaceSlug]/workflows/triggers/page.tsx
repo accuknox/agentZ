@@ -46,7 +46,7 @@ export default function TriggersPage(
     <div className="flex min-w-0 flex-1 flex-col">
       <AdministrationPageHeader
         actions={
-          <Suspense fallback={<Skeleton className="h-8 w-32 rounded-lg" />}>
+          <Suspense fallback={<Skeleton className="h-8 w-30.5 rounded-lg" />}>
             <Actions content={content} />
           </Suspense>
         }

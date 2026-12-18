@@ -1,4 +1,5 @@
 import { Suspense } from "react"
+import { connection } from "next/server"
 import { RememberRoute } from "@/data/route-memory"
 import type { ListEventTrailEventsData } from "@/lib/gateway/client"
 import { eventTrailQuerySchema, listOrganizationEventTrailEvents } from "@/data/event-trail"
@@ -23,6 +24,7 @@ export default function EventTrailPage(props: Props) {
 }
 
 async function EventTrail({ params, searchParams }: Props) {
+  await connection()
   const [{ orgSlug }, raw] = await Promise.all([params, searchParams])
   const parsed = eventTrailQuerySchema.safeParse(raw)
   const search = parsed.success ? parsed.data : eventTrailQuerySchema.parse({})

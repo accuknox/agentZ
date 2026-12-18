@@ -66,10 +66,10 @@ import {
 import { DisabledReason } from "@/components/ui/tooltip"
 
 const shareLayout = {
-  target_label: { minWidth: 224, contentMaxWidth: 320 },
+  target_label: { minWidth: 224, contentMaxWidth: 320, lines: 2 },
   source: { minWidth: 144, width: 144, hiddenBelow: "@2xl" },
   capabilities: { minWidth: 224, contentMaxWidth: 352, hiddenBelow: "@lg" },
-  created_by_label: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@4xl" },
+  created_by_label: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@4xl", lines: 2 },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
@@ -607,7 +607,7 @@ function AgentShareActions({
 
   return (
     <div className="flex flex-col items-end gap-2">
-      <form action={formAction} id={formId}>
+      <form action={formAction} hidden id={formId}>
         <input name="share_id" type="hidden" value={share.id} />
       </form>
       <DropdownMenu>

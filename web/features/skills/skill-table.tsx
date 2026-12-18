@@ -3,14 +3,14 @@
 import * as React from "react"
 import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
 import { Download, MoreHorizontal, Pencil, Trash2, CircleAlert } from "lucide-react"
-import { useServerSorting, useTokenPagination } from "@/lib/use-token-pagination"
+import { useServerSorting } from "@/lib/use-token-pagination"
 import {
   AdminDataGrid,
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
 } from "@/components/admin-data-grid"
-import { TablePagination } from "@/components/table-pagination"
+import { TokenTablePagination } from "@/components/table-pagination"
 import { Button } from "@/components/ui/button"
 import { UserAvatar } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
@@ -53,7 +53,6 @@ export function SkillTable({
   waiting,
   error,
   exporting,
-  hasNextPage,
   showAgents,
   showImmutable,
   showOrganization,
@@ -72,7 +71,6 @@ export function SkillTable({
   waiting?: React.ReactNode
   error: { message: string } | null
   exporting: boolean
-  hasNextPage: boolean
   showAgents: boolean
   showImmutable: boolean
   showOrganization: boolean
@@ -88,10 +86,6 @@ export function SkillTable({
 }) {
   "use no memo"
 
-  const { canGoPrevious, goNext, goPrevious, pending } = useTokenPagination({
-    pageTokenKey: "page_token",
-    tokenStackKey: "token_stack",
-  })
   const sorting: SortingState = [{ id: sortBy, desc: sortOrder === "desc" }]
   const { onSortingChange } = useServerSorting({
     fields: {
@@ -148,16 +142,6 @@ export function SkillTable({
     state: { rowSelection, sorting },
   })
 
-  function clearSelectionAndGoPrevious() {
-    setSelected(new Set())
-    goPrevious()
-  }
-
-  function clearSelectionAndGoNext() {
-    setSelected(new Set())
-    goNext(nextPageToken)
-  }
-
   const emptyState = disabled ? (
     <div
       role="status"
@@ -181,13 +165,12 @@ export function SkillTable({
       layout={layout}
       loading={loading}
       pagination={
-        <TablePagination
-          canGoNext={!disabled && hasNextPage}
-          canGoPrevious={!disabled && canGoPrevious}
-          goNext={clearSelectionAndGoNext}
-          goPrevious={clearSelectionAndGoPrevious}
-          pending={pending}
-        />
+        loading || disabled ? undefined : (
+          <TokenTablePagination
+            nextPageToken={nextPageToken}
+            onNavigate={() => setSelected(new Set())}
+          />
+        )
       }
       rows={rows}
       table={table}

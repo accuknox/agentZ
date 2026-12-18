@@ -72,7 +72,7 @@ const ScheduleSheet = dynamic(() => import("./schedule-sheet").then((m) => m.Sch
 const layout = {
   name: { minWidth: 192, contentMaxWidth: 288 },
   workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@4xl", fold: true },
-  schedule: { minWidth: 192, contentMaxWidth: 272, hiddenBelow: "@2xl", fold: true },
+  schedule: { minWidth: 192, contentMaxWidth: 272, hiddenBelow: "@2xl", fold: true, lines: 2 },
   next_run_at: { minWidth: 112, width: 128, hiddenBelow: "@2xl" },
   created_at: { minWidth: 112, width: 128, hiddenBelow: "@2xl" },
   actions: { minWidth: 64, width: 64 },

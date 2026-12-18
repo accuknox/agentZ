@@ -39,7 +39,7 @@ export default function OrganizationLayout({ params, children }: Props) {
   return (
     <AppShell
       sidebar={
-        <Suspense fallback={<AppSidebarSkeleton compact />}>
+        <Suspense fallback={<AppSidebarSkeleton scope="organization" />}>
           <OrganizationSidebar params={params} />
         </Suspense>
       }

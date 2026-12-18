@@ -28,15 +28,14 @@ export function useServerSorting<T extends string>({
   tokenStackKey,
 }: ServerSortingConfig<T>) {
   const router = useRouter()
-  const pathname = usePathname()
-  const searchParams = useSearchParams()
   const [, startTransition] = React.useTransition()
 
   const onSortingChange: OnChangeFn<SortingState> = (update) => {
     const next = typeof update === "function" ? update(sorting) : update
     const active = next[0]
     const field = active ? fields[active.id] : undefined
-    const params = new URLSearchParams(searchParams)
+    const { pathname, search } = window.location
+    const params = new URLSearchParams(search)
     if (active && field) {
       params.set(sortByKey, field)
       params.set(sortOrderKey, active.desc ? "desc" : "asc")

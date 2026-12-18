@@ -89,28 +89,74 @@ type GuardrailEventsProps = {
   workspaceId?: string
 }
 
-/** Without a page, the grid holds its loading layout. */
-export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEventsProps) {
-  "use no memo"
-  const localTime = useLocalTime()
-  const events = page?.data.events ?? []
+function selectEvent(id?: string) {
+  const url = new URL(window.location.href)
+  if (id) url.searchParams.set("event", id)
+  else url.searchParams.delete("event")
+  if (id) window.history.pushState(null, "", url)
+  else window.history.replaceState(null, "", url)
+}
+
+function GuardrailEventSheet({
+  basePath,
+  events,
+  workspaceId,
+}: {
+  basePath: `/orgs/${string}/guardrails`
+  events: GuardrailEvent[]
+  workspaceId?: string
+}) {
   const searchParams = useSearchParams()
   const eventId = searchParams.get("event") ?? ""
   const detail = useQuery({
     ...getGuardrailEventOptions({ path: { eventId }, ...browserCall(workspaceId) }),
-    enabled: page !== undefined && eventId !== "",
+    enabled: eventId !== "",
     placeholderData: events.find((event) => event.id === eventId),
     staleTime: Infinity,
     retry: false,
   })
 
-  function selectEvent(id?: string) {
-    const url = new URL(window.location.href)
-    if (id) url.searchParams.set("event", id)
-    else url.searchParams.delete("event")
-    if (id) window.history.pushState(null, "", url)
-    else window.history.replaceState(null, "", url)
-  }
+  return (
+    <Sheet
+      open={eventId !== ""}
+      onOpenChange={(open) => {
+        if (!open) selectEvent()
+      }}
+    >
+      <SheetContent
+        size="full"
+        aria-describedby={undefined}
+        className="gap-0 overflow-hidden sm:w-[min(880px,90vw)]"
+      >
+        <SheetHeader>
+          <SheetTitle>Guardrail evaluation</SheetTitle>
+        </SheetHeader>
+        {detail.isPending ? <GuardrailEventSkeleton /> : null}
+        {detail.error ? (
+          <AdministrationState
+            kind="failed"
+            title="Event unavailable"
+            description={detail.error.message}
+          />
+        ) : null}
+        {detail.data ? (
+          <GuardrailEventDetail
+            key={detail.data.id}
+            event={detail.data}
+            basePath={basePath}
+            workspaceId={workspaceId}
+          />
+        ) : null}
+      </SheetContent>
+    </Sheet>
+  )
+}
+
+/** Without a page, the grid holds its loading layout. */
+export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEventsProps) {
+  "use no memo"
+  const localTime = useLocalTime()
+  const events = page?.data.events ?? []
 
   const table = useTable({
     data: events,
@@ -227,7 +273,7 @@ export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEvents
         layout={{
           occurred_at: { minWidth: 180 },
           outcome: { minWidth: 150 },
-          check: { minWidth: 200, hiddenBelow: "@xl" },
+          check: { minWidth: 200, hiddenBelow: "@xl", lines: 2 },
           content: { minWidth: 160, hiddenBelow: "@4xl" },
           subject: { minWidth: 160, hiddenBelow: "@3xl" },
         }}
@@ -244,38 +290,9 @@ export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEvents
           ) : undefined
         }
       />
-      <Sheet
-        open={eventId !== ""}
-        onOpenChange={(open) => {
-          if (!open) selectEvent()
-        }}
-      >
-        <SheetContent
-          size="full"
-          aria-describedby={undefined}
-          className="gap-0 overflow-hidden sm:w-[min(880px,90vw)]"
-        >
-          <SheetHeader>
-            <SheetTitle>Guardrail evaluation</SheetTitle>
-          </SheetHeader>
-          {!page || detail.isPending ? <GuardrailEventSkeleton /> : null}
-          {page && detail.error ? (
-            <AdministrationState
-              kind="failed"
-              title="Event unavailable"
-              description={detail.error.message}
-            />
-          ) : null}
-          {page && detail.data ? (
-            <GuardrailEventDetail
-              key={detail.data.id}
-              event={detail.data}
-              basePath={basePath}
-              workspaceId={workspaceId}
-            />
-          ) : null}
-        </SheetContent>
-      </Sheet>
+      {page ? (
+        <GuardrailEventSheet basePath={basePath} events={events} workspaceId={workspaceId} />
+      ) : null}
     </>
   )
 }

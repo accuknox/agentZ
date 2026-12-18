@@ -102,7 +102,6 @@ export type Skill = MutableSkill | ImmutableSkill
 type SkillListData = {
   skills: Skill[]
   nextPageToken: string
-  hasNextPage: boolean
 }
 
 const emptySkills: Skill[] = []
@@ -126,8 +125,6 @@ const noop = () => {}
 
 /** SkillsSkeleton holds the page while its scope resolves; Workspaces open on an Agent's mutable skills. */
 export function SkillsSkeleton({ workspace }: { workspace: boolean }) {
-  const search = useSearchParams()
-  const immutable = !workspace || search.get("type") === "immutable"
   return (
     <>
       <AdministrationPageHeaderSkeleton
@@ -157,13 +154,12 @@ export function SkillsSkeleton({ workspace }: { workspace: boolean }) {
         disabled={false}
         error={null}
         exporting={false}
-        hasNextPage={false}
         loading
         nextPageToken=""
         selected={new Set()}
         setSelected={noop}
-        showAgents={immutable && !search.get("agent_name")}
-        showImmutable={immutable}
+        showAgents={!workspace}
+        showImmutable={!workspace}
         showOrganization={workspace}
         sortBy="name"
         sortOrder="asc"
@@ -281,7 +277,6 @@ function Skills({
         type: "mutable",
       })),
       nextPageToken: result.next_page_token,
-      hasNextPage: result.next_page_token.length > 0,
     }),
   })
   const immutableQuery = useQuery({
@@ -294,7 +289,6 @@ function Skills({
         type: "immutable",
       })),
       nextPageToken: result.next_page_token,
-      hasNextPage: result.next_page_token.length > 0,
     }),
   })
   const query = type === "mutable" ? mutableQuery : immutableQuery
@@ -548,7 +542,6 @@ function Skills({
           waiting={waiting}
           error={query.error}
           exporting={exporting}
-          hasNextPage={query.data?.hasNextPage ?? false}
           loading={query.isLoading}
           nextPageToken={query.data?.nextPageToken ?? ""}
           selected={activeSelected}

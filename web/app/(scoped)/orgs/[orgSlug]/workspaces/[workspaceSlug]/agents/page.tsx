@@ -32,7 +32,7 @@ export default function WorkspaceAgentsPage(
     <div className="flex min-w-0 flex-col gap-6">
       <AdministrationPageHeader
         actions={
-          <Suspense fallback={<Skeleton className="h-8 w-28 rounded-lg" />}>
+          <Suspense fallback={<Skeleton className="h-8 w-26 rounded-lg" />}>
             <Actions content={content} />
           </Suspense>
         }

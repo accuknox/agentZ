@@ -2,6 +2,7 @@ import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
+import { connection } from "next/server"
 import { Suspense, type ComponentProps } from "react"
 import * as z from "zod"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
@@ -86,6 +87,7 @@ async function DashboardContent({
       />
     )
 
+  if (!search.from || !search.to) await connection()
   const now = dayjs()
   const from = search.from ?? now.startOf("day").toISOString()
   const to = search.to ?? now.endOf("day").toISOString()

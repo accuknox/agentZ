@@ -843,6 +843,7 @@ export const apiKeyTargets = pgTable(
     targetType: apiKeyTargetType("target_type").notNull(),
     agentName: text("agent_name").notNull(),
     workflowName: text("workflow_name").default("").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.apiKeyId, table.agentName, table.workflowName] }),

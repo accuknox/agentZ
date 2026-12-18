@@ -1826,7 +1826,7 @@ WHERE api_key_scopes.api_key_id = sqlc.arg(api_key_id)
   AND api_key_scopes.organization_id = sqlc.arg(organization_id);
 
 -- name: GatewayListAPIKeyTargets :many
-SELECT target_type, agent_name, workflow_name
+SELECT target_type, agent_name, workflow_name, created_at
 FROM api_key_targets
 WHERE api_key_id = sqlc.arg(api_key_id)
 ORDER BY target_type, agent_name, workflow_name;

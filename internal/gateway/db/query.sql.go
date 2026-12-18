@@ -4208,16 +4208,17 @@ func (q *Queries) GatewayLensAppExists(ctx context.Context, arg GatewayLensAppEx
 }
 
 const gatewayListAPIKeyTargets = `-- name: GatewayListAPIKeyTargets :many
-SELECT target_type, agent_name, workflow_name
+SELECT target_type, agent_name, workflow_name, created_at
 FROM api_key_targets
 WHERE api_key_id = $1
 ORDER BY target_type, agent_name, workflow_name
 `
 
 type GatewayListAPIKeyTargetsRow struct {
-	TargetType   ApiKeyTargetType `json:"target_type"`
-	AgentName    string           `json:"agent_name"`
-	WorkflowName string           `json:"workflow_name"`
+	TargetType   ApiKeyTargetType   `json:"target_type"`
+	AgentName    string             `json:"agent_name"`
+	WorkflowName string             `json:"workflow_name"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
 func (q *Queries) GatewayListAPIKeyTargets(ctx context.Context, apiKeyID string) ([]GatewayListAPIKeyTargetsRow, error) {
@@ -4229,7 +4230,12 @@ func (q *Queries) GatewayListAPIKeyTargets(ctx context.Context, apiKeyID string)
 	items := []GatewayListAPIKeyTargetsRow{}
 	for rows.Next() {
 		var i GatewayListAPIKeyTargetsRow
-		if err := rows.Scan(&i.TargetType, &i.AgentName, &i.WorkflowName); err != nil {
+		if err := rows.Scan(
+			&i.TargetType,
+			&i.AgentName,
+			&i.WorkflowName,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

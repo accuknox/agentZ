@@ -3,7 +3,7 @@ import "server-only"
 import { randomUUID } from "node:crypto"
 import { defaultKeyHasher } from "@better-auth/api-key"
 import { generateRandomString } from "better-auth/crypto"
-import { and, eq, inArray, isNull } from "drizzle-orm"
+import { and, eq, inArray, isNull, or } from "drizzle-orm"
 import { serverCall } from "@/data/gateway"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
@@ -345,10 +345,30 @@ export async function setAPIKeyTargets(
       if (!locked) throw new Error("API key is no longer active")
       if (locked.targets.join() !== key.targets.join()) throw new Error("API key changed")
 
-      await tx.delete(schema.apiKeyTargets).where(eq(schema.apiKeyTargets.apiKeyId, keyID))
-      await tx
-        .insert(schema.apiKeyTargets)
-        .values([...desired.values()].map((target) => ({ ...target, apiKeyId: keyID, targetType })))
+      // Kept targets keep their dates, so the key still refuses an Agent recreated since.
+      const removed = previous.filter((target) => !desired.has(targetKey(target)))
+      if (removed.length) {
+        await tx
+          .delete(schema.apiKeyTargets)
+          .where(
+            and(
+              eq(schema.apiKeyTargets.apiKeyId, keyID),
+              or(
+                ...removed.map((target) =>
+                  and(
+                    eq(schema.apiKeyTargets.agentName, target.agentName),
+                    eq(schema.apiKeyTargets.workflowName, target.workflowName)
+                  )
+                )
+              )
+            )
+          )
+      }
+      if (added.length) {
+        await tx
+          .insert(schema.apiKeyTargets)
+          .values(added.map((target) => ({ ...target, apiKeyId: keyID, targetType })))
+      }
       await tx
         .update(schema.apikeys)
         .set({ updatedAt: dayjs().toDate() })

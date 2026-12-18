@@ -237,38 +237,44 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 		effective:      effective,
 		workspaceID:    scope.WorkspaceID,
 	}
-	validatedAgents := make(map[string]struct{}, len(targets))
+	revoke := func(reason string) error {
+		if err := s.revokeAPIKeyScope(ctx, scope, reason); err != nil {
+			return err
+		}
+		return errors.New(reason)
+	}
+	agentCreated := make(map[string]time.Time, len(targets))
 	workflows := workflowdb.New(s.db.pool)
 	for _, target := range targets {
-		if _, ok := validatedAgents[target.AgentName]; !ok {
+		missing := "Target Agent " + target.AgentName + " no longer exists."
+		created, validated := agentCreated[target.AgentName]
+		if !validated {
 			owner, err := s.db.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
 				OrganizationID: scope.OrganizationID,
 				WorkspaceID:    scope.WorkspaceID,
 				AgentName:      target.AgentName,
 			})
-			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return revoke(missing)
+			}
+			if err != nil {
 				return fmt.Errorf("resolve api key Agent target: %w", err)
 			}
-			// A key scoped by name must not follow a newly created Agent.
-			if err != nil || owner.CreatedAt.Time.After(scope.CreatedAt.Time) {
-				reason := "Target Agent " + target.AgentName + " no longer exists."
-				if err := s.revokeAPIKeyScope(ctx, scope, reason); err != nil {
-					return err
-				}
-				return errors.New(reason)
-			}
+			created = owner.CreatedAt.Time
+		}
+		// A key scoped by name must not follow an Agent recreated after it became a target.
+		if created.After(target.CreatedAt.Time) {
+			return revoke(missing)
+		}
+		if !validated {
 			allowed, err := s.agentOperationAllowed(ctx, access, target.AgentName, authorization.OperationUseSharedAgent)
 			if err != nil {
 				return err
 			}
 			if !allowed {
-				reason := "Creator no longer has access to Agent " + target.AgentName + "."
-				if err := s.revokeAPIKeyScope(ctx, scope, reason); err != nil {
-					return err
-				}
-				return errors.New(reason)
+				return revoke("Creator no longer has access to Agent " + target.AgentName + ".")
 			}
-			validatedAgents[target.AgentName] = struct{}{}
+			agentCreated[target.AgentName] = created
 		}
 
 		if target.TargetType != gatewaydb.ApiKeyTargetTypeWorkflow {
@@ -285,11 +291,7 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("resolve api key workflow target: %w", err)
 		}
-		reason := "Target Workflow " + target.AgentName + "/" + target.WorkflowName + " no longer exists."
-		if err := s.revokeAPIKeyScope(ctx, scope, reason); err != nil {
-			return err
-		}
-		return errors.New(reason)
+		return revoke("Target Workflow " + target.AgentName + "/" + target.WorkflowName + " no longer exists.")
 	}
 	return nil
 }

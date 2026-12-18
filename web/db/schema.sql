@@ -59,6 +59,7 @@ CREATE TABLE "api_key_targets" (
 	"target_type" "api_key_target_type" NOT NULL,
 	"agent_name" text NOT NULL,
 	"workflow_name" text DEFAULT '' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "api_key_targets_api_key_id_agent_name_workflow_name_pk" PRIMARY KEY("api_key_id","agent_name","workflow_name"),
 	CONSTRAINT "api_key_targets_type_ck" CHECK (("api_key_targets"."target_type" = 'agent' AND "api_key_targets"."workflow_name" = '') OR
         ("api_key_targets"."target_type" = 'workflow' AND "api_key_targets"."workflow_name" <> ''))

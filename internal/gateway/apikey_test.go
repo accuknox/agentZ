@@ -16,6 +16,12 @@ type apiKeyRevocationCase struct {
 	wantRevoked int
 }
 
+type apiKeyTargetDateCase struct {
+	name         string
+	agentCreated time.Time
+	wantRevoked  int
+}
+
 type apiKeyQueries struct {
 	sandboxQueries
 	revoked      int
@@ -84,11 +90,7 @@ func TestAPIKeyOfDisabledCreatorIsRejectedWithoutRevocation(t *testing.T) {
 func TestAPIKeyTargetDatesFromWhenItWasAdded(t *testing.T) {
 	keyCreated := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	targetAdded := keyCreated.Add(48 * time.Hour)
-	tests := []struct {
-		name         string
-		agentCreated time.Time
-		wantRevoked  int
-	}{
+	tests := []apiKeyTargetDateCase{
 		{name: "Agent created before it was added", agentCreated: keyCreated.Add(24 * time.Hour)},
 		{name: "Agent recreated after it was added", agentCreated: targetAdded.Add(time.Hour), wantRevoked: 1},
 	}

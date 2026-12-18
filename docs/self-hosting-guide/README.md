@@ -21,7 +21,7 @@
 Replace the example values:
 
 ```bash
-AGENTZ_VERSION=v0.39.0
+AGENTZ_VERSION=v0.41.0
 AGENTZ_HOST=agentz.example.com
 S3_HOST=s3.agentz.example.com
 ACME_EMAIL=ops@example.com
@@ -668,10 +668,6 @@ The values below enable email and password sign-in for `ADMIN_EMAIL` only. For G
 
 ## Install AgentZ
 
-To enable OpenCode mobile (optional), add a CNAME from `opencode.agentz.example.com` to
-`agentz.example.com` and uncomment `ingress.opencodeHost` in the values below. The chart adds this
-hostname to the first TLS certificate.
-
 ```bash
 cat > agentz-values.yaml <<YAML
 manager:
@@ -726,7 +722,6 @@ ingress:
     cert-manager.io/cluster-issuer: letsencrypt
   hosts:
   - host: ${AGENTZ_HOST}
-  # opencodeHost: opencode.${AGENTZ_HOST}
   tls:
   - hosts: ["${AGENTZ_HOST}"]
     secretName: tls

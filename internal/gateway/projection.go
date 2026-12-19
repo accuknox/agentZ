@@ -55,9 +55,11 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 		}
 		return true
 	}
+	// Every request checks readiness and only reads these watched objects, so
+	// it shares them with the cache instead of deep copying each one.
 	key := ctrlclient.ObjectKey{Namespace: namespace, Name: name}
 	route := &gwv1.HTTPRoute{}
-	if err := s.kube.client.Get(ctx, key, route); err != nil {
+	if err := s.kube.client.Get(ctx, key, route, ctrlclient.UnsafeDisableDeepCopy); err != nil {
 		return err
 	}
 	currentRoute := route.Annotations["agentz.accuknox.com/selection"] == selection
@@ -81,7 +83,7 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 		return errors.New("route is not accepted")
 	}
 	backend := &agw.AgentgatewayBackend{}
-	if err := s.kube.client.Get(ctx, key, backend); err != nil {
+	if err := s.kube.client.Get(ctx, key, backend, ctrlclient.UnsafeDisableDeepCopy); err != nil {
 		return err
 	}
 	currentSelection := backend.Annotations["agentz.accuknox.com/selection"] == selection
@@ -106,7 +108,7 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 	for _, policyName := range policyNames {
 		policy := &agw.AgentgatewayPolicy{}
 		key.Name = policyName
-		if err := s.kube.client.Get(ctx, key, policy); err != nil {
+		if err := s.kube.client.Get(ctx, key, policy, ctrlclient.UnsafeDisableDeepCopy); err != nil {
 			return err
 		}
 		if gateway == inference.GatewayName && policyName != tracingPolicy {
@@ -776,7 +778,8 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	active := make(map[string]bool)
+	evaluated := make(map[string]bool)
+	active := make(map[projectedKey]bool)
 	messages := make(map[string]string)
 	for _, subject := range subjects {
 		if _, exists := messages[subject.ID]; !exists {
@@ -795,16 +798,19 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 		if len(bundle.Checks) == 0 {
 			continue
 		}
-		name := "guard-" + bundle.Revision[:24]
-		if active[name] {
+		if evaluated[bundle.Revision] {
 			continue
 		}
-		if err = s.projectGuardrailEvaluation(ctx, bundle, name); err != nil {
+		projected, projectErr := s.projectGuardrailEvaluation(ctx, bundle)
+		if projectErr != nil {
 			messages[subject.ID] = "Policies could not be applied. Contact your administrator."
-			slog.ErrorContext(ctx, "project Copilot Studio guardrails", "integration", subject.ID, "error", err)
+			slog.ErrorContext(ctx, "project Copilot Studio guardrails", "integration", subject.ID, "error", projectErr)
 			continue
 		}
-		active[name] = true
+		evaluated[bundle.Revision] = true
+		for _, object := range projected {
+			active[projectedKeyOf(object)] = true
+		}
 	}
 	for id, message := range messages {
 		err = s.db.queries.GatewayUpdateCopilotStudioRuntime(ctx, gatewaydb.GatewayUpdateCopilotStudioRuntimeParams{
@@ -837,7 +843,7 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 		}
 		for _, object := range objects {
 			resource := object.(ctrlclient.Object)
-			if active[resource.GetName()] {
+			if active[projectedKeyOf(resource)] {
 				continue
 			}
 			if err = ctrlclient.IgnoreNotFound(s.kube.client.Delete(ctx, resource)); err != nil {
@@ -848,65 +854,54 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardrails.Bundle, name string) error {
+// guardrailEvaluation names the projection that evaluates one revision.
+func guardrailEvaluation(revision string) string {
+	return "guard-" + revision[:24]
+}
+
+// guardrailEvaluationRoute names the route of one part of an evaluation.
+func guardrailEvaluationRoute(revision string, part int) string {
+	return guardrailEvaluation(revision) + "-" + strconv.Itoa(part)
+}
+
+// guardrailEvaluationParts splits request checks into routes that run
+// concurrently, since AgentGateway runs the checks of one route in sequence.
+// Each detector gets its own route so slow detectors overlap, while
+// consecutive regex checks are local and fast, so they share one.
+func guardrailEvaluationParts(guard *agw.AIPromptGuard) [][]agw.PromptguardRequest {
+	var parts [][]agw.PromptguardRequest
+	start := 0
+	for i, request := range guard.Request {
+		next := i + 1
+		if request.Regex != nil && next < len(guard.Request) && guard.Request[next].Regex != nil {
+			continue
+		}
+		parts = append(parts, guard.Request[start:next])
+		start = next
+	}
+	return parts
+}
+
+// projectGuardrailEvaluation applies one route per evaluation part and returns
+// the projected objects.
+func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardrails.Bundle) ([]ctrlclient.Object, error) {
 	namespace := s.cfg.DelegationNamespace
 	target, err := networkpolicy.URLTarget(s.cfg.GuardrailStubURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	stub, err := url.Parse(s.cfg.GuardrailStubURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	bundle.Rebind(namespace)
 	targets, err := bundle.ProjectConnections(ctx, s.kube.client, namespace, "agentz-inference")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	backend := &agw.AgentgatewayBackend{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: agw.GroupVersion.String(),
-			Kind:       "AgentgatewayBackend",
-		},
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec: agw.AgentgatewayBackendSpec{
-			AI: &agw.AIBackend{
-				LLM: &agw.LLMProvider{
-					Host: target.Host,
-					Port: target.Port,
-					Path: stub.Path,
-					Custom: &agw.CustomProvider{
-						CustomProviderSettings: agw.CustomProviderSettings{
-							Formats: []agw.ProviderFormatConfig{{Type: agw.ProviderFormatCompletions}},
-						},
-					},
-				},
-			},
-		},
-	}
-	route := delegationRoute(namespace, "delegations", name, "/"+name+"/v1", gwv1.PathMatchPathPrefix)
-	policy := &agw.AgentgatewayPolicy{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: agw.GroupVersion.String(),
-			Kind:       "AgentgatewayPolicy",
-		},
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Spec: agw.AgentgatewayPolicySpec{
-			TargetRefs: []agw.LocalPolicyTargetReferenceWithSectionName{{
-				LocalPolicyTargetReference: agw.LocalPolicyTargetReference{
-					Group: "gateway.networking.k8s.io",
-					Kind:  "HTTPRoute",
-					Name:  gwv1.ObjectName(name),
-				},
-			}},
-		},
-	}
-	bundle.Apply(policy)
-	policy.Spec.Traffic.Transformation.Response = &agw.Transform{
-		Body: new(agw.CELExpression(guardrailEvaluationResponse)),
-	}
+	name := guardrailEvaluation(bundle.Revision)
 	egress := append(networkpolicy.TenantEgress(targets), networkpolicy.ExternalEgress([]networkpolicy.Target{target})...)
-	network := &ciliumv2.CiliumNetworkPolicy{
+	objects := []ctrlclient.Object{&ciliumv2.CiliumNetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "cilium.io/v2", Kind: "CiliumNetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: &ciliumapi.Rule{
@@ -914,19 +909,70 @@ func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardr
 			Egress:           egress,
 			EgressDeny:       networkpolicy.MetadataEgressDeny(),
 		},
+	}}
+	for i, requests := range guardrailEvaluationParts(bundle.Guard) {
+		guard := *bundle.Guard
+		guard.Request = requests
+		part := *bundle
+		part.Guard = &guard
+		route := guardrailEvaluationRoute(bundle.Revision, i)
+		backend := &agw.AgentgatewayBackend{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: agw.GroupVersion.String(),
+				Kind:       "AgentgatewayBackend",
+			},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: route},
+			Spec: agw.AgentgatewayBackendSpec{
+				AI: &agw.AIBackend{
+					LLM: &agw.LLMProvider{
+						Host: target.Host,
+						Port: target.Port,
+						Path: stub.Path,
+						Custom: &agw.CustomProvider{
+							CustomProviderSettings: agw.CustomProviderSettings{
+								Formats: []agw.ProviderFormatConfig{{Type: agw.ProviderFormatCompletions}},
+							},
+						},
+					},
+				},
+				// Checks arrive over plaintext HTTP/2, which the stub does not serve.
+				Policies: &agw.BackendFull{HTTP: &agw.BackendHTTP{Version: new(agw.HTTPVersion1)}},
+			},
+		}
+		policy := &agw.AgentgatewayPolicy{
+			TypeMeta: metav1.TypeMeta{
+				APIVersion: agw.GroupVersion.String(),
+				Kind:       "AgentgatewayPolicy",
+			},
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: route},
+			Spec: agw.AgentgatewayPolicySpec{
+				TargetRefs: []agw.LocalPolicyTargetReferenceWithSectionName{{
+					LocalPolicyTargetReference: agw.LocalPolicyTargetReference{
+						Group: "gateway.networking.k8s.io",
+						Kind:  "HTTPRoute",
+						Name:  gwv1.ObjectName(route),
+					},
+				}},
+			},
+		}
+		part.Apply(policy)
+		policy.Spec.Traffic.Transformation.Response = &agw.Transform{
+			Body: new(agw.CELExpression(guardrailEvaluationResponse)),
+		}
+		httpRoute := delegationRoute(namespace, "delegations", route, "/"+route+"/v1", gwv1.PathMatchPathPrefix)
+		objects = append(objects, backend, httpRoute, policy)
 	}
-	objects := []ctrlclient.Object{backend, route, policy, network}
 	for _, object := range objects {
 		object.SetLabels(map[string]string{"agentz.accuknox.com/guardrail-evaluation": name})
-		data, marshalErr := json.Marshal(object)
-		if marshalErr != nil {
-			return marshalErr
+		data, err := json.Marshal(object)
+		if err != nil {
+			return nil, err
 		}
 		patch := ctrlclient.RawPatch(types.ApplyPatchType, data)
 		err = s.kube.client.Patch(ctx, object, patch, ctrlclient.FieldOwner("agentz-guardrails"), ctrlclient.ForceOwnership)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return objects, nil
 }

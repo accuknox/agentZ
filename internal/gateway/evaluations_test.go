@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/google/uuid"
 	corev1 "k8s.io/api/core/v1"
@@ -26,6 +28,7 @@ import (
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
+	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/steps"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -66,6 +69,107 @@ func TestCopilotStudioWithoutOptionalPolicies(t *testing.T) {
 	_, err = service.evaluateCopilotStudio(t.Context(), testWorkspaceNS, assignment, gatewayapi.CopilotStudioEvaluationRequest{}, nil)
 	if err == nil {
 		t.Fatal("empty optional policies must not bypass a missing organization baseline")
+	}
+}
+
+// TestCopilotStudioConcurrentChecks evaluates detectors concurrently and keeps
+// sequential precedence: results merge in order up to the first block.
+func TestCopilotStudioConcurrentChecks(t *testing.T) {
+	service := sandboxTestService(t, nil)
+	moderation := &agentzv1alpha1.GuardrailConnection{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testWorkspaceNS, Name: "moderation"},
+		Spec:       agentzv1alpha1.GuardrailConnectionSpec{DisplayName: "Moderation", Provider: "OpenAI"},
+	}
+	check := func(id, mode string) agentzv1alpha1.GuardrailCheck {
+		return agentzv1alpha1.GuardrailCheck{
+			ID: id, Name: id, Phase: "input", Scopes: []string{"instructions", "conversation"},
+			Mode: mode, FailureMode: "closed", Action: "deny",
+			Connection: &agentzv1alpha1.ResourceReference{Scope: agentzv1alpha1.ResourceScopeWorkspace, Name: moderation.Name},
+		}
+	}
+	audit := check("audit", "audit")
+	audit.Connection = nil
+	audit.Regex = &agentzv1alpha1.GuardrailRegex{Patterns: []string{"audit"}}
+	policy := &agentzv1alpha1.GuardrailPolicy{
+		ObjectMeta: metav1.ObjectMeta{Namespace: testWorkspaceNS, Name: "checks"},
+		Spec: agentzv1alpha1.GuardrailPolicySpec{
+			DisplayName: "Checks",
+			Checks:      []agentzv1alpha1.GuardrailCheck{audit, check("block", "enforce"), check("slow", "enforce")},
+		},
+	}
+	for _, object := range []client.Object{moderation, policy} {
+		if err := service.kube.client.Create(t.Context(), object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assignment := agentzv1alpha1.GuardrailAssignment{Policies: []agentzv1alpha1.ResourceReference{{
+		Scope: agentzv1alpha1.ResourceScopeWorkspace, Name: "checks",
+	}}}
+
+	bundle, err := guardrails.Resolve(t.Context(), service.kube.client, testWorkspaceNS, assignment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	respond := func(w http.ResponseWriter, status int, action gatewayapi.GuardrailRuntimeEvaluationAction) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(gatewayapi.GuardrailEvaluationResult{
+			Revision:    bundle.Revision,
+			Evaluations: []gatewayapi.GuardrailRuntimeEvaluation{{Action: action}},
+		})
+	}
+	// The first part answers only once the last has started, so a sequential
+	// evaluation never finishes. The last never answers, so the result cannot
+	// wait for parts after a block.
+	slowStarted := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server notices a canceled request only after reading its body.
+		_, _ = io.Copy(io.Discard, r.Body)
+		switch r.URL.Path {
+		case "/" + guardrailEvaluationRoute(bundle.Revision, 0) + "/v1/chat/completions":
+			<-slowStarted
+			respond(w, http.StatusOK, gatewayapi.GuardrailRuntimeEvaluationActionAudit)
+		case "/" + guardrailEvaluationRoute(bundle.Revision, 1) + "/v1/chat/completions":
+			respond(w, http.StatusUnprocessableEntity, gatewayapi.GuardrailRuntimeEvaluationActionReject)
+		case "/" + guardrailEvaluationRoute(bundle.Revision, 2) + "/v1/chat/completions":
+			close(slowStarted)
+			<-r.Context().Done()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	service.cfg.DelegationGatewayURL = server.URL
+
+	result, err := service.evaluateCopilotStudio(t.Context(), testWorkspaceNS, assignment, gatewayapi.CopilotStudioEvaluationRequest{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actions := make([]gatewayapi.GuardrailRuntimeEvaluationAction, 0, len(result.Evaluations))
+	for _, evaluation := range result.Evaluations {
+		actions = append(actions, evaluation.Action)
+	}
+	want := []gatewayapi.GuardrailRuntimeEvaluationAction{
+		gatewayapi.GuardrailRuntimeEvaluationActionAudit,
+		gatewayapi.GuardrailRuntimeEvaluationActionReject,
+	}
+	if !result.Blocked || !slices.Equal(actions, want) {
+		t.Fatalf("checks must merge in order up to the first block: blocked=%t actions=%v", result.Blocked, actions)
+	}
+}
+
+// TestGuardrailEvaluationParts gives each detector its own route and lets
+// consecutive regex checks share one.
+func TestGuardrailEvaluationParts(t *testing.T) {
+	regex := agw.PromptguardRequest{Regex: &agw.Regex{}}
+	detector := agw.PromptguardRequest{Webhook: &agw.Webhook{}}
+	guard := &agw.AIPromptGuard{Request: []agw.PromptguardRequest{regex, regex, detector, regex, detector, detector, regex, regex}}
+	parts := guardrailEvaluationParts(guard)
+	sizes := make([]int, 0, len(parts))
+	for _, part := range parts {
+		sizes = append(sizes, len(part))
+	}
+	if want := []int{2, 1, 1, 1, 1, 2}; !slices.Equal(sizes, want) {
+		t.Fatalf("parts = %v, want %v", sizes, want)
 	}
 }
 

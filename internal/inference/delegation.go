@@ -86,30 +86,26 @@ func (in *responseInput) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	return jsonv2.UnmarshalDecode(d, &in.items)
 }
 
-// inlineContent retains array content for validation and skips string content.
-type inlineContent json.RawMessage
+// inline decodes array content in place, with the strictness of the
+// enclosing request, and skips any other value such as text content.
+type inline[T any] []T
 
-// UnmarshalJSONFrom retains array content and skips any other value.
-func (c *inlineContent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+// UnmarshalJSONFrom decodes an array and skips any other value.
+func (v *inline[T]) UnmarshalJSONFrom(d *jsontext.Decoder) error {
 	if d.PeekKind() != '[' {
 		return d.SkipValue()
 	}
-	value, err := d.ReadValue()
-	if err != nil {
-		return err
-	}
-	*c = inlineContent(value.Clone())
-	return nil
+	return jsonv2.UnmarshalDecode(d, (*[]T)(v))
 }
 
 type inferenceInputItem struct {
-	ID        string          `json:"id"`
-	Type      string          `json:"type"`
-	Content   inlineContent   `json:"content"`
-	Output    json.RawMessage `json:"output"`
-	Audio     json.RawMessage `json:"audio"`
-	Execution string          `json:"execution"`
-	Tools     []inferenceTool `json:"tools"`
+	ID        string                       `json:"id"`
+	Type      string                       `json:"type"`
+	Content   inline[inferenceContentPart] `json:"content"`
+	Output    json.RawMessage              `json:"output"`
+	Audio     json.RawMessage              `json:"audio"`
+	Execution string                       `json:"execution"`
+	Tools     []inferenceTool              `json:"tools"`
 }
 
 type inferenceContentPart struct {
@@ -349,13 +345,7 @@ func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedReque
 		if item.Type == "item_reference" || implicitReference {
 			return nil, errors.New("stored input items are unavailable, so provide explicit input")
 		}
-		var content []inferenceContentPart
-		if len(item.Content) != 0 && item.Content[0] == '[' {
-			strictErrors, err = kjson.UnmarshalStrict(item.Content, &content, kjson.DisallowDuplicateFields)
-			if err != nil || len(strictErrors) != 0 {
-				return nil, errors.New("invalid message content")
-			}
-		}
+		content := item.Content
 		if responses {
 			switch item.Type {
 			case "function_call_output", "custom_tool_call_output":
@@ -416,14 +406,18 @@ func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedReque
 }
 
 type anthropicRequest struct {
-	Model      string               `json:"model"`
-	Stream     bool                 `json:"stream"`
-	Container  json.RawMessage      `json:"container"`
-	MCPServers json.RawMessage      `json:"mcp_servers"`
-	Thread     json.RawMessage      `json:"thread"`
-	Tools      []inferenceTool      `json:"tools"`
-	Messages   []inferenceInputItem `json:"messages"`
-	System     json.RawMessage      `json:"system"`
+	Model      string                   `json:"model"`
+	Stream     bool                     `json:"stream"`
+	Container  json.RawMessage          `json:"container"`
+	MCPServers json.RawMessage          `json:"mcp_servers"`
+	Thread     json.RawMessage          `json:"thread"`
+	Tools      []inferenceTool          `json:"tools"`
+	Messages   []anthropicMessage       `json:"messages"`
+	System     inline[anthropicContent] `json:"system"`
+}
+
+type anthropicMessage struct {
+	Content inline[anthropicContent] `json:"content"`
 }
 
 type anthropicToolDefinition struct {
@@ -436,13 +430,13 @@ type anthropicContent struct {
 	Type    string                   `json:"type"`
 	FileID  string                   `json:"file_id"`
 	Source  *anthropicSource         `json:"source"`
-	Content json.RawMessage          `json:"content"`
+	Content inline[anthropicContent] `json:"content"`
 }
 
 type anthropicSource struct {
-	Type    string          `json:"type"`
-	FileID  string          `json:"file_id"`
-	Content json.RawMessage `json:"content"`
+	Type    string                   `json:"type"`
+	FileID  string                   `json:"file_id"`
+	Content inline[anthropicContent] `json:"content"`
 }
 
 // validateDelegatedMessages admits inline Anthropic input and tools. A model
@@ -459,21 +453,13 @@ func validateDelegatedMessages(body []byte, operation Operation) (*DelegatedRequ
 	if container || hostedMCP || thread {
 		return nil, errors.New("provider containers, stored threads and hosted MCP servers are unavailable")
 	}
-	contents := []json.RawMessage{input.System}
+	contents := []inline[anthropicContent]{input.System}
 	for _, message := range input.Messages {
-		contents = append(contents, json.RawMessage(message.Content))
+		contents = append(contents, message.Content)
 	}
 	for len(contents) > 0 {
-		content := contents[len(contents)-1]
+		parts := contents[len(contents)-1]
 		contents = contents[:len(contents)-1]
-		if len(content) == 0 || content[0] != '[' {
-			continue
-		}
-		var parts []anthropicContent
-		strictErrors, err := kjson.UnmarshalStrict(content, &parts, kjson.DisallowDuplicateFields)
-		if err != nil || len(strictErrors) != 0 {
-			return nil, errors.New("invalid Messages content")
-		}
 		for _, part := range parts {
 			storedSource := part.Source != nil && (part.Source.Type == "file" || part.Source.FileID != "")
 			if part.Type == "file" || part.Type == "container_upload" || part.FileID != "" || storedSource {

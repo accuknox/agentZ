@@ -1,5 +1,3 @@
-fullnameOverride: agentz-metrics
-
 alertmanager:
   enabled: false
 grafana:
@@ -102,25 +100,25 @@ extraManifests:
 - apiVersion: networking.k8s.io/v1
   kind: NetworkPolicy
   metadata:
-    name: default-deny-ingress
+    name: prometheus-operator
   spec:
-    podSelector: {}
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/instance: kube-prometheus-stack
+        app.kubernetes.io/component: prometheus-operator
     policyTypes: [Ingress]
 - apiVersion: networking.k8s.io/v1
   kind: NetworkPolicy
   metadata:
-    name: agentz-compute
+    name: prometheus
   spec:
     podSelector:
       matchLabels:
-        app.kubernetes.io/name: prometheus
+        operator.prometheus.io/name: kube-prometheus-stack-prometheus
     policyTypes: [Ingress]
     ingress:
     - from:
-      - namespaceSelector:
-          matchLabels:
-            kubernetes.io/metadata.name: agentz-system
-        podSelector:
+      - podSelector:
           matchLabels:
             app.kubernetes.io/instance: agentz
             app.kubernetes.io/name: gateway
@@ -129,16 +127,17 @@ extraManifests:
 - apiVersion: networking.k8s.io/v1
   kind: NetworkPolicy
   metadata:
-    name: agentz-kube-state-metrics
+    name: kube-state-metrics
   spec:
     podSelector:
       matchLabels:
         app.kubernetes.io/name: kube-state-metrics
+        app.kubernetes.io/instance: kube-prometheus-stack
     policyTypes: [Ingress]
     ingress:
     - from:
       - podSelector:
           matchLabels:
-            app.kubernetes.io/name: prometheus
+            operator.prometheus.io/name: kube-prometheus-stack-prometheus
       ports:
       - port: 8080

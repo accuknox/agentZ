@@ -75,7 +75,7 @@ export function Browser(props: BrowserProps) {
     >
       <BrowserNavigation {...navigation} />
       <BrowserDevices {...devices} />
-      {query.isError && !(connected && hasFrame) ? (
+      {query.isError && !hasFrame ? (
         <Alert variant="destructive" className="m-3 w-auto">
           <AlertDescription>Cannot reach the browser. Retrying automatically…</AlertDescription>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
@@ -121,16 +121,15 @@ export function Browser(props: BrowserProps) {
       ) : null}
       <div
         ref={viewport}
-        className={
-          floating
-            ? "[container-type:size] relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/20"
-            : "[container-type:size] relative flex min-h-0 flex-1 items-start justify-center overflow-hidden bg-muted/20 p-2"
-        }
+        className={cn(
+          "[container-type:size] relative flex min-h-0 flex-1 justify-center overflow-hidden bg-muted/20",
+          floating ? "items-center" : "items-start p-2"
+        )}
       >
         {!tab && query.isPending ? <Spinner className="m-auto" /> : null}
         {tab ? (
           <div className={cn("relative inline-flex max-w-full", !floating && "self-start")}>
-            {!hasFrame || !connected || streamError ? (
+            {!hasFrame || streamError ? (
               <div
                 className={cn(
                   "absolute inset-x-0 z-10 flex justify-center px-2",
@@ -162,9 +161,8 @@ export function Browser(props: BrowserProps) {
               aria-busy={!hasFrame}
               style={{
                 aspectRatio: `${tab.width} / ${tab.height}`,
-                width: floating
-                  ? `min(100cqw, calc(100cqh * ${tab.width / tab.height}))`
-                  : `min(100cqw, calc(100cqh * ${tab.width / tab.height}), ${tab.width}px)`,
+                width: `min(100cqw, calc(100cqh * ${tab.width / tab.height}))`,
+                maxWidth: floating ? undefined : tab.width,
               }}
               className={cn(
                 "peer h-auto max-w-full touch-none bg-white outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",

@@ -416,15 +416,15 @@ async function attach(
   page: Page,
   session: string,
   profile: string,
-  opener?: string,
-  caller = session
+  caller: string,
+  opener?: string
 ) {
-  if (tabs.size >= 32 || [...tabs.values()].filter((tab) => tab.caller === caller).length >= 8) {
-    await page.close()
-    throw new Error("Browser tab limit reached. Close a tab or reuse an existing tab.")
-  }
   const cdp = await page.context().newCDPSession(page)
   await cdp.send("Page.enable")
+  // Check and reserve the slot together, even when several popups open at once.
+  const current = [...tabs.values()]
+  if (current.length >= 32 || current.filter((tab) => tab.caller === caller).length >= 8)
+    throw new Error("Browser tab limit reached. Close a tab or reuse an existing tab.")
   const tab: Tab = {
     id: randomUUID(),
     page,
@@ -434,7 +434,7 @@ async function attach(
     opener,
     cdp,
     chromium: new ChromiumActions(cdp, page),
-    control: [...tabs.values()].find((item) => item.session === session)?.control ?? new Control(),
+    control: current.find((item) => item.session === session)?.control ?? new Control(),
     viewers: new Map(),
     diagnostics: [],
     dialog: null,
@@ -514,7 +514,7 @@ async function attach(
     tab.error = "The browser page crashed. Reload to recover."
   })
   page.on("popup", (popup) => {
-    void attach(popup, session, profile, tab.id, caller).catch(() => {})
+    void attach(popup, session, profile, caller, tab.id).catch(() => popup.close().catch(() => {}))
   })
   page.on("close", () => {
     tabs.delete(tab.id)
@@ -689,8 +689,7 @@ function publishSession(control: Control) {
 }
 
 function interact(tab: Tab, viewer: string) {
-  if (tab.control.viewer === viewer) return
-  tab.control.begin(viewer)
+  if (!tab.control.begin(viewer)) return
   for (const other of tabs.values()) {
     if (other.control !== tab.control) continue
     other.refs = undefined
@@ -728,18 +727,18 @@ function screencast(tab: Tab) {
   tab.cast = tab.cast
     .catch(() => {})
     .then(async () => {
+      // Limit capture before JPEG encoding so viewers and the recorder share one stream.
+      const quality = tab.recording ? 90 : 70
       let maxWidth = 0
       let maxHeight = 0
-      for (const view of tab.viewers.values()) {
-        maxWidth = Math.max(maxWidth, view.captureWidth)
-        maxHeight = Math.max(maxHeight, view.captureHeight)
-      }
-      // Limit capture before JPEG encoding. Scaling inside the recorder leaves
-      // the browser and every viewer processing the full high-DPI frame.
-      const quality = tab.recording ? 90 : 70
       if (tab.recording) {
         maxWidth = Math.min(1920, tab.width)
         maxHeight = Math.min(1920, tab.height)
+      } else {
+        for (const view of tab.viewers.values()) {
+          maxWidth = Math.max(maxWidth, view.captureWidth)
+          maxHeight = Math.max(maxHeight, view.captureHeight)
+        }
       }
       const config = maxWidth ? `${quality}:${maxWidth}:${maxHeight}` : ""
       if (config === tab.castConfig) return
@@ -815,6 +814,23 @@ async function readTree(
   return { tree, hidden }
 }
 
+async function captureScreenshot(tab: Tab, save: boolean, signal: AbortSignal) {
+  let clip
+  if (save) {
+    // CDP clips use document coordinates. Scale only the export, leaving the live viewport alone.
+    signal = AbortSignal.any([signal, AbortSignal.timeout(3000)])
+    const { cssVisualViewport } = await tab.cdp.send("Page.getLayoutMetrics", {}, { signal })
+    const { pageX: x, pageY: y } = cssVisualViewport
+    clip = { x, y, width: tab.width, height: tab.height, scale: 2 }
+  }
+  const { data } = await tab.cdp.send(
+    "Page.captureScreenshot",
+    { format: "png", optimizeForSpeed: true, clip },
+    { signal }
+  )
+  return data
+}
+
 async function snapshotPage(
   tab: Tab,
   input: BrowserRequest,
@@ -822,22 +838,13 @@ async function snapshotPage(
   signal: AbortSignal
 ) {
   const { page, width, height } = tab
-  const timeout = Math.max(1, deadline - Date.now())
   const extra: Partial<BrowserResult> = { tabId: tab.id, width, height }
   const previous = input.text || input.offset ? tab.refs : undefined
   tab.refs = undefined
   const snapshot = ++tab.snapshot
-  let screenshot: Promise<Buffer | string> | undefined
-  if (input.save) {
-    screenshot = page.screenshot({ type: "png", timeout: Math.min(3000, timeout), signal })
-  } else if (input.includeImage) {
-    screenshot = tab.cdp
-      .send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true })
-      .then(({ data }) => data)
-  }
   const [view, image] = await Promise.all([
     readTree(tab, snapshot, deadline, signal, !!input.text),
-    screenshot,
+    input.save || input.includeImage ? captureScreenshot(tab, !!input.save, signal) : undefined,
   ])
   const { hidden, ids } = view
   signal.throwIfAborted()
@@ -872,14 +879,12 @@ async function snapshotPage(
   extra.diagnostics = input.observe
     ? []
     : tab.diagnostics.slice(-20).map((entry) => ({ ...entry, text: mask(entry.text) }))
-  if (image) {
-    if (input.includeImage)
-      extra.screenshot = typeof image === "string" ? image : image.toString("base64")
-    if (input.save && typeof image !== "string") {
-      const file = join(scratch, randomUUID())
-      await writeFile(file, image)
-      extra.artifact = await artifact(tab, file, "screenshot.png", "image/png", image.length)
-    }
+  if (input.includeImage) extra.screenshot = image
+  if (input.save && image) {
+    const file = join(scratch, randomUUID())
+    const png = Buffer.from(image, "base64")
+    await writeFile(file, png)
+    extra.artifact = await artifact(tab, file, "screenshot.png", "image/png", png.length)
   }
   signal.throwIfAborted()
   if (snapshot !== tab.snapshot) throw new Error("Snapshot interrupted. Take a fresh snapshot.")
@@ -1017,7 +1022,7 @@ async function operate(
       const page = await browser.newPage()
       try {
         signal.throwIfAborted()
-        return await attach(page, session, profile, undefined, caller)
+        return await attach(page, session, profile, caller)
       } catch (error) {
         await page.close().catch(() => {})
         throw error
@@ -1275,18 +1280,15 @@ async function operate(
           : undefined
         for (;;) {
           signal.throwIfAborted()
-          const checks = await Promise.all([
-            locator ? locator.count().then((count) => count > 0) : true,
-            text
-              ? text
-                  .count()
-                  .then((count) => count > 0)
-                  .catch(() => false)
-              : true,
-            !input.urlIncludes || page.url().includes(input.urlIncludes),
+          const [elements, matches] = await Promise.all([
+            locator?.count(),
+            text?.count().catch(() => 0),
           ])
-          if (checks.every(Boolean)) break
-          missing = ["locator", "text", "URL"].filter((_, i) => !checks[i])
+          missing = []
+          if (elements === 0) missing.push("locator")
+          if (matches === 0) missing.push("text")
+          if (input.urlIncludes && !page.url().includes(input.urlIncludes)) missing.push("URL")
+          if (!missing.length) break
           await delay(100, undefined, { signal })
         }
         break
@@ -1454,13 +1456,10 @@ async function operate(
     }
     if (!read) selected.page.on("requestfailed", failed)
     const abort = () => {
-      if (read) {
-        reply.reject(operation.reason)
-      } else {
-        if (selected.control.viewer === viewer) selected.control.interrupt(selected.id)
-        selected.snapshot++
-        selected.refs = undefined
-      }
+      if (read) return reply.reject(operation.reason)
+      if (selected.control.viewer === viewer) selected.control.interrupt(selected.id)
+      selected.snapshot++
+      selected.refs = undefined
     }
     operation.addEventListener("abort", abort, { once: true })
     const timer = setTimeout(

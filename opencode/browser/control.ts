@@ -1,8 +1,10 @@
-// Agent mutations are ordered per tab. Human control still covers the whole conversation.
+// Agent mutations are ordered per tab. Human input shares one queue across tabs.
+const humanInput = "human"
+
 export class Control {
   generation = 0
   viewer: string | null = null
-  private queues = new Map<string, { tail: Promise<void>; revision: number }>()
+  private readonly queues = new Map<string, { tail: Promise<void>; revision: number }>()
   private switching = false
 
   ready(viewer: string) {
@@ -10,7 +12,7 @@ export class Control {
   }
 
   interrupt(tab: string) {
-    const queue = this.queues.get(this.viewer ? "" : tab)
+    const queue = this.queues.get(this.viewer ? humanInput : tab)
     if (queue) queue.revision++
   }
 
@@ -24,7 +26,7 @@ export class Control {
       return Promise.reject(
         new Error("Browser paused for human input. Wait for Done, then inspect the page.")
       )
-    const key = viewer ? "" : tab
+    const key = viewer ? humanInput : tab
     const queue = this.queues.get(key) ?? { tail: Promise.resolve(), revision: 0 }
     this.queues.set(key, queue)
     const revision = queue.revision
@@ -49,18 +51,19 @@ export class Control {
 
   begin(viewer: string) {
     if (!this.ready(viewer)) throw new Error("Browser is busy. Check the page before trying again.")
-    if (this.viewer === viewer) return
+    if (this.viewer === viewer) return false
     this.viewer = viewer
     this.generation++
+    return true
   }
 
-  async release(viewer: string, reset?: () => Promise<void>) {
+  async release(viewer: string, reset: () => Promise<void>) {
     if (!this.viewer) return
     if (this.viewer !== viewer || this.switching) throw new Error("Browser is busy")
     this.switching = true
     try {
-      await Promise.all([...this.queues.values()].map((queue) => queue.tail))
-      await reset?.()
+      await this.queues.get(humanInput)?.tail
+      await reset()
       this.viewer = null
       this.generation++
     } finally {

@@ -114,7 +114,8 @@ func TestValidatorTier(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			issues := validateTier(agentzv1alpha1.TenantSpec{Tier: tc.tier, TierSpec: tc.tierSpec}, resources.TenantPods{})
+			spec := agentzv1alpha1.TenantSpec{Tier: tc.tier, TierSpec: tc.tierSpec}
+			issues := validateTier(spec, resources.TenantPods{})
 			if tc.field == "" {
 				if len(issues) != 0 {
 					t.Fatalf("validateTier() = %v, want none", issues)

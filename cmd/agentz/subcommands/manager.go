@@ -174,10 +174,22 @@ func newManagerCmd() *cli.Command {
 		Name:  "manager",
 		Usage: "Kubernetes controller manager for managing agents",
 		Flags: []cli.Flag{
-			&cli.StringFlag{Name: "metrics-bind-address", Value: "0", Destination: &cfg.metricsAddr},
-			&cli.StringFlag{Name: "health-probe-bind-address", Value: ":8081", Destination: &cfg.probeAddr},
+			&cli.StringFlag{
+				Name:        "metrics-bind-address",
+				Value:       "0",
+				Destination: &cfg.metricsAddr,
+			},
+			&cli.StringFlag{
+				Name:        "health-probe-bind-address",
+				Value:       ":8081",
+				Destination: &cfg.probeAddr,
+			},
 			&cli.BoolFlag{Name: "leader-elect", Destination: &cfg.enableLeaderElection},
-			&cli.BoolFlag{Name: "metrics-secure", Value: true, Destination: &cfg.secureMetrics},
+			&cli.BoolFlag{
+				Name:        "metrics-secure",
+				Value:       true,
+				Destination: &cfg.secureMetrics,
+			},
 			&cli.StringFlag{Name: "webhook-cert-path", Destination: &cfg.webhookCertPath},
 			&cli.BoolFlag{Name: "enable-http2", Destination: &cfg.enableHTTP2},
 			&cli.DurationFlag{
@@ -755,7 +767,10 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	if err := mcpconnwebhook.RegisterWithManager(mgr, mgr.GetClient()); err != nil {
 		return fmt.Errorf("register MCPConnection webhook: %w", err)
 	}
-	tenantWebhookConfig := tenantwebhook.WebhookConfig{DashboardQuota: defDashboardQuota, TenantPods: resourcesConfig.TenantPods}
+	tenantWebhookConfig := tenantwebhook.WebhookConfig{
+		DashboardQuota: defDashboardQuota,
+		TenantPods:     resourcesConfig.TenantPods,
+	}
 	if err := tenantwebhook.RegisterWithManager(mgr, tenantWebhookConfig); err != nil {
 		return fmt.Errorf("register Tenant webhook: %w", err)
 	}

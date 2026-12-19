@@ -23,8 +23,8 @@ export function useBrowserStream({
 }) {
   const queryClient = useQueryClient()
 
-  const [connected, setConnected] = useState(false)
-  const [hasFrame, setHasFrame] = useState(false)
+  const [phase, setPhase] = useState<"disconnected" | "connected" | "streaming">("disconnected")
+  const hasFrame = phase === "streaming"
   const [streamError, setStreamError] = useState<string>()
   const [reconnect, setReconnect] = useState(0)
 
@@ -38,8 +38,7 @@ export function useBrowserStream({
   const viewChanged = tabChanged || lastView.visible !== visible || lastView.reconnect !== reconnect
   if (viewChanged) {
     setLastView({ tabId, visible, reconnect })
-    setConnected(false)
-    setHasFrame(false)
+    setPhase("disconnected")
     setControl(false)
     setStreamError(undefined)
   }
@@ -85,7 +84,7 @@ export function useBrowserStream({
       }
     })
     setControl(message.canOperate)
-    return message
+    return true
   })
 
   const refreshTabs = useEffectEvent(() =>
@@ -96,7 +95,6 @@ export function useBrowserStream({
     if (!visible || !tabId) return
     const pageCanvas = canvas.current
     const abort = new AbortController()
-    let ws: WebSocket | undefined
     let retry: ReturnType<typeof setTimeout> | undefined
     let watchdog: ReturnType<typeof setInterval> | undefined
     let stopSizing: (() => void) | undefined
@@ -122,8 +120,7 @@ export function useBrowserStream({
         }
         url.search = params.toString()
         const connection = new WebSocket(url, ["agentz.pty", `agentz.bearer.${token}`])
-        ws = connection
-        socket.current = ws
+        socket.current = connection
         const started = Date.now()
         let lastMessage = started
         let lastState = ""
@@ -160,7 +157,7 @@ export function useBrowserStream({
               }
               if (!rendered) {
                 rendered = true
-                setHasFrame(true)
+                setPhase("streaming")
                 setStreamError(undefined)
               }
               // Ack in delivery order. The worker uses the credits to bound
@@ -184,17 +181,16 @@ export function useBrowserStream({
           // Replacing the effect reconnects without waiting for onclose.
           setReconnect((value) => value + 1)
         }, 2000)
-        ws.onopen = () => {
-          if (connection === socket.current) setConnected(true)
+        connection.onopen = () => {
+          if (connection === socket.current) setPhase("connected")
         }
-        ws.onmessage = (event: MessageEvent<string | Blob>) => {
+        connection.onmessage = (event: MessageEvent<string | Blob>) => {
           if (!isCurrent()) return
           lastMessage = Date.now()
           if (typeof event.data === "string") {
             if (event.data === lastState) return
             try {
-              const message = receiveEvent(event.data)
-              if (!message) return
+              if (!receiveEvent(event.data)) return
               lastState = event.data
               if (canvas.current && !stopSizing) {
                 let settle: ReturnType<typeof setTimeout>
@@ -230,15 +226,14 @@ export function useBrowserStream({
           pending = event.data
           if (!decoding) void drawFrames()
         }
-        ws.onclose = (event) => {
+        connection.onclose = (event) => {
           if (abort.signal.aborted || connection !== socket.current) return
           clearInterval(watchdog)
           stopSizing?.()
           stopSizing = undefined
           pageCanvas?.removeAttribute("data-page-pointer")
-          setConnected(false)
+          setPhase("disconnected")
           setControl(false)
-          setHasFrame(false)
           if (event.code === 4409) {
             setStreamError("This page is open in another window.")
             return
@@ -253,7 +248,7 @@ export function useBrowserStream({
           setStreamError("Reconnecting…")
           scheduleRetry()
         }
-        ws.onerror = () => connection.close()
+        connection.onerror = () => connection.close()
       } catch (error) {
         if (abort.signal.aborted) return
         setStreamError(error instanceof Error ? error.message : "Browser connection failed")
@@ -267,23 +262,24 @@ export function useBrowserStream({
       clearInterval(watchdog)
       stopSizing?.()
       pageCanvas?.removeAttribute("data-page-pointer")
+      socket.current?.close()
       socket.current = null
-      ws?.close()
     }
   }, [visible, tabId, viewer, endpoint, workspaceId, reconnect])
 
   return {
-    connected,
+    connected: phase !== "disconnected",
     hasFrame,
     streamError,
     viewChanged,
     tabChanged,
     setReconnect,
-    control: connected && hasFrame && control,
+    control: hasFrame && control,
     canvas,
     send,
   }
 }
+
 function captureSize(canvas: HTMLCanvasElement | null, maxSize: number) {
   if (!canvas?.clientWidth || !canvas.clientHeight) return
   // Quantize in display pixels so small layout changes don't restart capture.

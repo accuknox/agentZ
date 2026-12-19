@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { Writable } from "node:stream"
 import { rm, stat } from "node:fs/promises"
 import { createCanvas, Path2D } from "@napi-rs/canvas"
+import type { BrowserTab } from "../config/lib/gateway/client/types.gen"
 
 // Use Chromium capture times to smooth out bursts on the DevTools transport.
 // The viewer continues to receive every frame immediately.
@@ -12,9 +13,10 @@ const limit = 50 * 1024 * 1024
 const arrow = new Path2D(
   "M4.037 4.688a.495.495 0 0 1 .651-.651l16 6.5a.5.5 0 0 1-.063.947l-6.124 1.58a2 2 0 0 0-1.438 1.435l-1.579 6.126a.5.5 0 0 1-.947.063z"
 )
-type Point = { x: number; y: number }
+type Cursor = NonNullable<BrowserTab["cursor"]>
+type Point = Pick<Cursor, "x" | "y">
 type Frame = { data: Buffer; width: number; height: number; time: number }
-type CursorEvent = Point & { at: number; click: boolean; animate: boolean }
+type CursorEvent = Cursor & { at: number; animate: boolean }
 
 // IVF carries a timestamp per packet, so holding a static frame costs no
 // encoder work. The two inputs share the same 60 Hz clock.
@@ -203,7 +205,7 @@ export class Recording {
     }, interval)
   }
 
-  cursor({ x, y, click }: Point & { click: boolean }, animate: boolean) {
+  cursor({ x, y, click }: Cursor, animate: boolean) {
     if (this.stopping) return
     this.events.push({ x, y, at: performance.now(), click, animate })
     if (this.events.length > 128) this.events.shift()

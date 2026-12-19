@@ -69,7 +69,6 @@ export function BrowserControls({
     activeProfile?: BrowserProfile
     status: string
   }) {
-  const tabId = tab?.id
   return (
     <>
       {tab?.fileChooser && control ? (
@@ -96,7 +95,7 @@ export function BrowserControls({
                 void getGatewayBaseURL()
                   .then((base) =>
                     gatewayAuthenticatedFetch(
-                      `${base}${endpoint}?${new URLSearchParams({ viewer, tabId: tabId ?? "" })}`,
+                      `${base}${endpoint}?${new URLSearchParams({ viewer, tabId: tab.id })}`,
                       {
                         method: "PUT",
                         headers: {
@@ -179,7 +178,7 @@ export function BrowserControls({
               label={picking ? "Cancel element selection" : "Select element for chat"}
               size="icon-sm"
               variant={picking ? "secondary" : "ghost"}
-              disabled={!control || !hasFrame || busy}
+              disabled={!control || busy}
               onClick={() => setPicking(!picking)}
             >
               <MousePointerClick />
@@ -188,7 +187,7 @@ export function BrowserControls({
               label="Add screenshot to chat"
               size="icon-sm"
               variant="ghost"
-              disabled={!tabId || !connected || !hasFrame}
+              disabled={!hasFrame}
               onClick={() =>
                 void addContext(`Browser screenshot: ${tab.url}`, "Screenshot added to chat")
               }
@@ -199,7 +198,7 @@ export function BrowserControls({
               label="Save screenshot"
               size="icon-sm"
               variant="ghost"
-              disabled={!tabId || busy || !hasFrame || !connected}
+              disabled={busy || !hasFrame}
               onClick={() => void action({ operation: "snapshot", save: true })}
             >
               <Camera />

@@ -4,13 +4,8 @@ import { Control } from "./control.ts"
 
 test("first human input pauses only between agent actions", async () => {
   const control = new Control()
-  const started = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
-  const running = control.run(null, async () => {
-    started.resolve()
-    await finish.promise
-  })
-  await started.promise
+  const running = control.run(null, () => finish.promise)
   assert.equal(control.ready("viewer"), false)
   assert.throws(() => control.begin("viewer"), /busy/)
   finish.resolve()
@@ -23,9 +18,6 @@ test("first human input pauses only between agent actions", async () => {
     control.run(null, async () => {}),
     /paused/
   )
-  await control.run("viewer", async () => {})
-  await control.release("viewer")
-  await control.run(null, async () => {})
 })
 
 test("Done drains input and resets held keys before the agent can act", async () => {

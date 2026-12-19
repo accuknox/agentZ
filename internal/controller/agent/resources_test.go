@@ -110,12 +110,13 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 	ca := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{Name: "sinjector", Namespace: tenantName},
 	}
+	objs = append(objs, namespace, tenantObj, ca)
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&agentzv1alpha1.Agent{}).
 		WithIndex(&agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent).
 		WithIndex(&agentzv1alpha1.StepRun{}, activeStepsAgentIndex, activeStepsAgent).
-		WithObjects(append(objs, namespace, tenantObj, ca)...).
+		WithObjects(objs...).
 		Build()
 	return &Reconciler{
 		Client:    c,
@@ -165,28 +166,28 @@ func TestAgentContainersSharePodResources(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := newTestReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree})
+			r := &Reconciler{Config: RuntimeConfig{TenantPods: tenantPods}}
 			agt := testAgent(agentzv1alpha1.AgentSpec{
 				Resources: tc.override,
 				Browser:   agentzv1alpha1.BrowserConfig{Enabled: tc.browser},
 			})
-			_, err := r.reconcileDeployment(t.Context(), agt, freeTier(t, r), 1, true, "hash", sandboxConfig{Environment: testEnvironment})
-			if err != nil {
-				t.Fatal(err)
-			}
-			dep := &appsv1.Deployment{}
-			if err := r.Get(t.Context(), client.ObjectKeyFromObject(agt), dep); err != nil {
-				t.Fatal(err)
-			}
+			dep := r.buildDeployment(agt, tiers.Free, 1, "hash", sandboxConfig{}, testEnvironment)
 			pod := dep.Spec.Template.Spec
-			if !equality.Semantic.DeepEqual(*pod.Resources, tc.pod) {
+			if pod.Resources == nil || !equality.Semantic.DeepEqual(*pod.Resources, tc.pod) {
 				t.Fatalf("pod resources = %+v, want %+v", pod.Resources, tc.pod)
 			}
 
+			hasBrowser := false
 			for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
+				if container.Name == "browser" {
+					hasBrowser = true
+				}
 				if len(container.Resources.Requests)+len(container.Resources.Limits) > 0 {
 					t.Errorf("%s resources = %+v, want them on the pod", container.Name, container.Resources)
 				}
+			}
+			if hasBrowser != tc.browser {
+				t.Errorf("browser present = %t, want %t", hasBrowser, tc.browser)
 			}
 		})
 	}

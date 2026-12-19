@@ -109,23 +109,27 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 		ObjectMeta: metav1.ObjectMeta{Name: tenantName},
 		Spec:       tenant,
 	}
+	ca := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "sinjector", Namespace: tenantName},
+	}
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&agentzv1alpha1.Agent{}).
 		WithIndex(&agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent).
 		WithIndex(&agentzv1alpha1.StepRun{}, activeStepsAgentIndex, activeStepsAgent).
-		WithObjects(append(objs, namespace, tenantObj)...).
+		WithObjects(append(objs, namespace, tenantObj, ca)...).
 		Build()
 	return &Reconciler{
 		Client:    c,
 		APIReader: c,
 		Scheme:    scheme,
 		Config: RuntimeConfig{
-			AgentDefaultImage: "agent:test",
-			BrowserImage:      "browser:test",
-			ControllerImage:   "controller:test",
-			TenantPods:        tenantPods,
-			Tiers:             tiers,
+			SinjectorCASecretName: ca.Name,
+			AgentDefaultImage:     "agent:test",
+			BrowserImage:          "browser:test",
+			ControllerImage:       "controller:test",
+			TenantPods:            tenantPods,
+			Tiers:                 tiers,
 			SkillStore: skill.Config{
 				Endpoint:        "https://s3.test",
 				Region:          "test",
@@ -291,26 +295,49 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 	}
 }
 
+func TestCARotationRollsAgentAndSinjector(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, 0)
+	h.settle()
+	agent, proxy := h.agent.Name, sinjectorName(h.agent)
+	before := map[string]corev1.PodTemplateSpec{
+		agent: h.deployment(agent).Spec.Template,
+		proxy: h.deployment(proxy).Spec.Template,
+	}
+
+	var ca corev1.Secret
+	key := client.ObjectKey{Namespace: tenantName, Name: h.r.Config.SinjectorCASecretName}
+	if err := h.c.Get(t.Context(), key, &ca); err != nil {
+		t.Fatal(err)
+	}
+	ca.Data = map[string][]byte{
+		"ca.crt":          []byte("renewed CA"),
+		corev1.TLSCertKey: []byte("renewed certificate"),
+	}
+	if err := h.c.Update(t.Context(), &ca); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	for name, template := range before {
+		after := h.deployment(name).Spec.Template
+		if equality.Semantic.DeepEqual(template, after) {
+			t.Errorf("CA rotation did not roll %s", name)
+		}
+	}
+}
+
 // TestOpenCodeServerCredential runs every Agent behind a stable password that
 // only reaches OpenCode through its Secret.
 func TestOpenCodeServerCredential(t *testing.T) {
 	t.Parallel()
-	scheme := runtime.NewScheme()
-	utilruntime.Must(corev1.AddToScheme(scheme))
-	utilruntime.Must(appsv1.AddToScheme(scheme))
-	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	agt := &agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "tenant", UID: "agent-uid"},
-		Spec: agentzv1alpha1.AgentSpec{
-			Image: "agent:test",
-			Env: []corev1.EnvVar{
-				{Name: "OPENCODE_PASSWORD", Value: "chosen-by-user"},
-				{Name: "OPENCODE_DB", Value: "opencode-dev.db"},
-			},
+	agt := testAgent(agentzv1alpha1.AgentSpec{
+		Image: "agent:test",
+		Env: []corev1.EnvVar{
+			{Name: "OPENCODE_PASSWORD", Value: "chosen-by-user"},
+			{Name: "OPENCODE_DB", Value: "opencode-dev.db"},
 		},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
-	r := &Reconciler{Client: c, Scheme: scheme}
+	})
+	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
 
 	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err != nil {
 		t.Fatal(err)
@@ -320,7 +347,7 @@ func TestOpenCodeServerCredential(t *testing.T) {
 		Namespace: agt.Namespace,
 		Name:      agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
 	}
-	if err := c.Get(t.Context(), key, secret); err != nil {
+	if err := r.Get(t.Context(), key, secret); err != nil {
 		t.Fatal(err)
 	}
 	password := string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])
@@ -333,7 +360,7 @@ func TestOpenCodeServerCredential(t *testing.T) {
 	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Get(t.Context(), key, secret); err != nil {
+	if err := r.Get(t.Context(), key, secret); err != nil {
 		t.Fatal(err)
 	}
 	if string(secret.Data[agentzv1alpha1.OpenCodePasswordKey]) != password {
@@ -350,7 +377,7 @@ func TestOpenCodeServerCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployment := &appsv1.Deployment{}
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(agt), deployment); err != nil {
+	if err := r.Get(t.Context(), client.ObjectKeyFromObject(agt), deployment); err != nil {
 		t.Fatal(err)
 	}
 	opencode := deployment.Spec.Template.Spec.Containers[0]

@@ -192,19 +192,9 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("sync secret cache")
 	}
 
-	dialer := allowed.dialer()
-	p := &proxy{
-		ca:        &ca,
-		certCache: newCertStore(1024),
-		resolver:  res,
-		transport: newProxyTransport(dialer),
-		allowed:   allowed,
-		dialer:    dialer,
-	}
-
 	srv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           p,
+		Handler:           newProxy(&ca, res, allowed),
 		ReadHeaderTimeout: defaultReadTimeout,
 		IdleTimeout:       defaultIdleTimeout,
 		MaxHeaderBytes:    defaultHeaderBytes,
@@ -267,14 +257,31 @@ func validate(cfg Config) error {
 	return nil
 }
 
-// newProxyTransport builds the upstream transport used after request rewriting.
-func newProxyTransport(dialer *net.Dialer) http.RoundTripper {
+func newProxy(ca *tls.Certificate, resolver secretResolver, allowed destinations) *proxy {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   checkPublicAddress,
+	}
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.DialContext = dialer.DialContext
+	tr.DialContext = func(ctx context.Context, _, address string) (net.Conn, error) {
+		network := allowed.network(address)
+		if network == "" {
+			return nil, errors.New("destination is not allowed by the sandbox")
+		}
+		return dialer.DialContext(ctx, network, address)
+	}
 	tr.Proxy = nil
 	tr.DisableCompression = true
 	tr.ForceAttemptHTTP2 = true
-	return tr
+	return &proxy{
+		ca:        ca,
+		certCache: newCertStore(1024),
+		resolver:  resolver,
+		transport: tr,
+		allowed:   allowed,
+		dialer:    dialer,
+	}
 }
 
 func (r *resolver) resolve(ctx context.Context, name string) (resolvedSecret, error) {

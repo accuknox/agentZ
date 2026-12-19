@@ -77,7 +77,7 @@ func ParseHost(raw string) (Host, error) {
 	if strings.Contains(value, "*") {
 		return Host{}, errors.New("wildcards must use leading *.|**. form")
 	}
-	if err := validateDomain(value); err != nil {
+	if err := ValidateDomain(value); err != nil {
 		return Host{}, err
 	}
 	return Host{Kind: HostKindDomain, Value: value}, nil
@@ -87,10 +87,11 @@ func validateWildcard(suffix string) error {
 	if networkpolicy.IsPublicSuffix(suffix) {
 		return errors.New("wildcards must not cover a public suffix")
 	}
-	return validateDomain(suffix)
+	return ValidateDomain(suffix)
 }
 
-func validateDomain(value string) error {
+// ValidateDomain checks whether a DNS name can be a public sandbox destination.
+func ValidateDomain(value string) error {
 	if len(validation.IsDNS1123Subdomain(value)) > 0 {
 		return errors.New("must be a valid dns domain")
 	}

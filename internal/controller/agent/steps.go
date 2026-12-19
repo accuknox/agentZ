@@ -43,7 +43,7 @@ const (
 	// stepRunner times a step's command. It ships in the environment's
 	// runtime, which every release rebuilds, so it always understands the
 	// template the manager writes.
-	stepRunner = "/nix/var/agentz/runtime/bin/agentz"
+	stepRunner = runtimeDir + "/bin/agentz"
 )
 
 func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, envCfg sandboxConfig, environment string) error {
@@ -107,13 +107,14 @@ func (r *Reconciler) stepSpec(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.Tie
 	}
 	volumes := []corev1.Volume{
 		caVolume,
+		trustVolume(),
 		{
 			Name:         stepOutputsVolume,
 			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
 		},
 		environmentSource,
 	}
-	mounts := []corev1.VolumeMount{caMount, outputsMount, environmentMount}
+	mounts := []corev1.VolumeMount{trustMount(true), outputsMount, environmentMount}
 	stepEnv := []corev1.EnvVar{
 		{Name: "AGENTZ_INPUTS", Value: agentzv1alpha1.StepInputsDir},
 		{Name: "AGENTZ_OUTPUTS", Value: agentzv1alpha1.StepOutputsDir},
@@ -141,7 +142,7 @@ func (r *Reconciler) stepSpec(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.Tie
 			Name:            "outputs-init",
 			Image:           image,
 			ImagePullPolicy: agt.Spec.ImagePullPolicy,
-			Command:         []string{"/bin/sh", "-c", touch},
+			Command:         []string{"/bin/sh", "-ec", initTrust + "\n" + touch},
 			Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: new(false),
@@ -150,7 +151,7 @@ func (r *Reconciler) stepSpec(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.Tie
 				RunAsNonRoot:             new(false),
 				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			},
-			VolumeMounts: []corev1.VolumeMount{outputsMount, environmentMount},
+			VolumeMounts: []corev1.VolumeMount{outputsMount, environmentMount, caMount, trustMount(false)},
 		}}
 		inputs.Parameters = slices.Concat([]wfv1.Parameter{
 			{Name: agentzv1alpha1.StepParamName},

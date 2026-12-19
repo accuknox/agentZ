@@ -20,6 +20,7 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -201,7 +202,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	desired := r.buildDeployment(agt, tier, replicas, hash, envCfg, environment)
 	// Zero replicas can also mean a skills sync or a wake retry.
 	desired.Labels["agentz.accuknox.com/asleep"] = strconv.FormatBool(!awake)
-	current, err = r.applyDeployment(ctx, agt, desired)
+	current, err = r.applyDeployment(ctx, agt, desired, "ca.crt")
 	if err != nil {
 		return "", fmt.Errorf("create or patch deployment: %w", err)
 	}
@@ -210,20 +211,26 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 
 // applyDeployment moves the Agent's Deployment named by desired to its spec,
 // keeping the labels and annotations others set.
-func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, desired *appsv1.Deployment) (*appsv1.Deployment, error) {
+func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, desired *appsv1.Deployment, certKey string) (*appsv1.Deployment, error) {
+	// Both the proxy and the agent load their trust material at startup.
+	var ca corev1.Secret
+	key := client.ObjectKey{Namespace: agt.Namespace, Name: r.Config.SinjectorCASecretName}
+	if err := r.Get(ctx, key, &ca); err != nil {
+		return nil, fmt.Errorf("get sinjector CA: %w", err)
+	}
+	certHash := fmt.Sprintf("%x", sha256.Sum256(ca.Data[certKey]))
 	current := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace},
 	}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
-		templateAnnotations := maps.Clone(current.Spec.Template.Annotations)
+		templateAnnotations := current.Spec.Template.Annotations
 		current.Spec = desired.Spec
-		if len(templateAnnotations) > 0 || len(desired.Spec.Template.Annotations) > 0 {
-			if templateAnnotations == nil {
-				templateAnnotations = map[string]string{}
-			}
-			maps.Copy(templateAnnotations, desired.Spec.Template.Annotations)
-			current.Spec.Template.Annotations = templateAnnotations
+		if templateAnnotations == nil {
+			templateAnnotations = map[string]string{}
 		}
+		maps.Copy(templateAnnotations, desired.Spec.Template.Annotations)
+		templateAnnotations["agentz.accuknox.com/ca-hash"] = certHash
+		current.Spec.Template.Annotations = templateAnnotations
 		if current.Labels == nil {
 			current.Labels = map[string]string{}
 		}
@@ -264,6 +271,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		environmentSource,
 		agentConfig(agt.Name),
 		caVolume,
+		trustVolume(),
 		{
 			Name: gatewayTokenVolume,
 			VolumeSource: corev1.VolumeSource{
@@ -305,7 +313,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 			SubPath:   immutableSkillsSubPath,
 			ReadOnly:  true,
 		},
-		caMount,
+		trustMount(true),
 		{
 			Name:      gatewayTokenVolume,
 			MountPath: gatewayTokenMountPath,
@@ -329,12 +337,14 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		Name:            homeInitName,
 		Image:           image,
 		ImagePullPolicy: agt.Spec.ImagePullPolicy,
-		Command:         []string{"mkdir", "-p", claimRootMount + "/" + homeSubPath},
+		Command:         []string{"/bin/sh", "-ec", initTrust + "\nmkdir -p " + claimRootMount + "/" + homeSubPath},
 		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 		SecurityContext: agentSecurityContext(nil),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: agentClaimVolume, MountPath: claimRootMount},
 			environmentMount,
+			caMount,
+			trustMount(false),
 		},
 	}}
 
@@ -628,11 +638,31 @@ func (r *Reconciler) sinjectorCA() (corev1.Volume, corev1.VolumeMount) {
 	}
 }
 
+// The existing pod initializers combine the runtime's public roots with the
+// workspace CA. Clients that replace their trust store need both in one file.
+const (
+	runtimeDir  = "/nix/var/agentz/runtime"
+	publicRoots = runtimeDir + "/etc/ssl/certs/ca-no-trust-rules-bundle.crt"
+	trustDir    = "/etc/agentz/trust"
+	caBundle    = trustDir + "/ca.crt"
+	initTrust   = runtimeDir + "/bin/cat " + publicRoots + " " + sinjectorCAMountPath + "/ca.crt > " + caBundle
+)
+
+func trustVolume() corev1.Volume {
+	return corev1.Volume{
+		Name:         "trust",
+		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+	}
+}
+
+func trustMount(readOnly bool) corev1.VolumeMount {
+	return corev1.VolumeMount{Name: "trust", MountPath: trustDir, ReadOnly: readOnly}
+}
+
 // egressEnv sends HTTPS through the Agent's sinjector and trusts its CA.
 func (r *Reconciler) egressEnv(agt *agentzv1alpha1.Agent, workspace agentzv1alpha1.WorkspaceType) []corev1.EnvVar {
 	proxy := r.proxyAddress(agt)
 	noProxy := strings.Join(r.agentNoProxyHosts(agt, workspace), ",")
-	caBundle := sinjectorCAMountPath + "/ca.crt"
 	return []corev1.EnvVar{
 		{Name: "https_proxy", Value: proxy},
 		{Name: "HTTPS_PROXY", Value: proxy},

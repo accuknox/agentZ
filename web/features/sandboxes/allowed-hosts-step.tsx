@@ -166,9 +166,18 @@ export function AllowedHostsStep({
     >
       <FieldSet>
         <FieldLegend>Allowed hosts</FieldLegend>
-        <FieldDescription>
-          Add an exact domain, or an IPv4 or IPv6 CIDR range such as 203.0.113.7/32. `*.` matches
-          one subdomain label; `**.` matches any depth.
+        <FieldDescription className="grid gap-1">
+          <span>
+            Allow one domain with <code>api.example.com</code>, one level of subdomains with{" "}
+            <code>*.example.com</code>, or any depth with <code>**.example.com</code>.
+          </span>
+          <span>
+            For access by IP address only, add a range like <code>203.0.113.0/24</code>.
+          </span>
+          <span>
+            To let agents reach any public site, add <code>0.0.0.0/0</code> for IPv4 or{" "}
+            <code>::/0</code> for IPv6.
+          </span>
         </FieldDescription>
         <FieldGroup>
           <Field data-invalid={hostFieldInvalid}>

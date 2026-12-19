@@ -175,7 +175,8 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 }
 
 func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host) error {
-	_, err := r.applyDeployment(ctx, agt, r.buildSinjectorDeployment(agt, tier, replicas, hosts))
+	desired := r.buildSinjectorDeployment(agt, tier, replicas, hosts)
+	_, err := r.applyDeployment(ctx, agt, desired, corev1.TLSCertKey)
 	if err != nil {
 		return fmt.Errorf("create or patch sinjector deployment: %w", err)
 	}
@@ -216,7 +217,7 @@ func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1
 
 func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, hosts []sandboxutil.Host) error {
 	dnsHosts := slices.Concat(hosts, dnsHostForEndpoint(r.Config.OpenBaoAddr))
-	egress := buildHostEgressRules(uniqueHosts(hosts), uniqueHosts(dnsHosts))
+	egress := buildHostEgressRules(hosts, uniqueHosts(dnsHosts))
 	egress = append(egress, openBaoEgressRule(), networkpolicy.KubeAPIServerEgress())
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: agt.Namespace},
@@ -242,7 +243,7 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 				},
 			},
 			Egress:     egress,
-			EgressDeny: networkpolicy.MetadataEgressDeny(),
+			EgressDeny: egressDenyExceptAPI(),
 		}
 		return nil
 	})

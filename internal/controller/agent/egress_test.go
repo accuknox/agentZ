@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"net/netip"
 	"slices"
 	"testing"
 
@@ -33,16 +34,10 @@ func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, rule := range spec.Egress {
-		for _, port := range rule.ToPorts {
-			if port.Rules == nil {
-				continue
-			}
-			for _, dns := range port.Rules.DNS {
-				names = append(names, dns.MatchName+dns.MatchPattern)
-			}
-		}
+	dns := policyDNS(spec)
+	names := make([]string, len(dns))
+	for i, rule := range dns {
+		names[i] = rule.MatchName + rule.MatchPattern
 	}
 	slices.Sort(names)
 	want := []string{
@@ -64,25 +59,56 @@ func TestAgentDNSAdmitsOnlyItsNames(t *testing.T) {
 		t.Fatalf("egress deny = %+v, want metadata and cluster nodes denied", spec.EgressDeny)
 	}
 
-	open, err := r.buildEgressPolicySpec(agt, sandboxConfig{AllowedHosts: []string{"0.0.0.0/0"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var cidrs ciliumapi.CIDRRuleSlice
-	for _, rule := range open.Egress {
-		cidrs = append(cidrs, rule.ToCIDRSet...)
-	}
-	excepted := len(cidrs) == 1
-	for _, reserved := range []ciliumapi.CIDR{"10.0.0.0/8", "169.254.0.0/16", "127.0.0.0/8"} {
-		excepted = excepted && slices.Contains(cidrs[0].ExceptCIDRs, reserved)
-	}
-	if !excepted {
-		t.Fatalf("cidr rules = %+v, want 0.0.0.0/0 except private and reserved ranges", cidrs)
-	}
-
 	metadata := sandboxConfig{AllowedHosts: []string{"169.254.169.254/32"}}
 	if _, err := r.buildEgressPolicySpec(agt, metadata); err == nil {
 		t.Fatal("a metadata CIDR produced an egress policy")
+	}
+}
+
+func TestDefaultRouteAllowsAllDNSLookupsWithoutGrantingAllFQDNs(t *testing.T) {
+	t.Parallel()
+	agt := testAgent(agentzv1alpha1.AgentSpec{})
+	for _, cidr := range []string{"0.0.0.0/0", "::/0"} {
+		spec, err := (&Reconciler{}).buildEgressPolicySpec(agt, sandboxConfig{
+			AllowedHosts: []string{cidr, "api.example.com"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertPublicEgress(t, spec, cidr, ciliumapi.FQDNSelector{MatchName: "api.example.com"})
+	}
+}
+
+func policyDNS(spec *ciliumapi.Rule) ciliumapi.PortRulesDNS {
+	var dns ciliumapi.PortRulesDNS
+	for _, rule := range spec.Egress {
+		for _, port := range rule.ToPorts {
+			if port.Rules != nil {
+				dns = append(dns, port.Rules.DNS...)
+			}
+		}
+	}
+	return dns
+}
+
+func assertPublicEgress(t *testing.T, spec *ciliumapi.Rule, cidr string, wantFQDNs ...ciliumapi.FQDNSelector) {
+	t.Helper()
+	var cidrs ciliumapi.CIDRRuleSlice
+	var fqdns ciliumapi.FQDNSelectorSlice
+	for _, rule := range spec.Egress {
+		cidrs = append(cidrs, rule.ToCIDRSet...)
+		fqdns = append(fqdns, rule.ToFQDNs...)
+	}
+	want := networkpolicy.PublicCIDRRule(netip.MustParsePrefix(cidr))
+	if len(cidrs) != 1 || !cidrs[0].DeepEqual(&want) {
+		t.Errorf("CIDR rules = %v, want only %v", cidrs, want)
+	}
+	dns := policyDNS(spec)
+	if !slices.Equal(dns, ciliumapi.PortRulesDNS{{MatchPattern: "*"}}) {
+		t.Errorf("%s DNS rules = %v, want all lookups", cidr, dns)
+	}
+	if !slices.Equal(fqdns, wantFQDNs) {
+		t.Errorf("%s FQDNs = %v, want only explicitly allowed names", cidr, fqdns)
 	}
 }
 
@@ -120,10 +146,16 @@ func TestStepEgress(t *testing.T) {
 		}
 	}
 
+	assertPublicEgress(t, rules[1], "0.0.0.0/0")
+	assertNodesDeniedExceptAPI(t, rules[1])
+}
+
+func assertNodesDeniedExceptAPI(t *testing.T, rule *ciliumapi.Rule) {
+	t.Helper()
 	var denied []labels.Selector
-	for _, deny := range rules[1].EgressDeny {
+	for _, deny := range rule.EgressDeny {
 		if len(deny.ToEntities) != 0 && len(deny.ToPorts) == 0 {
-			t.Fatalf("blanket entity deny overrides step egress: %v", deny.ToEntities)
+			t.Fatalf("blanket entity deny overrides API egress: %v", deny.ToEntities)
 		}
 		for _, node := range deny.ToEndpoints {
 			selector, err := slimv1.LabelSelectorAsSelector(node.LabelSelector)
@@ -146,7 +178,7 @@ func TestStepEgress(t *testing.T) {
 			}
 		}
 		if !blocked {
-			t.Errorf("step can reach non-API node %s", key)
+			t.Errorf("can reach non-API node %s", key)
 		}
 	}
 }

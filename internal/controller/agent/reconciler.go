@@ -312,6 +312,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.Secret{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.agentsForCA)).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
@@ -321,6 +322,18 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(agentForPod)).
 		Named("agent").
 		Complete(r)
+}
+
+func (r *Reconciler) agentsForCA(ctx context.Context, obj client.Object) []reconcile.Request {
+	if obj.GetName() != r.Config.SinjectorCASecretName {
+		return nil
+	}
+	var agents agentzv1alpha1.AgentList
+	if err := r.List(ctx, &agents, client.InNamespace(obj.GetNamespace())); err != nil {
+		slog.ErrorContext(ctx, "list agents for sinjector CA", "namespace", obj.GetNamespace(), "err", err)
+		return nil
+	}
+	return agentRequests(agents.Items)
 }
 
 func (r *Reconciler) agentsForSandbox(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -420,6 +433,10 @@ func (r *Reconciler) agentsForTenant(ctx context.Context, obj client.Object) []r
 		slog.ErrorContext(ctx, "list Agents for Tenant", slog.String("tenant", obj.GetName()), slog.Any("err", err))
 		return nil
 	}
+	return agentRequests(agents)
+}
+
+func agentRequests(agents []agentzv1alpha1.Agent) []reconcile.Request {
 	requests := make([]reconcile.Request, 0, len(agents))
 	for i := range agents {
 		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&agents[i])})

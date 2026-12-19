@@ -13,13 +13,11 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// TestSinjectorAdmitsWorkers keeps authorized egress for the Agent and both
-// worker identities, and for no other pod.
-func TestSinjectorAdmitsWorkers(t *testing.T) {
+func TestSinjectorPolicy(t *testing.T) {
 	t.Parallel()
 	agt := testAgent(agentzv1alpha1.AgentSpec{})
 	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
-	hosts := []sandboxutil.Host{{Kind: sandboxutil.HostKindDomain, Value: "api.example.com"}}
+	hosts := []sandboxutil.Host{{Kind: sandboxutil.HostKindCIDR, Value: "0.0.0.0/0"}}
 	if err := r.reconcileSinjectorPolicy(t.Context(), agt, hosts); err != nil {
 		t.Fatal(err)
 	}
@@ -28,6 +26,12 @@ func TestSinjectorAdmitsWorkers(t *testing.T) {
 	if err := r.Get(t.Context(), key, policy); err != nil {
 		t.Fatal(err)
 	}
+	if err := policy.Spec.Sanitize(); err != nil {
+		t.Fatal(err)
+	}
+	assertPublicEgress(t, policy.Spec, "0.0.0.0/0")
+	assertNodesDeniedExceptAPI(t, policy.Spec)
+
 	var sources []string
 	for _, ingress := range policy.Spec.Ingress {
 		for _, from := range ingress.FromEndpoints {
@@ -43,23 +47,6 @@ func TestSinjectorAdmitsWorkers(t *testing.T) {
 	}
 	if len(sources) != 3 {
 		t.Fatalf("sinjector sources = %v, want only the Agent and its workers", sources)
-	}
-}
-
-// TestSinjectorTunnelsOnlyToAllowedHosts hands the sinjector the canonical
-// Sandbox hosts its proxy may reach.
-func TestSinjectorTunnelsOnlyToAllowedHosts(t *testing.T) {
-	t.Parallel()
-	agt := testAgent(agentzv1alpha1.AgentSpec{})
-	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
-	hosts, err := sandboxutil.ParseHostList([]string{"*.Example.com", "203.0.113.0/24", "api.example.com"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	args := r.buildSinjectorDeployment(agt, agentzv1alpha1.TierSpec{}, 1, hosts).Spec.Template.Spec.Containers[0].Args
-	want := []string{"--allowed-host", "*.example.com", "--allowed-host", "203.0.113.0/24", "--allowed-host", "api.example.com"}
-	if !slices.Equal(args[len(args)-len(want):], want) {
-		t.Fatalf("sinjector args = %v, want them to end with %v", args, want)
 	}
 }
 

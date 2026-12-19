@@ -106,8 +106,13 @@ func agentAndStepRules(agent *ciliumapi.Rule) ciliumapi.Rules {
 	step.EndpointSelector.AddMatchExpression(stepUID, slimv1.LabelSelectorOpExists, nil)
 	step.EndpointSelector.AddMatch(instance, agentzv1alpha1.ArgoInstanceID)
 
-	// the API server can share a host identity. A blanket node deny overrides
-	// the workspace's API allow for Argo's wait container.
+	step.EgressDeny = egressDenyExceptAPI()
+	return ciliumapi.Rules{agent, step}
+}
+
+func egressDenyExceptAPI() []ciliumapi.EgressDenyRule {
+	// The API server can share a host identity. A blanket node deny would
+	// override the API allow for Argo's wait container and the sinjector.
 	const apiServer = ciliumlabels.LabelSourceReservedKeyPrefix + ciliumlabels.IDNameKubeAPIServer
 	nodes := make([]ciliumapi.EndpointSelector, 0, 2)
 	for _, name := range []string{ciliumlabels.IDNameHost, ciliumlabels.IDNameRemoteNode} {
@@ -125,7 +130,7 @@ func agentAndStepRules(agent *ciliumapi.Rule) ciliumapi.Rules {
 		{Port: "0", Protocol: ciliumapi.ProtoUDP},
 		{Port: "0", Protocol: ciliumapi.ProtoSCTP},
 	}
-	step.EgressDeny = append(networkpolicy.MetadataEgressDeny(),
+	return append(networkpolicy.MetadataEgressDeny(),
 		ciliumapi.EgressDenyRule{
 			EgressCommonRule: ciliumapi.EgressCommonRule{ToEndpoints: nodes},
 		},
@@ -133,10 +138,9 @@ func agentAndStepRules(agent *ciliumapi.Rule) ciliumapi.Rules {
 			EgressCommonRule: networkpolicy.KubeAPIServerEgress().EgressCommonRule,
 			ToPorts:          ciliumapi.PortDenyRules{{Ports: blocked}},
 		})
-	return ciliumapi.Rules{agent, step}
 }
 
-func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host) []ciliumapi.EgressRule {
+func buildHostEgressRules(hosts, dnsHosts []sandboxutil.Host) []ciliumapi.EgressRule {
 	fqdns := ciliumapi.FQDNSelectorSlice{}
 	cidrs := ciliumapi.CIDRRuleSlice{}
 	for _, host := range hosts {
@@ -151,9 +155,10 @@ func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host)
 	}
 
 	egress := []ciliumapi.EgressRule{}
-	dnsRule := dnsEgressRule(dnsHosts)
-	if dnsRule != nil {
-		egress = append(egress, *dnsRule)
+	if dns := dnsRules(dnsHosts); len(dns) > 0 {
+		rule := networkpolicy.DNSEgress()
+		rule.ToPorts[0].Rules = &ciliumapi.L7Rules{DNS: dns}
+		egress = append(egress, rule)
 	}
 	if len(fqdns) > 0 {
 		egress = append(egress, ciliumapi.EgressRule{ToFQDNs: fqdns})
@@ -166,9 +171,9 @@ func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host)
 	return egress
 }
 
-func uniqueHosts(hosts []sandboxutil.Host) []sandboxutil.Host {
-	seen := make(map[sandboxutil.Host]struct{}, len(hosts))
-	out := make([]sandboxutil.Host, 0, len(hosts))
+func uniqueHosts[T comparable](hosts []T) []T {
+	seen := make(map[T]struct{}, len(hosts))
+	out := make([]T, 0, len(hosts))
 	for _, host := range hosts {
 		if _, ok := seen[host]; ok {
 			continue
@@ -179,7 +184,7 @@ func uniqueHosts(hosts []sandboxutil.Host) []sandboxutil.Host {
 	return out
 }
 
-func dnsEgressRule(hosts []sandboxutil.Host) *ciliumapi.EgressRule {
+func dnsRules(hosts []sandboxutil.Host) ciliumapi.PortRulesDNS {
 	dns := make(ciliumapi.PortRulesDNS, 0, len(hosts))
 	for _, host := range hosts {
 		switch host.Kind {
@@ -187,30 +192,13 @@ func dnsEgressRule(hosts []sandboxutil.Host) *ciliumapi.EgressRule {
 			dns = append(dns, ciliumapi.PortRuleDNS{MatchName: host.Value})
 		case sandboxutil.HostKindWildcard, sandboxutil.HostKindDeepWildcard:
 			dns = append(dns, ciliumapi.PortRuleDNS{MatchPattern: host.Value})
+		case sandboxutil.HostKindCIDR:
+			if host.Value == "0.0.0.0/0" || host.Value == "::/0" {
+				return ciliumapi.PortRulesDNS{{MatchPattern: "*"}}
+			}
 		}
 	}
-	if len(dns) == 0 {
-		return nil
-	}
-
-	return &ciliumapi.EgressRule{
-		EgressCommonRule: ciliumapi.EgressCommonRule{
-			ToEndpoints: []ciliumapi.EndpointSelector{
-				ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", "kube-system", ciliumlabels.LabelSourceK8s),
-					ciliumlabels.NewLabel("k8s-app", "kube-dns", ciliumlabels.LabelSourceK8s),
-				),
-			},
-		},
-		ToPorts: ciliumapi.PortRules{{
-			Ports: []ciliumapi.PortProtocol{
-				{Port: "53", Protocol: ciliumapi.ProtoAny},
-			},
-			Rules: &ciliumapi.L7Rules{
-				DNS: dns,
-			},
-		}},
-	}
+	return dns
 }
 
 func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
@@ -255,16 +243,7 @@ func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent, workspace agen
 			rawHosts = append(rawHosts, host)
 		}
 	}
-	seen := make(map[string]struct{}, len(rawHosts))
-	hosts := make([]string, 0, len(rawHosts))
-	for _, host := range rawHosts {
-		if _, ok := seen[host]; ok {
-			continue
-		}
-		seen[host] = struct{}{}
-		hosts = append(hosts, host)
-	}
-	return hosts
+	return uniqueHosts(rawHosts)
 }
 
 func egressHostForEndpoint(endpoint string) []sandboxutil.Host {
@@ -280,13 +259,9 @@ func dnsHostForEndpoint(endpoint string) []sandboxutil.Host {
 		return []sandboxutil.Host{}
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		bits := 128
-		if addr.Is4() {
-			bits = 32
-		}
 		return []sandboxutil.Host{{
 			Kind:  sandboxutil.HostKindCIDR,
-			Value: netip.PrefixFrom(addr, bits).String(),
+			Value: netip.PrefixFrom(addr, addr.BitLen()).String(),
 		}}
 	}
 	return []sandboxutil.Host{{Kind: sandboxutil.HostKindDomain, Value: strings.ToLower(host)}}

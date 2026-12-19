@@ -462,44 +462,22 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Evaluation does not match the configured environment", http.StatusForbidden)
 		return
 	}
-	identity := sha256.Sum256([]byte(integration.ID + "\x00" + agent.Id))
-	clientID := "mcs-" + hex.EncodeToString(identity[:16])
 	name := agent.Id
 	if agent.Name != nil && *agent.Name != "" {
 		name = *agent.Name
 	}
-	registration := gatewaydb.GatewayRegisterCopilotStudioAgentParams{
-		IntegrationID: integration.ID,
-		ClientID:      clientID,
-		AgentID:       agent.Id,
-		Name:          pgtype.Text{String: name, Valid: true},
-	}
-	registered, err := s.db.queries.GatewayRegisterCopilotStudioAgent(ctx, registration)
+	registered, err := s.copilotStudioAgent(ctx, integration.ID, agent.Id, name)
 	if errors.Is(err, pgx.ErrNoRows) {
-		// A concurrent first callback can commit after this statement's snapshot.
-		registered, err = s.db.queries.GatewayRegisterCopilotStudioAgent(ctx, registration)
+		http.Error(w, "Agent is disconnected", http.StatusForbidden)
+		return
 	}
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			http.Error(w, "Agent is disconnected", http.StatusForbidden)
-			return
-		}
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	assignment := api.GuardrailAssignment{Policies: integration.Policies}
-	guardrailsQuery := gatewaydb.GatewayGetClientGuardrailsParams{
-		OrganizationID: integration.OrganizationID,
-		WorkspaceID:    integration.WorkspaceID,
-		ClientID:       clientID,
-	}
-	selected, selectErr := s.db.queries.GatewayGetClientGuardrails(ctx, guardrailsQuery)
-	if selectErr == nil {
-		assignment.Policies = selected.Policies
-	}
-	if selectErr != nil && !errors.Is(selectErr, pgx.ErrNoRows) {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(selectErr))
-		return
+	if registered.Assigned {
+		assignment.Policies = registered.Policies
 	}
 	messages := []gatewayapi.GuardrailEvaluationMessage{}
 	if input.PlannerContext.ChatHistory != nil {
@@ -582,12 +560,43 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 	recordCtx, cancelRecording := context.WithTimeout(context.WithoutCancel(r.Context()), 200*time.Millisecond)
 	defer cancelRecording()
 	correlation := r.Header.Get("x-ms-correlation-id")
-	err = s.storeCopilotStudioObservation(recordCtx, integration, registered, input, messages, result, decision, correlation, body)
+	err = s.storeCopilotStudioObservation(
+		recordCtx, integration, registered.ExternalAgent, input, messages, result, decision, correlation, body,
+	)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, decision)
+}
+
+// copilotStudioAgent returns a connected agent and its guardrail assignment,
+// registering the agent on its first callback.
+func (s *Service) copilotStudioAgent(ctx context.Context, integrationID, agentID, name string) (gatewaydb.GatewayGetCopilotStudioAgentRow, error) {
+	lookup := gatewaydb.GatewayGetCopilotStudioAgentParams{
+		IntegrationID: integrationID,
+		AgentID:       agentID,
+	}
+	agent, err := s.db.queries.GatewayGetCopilotStudioAgent(ctx, lookup)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return agent, err
+	}
+	identity := sha256.Sum256([]byte(integrationID + "\x00" + agentID))
+	registration := gatewaydb.GatewayRegisterCopilotStudioAgentParams{
+		IntegrationID: integrationID,
+		ClientID:      "mcs-" + hex.EncodeToString(identity[:16]),
+		AgentID:       agentID,
+		Name:          pgtype.Text{String: name, Valid: true},
+	}
+	_, err = s.db.queries.GatewayRegisterCopilotStudioAgent(ctx, registration)
+	if errors.Is(err, pgx.ErrNoRows) {
+		// A concurrent first callback can commit after this statement's snapshot.
+		_, err = s.db.queries.GatewayRegisterCopilotStudioAgent(ctx, registration)
+	}
+	if err != nil {
+		return gatewaydb.GatewayGetCopilotStudioAgentRow{}, err
+	}
+	return s.db.queries.GatewayGetCopilotStudioAgent(ctx, lookup)
 }
 
 func (s *copilotKeyCache) lookup(tenant string) (keyfunc.Keyfunc, bool) {
@@ -687,7 +696,7 @@ func (s *Service) evaluateCopilotStudio(ctx context.Context, namespace string, a
 	return result, nil
 }
 
-func (s *Service) storeCopilotStudioObservation(ctx context.Context, integration gatewaydb.CopilotStudioIntegration, agent gatewaydb.GatewayRegisterCopilotStudioAgentRow, input gatewayapi.CopilotStudioEvaluationRequest, conversation []gatewayapi.GuardrailEvaluationMessage, result gatewayapi.GuardrailEvaluationResult, decision gatewayapi.CopilotStudioEvaluationResponse, correlation string, body []byte) error {
+func (s *Service) storeCopilotStudioObservation(ctx context.Context, integration gatewaydb.CopilotStudioIntegration, agent gatewaydb.ExternalAgent, input gatewayapi.CopilotStudioEvaluationRequest, conversation []gatewayapi.GuardrailEvaluationMessage, result gatewayapi.GuardrailEvaluationResult, decision gatewayapi.CopilotStudioEvaluationResponse, correlation string, body []byte) error {
 	now := time.Now().UTC()
 	metadata := input.ConversationMetadata
 	turn := correlation

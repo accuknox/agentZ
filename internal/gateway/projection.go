@@ -55,9 +55,11 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 		}
 		return true
 	}
+	// Every request checks readiness and only reads these watched objects, so
+	// it shares them with the cache instead of deep copying each one.
 	key := ctrlclient.ObjectKey{Namespace: namespace, Name: name}
 	route := &gwv1.HTTPRoute{}
-	if err := s.kube.client.Get(ctx, key, route); err != nil {
+	if err := s.kube.client.Get(ctx, key, route, ctrlclient.UnsafeDisableDeepCopy); err != nil {
 		return err
 	}
 	currentRoute := route.Annotations["agentz.accuknox.com/selection"] == selection
@@ -81,7 +83,7 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 		return errors.New("route is not accepted")
 	}
 	backend := &agw.AgentgatewayBackend{}
-	if err := s.kube.client.Get(ctx, key, backend); err != nil {
+	if err := s.kube.client.Get(ctx, key, backend, ctrlclient.UnsafeDisableDeepCopy); err != nil {
 		return err
 	}
 	currentSelection := backend.Annotations["agentz.accuknox.com/selection"] == selection
@@ -106,7 +108,7 @@ func (s *Service) delegationReady(ctx context.Context, selection, namespace, gat
 	for _, policyName := range policyNames {
 		policy := &agw.AgentgatewayPolicy{}
 		key.Name = policyName
-		if err := s.kube.client.Get(ctx, key, policy); err != nil {
+		if err := s.kube.client.Get(ctx, key, policy, ctrlclient.UnsafeDisableDeepCopy); err != nil {
 			return err
 		}
 		if gateway == inference.GatewayName && policyName != tracingPolicy {

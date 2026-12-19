@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
@@ -64,7 +65,17 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 		), attrs
 	}
 	attrs.sourceIP = sourceIP
+	// The provider read is independent of authorization, so it overlaps the
+	// sandbox and pool reads.
+	provider := &agentzv1alpha1.InferenceProvider{}
+	var providerErr error
+	var loading sync.WaitGroup
+	loading.Go(func() {
+		key := ctrlclient.ObjectKey{Namespace: attrs.namespace, Name: attrs.provider}
+		providerErr = s.authorityReader().Get(ctx, key, provider)
+	})
 	err = s.authorizeInferenceTarget(ctx, attrs.namespace, attrs.sandboxNamespace, attrs.sandbox, attrs.provider, attrs.pool)
+	loading.Wait()
 	if err != nil {
 		code := codes.PermissionDenied
 		httpCode := typev3.StatusCode_Forbidden
@@ -78,9 +89,7 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 		}
 		return denyDecision(code, httpCode, "inference provider is unavailable", reason, level), attrs
 	}
-	provider := &agentzv1alpha1.InferenceProvider{}
-	key := ctrlclient.ObjectKey{Namespace: attrs.namespace, Name: attrs.provider}
-	if err := s.authorityReader().Get(ctx, key, provider); err != nil || !provider.DeletionTimestamp.IsZero() {
+	if providerErr != nil || !provider.DeletionTimestamp.IsZero() {
 		return denyDecision(
 			codes.Unavailable,
 			typev3.StatusCode_ServiceUnavailable,

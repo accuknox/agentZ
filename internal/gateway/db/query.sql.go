@@ -3227,6 +3227,44 @@ func (q *Queries) GatewayGetCodingWorktree(ctx context.Context, arg GatewayGetCo
 	return i, err
 }
 
+const gatewayGetCopilotStudioAgent = `-- name: GatewayGetCopilotStudioAgent :one
+SELECT e.client_id, e.organization_id, e.workspace_id, e.user_id, e.kind, e.created_at, access.policies, (access.client_id IS NOT NULL)::boolean AS assigned
+FROM copilot_studio_agents a
+JOIN external_agents e ON e.client_id = a.client_id
+JOIN oauth_clients c ON c.client_id = a.client_id AND c.disabled IS NOT TRUE
+LEFT JOIN guardrail_client_access access ON access.client_id = e.client_id
+  AND access.organization_id = e.organization_id AND access.workspace_id = e.workspace_id
+WHERE a.integration_id = $1 AND a.agent_id = $2
+`
+
+type GatewayGetCopilotStudioAgentParams struct {
+	IntegrationID string `json:"integration_id"`
+	AgentID       string `json:"agent_id"`
+}
+
+type GatewayGetCopilotStudioAgentRow struct {
+	ExternalAgent ExternalAgent                `json:"external_agent"`
+	Policies      []v1alpha1.ResourceReference `json:"policies"`
+	Assigned      bool                         `json:"assigned"`
+}
+
+// Callbacks for a registered agent take no locks. Registration handles the rest.
+func (q *Queries) GatewayGetCopilotStudioAgent(ctx context.Context, arg GatewayGetCopilotStudioAgentParams) (GatewayGetCopilotStudioAgentRow, error) {
+	row := q.db.QueryRow(ctx, gatewayGetCopilotStudioAgent, arg.IntegrationID, arg.AgentID)
+	var i GatewayGetCopilotStudioAgentRow
+	err := row.Scan(
+		&i.ExternalAgent.ClientID,
+		&i.ExternalAgent.OrganizationID,
+		&i.ExternalAgent.WorkspaceID,
+		&i.ExternalAgent.UserID,
+		&i.ExternalAgent.Kind,
+		&i.ExternalAgent.CreatedAt,
+		&i.Policies,
+		&i.Assigned,
+	)
+	return i, err
+}
+
 const gatewayGetCopilotStudioIntegration = `-- name: GatewayGetCopilotStudioIntegration :one
 SELECT i.id, i.organization_id, i.workspace_id, i.user_id, i.name, i.tenant_id, i.application_id, i.environment_id, i.enabled, i.failure_mode, i.policies, i.created_at, i.validated_at, i.last_seen_at, i.runtime_error FROM copilot_studio_integrations i
 JOIN workspaces w ON w.id = i.workspace_id
@@ -10934,6 +10972,7 @@ WITH integration AS (
  FROM copilot_studio_integrations i
  WHERE a.integration_id = i.id AND i.id = $2 AND i.enabled
    AND a.agent_id = $3 AND NOT $1::boolean
+   AND (a.last_seen_at IS NULL OR a.last_seen_at < now() - interval '15 seconds')
 )
 SELECT pg_notify('agentz_external_agents', workspace_id) FROM integration WHERE $1::boolean
 `

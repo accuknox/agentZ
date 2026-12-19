@@ -4130,8 +4130,19 @@ WITH integration AS (
  FROM copilot_studio_integrations i
  WHERE a.integration_id = i.id AND i.id = @id AND i.enabled
    AND a.agent_id = @agent_id AND NOT @validated::boolean
+   AND (a.last_seen_at IS NULL OR a.last_seen_at < now() - interval '15 seconds')
 )
 SELECT pg_notify('agentz_external_agents', workspace_id) FROM integration WHERE @validated::boolean;
+
+-- name: GatewayGetCopilotStudioAgent :one
+-- Callbacks for a registered agent take no locks. Registration handles the rest.
+SELECT sqlc.embed(e), access.policies, (access.client_id IS NOT NULL)::boolean AS assigned
+FROM copilot_studio_agents a
+JOIN external_agents e ON e.client_id = a.client_id
+JOIN oauth_clients c ON c.client_id = a.client_id AND c.disabled IS NOT TRUE
+LEFT JOIN guardrail_client_access access ON access.client_id = e.client_id
+  AND access.organization_id = e.organization_id AND access.workspace_id = e.workspace_id
+WHERE a.integration_id = @integration_id AND a.agent_id = @agent_id;
 
 -- name: GatewayRegisterCopilotStudioAgent :one
 WITH integration AS (

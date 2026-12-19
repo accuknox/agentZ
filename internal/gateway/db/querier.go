@@ -102,6 +102,8 @@ type Querier interface {
 	GatewayGetCodingProject(ctx context.Context, arg GatewayGetCodingProjectParams) (CodingProject, error)
 	GatewayGetCodingThread(ctx context.Context, arg GatewayGetCodingThreadParams) (GatewayGetCodingThreadRow, error)
 	GatewayGetCodingWorktree(ctx context.Context, arg GatewayGetCodingWorktreeParams) (GatewayGetCodingWorktreeRow, error)
+	// Callbacks for a registered agent take no locks. Registration handles the rest.
+	GatewayGetCopilotStudioAgent(ctx context.Context, arg GatewayGetCopilotStudioAgentParams) (GatewayGetCopilotStudioAgentRow, error)
 	GatewayGetCopilotStudioIntegration(ctx context.Context, id string) (CopilotStudioIntegration, error)
 	// Use is recorded in the lookup's round trip, at most every five minutes per
 	// key, so busy keys do not write a row per request. Checking the target row

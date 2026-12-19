@@ -20,6 +20,8 @@ import { getWorkspaceDirectory } from "@/data/workspaces"
 import { RequestError } from "@/components/request-error"
 import { signInURL } from "@/lib/sign-in-redirect"
 
+export const instant = true
+
 export async function generateMetadata({
   params,
 }: LayoutProps<"/orgs/[orgSlug]">): Promise<Metadata> {

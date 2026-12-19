@@ -12,6 +12,9 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspacePage } from "@/data/workspaces"
 import { WorkspaceTable } from "@/features/workspaces/workspace-table"
 
+// OrganizationGate can replace the page entirely. Validate instant navigation at the layout.
+export const instant = false
+
 export const metadata = { title: "Workspaces" }
 
 type Props = PageProps<"/orgs/[orgSlug]/workspaces">

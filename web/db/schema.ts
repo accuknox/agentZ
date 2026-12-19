@@ -209,7 +209,7 @@ export const userPreferences = pgTable("user_preferences", {
   theme: themePreference("theme").default("system").notNull(),
   updateSandbox: boolean("update_sandbox").default(false).notNull(),
   showTourButton: boolean("show_tour_button").default(true).notNull(),
-  hideLeftNavScrollbar: boolean("hide_left_nav_scrollbar").default(false).notNull(),
+  hideAllScrollbars: boolean("hide_left_nav_scrollbar").default(false).notNull(),
   followUpBehavior: text("follow_up_behavior")
     .$type<ChatInputRequest["delivery"]>()
     .default("steer")

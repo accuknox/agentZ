@@ -219,12 +219,12 @@
   ::-webkit-scrollbar-corner {
     background: transparent;
   }
-  [data-sidebar="sidebar"][data-hide-scrollbar],
-  [data-sidebar="sidebar"][data-hide-scrollbar] * {
+  html[data-hide-scrollbars],
+  html[data-hide-scrollbars] * {
     scrollbar-width: none;
   }
-  [data-sidebar="sidebar"][data-hide-scrollbar]::-webkit-scrollbar,
-  [data-sidebar="sidebar"][data-hide-scrollbar] *::-webkit-scrollbar {
+  html[data-hide-scrollbars]::-webkit-scrollbar,
+  html[data-hide-scrollbars] *::-webkit-scrollbar {
     display: none;
   }
   [data-slot="sidebar"][data-sidebar-scope="compact"] {
@@ -334,6 +334,11 @@
 
 /* Pierre inherits these tokens through its shadow root. Keep card decoration
    out of layout so CodeView's virtualized heights stay accurate. */
+html[data-hide-scrollbars] .git-review {
+  --diffs-scrollbar-gutter-override: 0px;
+  --diffs-scrollbar-width: none;
+}
+
 .git-review {
   --diffs-bg-context-override: var(--background);
   --diffs-bg-separator-override: color-mix(in oklab, var(--primary) 7%, var(--background));

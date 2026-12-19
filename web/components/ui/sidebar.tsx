@@ -24,7 +24,6 @@ type SidebarWrapperStyle = React.CSSProperties & {
 }
 
 type SidebarContextProps = {
-  hideScrollbar: boolean
   state: "expanded" | "collapsed"
   open: boolean
   setOpen: (open: boolean) => void
@@ -32,7 +31,6 @@ type SidebarContextProps = {
   setOpenMobile: (open: boolean) => void
   isMobile: boolean
   toggleSidebar: () => void
-  setHideScrollbar: (hide: boolean) => void
 }
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null)
@@ -65,8 +63,6 @@ function SidebarProvider({ className, style, children, ...props }: React.Compone
     () => document.documentElement.dataset.sidebar !== "collapsed",
     () => true
   )
-  // Navigation can paint before RequestStateHydrator applies the saved preference.
-  const [hideScrollbar, setHideScrollbar] = React.useState(true)
 
   const toggleSidebar = React.useCallback(() => {
     if (isMobile) setOpenMobile((open) => !open)
@@ -97,16 +93,14 @@ function SidebarProvider({ className, style, children, ...props }: React.Compone
   const contextValue = React.useMemo<SidebarContextProps>(
     () => ({
       state,
-      hideScrollbar,
       open,
       setOpen,
       isMobile,
       openMobile,
       setOpenMobile,
       toggleSidebar,
-      setHideScrollbar,
     }),
-    [state, hideScrollbar, open, isMobile, openMobile, toggleSidebar]
+    [state, open, isMobile, openMobile, toggleSidebar]
   )
   const sidebarStyle: SidebarWrapperStyle = {
     "--sidebar-width": SIDEBAR_WIDTH,
@@ -137,7 +131,6 @@ function Sidebar({
   "data-sidebar-scope": sidebarScope,
   ...props
 }: React.ComponentProps<"div"> & { "data-sidebar-scope"?: "compact" }) {
-  const { hideScrollbar } = useSidebar()
   // Streamed boundaries hydrate after the provider. Read the media query here so
   // hydration uses its server snapshot instead of the provider's client value.
   const isMobile = useIsMobile()
@@ -171,7 +164,6 @@ function Sidebar({
         <div
           data-sidebar="sidebar"
           data-slot="sidebar-inner"
-          data-hide-scrollbar={hideScrollbar || undefined}
           className="flex size-full flex-col bg-sidebar"
         >
           {children}

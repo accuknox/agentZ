@@ -277,6 +277,8 @@ export function GitReview({
                   themeType: resolvedTheme === "dark" ? "dark" : "light",
                   diffStyle: split && reviewWidth >= 800 ? "split" : "unified",
                   overflow: wrap ? "wrap" : "scroll",
+                  unsafeCSS:
+                    "[data-code] { scrollbar-width: var(--diffs-scrollbar-width, revert-layer) }",
                   tokenizeMaxLength: 10_000,
                   tokenizeMaxLineLength: 1000,
                   lineDiffType: "word",

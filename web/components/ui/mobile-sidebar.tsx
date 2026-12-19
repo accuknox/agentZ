@@ -7,7 +7,7 @@ import {
 } from "@/components/ui/sheet"
 import { useSidebar } from "./sidebar"
 export default function MobileSidebar({ children, dir, ...props }: React.ComponentProps<"div">) {
-  const { openMobile, setOpenMobile, hideScrollbar } = useSidebar()
+  const { openMobile, setOpenMobile } = useSidebar()
   const mobileStyle: React.CSSProperties & { "--sidebar-width": string } = {
     "--sidebar-width": "18rem",
   }
@@ -19,7 +19,6 @@ export default function MobileSidebar({ children, dir, ...props }: React.Compone
         data-sidebar="sidebar"
         data-slot="sidebar"
         data-mobile="true"
-        data-hide-scrollbar={hideScrollbar || undefined}
         className="w-(--sidebar-width) bg-sidebar p-0 text-sidebar-muted-foreground"
         style={mobileStyle}
         side="left"

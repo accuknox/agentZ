@@ -68,7 +68,7 @@ function format(value: number | undefined, metric: Metric, formatter = reading) 
     value /= 1024
     index++
   }
-  const number = value > 0 && value < 0.001 ? value.toExponential(2) : formatter.format(value)
+  const number = value > 0 && value < 0.001 ? "~0" : formatter.format(value)
   if (metric.key === "cpu") return { number, unit: value === 1 ? "core" : "cores" }
   return { number, unit: metric.limit ? units[index] : `${units[index]}/s` }
 }

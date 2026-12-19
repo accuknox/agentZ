@@ -7181,6 +7181,16 @@ SELECT
 FROM observer_network_events
 WHERE tenant_namespace = $1
   AND agent_name = $2
+  AND CASE
+    WHEN action = 'Blocked' THEN true
+    WHEN lower(rtrim(destination_domain, '.') COLLATE "C") LIKE ANY (ARRAY['%.cluster.local', '%.svc', '%.pod']) THEN false
+    WHEN pg_input_is_valid(destination_ip, 'inet') THEN
+      NOT (destination_ip::inet <<= ANY (ARRAY[
+        '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7',
+        '::ffff:10.0.0.0/104', '::ffff:100.64.0.0/106', '::ffff:172.16.0.0/108', '::ffff:192.168.0.0/112'
+      ]::inet[]))
+    ELSE true
+  END
   AND event_time >= $3
   AND event_time <= $4
   AND (
@@ -7268,6 +7278,16 @@ SELECT
 FROM observer_network_events
 WHERE tenant_namespace = $1
   AND agent_name = $2
+  AND CASE
+    WHEN action = 'Blocked' THEN true
+    WHEN lower(rtrim(destination_domain, '.') COLLATE "C") LIKE ANY (ARRAY['%.cluster.local', '%.svc', '%.pod']) THEN false
+    WHEN pg_input_is_valid(destination_ip, 'inet') THEN
+      NOT (destination_ip::inet <<= ANY (ARRAY[
+        '10.0.0.0/8', '100.64.0.0/10', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7',
+        '::ffff:10.0.0.0/104', '::ffff:100.64.0.0/106', '::ffff:172.16.0.0/108', '::ffff:192.168.0.0/112'
+      ]::inet[]))
+    ELSE true
+  END
   AND event_time >= $3
   AND event_time <= $4
   AND (

@@ -25,6 +25,32 @@ await selectors.register(
   { contentScript: true }
 )
 
+// A modal can be last in DOM order, well beyond the first page of a snapshot.
+await selectors.register(
+  "azsurface",
+  () => ({
+    query() {
+      let node = document.elementFromPoint(innerWidth / 2, innerHeight / 2)
+      while (node && node !== document.body) {
+        if (node.matches("dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true]"))
+          return node
+        if (
+          getComputedStyle(node).position === "fixed" &&
+          node.querySelector("button,[role=button],input")
+        )
+          return node
+        node = node.parentElement
+      }
+      return document.body
+    },
+    queryAll() {
+      const node = this.query()
+      return node ? [node] : []
+    },
+  }),
+  { contentScript: true }
+)
+
 function inspect() {
   const elements = document.getElementsByTagName("*")
   window.azButtons = undefined

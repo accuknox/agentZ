@@ -31,6 +31,7 @@ import type {
 import { ChromiumActions } from "./chromium-actions"
 import { Control } from "./control"
 import { Recording } from "./recording"
+import { renderReferences, type References } from "./references"
 
 const root = process.env.BROWSER_DATA ?? "/var/lib/browser"
 const scratch = "/tmp/browser"
@@ -145,7 +146,7 @@ interface Tab {
   cdp: CDPSession
   control: Control
   viewers: Map<string, Viewer>
-  refs: Map<string, string>
+  refs?: References
   diagnostics: BrowserDiagnostic[]
   dialog: Dialog | null
   chooser: FileChooser | null
@@ -217,7 +218,6 @@ function context(profile: string, session: string) {
       handleSIGINT: false,
       handleSIGTERM: false,
       viewport: { width: 1280, height: 800 },
-      deviceScaleFactor: 2,
       acceptDownloads: true,
       env: Object.fromEntries(
         Object.entries(process.env).filter(
@@ -350,7 +350,6 @@ async function trackPointer(tab: Tab) {
   // The isolated world keeps the binding out of the page's JavaScript and
   // reports link transitions without a CDP request for each mouse move.
   const worldName = "agentz-pointer"
-  await tab.cdp.send("Page.enable")
   await tab.cdp.send("Runtime.enable")
   await tab.cdp.send("Runtime.addBinding", {
     name: "agentzPointer",
@@ -425,6 +424,7 @@ async function attach(
     throw new Error("Browser tab limit reached. Close a tab or reuse an existing tab.")
   }
   const cdp = await page.context().newCDPSession(page)
+  await cdp.send("Page.enable")
   const tab: Tab = {
     id: randomUUID(),
     page,
@@ -436,7 +436,6 @@ async function attach(
     chromium: new ChromiumActions(cdp, page),
     control: [...tabs.values()].find((item) => item.session === session)?.control ?? new Control(),
     viewers: new Map(),
-    refs: new Map(),
     diagnostics: [],
     dialog: null,
     chooser: null,
@@ -462,11 +461,12 @@ async function attach(
     buttons: new Set(),
   }
   tabs.set(tab.id, tab)
-  page.on("framenavigated", (frame) => {
+  // History API updates keep the document and its element references alive.
+  cdp.on("Page.frameNavigated", ({ frame }) => {
     tab.snapshot++
     tab.chooser = null
-    if (frame !== page.mainFrame()) return
-    tab.refs.clear()
+    if (frame.parentId) return
+    tab.refs = undefined
     if (!tab.viewers.size) tab.frame = null
   })
   page.on("framedetached", () => {
@@ -693,7 +693,7 @@ function interact(tab: Tab, viewer: string) {
   tab.control.begin(viewer)
   for (const other of tabs.values()) {
     if (other.control !== tab.control) continue
-    other.refs.clear()
+    other.refs = undefined
     other.snapshot++
   }
   publishSession(tab.control)
@@ -709,7 +709,7 @@ async function handoff(tab: Tab, viewer: string, operation: "takeControl" | "rel
     for (const other of tabs.values()) {
       if (other.control !== tab.control) continue
       await resetInput(other)
-      other.refs.clear()
+      other.refs = undefined
       other.snapshot++
     }
   })
@@ -760,7 +760,13 @@ function screencast(tab: Tab) {
   return tab.cast
 }
 
-async function readTree(tab: Tab, snapshot: number, deadline: number, signal: AbortSignal) {
+async function readTree(
+  tab: Tab,
+  snapshot: number,
+  deadline: number,
+  signal: AbortSignal,
+  search: boolean
+) {
   const { page } = tab
   const hidden = new Set<string>()
   const native = await tab.chromium.snapshot().catch(() => undefined)
@@ -800,7 +806,8 @@ async function readTree(tab: Tab, snapshot: number, deadline: number, signal: Ab
       hidden.add(value)
     }
   }
-  const tree = await page.ariaSnapshot({
+  const surface = search ? page : page.locator("azsurface=visible")
+  const tree = await surface.ariaSnapshot({
     mode: "ai",
     timeout: Math.max(1, deadline - Date.now()),
     signal,
@@ -817,7 +824,8 @@ async function snapshotPage(
   const { page, width, height } = tab
   const timeout = Math.max(1, deadline - Date.now())
   const extra: Partial<BrowserResult> = { tabId: tab.id, width, height }
-  tab.refs.clear()
+  const previous = input.text || input.offset ? tab.refs : undefined
+  tab.refs = undefined
   const snapshot = ++tab.snapshot
   let screenshot: Promise<Buffer | string> | undefined
   if (input.save) {
@@ -827,7 +835,10 @@ async function snapshotPage(
       .send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true })
       .then(({ data }) => data)
   }
-  const [view, image] = await Promise.all([readTree(tab, snapshot, deadline, signal), screenshot])
+  const [view, image] = await Promise.all([
+    readTree(tab, snapshot, deadline, signal, !!input.text),
+    screenshot,
+  ])
   const { hidden, ids } = view
   signal.throwIfAborted()
   if (snapshot !== tab.snapshot) throw new Error("Snapshot interrupted. Take a fresh snapshot.")
@@ -840,7 +851,8 @@ async function snapshotPage(
   const text =
     view.tree ||
     (await page.locator("body").innerText({ timeout: Math.max(1, deadline - Date.now()), signal }))
-  let content = mask(text).replace(/data:[^\s"'<>]+/g, "data:")
+  const tree = mask(text).replace(/data:[^\s"'<>]+/g, "data:")
+  let content = tree
   if (input.text) {
     const needle = input.text.toLowerCase()
     content = content
@@ -852,18 +864,11 @@ async function snapshotPage(
   const limit = start + (input.observe ? 6000 : 20000)
   const line = content.lastIndexOf("\n", limit)
   const end = content.length > limit && line > start ? line + 1 : limit
-  const refs = new Map<string, string>()
   if (content.length > end) extra.nextOffset = end
-  if (view.tree)
-    extra.accessibilityTree = content
-      .slice(start, end)
-      .replace(/\[ref=([^\]]+)\]/g, (_, ref: string) => {
-        if (ids && !ids.has(ref)) return ""
-        const id = `${snapshot}-${ref}`
-        refs.set(id, ref)
-        return `[ref=${id}]`
-      })
-  else extra.visibleText = content.slice(start, end)
+  const visible = content.slice(start, end)
+  const rendered = view.tree ? renderReferences(tree, visible, snapshot, ids, previous) : undefined
+  if (rendered) extra.accessibilityTree = rendered.text
+  else extra.visibleText = visible
   extra.diagnostics = input.observe
     ? []
     : tab.diagnostics.slice(-20).map((entry) => ({ ...entry, text: mask(entry.text) }))
@@ -878,7 +883,7 @@ async function snapshotPage(
   }
   signal.throwIfAborted()
   if (snapshot !== tab.snapshot) throw new Error("Snapshot interrupted. Take a fresh snapshot.")
-  tab.refs = refs
+  tab.refs = rendered?.refs
   return extra
 }
 
@@ -890,7 +895,7 @@ async function resolveTarget(
 ) {
   if (!selector) return {}
   const key = selector.replace(/^aria-ref=/, "")
-  const ref = tab.refs.get(key)
+  const ref = tab.refs?.targets.get(key)
   if (ref && !ref.startsWith("c")) return { locator: tab.page.getByRef(ref) }
   if (!ref && (selector.startsWith("aria-ref=") || selector.startsWith("aznode=")))
     throw new Error("Element reference is stale. Take a fresh snapshot.")
@@ -1004,9 +1009,19 @@ async function operate(
     const profile = input.profileId ?? defaultProfileId
     tab = await profileControl.run(null, async () => {
       signal.throwIfAborted()
+      // A renderer with a live view can consume 256 MiB before the next action.
+      if (tabs.size && process.availableMemory() < 256 * 1024 * 1024)
+        throw new Error("Low browser memory. Close an unused tab or reuse an existing tab.")
       const browser = await context(profile, session)
       signal.throwIfAborted()
-      return attach(await browser.newPage(), session, profile, undefined, caller)
+      const page = await browser.newPage()
+      try {
+        signal.throwIfAborted()
+        return await attach(page, session, profile, undefined, caller)
+      } catch (error) {
+        await page.close().catch(() => {})
+        throw error
+      }
     })
     if (input.width && input.height) {
       await tab.page.setViewportSize({
@@ -1042,6 +1057,7 @@ async function operate(
   }
   const budget = input.timeoutMs ?? (input.operation === "recordingStop" ? 120000 : 15000)
   const deadline = Date.now() + budget
+  let missing: string[] | undefined
   const run = async (signal: AbortSignal): Promise<BrowserResult> => {
     signal.throwIfAborted()
     const page = selected.page
@@ -1105,7 +1121,7 @@ async function operate(
         const url = new URL(address)
         if (!["http:", "https:"].includes(url.protocol))
           throw new Error("Only HTTP and HTTPS navigation is supported")
-        selected.refs.clear()
+        selected.refs = undefined
         selected.error = undefined
         const response = await page.goto(url.href, {
           waitUntil: "domcontentloaded",
@@ -1250,22 +1266,27 @@ async function operate(
       case "waitFor": {
         if (!locator && !input.text && !input.urlIncludes)
           throw new Error("Supply at least one wait condition")
+        const text = input.text
+          ? page
+              .getByText(input.text)
+              .or(page.getByPlaceholder(input.text))
+              .or(page.getByAltText(input.text))
+              .filter({ visible: true })
+          : undefined
         for (;;) {
           signal.throwIfAborted()
           const checks = await Promise.all([
             locator ? locator.count().then((count) => count > 0) : true,
-            input.text
-              ? page
-                  .locator("body")
-                  .innerText({ timeout: Math.min(timeout, 1000), signal })
-                  .then((text) => text.includes(input.text ?? ""))
+            text
+              ? text
+                  .count()
+                  .then((count) => count > 0)
                   .catch(() => false)
               : true,
             !input.urlIncludes || page.url().includes(input.urlIncludes),
           ])
           if (checks.every(Boolean)) break
-          if (Date.now() >= deadline)
-            throw new Error("Timed out waiting for every browser condition")
+          missing = ["locator", "text", "URL"].filter((_, i) => !checks[i])
           await delay(100, undefined, { signal })
         }
         break
@@ -1275,7 +1296,7 @@ async function operate(
         if (input.accept) await selected.dialog.accept(input.promptText)
         else await selected.dialog.dismiss()
         selected.dialog = null
-        selected.refs.clear()
+        selected.refs = undefined
         selected.snapshot++
         break
       case "resize": {
@@ -1436,14 +1457,19 @@ async function operate(
       if (read) {
         reply.reject(operation.reason)
       } else {
-        if (selected.control.viewer === viewer) selected.control.generation++
+        if (selected.control.viewer === viewer) selected.control.interrupt(selected.id)
         selected.snapshot++
-        selected.refs.clear()
+        selected.refs = undefined
       }
     }
     operation.addEventListener("abort", abort, { once: true })
     const timer = setTimeout(
-      () => timeout.abort(new Error(`Browser operation timed out after ${budget}ms`)),
+      () => {
+        const message = missing?.length
+          ? `Timed out after ${budget}ms waiting for ${missing.join(", ")}. Inspect the current page with preview_snapshot before waiting again.`
+          : `Browser operation timed out after ${budget}ms`
+        timeout.abort(new Error(message))
+      },
       Math.max(1, deadline - Date.now())
     )
     try {
@@ -1488,7 +1514,7 @@ async function operate(
     return response
   }
   try {
-    const pending = selected.control.run(viewer, execute, deadline)
+    const pending = selected.control.run(viewer, execute, deadline, selected.id)
     if (!viewer) publishSession(selected.control)
     return await pending
   } finally {
@@ -1508,7 +1534,6 @@ const server = createServer(async (req, res) => {
     const loopback = req.socket.remoteAddress === "127.0.0.1"
     const { agent: agentToken, gateway: gatewayToken } = await credentials()
     if (req.url === "/health" && loopback) {
-      await context("default", "health")
       res.end("ok")
       return
     }
@@ -1575,7 +1600,7 @@ const server = createServer(async (req, res) => {
       if (!viewer && tab.caller !== caller)
         throw new Error("This tab belongs to another caller session")
       if (viewer) interact(tab, viewer)
-      await tab.control.run(viewer ?? null, async () => {
+      const upload = async () => {
         abort.signal.throwIfAborted()
         const files: Array<{ name: string; mimeType: string; buffer: Buffer }> = []
         if (multipart) {
@@ -1610,7 +1635,8 @@ const server = createServer(async (req, res) => {
         } else if (tab.chooser) await tab.chooser.setFiles(files, { timeout: 15000, signal })
         else throw new Error("No file chooser is pending")
         tab.chooser = null
-      })
+      }
+      await tab.control.run(viewer ?? null, upload, Infinity, tab.id)
       if (receipt && receipts.has(receipt)) receipts.set(receipt, true)
       res.writeHead(204).end()
       return
@@ -1817,8 +1843,7 @@ const cleanup = setInterval(() => {
       void tab.page.close()
   void profileControl
     .run(null, async () => {
-      for (const [key, pending] of contexts) {
-        if (key === "default") continue
+      for (const pending of contexts.values()) {
         const browser = await pending
         if (!browser.pages().length) await browser.close()
       }
@@ -1834,5 +1859,4 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     ).finally(() => process.exit())
   })
 await credentials()
-await context("default", "startup")
 server.listen(port, "0.0.0.0", () => console.log(`Browser worker ready on ${port}`))

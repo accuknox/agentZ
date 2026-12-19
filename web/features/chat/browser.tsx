@@ -75,11 +75,9 @@ export function Browser(props: BrowserProps) {
     >
       <BrowserNavigation {...navigation} />
       <BrowserDevices {...devices} />
-      {query.isError ? (
+      {query.isError && !(connected && hasFrame) ? (
         <Alert variant="destructive" className="m-3 w-auto">
-          <AlertDescription>
-            Browser unavailable. Check agent readiness and try again.
-          </AlertDescription>
+          <AlertDescription>Cannot reach the browser. Retrying automatically…</AlertDescription>
           <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
             Retry
           </Button>

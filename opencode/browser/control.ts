@@ -1,37 +1,49 @@
-// One ordered stream of mutations per conversation, including popups and child callers.
+// Agent mutations are ordered per tab. Human control still covers the whole conversation.
 export class Control {
   generation = 0
   viewer: string | null = null
-  private tail = Promise.resolve()
-  private pending = 0
+  private queues = new Map<string, { tail: Promise<void>; revision: number }>()
   private switching = false
 
   ready(viewer: string) {
-    return !this.switching && (this.viewer === viewer || (!this.viewer && !this.pending))
+    return !this.switching && (this.viewer === viewer || (!this.viewer && !this.queues.size))
   }
 
-  run<T>(viewer: string | null, action: () => Promise<T>, deadline = Infinity): Promise<T> {
+  interrupt(tab: string) {
+    const queue = this.queues.get(this.viewer ? "" : tab)
+    if (queue) queue.revision++
+  }
+
+  run<T>(
+    viewer: string | null,
+    action: () => Promise<T>,
+    deadline = Infinity,
+    tab = ""
+  ): Promise<T> {
     if (viewer !== this.viewer || this.switching)
       return Promise.reject(
         new Error("Browser paused for human input. Wait for Done, then inspect the page.")
       )
-    const generation = this.generation
-    this.pending++
-    const result = this.tail
+    const key = viewer ? "" : tab
+    const queue = this.queues.get(key) ?? { tail: Promise.resolve(), revision: 0 }
+    this.queues.set(key, queue)
+    const revision = queue.revision
+    const result = queue.tail
       .then(() => {
-        if (generation !== this.generation)
-          throw new Error("Browser control changed. Inspect the page before retrying.")
+        if (revision !== queue.revision)
+          throw new Error("Previous action interrupted. Inspect the page before retrying.")
         if (Date.now() >= deadline) throw new Error("Browser action expired before it could start")
         return action()
       })
       .finally(() => {
-        this.pending--
+        if (queue.tail === tail) this.queues.delete(key)
       })
     // Do not retain response bodies or let a failed action poison the queue.
-    this.tail = result.then(
+    const tail = result.then(
       () => {},
       () => {}
     )
+    queue.tail = tail
     return result
   }
 
@@ -47,7 +59,7 @@ export class Control {
     if (this.viewer !== viewer || this.switching) throw new Error("Browser is busy")
     this.switching = true
     try {
-      await this.tail
+      await Promise.all([...this.queues.values()].map((queue) => queue.tail))
       await reset?.()
       this.viewer = null
       this.generation++

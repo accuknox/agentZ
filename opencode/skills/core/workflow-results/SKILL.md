@@ -40,12 +40,13 @@ or replay transcript commands blindly.
 ## Decide whether to report
 
 Apply the participants' reporting conditions to the result, including failures. Every result of a
-run this conversation started or subscribed to arrives for review. A result does not require a
-visible message. Conditional alerts can use workflows that report results every run.
+run this conversation started or subscribed to arrives for review. Conditional alerts can use
+workflows that report results every run.
 
-If nothing meets the reporting conditions, return exactly `NO_UPDATE`. Otherwise report the
-supported outcome, coverage, exceptions, deliverables, or authority needed to proceed. A failure
-does not automatically override the requested reporting conditions.
+If nothing meets the reporting conditions, use only the acknowledgment specified in the completion
+notification. Otherwise report the supported outcome, coverage, exceptions, deliverables, or
+authority needed to proceed. A failure does not automatically override the requested reporting
+conditions.
 
 ## Recover authorized failures
 

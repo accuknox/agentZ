@@ -5,60 +5,54 @@ import (
 	"strings"
 	"testing"
 
+	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
-type notificationCase struct {
-	name    string
-	history []string
-	want    notification
-}
-
-// TestNotificationOutcomeIsTheTurns reads a notification by how its turn
-// ended: a step an agent restart interrupted is continued by OpenCode, while
-// a failed turn stays failed.
-func TestNotificationOutcomeIsTheTurns(t *testing.T) {
+// TestNotificationOutcome checks delivery boundaries, restart recovery and which replies stay quiet.
+func TestNotificationOutcome(t *testing.T) {
 	const (
-		notified    = `{"type": "synthetic", "id": "msg_n", "time": {"created": 1}, "text": "A subscribed workflow has completed.", "metadata": {"agentz.dev/input-id": "input"}}`
-		toolCall    = `{"type": "assistant", "id": "msg_a1", "agent": "build", "model": {"id": "m", "providerID": "p"}, "time": {"created": 2, "completed": 3}, "content": [], "finish": "tool-calls"}`
-		interrupted = `{"type": "assistant", "id": "msg_a2", "agent": "build", "model": {"id": "m", "providerID": "p"}, "time": {"created": 4, "completed": 5}, "content": [], "finish": "error", "error": {"type": "aborted", "message": "Step interrupted"}}`
-		restarted   = `{"type": "synthetic", "id": "msg_r", "time": {"created": 6}, "text": "The server restarted while you were working.", "description": "Continuing after restart", "metadata": {"notice": "restart"}}`
-		reported    = `{"type": "assistant", "id": "msg_a3", "agent": "build", "model": {"id": "m", "providerID": "p"}, "time": {"created": 7, "completed": 8}, "content": [{"type": "text", "text": "The run succeeded."}], "finish": "stop"}`
-		refused     = `{"type": "assistant", "id": "msg_a4", "agent": "build", "model": {"id": "m", "providerID": "p"}, "time": {"created": 4, "completed": 5}, "content": [], "finish": "error", "error": {"type": "provider.auth", "message": "Unauthorized"}}`
-		succeeded   = `{"type": "idle", "id": "msg_i", "time": {"created": 9}, "outcome": "succeeded"}`
-		failed      = `{"type": "idle", "id": "msg_i", "time": {"created": 9}, "outcome": "failed"}`
+		workflow    = gatewaydb.ChatInputOriginWorkflowResult
+		notified    = `{"type":"synthetic","id":"msg_n","metadata":{"agentz.dev/input-id":"input"}}`
+		restarted   = `{"type":"synthetic","id":"msg_r","metadata":{"notice":"restart"}}`
+		next        = `{"type":"synthetic","id":"msg_next","metadata":{"agentz.dev/input-id":"next"}}`
+		interrupted = `{"type":"assistant","time":{"completed":1},"finish":"error"}`
+		empty       = `{"type":"assistant","time":{"completed":2},"finish":"stop","content":[]}`
+		succeeded   = `{"type":"idle","outcome":"succeeded"}`
+		failed      = `{"type":"idle","outcome":"failed"}`
+		quiet       = `{"type":"assistant","time":{"completed":2},"finish":"stop",
+			"content":[{"type":"text","text":"\nNothing new to report from this run.\n"}]}`
+		filtered = `{"type":"assistant","time":{"completed":2},"finish":"content-filter",
+			"content":[{"type":"text","text":"NO_UPDATE"}]}`
+		legacy = `{"type":"assistant","time":{"completed":2},"finish":"stop","content":[{"type":"text","text":"NO_UPDATE"}]}`
+		report = `{"type":"assistant","time":{"completed":2},"finish":"stop",
+			"content":[{"type":"text","text":"The retry timed out.\nNO_UPDATE"}]}`
 	)
-	tests := []notificationCase{
-		{
-			name:    "interruption without an idle outcome leaves delivery unconfirmed",
-			history: []string{notified, interrupted},
-			want:    notification{},
-		},
-		{
-			name:    "continued after a restart",
-			history: []string{notified, toolCall, interrupted, restarted, reported, succeeded},
-			want:    notification{terminal: true, text: "The run succeeded."},
-		},
-		{
-			name:    "provider failure",
-			history: []string{notified, toolCall, refused, failed},
-			want:    notification{terminal: true, failed: true},
-		},
+	check := func(origin gatewaydb.ChatInputOrigin, want gatewaydb.ChatBackgroundOutcome, messages ...string) {
+		t.Helper()
+		var history []gatewayapi.OpencodeSessionMessageInfo
+		err := json.Unmarshal([]byte("["+strings.Join(messages, ",")+"]"), &history)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := readNotification(history, "msg_n", origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s outcome = %q, want %q for %v", origin, got, want, messages)
+		}
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var history []gatewayapi.OpencodeSessionMessageInfo
-			err := json.Unmarshal([]byte("["+strings.Join(tt.history, ",")+"]"), &history)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := readNotification(history, "msg_n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got != tt.want {
-				t.Fatalf("readNotification = %+v, want %+v", got, tt.want)
-			}
-		})
-	}
+
+	check(workflow, "", notified, succeeded)
+	check(workflow, "", notified, interrupted)
+	check(workflow, gatewaydb.ChatBackgroundOutcomeFailed, notified, interrupted, failed)
+	check(workflow, gatewaydb.ChatBackgroundOutcomeFailed, notified, filtered, failed, succeeded)
+	check(workflow, gatewaydb.ChatBackgroundOutcomeCanceled, notified, next, quiet)
+	check(workflow, gatewaydb.ChatBackgroundOutcomeUpdate, notified, empty, succeeded)
+	check(workflow, gatewaydb.ChatBackgroundOutcomeUpdate, notified, interrupted, restarted, report, succeeded)
+	check(workflow, gatewaydb.ChatBackgroundOutcomeUpdate, notified, report, quiet)
+	check(workflow, gatewaydb.ChatBackgroundOutcomeQuiet, notified, quiet, next, report)
+	check(workflow, gatewaydb.ChatBackgroundOutcomeQuiet, notified, legacy)
+	check(gatewaydb.ChatInputOriginStepResult, gatewaydb.ChatBackgroundOutcomeUpdate, notified, quiet)
 }

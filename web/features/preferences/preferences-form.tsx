@@ -8,8 +8,10 @@ import type { ThemePreference, UserPreferences } from "@/data/user-preferences"
 import { SegmentedControl } from "@/components/interior/segmented-control"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
-import { savePreferencesAction, type PreferencesFormState } from "./actions"
+import { savePreferenceAction } from "./actions"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+
+type PreferencesFormState = { preferences: UserPreferences; error?: string }
 
 type Preference = keyof UserPreferences
 type Toggle = Exclude<Preference, "theme" | "followUpBehavior">
@@ -17,9 +19,9 @@ type Toggle = Exclude<Preference, "theme" | "followUpBehavior">
 const rows: { key: Preference; title: string; description: string }[] = [
   { key: "theme", title: "Theme", description: "We save this choice to your account." },
   {
-    key: "hideLeftNavScrollbar",
-    title: "Hide left nav scrollbar",
-    description: "Hide the scrollbar in the sidebar navigation.",
+    key: "hideAllScrollbars",
+    title: "Hide all scrollbars",
+    description: "Hide scrollbars throughout the app while keeping scrolling enabled.",
   },
   {
     key: "updateSandbox",
@@ -96,17 +98,13 @@ export function PreferencesSkeleton() {
 export function PreferencesForm({ initialState }: { initialState: PreferencesFormState }) {
   const { setTheme } = useTheme()
   const [state, action, pending] = React.useActionState(
-    async (state: PreferencesFormState, formData: FormData) => {
-      try {
-        const result = await savePreferencesAction(state, formData)
-        if (result.saved) toast.success("Preferences updated", { id: "preferences-updated" })
-        return result
-      } catch {
-        return {
-          error: "Could not save preferences. Try again.",
-          preferences: state.preferences,
-        }
+    async (state: PreferencesFormState, change: Partial<UserPreferences>) => {
+      const preferences = await savePreferenceAction(change).catch(() => null)
+      if (!preferences) {
+        return { error: "Could not save preferences. Try again.", preferences: state.preferences }
       }
+      toast.success("Preferences updated", { id: "preferences-updated" })
+      return { preferences }
     },
     initialState
   )
@@ -116,13 +114,11 @@ export function PreferencesForm({ initialState }: { initialState: PreferencesFor
     setTheme(preferences.theme)
   }, [preferences.theme, setTheme])
 
-  function updatePreferences(next: UserPreferences) {
-    const formData = new FormData()
-    for (const [key, value] of Object.entries(next)) formData.set(key, String(value))
-
+  function updatePreference<K extends Preference>(key: K, value: UserPreferences[K]) {
+    const change = { [key]: value }
     React.startTransition(() => {
-      setPreferences(next)
-      action(formData)
+      setPreferences({ ...preferences, ...change })
+      action(change)
     })
   }
 
@@ -132,7 +128,7 @@ export function PreferencesForm({ initialState }: { initialState: PreferencesFor
       aria-labelledby={`preference-${key}`}
       checked={preferences[key]}
       disabled={pending}
-      onCheckedChange={(checked) => updatePreferences({ ...preferences, [key]: checked })}
+      onCheckedChange={(checked) => updatePreference(key, checked)}
     />
   )
 
@@ -147,7 +143,7 @@ export function PreferencesForm({ initialState }: { initialState: PreferencesFor
                 className="shrink-0"
                 disabled={pending}
                 value={preferences.theme}
-                onValueChange={(theme) => updatePreferences({ ...preferences, theme })}
+                onValueChange={(theme) => updatePreference("theme", theme)}
                 options={[
                   {
                     value: "system",
@@ -187,7 +183,7 @@ export function PreferencesForm({ initialState }: { initialState: PreferencesFor
                 disabled={pending}
                 value={preferences.followUpBehavior}
                 onValueChange={(followUpBehavior) =>
-                  updatePreferences({ ...preferences, followUpBehavior })
+                  updatePreference("followUpBehavior", followUpBehavior)
                 }
                 options={[
                   { value: "steer", label: "Steer" },

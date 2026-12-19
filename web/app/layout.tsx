@@ -71,9 +71,11 @@ const sidebarPrePaintScript =
   'if(/(?:^|; )sidebar_state=false(?:;|$)/.test(document.cookie))document.documentElement.dataset.sidebar="collapsed"'
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  // The shell can paint before RequestStateHydrator receives the saved preference.
   return (
     <html
       lang="en"
+      data-hide-scrollbars=""
       className={`h-full font-sans antialiased ${archivo.variable} ${iosevka.variable}`}
       suppressHydrationWarning
     >
@@ -113,7 +115,7 @@ async function RequestStateSync() {
   return (
     <RequestStateHydrator
       session={session ?? null}
-      hideSidebarScrollbar={preferences.hideLeftNavScrollbar}
+      hideAllScrollbars={preferences.hideAllScrollbars}
     />
   )
 }

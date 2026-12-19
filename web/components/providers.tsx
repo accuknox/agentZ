@@ -19,7 +19,7 @@ import {
 import { authClient } from "@/lib/auth-client"
 import { clearGatewayTokens } from "@/lib/gateway/browser-runtime"
 import { TooltipProvider } from "@/components/ui/tooltip"
-import { SidebarProvider, useSidebar } from "@/components/ui/sidebar"
+import { SidebarProvider } from "@/components/ui/sidebar"
 import { Toaster } from "@/components/ui/sonner"
 import { ScopeTransitionProvider } from "@/components/scope-transition"
 import { usePathname, useRouter } from "next/navigation"
@@ -102,17 +102,16 @@ function SessionObserver({ onUserChange }: { onUserChange: () => void }) {
 
 export function RequestStateHydrator({
   session,
-  hideSidebarScrollbar,
+  hideAllScrollbars,
 }: {
   session: Session | null
-  hideSidebarScrollbar: boolean
+  hideAllScrollbars: boolean
 }) {
-  const { setHideScrollbar } = useSidebar()
   useLayoutEffect(() => {
     authClient.hydrateSession(session)
   }, [session])
   useLayoutEffect(() => {
-    setHideScrollbar(hideSidebarScrollbar)
-  }, [hideSidebarScrollbar, setHideScrollbar])
+    document.documentElement.toggleAttribute("data-hide-scrollbars", hideAllScrollbars)
+  }, [hideAllScrollbars])
   return null
 }

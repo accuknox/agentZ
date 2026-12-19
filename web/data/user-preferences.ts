@@ -12,14 +12,18 @@ export const themePreferences = ["system", "light", "dark"] as const
 
 export type ThemePreference = (typeof themePreferences)[number]
 
+const preferenceColumns = {
+  theme: schema.userPreferences.theme,
+  followUpBehavior: schema.userPreferences.followUpBehavior,
+  updateSandbox: schema.userPreferences.updateSandbox,
+  showTourButton: schema.userPreferences.showTourButton,
+  hideAllScrollbars: schema.userPreferences.hideAllScrollbars,
+  showReasoningAndTools: schema.userPreferences.showReasoningAndTools,
+}
+
 export type UserPreferences = Pick<
   typeof schema.userPreferences.$inferSelect,
-  | "theme"
-  | "updateSandbox"
-  | "showTourButton"
-  | "showReasoningAndTools"
-  | "followUpBehavior"
-  | "hideLeftNavScrollbar"
+  keyof typeof preferenceColumns
 >
 
 const defaultUserPreferences: UserPreferences = {
@@ -27,7 +31,7 @@ const defaultUserPreferences: UserPreferences = {
   followUpBehavior: "steer",
   updateSandbox: false,
   showTourButton: true,
-  hideLeftNavScrollbar: false,
+  hideAllScrollbars: false,
   showReasoningAndTools: true,
 }
 
@@ -42,14 +46,7 @@ async function readUserPreferences(userId: string): Promise<UserPreferences> {
   cacheLife("minutes")
   cacheTag(userPreferencesTag)
   const [row] = await getDB()
-    .select({
-      theme: schema.userPreferences.theme,
-      followUpBehavior: schema.userPreferences.followUpBehavior,
-      updateSandbox: schema.userPreferences.updateSandbox,
-      showTourButton: schema.userPreferences.showTourButton,
-      hideLeftNavScrollbar: schema.userPreferences.hideLeftNavScrollbar,
-      showReasoningAndTools: schema.userPreferences.showReasoningAndTools,
-    })
+    .select(preferenceColumns)
     .from(schema.userPreferences)
     .where(eq(schema.userPreferences.userId, userId))
     .limit(1)
@@ -67,7 +64,7 @@ export async function getCurrentUserPreferences({
 }
 
 export async function saveCurrentUserPreferences(
-  preferences: UserPreferences
+  change: Partial<UserPreferences>
 ): Promise<UserPreferences> {
   const authSession = await getAuthSession()
   if (!authSession) {
@@ -75,19 +72,21 @@ export async function saveCurrentUserPreferences(
   }
   const { session } = authSession
 
-  await getDB()
+  const [preferences] = await getDB()
     .insert(schema.userPreferences)
     .values({
-      ...preferences,
+      ...change,
       userId: session.user.id,
     })
     .onConflictDoUpdate({
       target: schema.userPreferences.userId,
       set: {
-        ...preferences,
+        ...change,
         updatedAt: dayjs().toDate(),
       },
     })
+    .returning(preferenceColumns)
 
+  if (!preferences) throw new Error("Preference was not saved")
   return preferences
 }

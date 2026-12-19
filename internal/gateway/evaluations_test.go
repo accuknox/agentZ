@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -664,6 +663,7 @@ type judgeMessage struct {
 // it already has.
 type judgeAgent struct {
 	mu       sync.Mutex
+	created  int64
 	replies  []string
 	sessions map[string][]judgeMessage
 	prompts  int
@@ -708,7 +708,7 @@ func (a *judgeAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *judgeAgent) writeSession(w http.ResponseWriter, id string) {
-	fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":%d,"updated":0},"location":{"directory":"/"}}}`, id, time.Now().UnixMilli())
+	fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":%d,"updated":0},"location":{"directory":"/"}}}`, id, a.created)
 }
 
 func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session string) {
@@ -718,11 +718,6 @@ func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session stri
 		return
 	}
 	id := *body.Id
-	prefix, err := strconv.ParseInt(id[4:16], 16, 64)
-	if err != nil {
-		w.WriteHeader(http.StatusBadRequest)
-		return
-	}
 	fmt.Fprintf(w, `{"data":{"id":%q,"sessionID":%q,"type":"user","time":{"created":0},"payload":{"text":""},"delivery":"queue"}}`, id, session)
 	messages := a.sessions[session]
 	if slices.ContainsFunc(messages, func(m judgeMessage) bool { return m.id == id }) {
@@ -731,8 +726,10 @@ func (a *judgeAgent) prompt(w http.ResponseWriter, r *http.Request, session stri
 	a.prompts++
 	reply := a.replies[0]
 	a.replies = a.replies[1:]
-	asked := prefix >> 12
-	answered := max(time.Now().UnixMilli(), asked+1)
+	// Advance one millisecond per message so an immediate reply always
+	// sorts after the resume, even when both requests arrive in the same tick.
+	asked := a.created + int64(len(messages))
+	answered := asked + 1
 	question := judgeMessage{id: id, kind: "user", text: body.Text, created: asked}
 	answer := judgeMessage{
 		id:      inputworkflow.MessageID(time.UnixMilli(answered), fmt.Sprint("reply", len(messages))),
@@ -769,7 +766,11 @@ func (a *judgeAgent) writeLast(w http.ResponseWriter, session, kind string) {
 // judgeTestService serves a judge agent that answers with replies to a service.
 func judgeTestService(t *testing.T, replies []string) (*judgeAgent, *Service) {
 	t.Helper()
-	agent := &judgeAgent{replies: replies, sessions: map[string][]judgeMessage{}}
+	agent := &judgeAgent{
+		created:  time.Now().UnixMilli(),
+		replies:  replies,
+		sessions: map[string][]judgeMessage{},
+	}
 	server := httptest.NewServer(agent)
 	t.Cleanup(server.Close)
 	target, err := url.Parse(server.URL)

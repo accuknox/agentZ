@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -137,7 +138,12 @@ func newHibernation(t *testing.T, idle time.Duration) *hibernation {
 			t.Errorf("gateway got %s with %q", req.URL.Path, req.Header.Get("Authorization"))
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(int(gateway.status.Load()))
+		status := int(gateway.status.Load())
+		w.WriteHeader(status)
+		if status == http.StatusConflict {
+			json.NewEncoder(w).Encode(gatewayapi.Error{Code: apiutil.AgentNotReadyCode})
+			return
+		}
 		json.NewEncoder(w).Encode(gatewayapi.AgentActivity{InFlight: gateway.inFlight.Load()})
 	}))
 	gatewayClient, err := gatewayapi.NewClientWithResponses(gateway.URL, gatewayapi.WithHTTPClient(gateway.Client()))
@@ -194,6 +200,7 @@ func (h *hibernation) reconcile() ctrl.Result {
 			dep.Status.ObservedGeneration = dep.Generation
 			dep.Status.Replicas = *dep.Spec.Replicas
 			dep.Status.ReadyReplicas = *dep.Spec.Replicas
+			dep.Status.UpdatedReplicas = *dep.Spec.Replicas
 		})
 	}
 	return result
@@ -405,12 +412,129 @@ func TestIdleAgentSleepsAndWakes(t *testing.T) {
 
 	h.renewAgo(0)
 	h.step()
+	h.assertReplicas(1)
 	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking)
+
 	h.settle()
+	if h.asleepMarked() {
+		t.Fatal("kept the sleep mark after both deployments became ready")
+	}
 	h.assertReplicas(1)
 	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
 	if got := h.deployment(h.agent.Name).Labels["agentz.accuknox.com/asleep"]; got != "false" {
 		t.Errorf("asleep label after wake = %q, want false", got)
+	}
+}
+
+// TestWakeRequiresCurrentDeploymentStatus keeps the gateway closed until
+// both deployments report the ready replica for the requested revision.
+func TestWakeRequiresCurrentDeploymentStatus(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout)
+	h.sleep()
+	h.renewAgo(0)
+	h.reconcile()
+
+	stale := map[string]func(*appsv1.Deployment){
+		"not ready":              func(d *appsv1.Deployment) { d.Status.ReadyReplicas = 0 },
+		"previous generation":    func(d *appsv1.Deployment) { d.Generation++ },
+		"previous replica":       func(d *appsv1.Deployment) { d.Status.UpdatedReplicas = 0 },
+		"only old replica ready": func(d *appsv1.Deployment) { d.Status.Replicas = 2 },
+	}
+	for _, name := range []string{h.agent.Name, sinjectorName(h.agent)} {
+		for reason, change := range stale {
+			h.updateDeployment(name, change)
+			h.reconcile()
+			h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking)
+			if !h.asleepMarked() {
+				t.Fatalf("admitted work with %s in %s", reason, name)
+			}
+		}
+	}
+	h.step()
+	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+	if h.asleepMarked() {
+		t.Fatal("kept the sleep mark after both deployments became ready")
+	}
+}
+
+// TestExpiredWakeWithUnavailableProxy checks that a transient reconcile error
+// cannot strand an idle wake or cause the controller to drop pending work.
+func TestExpiredWakeWithUnavailableProxy(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout)
+	h.sleep()
+	h.renewAgo(0)
+	h.step()
+	h.assertReplicas(1)
+
+	key := client.ObjectKeyFromObject(h.agent)
+	err := h.r.setDegradedStatus(t.Context(), key, h.agent.Generation, context.DeadlineExceeded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.step()
+	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking)
+
+	h.gateway.inFlight.Store(true)
+	h.renewAgo(expired)
+	h.step()
+	h.assertReplicas(1)
+
+	h.gateway.inFlight.Store(false)
+	h.gateway.status.Store(http.StatusInternalServerError)
+	h.renewAgo(expired)
+	h.step()
+	h.assertReplicas(1)
+
+	// The gateway checked the queue but cannot query the sleeping runtime.
+	h.gateway.status.Store(http.StatusConflict)
+	h.renewAgo(expired)
+	h.step()
+	h.assertReplicas(0)
+	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonAsleep)
+}
+
+// TestRolloutWaitsForProxy keeps a healthy pair serving while the new
+// proxy starts, but defers the runtime update until it can use that proxy.
+func TestRolloutWaitsForProxy(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout)
+	h.settle()
+	h.step()
+	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+
+	const hash = "agentz.accuknox.com/config-hash"
+	before := h.deployment(h.agent.Name).Spec.Template.Annotations[hash]
+	agt := &agentzv1alpha1.Agent{}
+	if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), agt); err != nil {
+		t.Fatal(err)
+	}
+	agt.Spec.Instruction = "new instruction"
+	if err := h.c.Update(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+
+	proxy := sinjectorName(h.agent)
+	h.updateDeployment(proxy, func(d *appsv1.Deployment) { d.Status.Replicas = 2 })
+	h.step()
+	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+	if h.deployment(h.agent.Name).Spec.Template.Annotations[hash] != before {
+		t.Fatal("rolled the runtime while only the previous proxy was ready")
+	}
+
+	h.updateDeployment(proxy, func(d *appsv1.Deployment) {
+		d.Status.Replicas = 1
+		d.Status.ReadyReplicas = 0
+	})
+	h.step()
+	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentNotReady)
+	if h.deployment(h.agent.Name).Spec.Template.Annotations[hash] != before {
+		t.Fatal("rolled the runtime with no ready proxy")
+	}
+	h.settle()
+	if h.deployment(h.agent.Name).Spec.Template.Annotations[hash] == before {
+		t.Fatal("did not roll the runtime once the proxy was ready")
 	}
 }
 
@@ -548,6 +672,7 @@ func TestRenewalBeforeSleepKeepsAgentAwake(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout)
 	h.settle()
+	h.updateDeployment(sinjectorName(h.agent), func(d *appsv1.Deployment) { d.Status.ReadyReplicas = 0 })
 	h.renewAgo(expired)
 	h.renewBefore(func(obj client.Object) bool {
 		_, ok := obj.(*coordinationv1.Lease)
@@ -555,6 +680,7 @@ func TestRenewalBeforeSleepKeepsAgentAwake(t *testing.T) {
 	})
 	h.reconcile()
 	h.assertReplicas(1)
+	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentNotReady)
 }
 
 // TestRenewalDuringSleepFindsMark renews the Lease after the controller
@@ -615,7 +741,10 @@ func TestWakeWaitsForSleepToFinish(t *testing.T) {
 			finish: func(_ *hibernation, dep *appsv1.Deployment) { dep.Status.ObservedGeneration = 2 },
 		},
 		"ReplicaSet still counts a pod": {
-			stop:   func(_ *hibernation, dep *appsv1.Deployment) { dep.Status.Replicas = 1 },
+			stop: func(_ *hibernation, dep *appsv1.Deployment) {
+				dep.Status.Replicas = 1
+				dep.Status.ReadyReplicas = 1
+			},
 			finish: func(_ *hibernation, dep *appsv1.Deployment) { dep.Status.Replicas = 0 },
 		},
 		"old pod terminating": {
@@ -803,9 +932,9 @@ func TestRetryFailedWake(t *testing.T) {
 			t.Parallel()
 			h := newHibernation(t, idleTimeout)
 			h.sleep()
-			failing, labels, agentReplicas := sinjectorName(h.agent), sinjectorSelectorLabels(h.agent), int32(0)
+			failing, labels := sinjectorName(h.agent), sinjectorSelectorLabels(h.agent)
 			if !sinjector {
-				failing, labels, agentReplicas = h.agent.Name, selectorLabels(h.agent), 1
+				failing, labels = h.agent.Name, selectorLabels(h.agent)
 				h.updateDeployment(sinjectorName(h.agent), func(dep *appsv1.Deployment) { dep.Status.ReadyReplicas = 1 })
 			}
 			started := metav1.NewTime(time.Now().Add(-stuckLimit))
@@ -867,6 +996,9 @@ func TestRetryFailedWake(t *testing.T) {
 			h.retryWake(failed)
 			h.step()
 			h.assertReplicas(0)
+			if len(h.deployment(h.agent.Name).Spec.Template.Spec.InitContainers) != 1 {
+				t.Fatal("failed wake retry must prepare the claim again")
+			}
 			if err := h.c.Delete(t.Context(), failingPod.DeepCopy()); err != nil {
 				t.Fatal(err)
 			}
@@ -877,9 +1009,7 @@ func TestRetryFailedWake(t *testing.T) {
 				t.Fatalf("Progressing = %+v once the failed pod is gone, want a new wake", progressing)
 			}
 			h.step()
-			if h.replicas(sinjectorName(h.agent)) != 1 || h.replicas(h.agent.Name) != agentReplicas {
-				t.Fatal("did not start the wake again after the failed pod stopped")
-			}
+			h.assertReplicas(1)
 
 			// The next failure would carry a later time; the test runs within a second.
 			h.retryWake("")
@@ -929,4 +1059,90 @@ func TestChatStepsKeepAgentAndProxyAwakeUntilHandoff(t *testing.T) {
 	h.renewAgo(expired)
 	h.settle()
 	h.assertReplicas(0)
+}
+
+// TestWakeReusesPreparedHome checks that a wake can reuse read-only trust
+// only until the workspace CA changes.
+func TestWakeReusesPreparedHome(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout)
+	h.settle()
+	dep := h.deployment(h.agent.Name)
+	if len(dep.Spec.Template.Spec.InitContainers) != 1 {
+		t.Fatal("initial pod must prepare the claim")
+	}
+	h.sleep()
+	h.renewAgo(0)
+	h.settle()
+	pod := h.deployment(h.agent.Name).Spec.Template.Spec
+	if len(pod.InitContainers) != 0 {
+		t.Fatal("repeated initialization on a prepared claim")
+	}
+	for _, v := range pod.Volumes {
+		if v.Name == sinjectorCAVolume {
+			t.Fatal("unneeded CA secret on wake")
+		}
+	}
+	var trust bool
+	for _, m := range pod.Containers[0].VolumeMounts {
+		if m.MountPath == trustDir {
+			trust = m.ReadOnly && m.Name == agentClaimVolume && m.SubPath == trustSubPath
+		}
+		if m.Name == agentClaimVolume && m.SubPath == "" {
+			t.Fatal("agent can access the claim root")
+		}
+	}
+	if !trust {
+		t.Fatal("expected read-only prepared trust bundle")
+	}
+	h.sleep()
+	ca := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: tenantName, Name: h.r.Config.SinjectorCASecretName}
+	if err := h.c.Get(t.Context(), key, ca); err != nil {
+		t.Fatal(err)
+	}
+	ca.Data = map[string][]byte{"ca.crt": []byte("new CA")}
+	if err := h.c.Update(t.Context(), ca); err != nil {
+		t.Fatal(err)
+	}
+	h.step()
+	h.renewAgo(0)
+	h.step()
+	if len(h.deployment(h.agent.Name).Spec.Template.Spec.InitContainers) != 1 {
+		t.Fatal("reused an old CA bundle")
+	}
+}
+
+// TestHomeRequiresSuccessfulInitialization prevents a failed or obsolete
+// rollout from certifying the next wake's home.
+func TestHomeRequiresSuccessfulInitialization(t *testing.T) {
+	t.Parallel()
+	cases := map[string]func(*appsv1.Deployment){
+		"stale generation": func(d *appsv1.Deployment) { d.Generation++ },
+		"pending rollout":  func(d *appsv1.Deployment) { d.Status.UpdatedReplicas = 0 },
+		"unready":          func(d *appsv1.Deployment) { d.Status.ReadyReplicas = 0 },
+		"replaced claim":   func(d *appsv1.Deployment) { d.Spec.Template.Annotations[homeRevision] = "previous" },
+		"previous environment": func(d *appsv1.Deployment) {
+			for i := range d.Spec.Template.Spec.Volumes {
+				v := &d.Spec.Template.Spec.Volumes[i]
+				if v.Name == agentzv1alpha1.EnvironmentVolume {
+					v.Image.Reference = "previous"
+				}
+			}
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHibernation(t, idleTimeout)
+			h.settle()
+			h.updateDeployment(h.agent.Name, change)
+			h.renewAgo(expired)
+			h.step()
+			h.assertReplicas(0)
+			if len(h.deployment(h.agent.Name).Spec.Template.Spec.InitContainers) == 0 {
+				t.Fatal("skipped initialization without a matching ready pod")
+			}
+		})
+	}
 }

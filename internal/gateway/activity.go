@@ -146,10 +146,14 @@ func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName,
 			return err
 		}
 		_, asleep = lease.Annotations[agentzv1alpha1.AgentAsleepAnnotation]
-		renewed := lease.Spec.RenewTime != nil && !lease.Spec.RenewTime.Time.Before(now)
+		last := lease.Spec.RenewTime
+		renewed := last != nil && !last.Time.Before(now)
 		switch {
 		case failedWake == "":
-			if renewed {
+			// While the controller holds the sleep mark, keep checking it
+			// on every request but avoid competing with its write to clear it.
+			recent := last != nil && now.Sub(last.Time) < agentzv1alpha1.AgentActivityRenewInterval
+			if renewed || (asleep && recent) {
 				return nil
 			}
 		case lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation] == failedWake:

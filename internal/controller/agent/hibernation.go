@@ -27,6 +27,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	"github.com/accuknox/agentz/internal/gwreq"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -58,36 +60,31 @@ var PodLabels = func() labels.Selector {
 	return labels.NewSelector().Add(*name)
 }()
 
-// reconcileActivity creates the Agent's activity Lease and decides how many
-// replicas the Agent and its sinjector run: one while the Lease is within the
-// tier's idle timeout, and zero once it has expired with nothing in flight.
+func (r *Reconciler) activityLease(ctx context.Context, agt *agentzv1alpha1.Agent) (*coordinationv1.Lease, error) {
+	lease := &coordinationv1.Lease{}
+	key := activityLeaseKey(agt)
+	err := r.Get(ctx, key, lease)
+	if !apierr.IsNotFound(err) {
+		return lease, err
+	}
+	lease.Name = key.Name
+	lease.Namespace = key.Namespace
+	lease.Labels = resourceLabels(agt)
+	lease.Labels[agentzv1alpha1.AgentActivityLeaseLabel] = agt.Name
+	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+	if err := ctrl.SetControllerReference(agt, lease, r.Scheme); err != nil {
+		return nil, fmt.Errorf("set controller reference: %w", err)
+	}
+	return lease, r.Create(ctx, lease)
+}
+
+// reconcileActivity runs one Agent and proxy while the Lease is within
+// the tier's idle timeout, and zero once it expires with nothing in flight.
 // Once the Lease is a recheck old, work in flight renews it each recheck, so
 // the Agent stays up a full idle timeout after the work ends. It returns when
 // the decision must be made again. Everything derives from the Lease and
 // cluster state, so a restart neither strands nor wrongly sleeps an Agent.
-func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.Agent, idle time.Duration) (int32, time.Duration, error) {
-	lease := &coordinationv1.Lease{}
-	key := activityLeaseKey(agt)
-	err := r.Get(ctx, key, lease)
-	if apierr.IsNotFound(err) {
-		leaseLabels := resourceLabels(agt)
-		leaseLabels[agentzv1alpha1.AgentActivityLeaseLabel] = agt.Name
-		lease = &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      key.Name,
-				Namespace: key.Namespace,
-				Labels:    leaseLabels,
-			},
-			Spec: coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now()}},
-		}
-		if err := ctrl.SetControllerReference(agt, lease, r.Scheme); err != nil {
-			return 1, 0, fmt.Errorf("set controller reference: %w", err)
-		}
-		err = r.Create(ctx, lease)
-	}
-	if err != nil {
-		return 1, 0, fmt.Errorf("ensure activity lease: %w", err)
-	}
+func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.Agent, lease *coordinationv1.Lease, idle time.Duration) (int32, time.Duration, error) {
 	if idle == 0 {
 		return 1, 0, nil
 	}
@@ -104,7 +101,7 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 	expired := age >= idle
 	if expired {
 		dep := &appsv1.Deployment{}
-		err = r.Get(ctx, client.ObjectKeyFromObject(agt), dep)
+		err := r.Get(ctx, client.ObjectKeyFromObject(agt), dep)
 		// Without pods only a queued prompt can be in flight, and the
 		// gateway's queue worker wakes the Agent for that.
 		switch {
@@ -116,7 +113,8 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 			return 0, 0, nil
 		}
 	}
-	busy, err := r.inFlight(ctx, agt)
+	_, marked := lease.Annotations[agentzv1alpha1.AgentAsleepAnnotation]
+	busy, err := r.inFlight(ctx, agt, marked)
 	if err != nil {
 		slog.WarnContext(ctx, "keep Agent awake: cannot confirm it is idle",
 			slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.Any("err", err))
@@ -147,6 +145,16 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 	return 1, min(recheck, idle-age), nil
 }
 
+func wasAsleep(agt *agentzv1alpha1.Agent, lease *coordinationv1.Lease) bool {
+	// A reconcile error can replace the Waking condition. The sleep mark
+	// survives until both deployments are ready.
+	if _, marked := lease.Annotations[agentzv1alpha1.AgentAsleepAnnotation]; marked {
+		return true
+	}
+	ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
+	return ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking)
+}
+
 // runningRunAgentIndex indexes Running WorkflowRuns by their Agent, so an
 // idle check never reads the runs a namespace retains.
 const runningRunAgentIndex = "agentz.runningWorkflowRun.agentName"
@@ -170,7 +178,7 @@ func activeStepsAgent(obj client.Object) []string {
 }
 
 // A chat can end its turn while its steps still need the Agent's proxy.
-func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
+func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent, waking bool) (bool, error) {
 	runs := &agentzv1alpha1.WorkflowRunList{}
 	err := r.List(ctx, runs, client.InNamespace(agt.Namespace), client.MatchingFields{runningRunAgentIndex: agt.Name})
 	if err != nil {
@@ -190,6 +198,11 @@ func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (b
 	resp, err := r.GatewayClient.GetAgentActivityWithResponse(ctx, agt.Name, gwreq.RequestEditor(r.TokenPath, agt.Namespace))
 	if err != nil {
 		return false, err
+	}
+	// The gateway checks pending prompts before querying the runtime.
+	// A stalled wake with its sleep mark intact has admitted no turns.
+	if waking && resp.JSON409 != nil && resp.JSON409.Code == apiutil.AgentNotReadyCode {
+		return false, nil
 	}
 	if resp.JSON200 == nil {
 		return false, fmt.Errorf("check agent activity: %s", resp.Status())
@@ -226,26 +239,8 @@ func agentForPod(_ context.Context, pod client.Object) []reconcile.Request {
 	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.GetNamespace(), Name: name}}}
 }
 
-// wakeRetried reports a request to retry the Agent's failed wake. The Agent
-// and its sinjector then stop like a sleep, so their next pods start with
-// fresh backoff and the Agent's never beside the failed one on the same
-// volume.
-func (r *Reconciler) wakeRetried(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
-	failed := agt.Status.FailedWake()
-	if failed == "" {
-		return false, nil
-	}
-	lease := &coordinationv1.Lease{}
-	if err := r.Get(ctx, activityLeaseKey(agt), lease); err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	// No wake fails within stuckLimit of creating its pod, so a retried failure
-	// and the next one never share a time.
-	return lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation] == failed, nil
-}
-
-// markAwake lets the gateway send the Agent work again. It runs only once the
-// Agent's last sleep has finished, so no work can reach a stopping pod.
+// markAwake admits work only after the previous writer has stopped and
+// both Deployments have reported readiness for the current wake.
 func (r *Reconciler) markAwake(ctx context.Context, agt *agentzv1alpha1.Agent) error {
 	lease := &coordinationv1.Lease{}
 	if err := r.Get(ctx, activityLeaseKey(agt), lease); err != nil {
@@ -295,8 +290,7 @@ var stuckReasons = []string{
 // Progressing reason, or ReasonWakeFailed and the cause once a pod cannot
 // become ready without help. A failed wake stays failed while a pod remains,
 // because a crash loop keeps leaving its failing state for a moment. Pods on
-// their way out are ignored. The Agent's pods start only once its sinjector is
-// ready, so a sinjector pod that cannot become ready fails the wake too.
+// their way out are ignored. Either Deployment can stall a wake.
 func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) (string, string) {
 	for _, pod := range sinjectorPods {
 		ready := slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {

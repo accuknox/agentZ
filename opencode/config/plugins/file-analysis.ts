@@ -1,9 +1,6 @@
 import { readFile, realpath, stat } from "node:fs/promises"
 import { basename, extname, relative, sep } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import { extractPdf } from "clawpdf"
-import { parseOffice } from "officeparser"
-import { read as readWorkbook, utils as spreadsheet } from "xlsx"
 import { z } from "zod"
 
 const maxFileBytes = 8 * 1024 * 1024
@@ -111,6 +108,7 @@ export default {
           await context.progress(metadata)
 
           if (extension === ".docx" || extension === ".pptx" || extension === ".xlsx") {
+            const { parseOffice } = await import("officeparser")
             const document = await parseOffice(path, {
               abortSignal: context.signal,
               extractAttachments: false,
@@ -122,6 +120,7 @@ export default {
           }
 
           if (extension === ".xls") {
+            const { read: readWorkbook, utils: spreadsheet } = await import("xlsx")
             const workbook = readWorkbook(await readFile(path), {
               dense: true,
               type: "buffer",
@@ -134,6 +133,7 @@ export default {
           }
 
           if (extension === ".pdf") {
+            const { extractPdf } = await import("clawpdf")
             const pdf = await extractPdf(path, {
               mode: "auto",
               pages: args.pages,

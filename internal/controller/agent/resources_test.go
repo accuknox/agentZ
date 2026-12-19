@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -47,13 +48,6 @@ type podSizingCase struct {
 	override corev1.ResourceRequirements
 	browser  bool
 	pod      corev1.ResourceRequirements
-}
-
-// refusedPodCase reconciles a Deployment whose pod create the API server
-// refuses.
-type refusedPodCase struct {
-	deployment string
-	reconcile  func(*Reconciler, *agentzv1alpha1.Agent, agentzv1alpha1.TierSpec) error
 }
 
 func requirements(cpu, request, limit string) corev1.ResourceRequirements {
@@ -141,15 +135,6 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 	}
 }
 
-func freeTier(t *testing.T, r *Reconciler) agentzv1alpha1.TierSpec {
-	t.Helper()
-	tier, err := r.Config.Tiers.ForNamespace(t.Context(), r.Client, tenantName)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tier
-}
-
 // TestAgentPodsKubernetesAccepts sizes Agent pods from their tier or a valid
 // override and checks them against Kubernetes's pod-level resource rules: the
 // pod's requests cover what its other containers request, and no container's
@@ -186,14 +171,7 @@ func TestAgentPodsKubernetesAccepts(t *testing.T) {
 				Resources: tc.override,
 				Browser:   agentzv1alpha1.BrowserConfig{Enabled: tc.browser},
 			})
-			_, err := r.reconcileDeployment(t.Context(), agt, freeTier(t, r), 1, true, "hash", sandboxConfig{Environment: testEnvironment})
-			if err != nil {
-				t.Fatal(err)
-			}
-			dep := &appsv1.Deployment{}
-			if err := r.Get(t.Context(), client.ObjectKeyFromObject(agt), dep); err != nil {
-				t.Fatal(err)
-			}
+			dep := r.buildDeployment(agt, tiers.Free, 1, "hash", sandboxConfig{}, testEnvironment)
 			pod := dep.Spec.Template.Spec
 			if !equality.Semantic.DeepEqual(*pod.Resources, tc.pod) {
 				t.Fatalf("pod resources = %+v, want %+v", pod.Resources, tc.pod)
@@ -235,50 +213,37 @@ func TestAgentPodsKubernetesAccepts(t *testing.T) {
 func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 	t.Parallel()
 	const refusal = `pods "agent-7c9f" is forbidden: no PriorityClass with name agentz-agent-free was found`
-	cases := map[string]refusedPodCase{
-		"agent": {
-			deployment: "agent",
-			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				_, err := r.reconcileDeployment(t.Context(), agt, tier, 1, true, "hash", sandboxConfig{Environment: testEnvironment})
-				return err
-			},
-		},
-		"sinjector": {
-			deployment: "agent-sinjector",
-			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil)
-				if err != nil {
-					return err
-				}
-				_, err = r.sinjectorReady(t.Context(), agt)
-				return err
-			},
-		},
-	}
-	for name, tc := range cases {
+	for _, name := range []string{"agent", "agent-sinjector"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			agt := testAgent(agentzv1alpha1.AgentSpec{})
-			refused := &appsv1.Deployment{
-				ObjectMeta: metav1.ObjectMeta{Name: tc.deployment, Namespace: agt.Namespace},
-				Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
+			built := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "", testEnvironment)
+			r, c := newEnvironmentTest(t, built)
+			startAgent(t, r, c)
+			dep := &appsv1.Deployment{}
+			key := client.ObjectKey{Namespace: tenantName, Name: name}
+			if err := c.Get(t.Context(), key, dep); err != nil {
+				t.Fatal(err)
+			}
+			dep.Status = appsv1.DeploymentStatus{
+				ObservedGeneration: dep.Generation,
+				Conditions: []appsv1.DeploymentCondition{{
 					Type:    appsv1.DeploymentReplicaFailure,
 					Status:  corev1.ConditionTrue,
 					Reason:  "FailedCreate",
 					Message: refusal,
-				}}},
+				}},
 			}
-			r := newTestReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agt, refused)
+			if err := c.Status().Update(t.Context(), dep); err != nil {
+				t.Fatal(err)
+			}
 
-			err := tc.reconcile(r, agt, freeTier(t, r))
+			agentKey := client.ObjectKey{Namespace: tenantName, Name: "agent"}
+			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: agentKey})
 			if !errors.Is(err, errPodCreateFailed) {
 				t.Fatalf("reconcile error = %v, want %v", err, errPodCreateFailed)
 			}
-			statusErr := r.setDegradedStatus(t.Context(), client.ObjectKeyFromObject(agt), agt.Generation, err)
-			if statusErr != nil {
-				t.Fatal(statusErr)
-			}
-			if err := r.Get(t.Context(), client.ObjectKeyFromObject(agt), agt); err != nil {
+			agt := &agentzv1alpha1.Agent{}
+			if err := c.Get(t.Context(), agentKey, agt); err != nil {
 				t.Fatal(err)
 			}
 			degraded := meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
@@ -286,7 +251,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 			if !podCreateFailed || degraded.Status != metav1.ConditionTrue {
 				t.Fatalf("Degraded condition = %+v, want True with reason %s", degraded, agentzv1alpha1.ReasonPodCreateFailed)
 			}
-			for _, want := range []string{tc.deployment, `priorityClassName "agentz-agent-free"`, refusal} {
+			for _, want := range []string{name, `priorityClassName "agentz-agent-free"`, refusal} {
 				if !strings.Contains(degraded.Message, want) {
 					t.Errorf("Degraded message %q does not contain %q", degraded.Message, want)
 				}
@@ -295,6 +260,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 	}
 }
 
+// TestCARotationRollsAgentAndSinjector checks both ends of the trust relationship.
 func TestCARotationRollsAgentAndSinjector(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, 0)
@@ -372,14 +338,7 @@ func TestOpenCodeServerCredential(t *testing.T) {
 		t.Fatalf("service config %q does not hold the password: %v", secret.Data[opencodeServiceKey], err)
 	}
 
-	_, err = r.reconcileDeployment(t.Context(), agt, agentzv1alpha1.TierSpec{}, 1, true, "hash", sandboxConfig{Environment: testEnvironment})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deployment := &appsv1.Deployment{}
-	if err := r.Get(t.Context(), client.ObjectKeyFromObject(agt), deployment); err != nil {
-		t.Fatal(err)
-	}
+	deployment := r.buildDeployment(agt, tiers.Free, 1, "hash", sandboxConfig{}, testEnvironment)
 	opencode := deployment.Spec.Template.Spec.Containers[0]
 	if !slices.Contains(opencode.Args, "--service") {
 		t.Fatalf("args = %v, want OpenCode to run as a service, which recovers interrupted work on start", opencode.Args)
@@ -416,12 +375,7 @@ func TestOpenCodeServerCredential(t *testing.T) {
 // choosing an Agent's password.
 func TestOpenCodeSecretRefusesForeignSecret(t *testing.T) {
 	t.Parallel()
-	scheme := runtime.NewScheme()
-	utilruntime.Must(corev1.AddToScheme(scheme))
-	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	agt := &agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "tenant", UID: "agent-uid"},
-	}
+	agt := testAgent(agentzv1alpha1.AgentSpec{})
 	planted := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
@@ -429,8 +383,7 @@ func TestOpenCodeSecretRefusesForeignSecret(t *testing.T) {
 		},
 		Data: map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("known")},
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt, planted).Build()
-	r := &Reconciler{Client: c, Scheme: scheme}
+	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt, planted)
 	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err == nil {
 		t.Fatal("adopted a Secret that the Agent does not control")
 	}

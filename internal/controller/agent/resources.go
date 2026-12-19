@@ -178,35 +178,63 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 
 // reconcileDeployment runs the Agent on its Sandbox's ready environment. While
 // a new environment builds, or after its build fails, the Deployment keeps the
-// environment it already runs. It returns the environment the Agent runs on,
-// or "" when there is none yet.
-func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, awake bool, hash string, envCfg sandboxConfig) (string, error) {
-	current := &appsv1.Deployment{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(agt), current)
-	if err != nil && !apierr.IsNotFound(err) {
-		return "", fmt.Errorf("get deployment: %w", err)
-	}
-	environment := envCfg.Environment
+// environment it already runs.
+func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, cfg *deploymentInputs, replicas int32, awake bool) (*appsv1.Deployment, error) {
+	environment := cfg.sandbox.Environment
 	if environment == "" {
-		for _, volume := range current.Spec.Template.Spec.Volumes {
-			if volume.Name == agentzv1alpha1.EnvironmentVolume && volume.Image != nil {
-				environment = volume.Image.Reference
-				break
-			}
+		current := &appsv1.Deployment{}
+		err := r.Get(ctx, client.ObjectKeyFromObject(agt), current)
+		if err != nil && !apierr.IsNotFound(err) {
+			return nil, fmt.Errorf("get deployment: %w", err)
+		}
+		environment = deploymentEnvironment(current)
+		if environment == "" {
+			return nil, nil
 		}
 	}
-	if environment == "" {
-		return "", nil
-	}
 
-	desired := r.buildDeployment(agt, tier, replicas, hash, envCfg, environment)
+	hash := configHash(cfg.opencode, cfg.instructions, agt.Spec.Env, cfg.sandbox, agt.Spec.Tools)
+	desired := r.buildDeployment(agt, cfg.tier, replicas, hash, cfg.sandbox, environment)
+	desired.Spec.Template.Annotations[homeRevision] = fmt.Sprintf("v1/%s/%t", cfg.claimUID, agt.Spec.Browser.Enabled)
 	// Zero replicas can also mean a skills sync or a wake retry.
 	desired.Labels["agentz.accuknox.com/asleep"] = strconv.FormatBool(!awake)
-	current, err = r.applyDeployment(ctx, agt, desired, "ca.crt")
+	current, err := r.applyDeployment(ctx, agt, desired, "ca.crt")
 	if err != nil {
-		return "", fmt.Errorf("create or patch deployment: %w", err)
+		return nil, fmt.Errorf("create or patch deployment: %w", err)
 	}
-	return environment, podCreateFailure(current)
+	return current, podCreateFailure(current)
+}
+
+const (
+	homeRevision = "agentz.accuknox.com/home-revision"
+	caHash       = "agentz.accuknox.com/ca-hash"
+)
+
+func deploymentEnvironment(dep *appsv1.Deployment) string {
+	for _, volume := range dep.Spec.Template.Spec.Volumes {
+		if volume.Name == agentzv1alpha1.EnvironmentVolume && volume.Image != nil {
+			return volume.Image.Reference
+		}
+	}
+	return ""
+}
+
+// Only drop the initializer on scale-down after this exact template was
+// ready. Changing the template to record success earlier would restart it.
+func prepareHome(current, desired *appsv1.Deployment, certHash string, retry bool) {
+	previous := &current.Spec.Template
+	template := &desired.Spec.Template
+	matches := previous.Annotations[homeRevision] == template.Annotations[homeRevision] &&
+		previous.Annotations[caHash] == certHash && deploymentEnvironment(current) == deploymentEnvironment(desired)
+	prepared := *desired.Spec.Replicas == 0 && deploymentReady(current)
+	if matches && !retry && (len(previous.Spec.InitContainers) == 0 || prepared) {
+		template.Spec.InitContainers = nil
+		template.Spec.Volumes = slices.DeleteFunc(template.Spec.Volumes, func(v corev1.Volume) bool {
+			return v.Name == sinjectorCAVolume
+		})
+		return
+	}
+	template.Spec.InitContainers[0].Env = []corev1.EnvVar{{Name: "CA_SHA256", Value: certHash}}
 }
 
 // applyDeployment moves the Agent's Deployment named by desired to its spec,
@@ -223,13 +251,17 @@ func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Ag
 		ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace},
 	}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		if desired.Name == agt.Name {
+			retry := *desired.Spec.Replicas == 0 && agt.Status.FailedWake() != ""
+			prepareHome(current, desired, certHash, retry)
+		}
 		templateAnnotations := current.Spec.Template.Annotations
 		current.Spec = desired.Spec
 		if templateAnnotations == nil {
 			templateAnnotations = map[string]string{}
 		}
 		maps.Copy(templateAnnotations, desired.Spec.Template.Annotations)
-		templateAnnotations["agentz.accuknox.com/ca-hash"] = certHash
+		templateAnnotations[caHash] = certHash
 		current.Spec.Template.Annotations = templateAnnotations
 		if current.Labels == nil {
 			current.Labels = map[string]string{}
@@ -243,6 +275,27 @@ func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Ag
 	})
 	return current, err
 }
+
+// The first authenticated request boots the home. PostStart only triggers
+// that work, so it can overlap the other containers. A slow server falls
+// through to the startup probe, which alone requires a populated inventory.
+const agentStartup = `
+[[ $0 == warmup || -s $SSL_CERT_FILE ]] || exit 1
+auth=$(printf opencode:%s "$OPENCODE_PASSWORD" | base64 -w0)
+for ((attempt=0; attempt<$1; attempt++)); do
+    if { exec 3<>/dev/tcp/127.0.0.1/4096; } 2>/dev/null; then
+        printf 'GET /api/plugin HTTP/1.0\r\nAuthorization: Basic %s\r\n\r\n' "$auth" >&3 || break
+        if [[ $0 == warmup ]]; then
+            read -r -t 0.25 _ status _ <&3 || exit 0
+            [[ $status == 503 ]] || exit 0
+        elif read -r _ status _ <&3 && [[ $status == 200 ]] && grep -q '"data":\[{' <&3; then
+            exit 0
+        fi
+        exec 3>&-
+    fi
+    sleep 0.1
+done
+[[ $0 == warmup ]]`
 
 func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hash string, envCfg sandboxConfig, environment string) *appsv1.Deployment {
 	image := cmp.Or(agt.Spec.Image, r.Config.AgentDefaultImage)
@@ -271,7 +324,6 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		environmentSource,
 		agentConfig(agt.Name),
 		caVolume,
-		trustVolume(),
 		{
 			Name: gatewayTokenVolume,
 			VolumeSource: corev1.VolumeSource{
@@ -313,7 +365,12 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 			SubPath:   immutableSkillsSubPath,
 			ReadOnly:  true,
 		},
-		trustMount(true),
+		{
+			Name:      agentClaimVolume,
+			MountPath: trustDir,
+			SubPath:   trustSubPath,
+			ReadOnly:  true,
+		},
 		{
 			Name:      gatewayTokenVolume,
 			MountPath: gatewayTokenMountPath,
@@ -333,18 +390,32 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 			ReadOnly:  true,
 		})
 	}
+	// A projected Secret may lag the controller during CA rotation. Verify
+	// the snapshot before atomically replacing the last working bundle.
+	initHome := `export PATH=` + runtimeDir + `/bin
+cd ` + claimRootMount + `
+mkdir -p ` + homeSubPath + ` ` + trustSubPath + `
+cd ` + trustSubPath + `
+cp ` + sinjectorCAMountPath + `/ca.crt ca.tmp
+test -s ca.tmp
+printf '%s  ca.tmp\n' "$CA_SHA256" | sha256sum --check --status
+cat ` + publicRoots + ` ca.tmp > bundle.tmp
+mv bundle.tmp ca.crt
+rm ca.tmp`
+	if agt.Spec.Browser.Enabled {
+		initHome += "\nmkdir -p -m 700 " + claimRootMount + "/browser"
+	}
 	initContainers := []corev1.Container{{
 		Name:            homeInitName,
 		Image:           image,
 		ImagePullPolicy: agt.Spec.ImagePullPolicy,
-		Command:         []string{"/bin/sh", "-ec", initTrust + "\nmkdir -p " + claimRootMount + "/" + homeSubPath},
+		Command:         []string{"/bin/sh", "-ec", initHome},
 		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 		SecurityContext: agentSecurityContext(nil),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: agentClaimVolume, MountPath: claimRootMount},
 			environmentMount,
 			caMount,
-			trustMount(false),
 		},
 	}}
 
@@ -430,17 +501,18 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 							},
 							Env:       r.agentEnv(agt, envCfg),
 							Resources: *containerResources,
-							// OpenCode boots the agent home location on its first request and serves
-							// empty agent and model catalogs until that location's plugins activate.
-							// It publishes the plugin inventory only once they have.
+							Lifecycle: &corev1.Lifecycle{
+								PostStart: &corev1.LifecycleHandler{Exec: &corev1.ExecAction{
+									Command: []string{"/bin/bash", "-c", agentStartup, "warmup", "5"},
+								}},
+							},
 							StartupProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{
-									"/bin/bash", "-c",
-									`exec 3<>/dev/tcp/127.0.0.1/4096 && printf 'GET /api/plugin HTTP/1.0\r\nAuthorization: Basic %s\r\n\r\n' "$(printf opencode:%s "$OPENCODE_PASSWORD" | base64 -w0)" >&3 && grep -q '"data":\[{' <&3`,
-								}}},
-								PeriodSeconds:    2,
+								ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{
+									Command: []string{"/bin/bash", "-c", agentStartup, "startup", "10"},
+								}},
+								PeriodSeconds:    1,
 								TimeoutSeconds:   10,
-								FailureThreshold: 300,
+								FailureThreshold: 600,
 							},
 							Ports: []corev1.ContainerPort{
 								{
@@ -641,11 +713,12 @@ func (r *Reconciler) sinjectorCA() (corev1.Volume, corev1.VolumeMount) {
 // The existing pod initializers combine the runtime's public roots with the
 // workspace CA. Clients that replace their trust store need both in one file.
 const (
-	runtimeDir  = "/nix/var/agentz/runtime"
-	publicRoots = runtimeDir + "/etc/ssl/certs/ca-no-trust-rules-bundle.crt"
-	trustDir    = "/etc/agentz/trust"
-	caBundle    = trustDir + "/ca.crt"
-	initTrust   = runtimeDir + "/bin/cat " + publicRoots + " " + sinjectorCAMountPath + "/ca.crt > " + caBundle
+	runtimeDir   = "/nix/var/agentz/runtime"
+	publicRoots  = runtimeDir + "/etc/ssl/certs/ca-no-trust-rules-bundle.crt"
+	trustDir     = "/etc/agentz/trust"
+	trustSubPath = "trust"
+	caBundle     = trustDir + "/ca.crt"
+	initTrust    = runtimeDir + "/bin/cat " + publicRoots + " " + sinjectorCAMountPath + "/ca.crt > " + caBundle
 )
 
 func trustVolume() corev1.Volume {

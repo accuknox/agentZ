@@ -66,7 +66,7 @@ func newEnvironmentTest(t *testing.T, sandboxStatus agentzv1alpha1.SandboxStatus
 		},
 		&appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: tenantName},
-			Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
+			Status:     appsv1.DeploymentStatus{Replicas: 1, UpdatedReplicas: 1, ReadyReplicas: 1},
 		},
 	)
 	r.Bao = &fakeBao{}
@@ -272,7 +272,8 @@ func TestAgentWithoutEnvironmentReportsSandboxError(t *testing.T) {
 	if !blocked || ready.Message != "unknown nix packages: nope" {
 		t.Fatalf("Ready = %+v, want False with the Sandbox's build error", ready)
 	}
-	if !apimeta.IsStatusConditionTrue(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String()) {
+	degraded := apimeta.IsStatusConditionTrue(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
+	if !degraded {
 		t.Fatal("Agent is not degraded by a failed environment build")
 	}
 }
@@ -462,7 +463,9 @@ func TestSelectModels(t *testing.T) {
 	}
 	for _, tc := range cases {
 		cfg := sandboxConfig{Providers: providers}
-		sandbox := &agentzv1alpha1.Sandbox{Spec: agentzv1alpha1.SandboxSpec{Inference: tc.inference}}
+		sandbox := &agentzv1alpha1.Sandbox{
+			Spec: agentzv1alpha1.SandboxSpec{Inference: tc.inference},
+		}
 		err := cfg.selectModels(sandbox)
 		if (err != nil) != tc.fails {
 			t.Fatalf("%s: error = %v, want failure %v", tc.name, err, tc.fails)

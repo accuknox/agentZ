@@ -224,8 +224,8 @@ config:
     free:
       agents:
         count: 2
-        request: {cpu: 10m, memory: 256Mi}
-        limit: {memory: 1Gi}
+        request: {cpu: 150m, memory: 512Mi}
+        limit: {memory: 2Gi}
         priorityClassName: agentz-agent-free
         idleTimeout: 30m
       steps:
@@ -233,14 +233,14 @@ config:
           resources: {cpu: "1", memory: 2Gi}
           subAgentSessions: 1
           scriptPods: 2
-        request: {cpu: 250m, memory: 256Mi}
-        limit: {memory: 1Gi}
+        request: {cpu: 250m, memory: 512Mi}
+        limit: {memory: 2Gi}
         priorityClassName: agentz-step
     pro:
       agents:
         count: 10
-        request: {cpu: 25m, memory: 512Mi}
-        limit: {memory: 2Gi}
+        request: {cpu: 300m, memory: 1Gi}
+        limit: {memory: 4Gi}
         priorityClassName: agentz-agent-paid
         idleTimeout: 2h
       steps:
@@ -248,26 +248,24 @@ config:
           resources: {cpu: "4", memory: 8Gi}
           subAgentSessions: 4
           scriptPods: 8
-        request: {cpu: 500m, memory: 512Mi}
-        limit: {memory: 2Gi}
+        request: {cpu: 500m, memory: 1Gi}
+        limit: {memory: 4Gi}
         priorityClassName: agentz-step
     max:
       agents:
         count: 25
-        request: {cpu: 100m, memory: 1Gi}
-        limit: {memory: 4Gi}
+        request: {cpu: 600m, memory: 2Gi}
+        limit: {memory: 8Gi}
         priorityClassName: agentz-agent-paid
       steps:
         quota:
           resources: {cpu: "16", memory: 32Gi}
           subAgentSessions: 16
           scriptPods: 32
-        request: {cpu: "1", memory: 1Gi}
-        limit: {memory: 4Gi}
+        request: {cpu: "1", memory: 2Gi}
+        limit: {memory: 8Gi}
         priorityClassName: agentz-step
-  # tenantPods sizes every pod and container a Tenant owns besides the Agent
-  # container. Containers inside the Agent pod (filesystem, browser and init)
-  # share the Agent's pod-level resources and are capped at its memory limit.
+  # Agent containers share the pod budget in tiers. init sizes the step init container.
   tenantPods:
     sinjector:
       requests: {cpu: 5m, memory: 32Mi}
@@ -284,13 +282,6 @@ config:
     workflowTrigger:
       requests: {cpu: 5m, memory: 16Mi}
       limits: {memory: 64Mi}
-    filesystem:
-      requests: {memory: 16Mi}
-      limits: {memory: 64Mi}
-    # Chromium's /dev/shm is a 256Mi memory-backed volume charged to this limit.
-    browser:
-      requests: {memory: 128Mi}
-      limits: {memory: 1Gi}
     init:
       requests: {memory: 16Mi}
       limits: {memory: 64Mi}

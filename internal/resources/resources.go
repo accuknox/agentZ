@@ -88,16 +88,13 @@ var TierChanged = predicate.Funcs{
 	},
 }
 
-// TenantPods sizes the pods and containers a Tenant owns besides the Agent
-// container itself.
+// TenantPods sizes supporting pods and the step init container.
 type TenantPods struct {
 	Sinjector       corev1.ResourceRequirements `json:"sinjector"`
 	ExtAuth         corev1.ResourceRequirements `json:"extauth"`
 	Proxy           corev1.ResourceRequirements `json:"proxy"`
 	SkillsJob       corev1.ResourceRequirements `json:"skillsJob"`
 	WorkflowTrigger corev1.ResourceRequirements `json:"workflowTrigger"`
-	Filesystem      corev1.ResourceRequirements `json:"filesystem"`
-	Browser         corev1.ResourceRequirements `json:"browser"`
 	Init            corev1.ResourceRequirements `json:"init"`
 }
 
@@ -122,8 +119,6 @@ func Load(path string) (Config, error) {
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.Proxy, pods.Child("proxy"))...)
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.SkillsJob, pods.Child("skillsJob"))...)
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.WorkflowTrigger, pods.Child("workflowTrigger"))...)
-	errs = append(errs, ValidateRequirements(cfg.TenantPods.Filesystem, pods.Child("filesystem"))...)
-	errs = append(errs, ValidateRequirements(cfg.TenantPods.Browser, pods.Child("browser"))...)
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.Init, pods.Child("init"))...)
 	if len(errs) > 0 {
 		return Config{}, fmt.Errorf("resources file %s: %w", path, errs.ToAggregate())
@@ -135,8 +130,7 @@ func Load(path string) (Config, error) {
 // so an Agent never sleeps while a renewal is held back.
 const minIdleTimeout = 2 * agentzv1alpha1.AgentActivityRenewInterval
 
-// ValidateTierSpec checks a catalog entry or a custom tierSpec. Any of its
-// Agents may enable the browser, so its request must cover the browser too.
+// ValidateTierSpec checks a catalog entry or a custom tierSpec.
 func ValidateTierSpec(spec agentzv1alpha1.TierSpec, pods TenantPods, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	agents := path.Child("agents")
@@ -150,11 +144,6 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, pods TenantPods, path *field
 	if request.Memory.Sign() <= 0 {
 		errs = append(errs, field.Invalid(agents.Child("request", "memory"), request.Memory.String(), "must be positive"))
 	}
-	podRequests := corev1.ResourceList{
-		corev1.ResourceCPU:    request.CPU,
-		corev1.ResourceMemory: request.Memory,
-	}
-	errs = append(errs, pods.ValidateAgentPodRequests(podRequests, true, agents.Child("request"))...)
 	limit := spec.Agents.Limit.Memory
 	if limit.Sign() <= 0 || limit.Cmp(request.Memory) < 0 {
 		message := "must be positive and at least the memory request"
@@ -229,31 +218,6 @@ func ValidateRequirements(requirements corev1.ResourceRequirements, path *field.
 	}
 	if _, ok := requirements.Limits[corev1.ResourceCPU]; ok {
 		errs = append(errs, field.Forbidden(path.Child("limits").Key(string(corev1.ResourceCPU)), "CPU limits are not allowed"))
-	}
-	return errs
-}
-
-// ValidateAgentPodRequests requires an Agent pod's requests to cover its
-// other containers as Kubernetes sums them: the filesystem plus the browser if
-// enabled, or the init container if larger. Omitted requests are not checked.
-func (p TenantPods) ValidateAgentPodRequests(requests corev1.ResourceList, browser bool, path *field.Path) field.ErrorList {
-	var errs field.ErrorList
-	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-		request, ok := requests[name]
-		if !ok {
-			continue
-		}
-		needed := p.Filesystem.Requests[name].DeepCopy()
-		if browser {
-			needed.Add(p.Browser.Requests[name])
-		}
-		if init := p.Init.Requests[name]; init.Cmp(needed) > 0 {
-			needed = init.DeepCopy()
-		}
-		if request.Cmp(needed) < 0 {
-			message := "must be at least " + needed.String() + ", what the Agent pod's other containers request"
-			errs = append(errs, field.Invalid(path.Key(string(name)), request.String(), message))
-		}
 	}
 	return errs
 }

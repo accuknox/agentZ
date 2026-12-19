@@ -12,10 +12,9 @@ import {
   type CDPSession,
   type Dialog,
   type FileChooser,
-  type Locator,
   type Request,
 } from "playwright-core"
-import { WebSocketServer, WebSocket } from "ws"
+import { WebSocketServer, WebSocket, type RawData } from "ws"
 import { z } from "zod"
 import { zBrowserRequest, zBrowserInput } from "../config/lib/gateway/client/zod.gen"
 import type {
@@ -29,8 +28,10 @@ import type {
   BrowserInput,
   BrowserCursorHint,
 } from "../config/lib/gateway/client/types.gen"
+import { ChromiumActions } from "./chromium-actions"
 import { Control } from "./control"
-import { recordingEncoderScript } from "./recording"
+import { Recording } from "./recording"
+import { renderReferences, type References } from "./references"
 
 const root = process.env.BROWSER_DATA ?? "/var/lib/browser"
 const scratch = "/tmp/browser"
@@ -122,32 +123,14 @@ const catalog = z
 for (const profile of catalog.profiles) profiles.set(profile.id, profile)
 let defaultProfileId = profiles.has(catalog.defaultProfileId) ? catalog.defaultProfileId : "default"
 
-declare global {
-  interface Window {
-    __agentzRecorder: {
-      frame(base64: string, cssWidth: number): Promise<boolean>
-      cursor(x: number, y: number, click: boolean): void
-      stop(): Promise<{
-        mimeType: string | null
-        count: number
-        bytes: number
-      }>
-      chunk(index: number): Promise<string>
-    }
-  }
-}
-interface Recording {
-  page: Page
-  context: BrowserContext
-  pending: Promise<unknown>
-  busy: boolean
-}
-
 interface Viewer {
   socket: WebSocket
+  publish: () => void
   captureWidth: number
   captureHeight: number
-  inFlight: number[]
+  inFlight: { bytes: number; sent: number }[]
+  latency?: number
+  slowFrames: number
   inFlightBytes: number
   pending: Buffer | null
   pointer?: boolean
@@ -159,10 +142,11 @@ interface Tab {
   caller: string
   profile: string
   page: Page
+  chromium: ChromiumActions
   cdp: CDPSession
   control: Control
   viewers: Map<string, Viewer>
-  refs: Map<string, Locator>
+  refs?: References
   diagnostics: BrowserDiagnostic[]
   dialog: Dialog | null
   chooser: FileChooser | null
@@ -186,11 +170,10 @@ interface Tab {
   tracksPointer?: boolean
   frame: Buffer | null
   reveal: number
-  cursor?: BrowserTab["cursor"]
+  cursor: NonNullable<BrowserTab["cursor"]>
   keys: Set<string>
   buttons: Set<NonNullable<BrowserInput["button"]>>
   stop?: () => void
-  initialControl?: ReturnType<typeof setTimeout>
 }
 
 async function credentials() {
@@ -235,9 +218,7 @@ function context(profile: string, session: string) {
       handleSIGINT: false,
       handleSIGTERM: false,
       viewport: { width: 1280, height: 800 },
-      deviceScaleFactor: 2,
       acceptDownloads: true,
-      args: ["--disable-gpu", "--force-device-scale-factor=2"],
       env: Object.fromEntries(
         Object.entries(process.env).filter(
           ([name, value]) => value !== undefined && !/proxy/i.test(name)
@@ -254,12 +235,21 @@ function context(profile: string, session: string) {
   return pending
 }
 
-function state(tab: Tab, showCursor = true): BrowserTab {
+function moveCursor(tab: Tab, x: number, y: number, click: boolean) {
+  tab.cursor = {
+    x: Math.max(0, Math.min(x, tab.width - 1)),
+    y: Math.max(0, Math.min(y, tab.height - 1)),
+    click,
+  }
+  tab.recording?.cursor(tab.cursor, !tab.control.viewer)
+}
+
+function state(tab: Tab): BrowserTab {
   const url = tab.page.url()
   return {
     id: tab.id,
     reveal: tab.reveal,
-    cursor: showCursor ? tab.cursor : undefined,
+    cursor: tab.cursor,
     sessionId: tab.session,
     profileId: tab.profile,
     url: url.startsWith("data:") ? "data:" : url,
@@ -344,14 +334,14 @@ function sendFrame(viewer: Viewer, frame: Buffer) {
   // Leave room for a large frame when the window is empty. Otherwise cap
   // both the number and size of frames a slow viewer has yet to consume.
   if (
-    viewer.inFlight.length >= frameWindow ||
+    viewer.inFlight.length >= (viewer.slowFrames >= 2 ? 1 : frameWindow) ||
     (viewer.inFlight.length && viewer.inFlightBytes + frame.length > 512 * 1024)
   ) {
     viewer.pending = frame
     return
   }
   viewer.pending = null
-  viewer.inFlight.push(frame.length)
+  viewer.inFlight.push({ bytes: frame.length, sent: performance.now() })
   viewer.inFlightBytes += frame.length
   viewer.socket.send(frame)
 }
@@ -369,6 +359,15 @@ async function trackPointer(tab: Tab) {
     worldName,
     runImmediately: true,
     source: `(() => {
+      // Native picker windows are outside the CDP screencast. Use an in-page
+      // picker for focused, single-row selects in browsers that support it.
+      if (CSS.supports("appearance", "base-select")) {
+        const sheet = new CSSStyleSheet();
+        const picker = "select:is(:hover, :focus, :open):not([multiple]):not([size])";
+        sheet.replaceSync(picker + ", " + picker + "::picker(select) { appearance: base-select !important; } " +
+          picker + "::picker-icon { display: none; }");
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      }
       let active;
       const hint = (pointer) => {
         if (active === pointer) return;
@@ -424,6 +423,8 @@ async function attach(
     await page.close()
     throw new Error("Browser tab limit reached. Close a tab or reuse an existing tab.")
   }
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send("Page.enable")
   const tab: Tab = {
     id: randomUUID(),
     page,
@@ -431,16 +432,17 @@ async function attach(
     caller,
     profile,
     opener,
-    cdp: await page.context().newCDPSession(page),
-    control: new Control(),
+    cdp,
+    chromium: new ChromiumActions(cdp, page),
+    control: [...tabs.values()].find((item) => item.session === session)?.control ?? new Control(),
     viewers: new Map(),
-    refs: new Map(),
     diagnostics: [],
     dialog: null,
     chooser: null,
     recording: null,
     width: 1280,
     height: 800,
+    cursor: { x: 16, y: 16, click: false },
     zoom: 1,
     colorScheme: "system",
     used: Date.now(),
@@ -459,37 +461,37 @@ async function attach(
     buttons: new Set(),
   }
   tabs.set(tab.id, tab)
-  page.on("framenavigated", (frame) => {
-    tab.refs.clear()
-    tab.chooser = null
+  // History API updates keep the document and its element references alive.
+  cdp.on("Page.frameNavigated", ({ frame }) => {
     tab.snapshot++
-    if (frame === page.mainFrame() && !tab.viewers.size) tab.frame = null
+    tab.chooser = null
+    if (frame.parentId) return
+    tab.refs = undefined
+    if (!tab.viewers.size) tab.frame = null
   })
   page.on("framedetached", () => {
-    tab.refs.clear()
     tab.snapshot++
+    tab.chooser = null
   })
   page.on("request", (request) => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) tab.loading = true
   })
   page.on("domcontentloaded", () => {
+    tab.metadataUpdated = 0
+    void refreshMetadata(tab)
     tab.loading = false
     if (tab.zoom !== 1) void zoom(tab, tab.zoom).catch(() => {})
-    void page
-      .title()
-      .then((title) => {
-        tab.title = title
-      })
-      .catch(() => {})
   })
   page.on("load", () => {
     tab.loading = false
   })
   page.on("dialog", (dialog) => {
     tab.dialog = dialog
+    for (const view of tab.viewers.values()) view.publish()
   })
   page.on("filechooser", (chooser) => {
     tab.chooser = chooser
+    for (const view of tab.viewers.values()) view.publish()
   })
   page.on("console", (message) => report(tab, "console", message.text()))
   page.on("pageerror", (error) => report(tab, "console", error.message))
@@ -501,9 +503,13 @@ async function attach(
       `${request.method()} ${request.url().split("?")[0]} ${request.failure()?.errorText}`
     )
   })
-  page.on("response", (response) =>
+  page.on("response", (response) => {
+    const request = response.request()
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame())
+      tab.error =
+        response.status() >= 400 ? `Website returned HTTP ${response.status()}.` : undefined
     report(tab, "network", `${response.status()} ${response.url().split("?")[0]}`)
-  )
+  })
   page.on("crash", () => {
     tab.error = "The browser page crashed. Reload to recover."
   })
@@ -512,7 +518,6 @@ async function attach(
   })
   page.on("close", () => {
     tabs.delete(tab.id)
-    clearTimeout(tab.initialControl)
     if (profiles.get(tab.profile)?.incognito) {
       const browser = page.context()
       // Serialize the emptiness check with creation of new tabs.
@@ -523,8 +528,7 @@ async function attach(
         .catch(() => {})
     }
     for (const viewer of tab.viewers.values()) viewer.socket.close(4404, "Tab closed")
-    void tab.control.close()
-    if (tab.recording) void tab.recording.context.close()
+    tab.recording?.discard()
   })
   page.on("download", (download) => {
     void (async () => {
@@ -556,18 +560,7 @@ async function attach(
     const data = Buffer.from(frame.data, "base64")
     tab.frame = data
     for (const viewer of tab.viewers.values()) sendFrame(viewer, data)
-    if (recording && !recording.busy) {
-      recording.busy = true
-      recording.pending = recording.page
-        .evaluate(({ data, width }) => window.__agentzRecorder.frame(data, width), {
-          data: frame.data,
-          width: tab.width,
-        })
-        .catch((error) => report(tab, "action", String(error)))
-        .finally(() => {
-          recording.busy = false
-        })
-    }
+    recording?.frame(data, tab.width, tab.height, frame.metadata.timestamp)
   })
   tab.cdp.on("Runtime.bindingCalled", ({ name, payload }) => {
     if (name !== "agentzPointer" || !tab.control.viewer) return
@@ -578,6 +571,7 @@ async function attach(
     const hint: BrowserCursorHint = { type: "cursor", pointer }
     view.socket.send(JSON.stringify(hint))
   })
+  await tab.chromium.start().catch(() => {})
   return tab
 }
 
@@ -588,18 +582,138 @@ async function resetInput(tab: Tab) {
   tab.buttons.clear()
 }
 
-async function handoff(tab: Tab, viewer: string, operation: "takeControl" | "releaseControl") {
-  const reset = async () => {
-    await resetInput(tab)
-    tab.refs.clear()
-    tab.snapshot++
+type Motion = BrowserInput & Required<Pick<BrowserInput, "x" | "y">>
+type MotionBatch = { inputs: Motion[]; generation: number }
+
+function isMotion(input: BrowserInput, dragging: boolean): input is Motion {
+  if (input.x === undefined || input.y === undefined) return false
+  return input.type === "wheel" || (input.type === "mouse" && input.action === "move" && !dragging)
+}
+
+// Only adjacent moves or scrolls in the same direction at the same target can merge.
+// A key, click or drag ends the batch.
+function appendMotion(inputs: Motion[], input: Motion) {
+  const previous = inputs[inputs.length - 1]
+  if (input.type === "mouse" && previous.type === "mouse") {
+    inputs[inputs.length - 1] = input
+    return true
   }
+  if (
+    input.type === "wheel" &&
+    previous.type === "wheel" &&
+    previous.x === input.x &&
+    previous.y === input.y &&
+    Math.sign(previous.deltaX ?? 0) === Math.sign(input.deltaX ?? 0) &&
+    Math.sign(previous.deltaY ?? 0) === Math.sign(input.deltaY ?? 0)
+  ) {
+    previous.deltaX = (previous.deltaX ?? 0) + (input.deltaX ?? 0)
+    previous.deltaY = (previous.deltaY ?? 0) + (input.deltaY ?? 0)
+    return true
+  }
+  if (inputs.length >= 8) return false
+  inputs.push(input)
+  return true
+}
+
+async function dispatchInput(tab: Tab, input: BrowserInput, motion?: Motion[]) {
+  tab.used = Date.now()
+  if (input.type === "resetInput") {
+    await resetInput(tab)
+    return
+  }
+  if (input.type === "text" && input.text !== undefined) {
+    await tab.page.keyboard.insertText(input.text)
+    return
+  }
+  if (input.type === "key" && input.key) {
+    if (input.action === "up") {
+      await tab.page.keyboard.up(input.key)
+      tab.keys.delete(input.key)
+    } else {
+      await tab.page.keyboard.down(input.key)
+      tab.keys.add(input.key)
+    }
+    return
+  }
+  if (motion) {
+    const modifiers =
+      (tab.keys.has("Alt") ? 1 : 0) |
+      (tab.keys.has("Control") ? 2 : 0) |
+      (tab.keys.has("Meta") ? 4 : 0) |
+      (tab.keys.has("Shift") ? 8 : 0)
+    // A wheel acknowledgement can take a full frame. Dispatch in order on
+    // one CDP session, then drain the whole batch before the next input.
+    const sent = motion.map(({ type, x, y, deltaX, deltaY }) => {
+      if (tab.cursor.x !== x || tab.cursor.y !== y || tab.cursor.click) moveCursor(tab, x, y, false)
+      return tab.cdp.send("Input.dispatchMouseEvent", {
+        type: type === "wheel" ? "mouseWheel" : "mouseMoved",
+        x,
+        y,
+        ...(type === "wheel" && { deltaX: deltaX ?? 0, deltaY: deltaY ?? 0 }),
+        modifiers,
+      })
+    })
+    const failed = (await Promise.allSettled(sent)).find((result) => result.status === "rejected")
+    if (failed) throw failed.reason
+    return
+  }
+  if (input.type === "wheel") {
+    await tab.page.mouse.wheel(input.deltaX ?? 0, input.deltaY ?? 0)
+    return
+  }
+  if (input.type === "mouse" && input.x !== undefined && input.y !== undefined) {
+    moveCursor(tab, input.x, input.y, input.action === "down")
+    await tab.page.mouse.move(input.x, input.y)
+    if (input.action === "down") {
+      await tab.page.mouse.down({
+        button: input.button,
+        clickCount: input.clickCount,
+      })
+      tab.buttons.add(input.button ?? "left")
+    }
+    if (input.action === "up") {
+      await tab.page.mouse.up({
+        button: input.button,
+        clickCount: input.clickCount,
+      })
+      tab.buttons.delete(input.button ?? "left")
+    }
+  }
+}
+
+function publishSession(control: Control) {
+  for (const tab of tabs.values()) {
+    if (tab.control !== control) continue
+    for (const view of tab.viewers.values()) view.publish()
+  }
+}
+
+function interact(tab: Tab, viewer: string) {
+  if (tab.control.viewer === viewer) return
+  tab.control.begin(viewer)
+  for (const other of tabs.values()) {
+    if (other.control !== tab.control) continue
+    other.refs = undefined
+    other.snapshot++
+  }
+  publishSession(tab.control)
+}
+
+async function handoff(tab: Tab, viewer: string, operation: "takeControl" | "releaseControl") {
   if (operation === "takeControl") {
     if (!tab.viewers.has(viewer)) throw new Error("Connect the browser viewer first")
-    await tab.control.take(viewer, reset)
-  } else {
-    await tab.control.release(viewer, reset)
+    interact(tab, viewer)
+    return
   }
+  await tab.control.release(viewer, async () => {
+    for (const other of tabs.values()) {
+      if (other.control !== tab.control) continue
+      await resetInput(other)
+      other.refs = undefined
+      other.snapshot++
+    }
+  })
+  publishSession(tab.control)
 }
 
 async function zoom(tab: Tab, value: number) {
@@ -620,18 +734,21 @@ function screencast(tab: Tab) {
         maxWidth = Math.max(maxWidth, view.captureWidth)
         maxHeight = Math.max(maxHeight, view.captureHeight)
       }
-      // All viewers share one encode. Size it for the largest display while
-      // leaving the page viewport and recording resolution independent.
+      // Limit capture before JPEG encoding. Scaling inside the recorder leaves
+      // the browser and every viewer processing the full high-DPI frame.
       const quality = tab.recording ? 90 : 70
       if (tab.recording) {
-        maxWidth = 2560
-        maxHeight = 1600
+        maxWidth = Math.min(1920, tab.width)
+        maxHeight = Math.min(1920, tab.height)
       }
       const config = maxWidth ? `${quality}:${maxWidth}:${maxHeight}` : ""
       if (config === tab.castConfig) return
       if (tab.castConfig) await tab.cdp.send("Page.stopScreencast")
       tab.castConfig = ""
-      if (!config) return
+      if (!config) {
+        tab.frame = null
+        return
+      }
       await tab.cdp.send("Page.startScreencast", {
         format: "jpeg",
         quality,
@@ -643,26 +760,157 @@ function screencast(tab: Tab) {
   return tab.cast
 }
 
-function target(tab: Tab, selector?: string) {
-  if (!selector) return null
-  const reference = tab.refs.get(selector)
-  if (reference) return reference
-  if (selector.startsWith("aria-ref=")) {
-    const locator = tab.refs.get(selector.slice("aria-ref=".length))
-    if (!locator) throw new Error("Element reference is stale. Take a fresh snapshot.")
-    return locator
+async function readTree(
+  tab: Tab,
+  snapshot: number,
+  deadline: number,
+  signal: AbortSignal,
+  search: boolean
+) {
+  const { page } = tab
+  const hidden = new Set<string>()
+  const native = await tab.chromium.snapshot().catch(() => undefined)
+  if (native) {
+    tab.title = native.title
+    return { tree: native.tree, hidden, ids: native.ids }
   }
-  return tab.page.locator(selector)
+  const passwordsByFrame = await Promise.all(
+    page.frames().map(async (frame) => {
+      if (snapshot !== tab.snapshot || Date.now() >= deadline)
+        throw new Error("Snapshot interrupted. Take a fresh snapshot.")
+      signal.throwIfAborted()
+      return frame.locator("input,textarea,[contenteditable]").evaluateAll((elements) =>
+        elements.flatMap((element) => {
+          const field =
+            element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
+          const dots = getComputedStyle(element).getPropertyValue("-webkit-text-security")
+          const password = element instanceof HTMLInputElement && element.type === "password"
+          if (!password && (dots === "none" || dots === "")) return []
+          const values = field ? [element.value, element.defaultValue] : [element.textContent ?? ""]
+          return values
+            .flatMap((value) => [
+              value,
+              value
+                .replace(/[\u200b\u00ad]/g, "")
+                .trim()
+                .replace(/\s+/g, " "),
+            ])
+            .filter(Boolean)
+        })
+      )
+    })
+  )
+  for (const passwords of passwordsByFrame) {
+    for (const value of passwords) {
+      if (value.length > 64000) throw new Error("A password field cannot be safely masked")
+      hidden.add(value)
+    }
+  }
+  const surface = search ? page : page.locator("azsurface=visible")
+  const tree = await surface.ariaSnapshot({
+    mode: "ai",
+    timeout: Math.max(1, deadline - Date.now()),
+    signal,
+  })
+  return { tree, hidden }
+}
+
+async function snapshotPage(
+  tab: Tab,
+  input: BrowserRequest,
+  deadline: number,
+  signal: AbortSignal
+) {
+  const { page, width, height } = tab
+  const timeout = Math.max(1, deadline - Date.now())
+  const extra: Partial<BrowserResult> = { tabId: tab.id, width, height }
+  const previous = input.text || input.offset ? tab.refs : undefined
+  tab.refs = undefined
+  const snapshot = ++tab.snapshot
+  let screenshot: Promise<Buffer | string> | undefined
+  if (input.save) {
+    screenshot = page.screenshot({ type: "png", timeout: Math.min(3000, timeout), signal })
+  } else if (input.includeImage) {
+    screenshot = tab.cdp
+      .send("Page.captureScreenshot", { format: "png", optimizeForSpeed: true })
+      .then(({ data }) => data)
+  }
+  const [view, image] = await Promise.all([
+    readTree(tab, snapshot, deadline, signal, !!input.text),
+    screenshot,
+  ])
+  const { hidden, ids } = view
+  signal.throwIfAborted()
+  if (snapshot !== tab.snapshot) throw new Error("Snapshot interrupted. Take a fresh snapshot.")
+
+  const secrets = [...hidden].sort((a, b) => b.length - a.length)
+  const mask = (text: string) => {
+    for (const value of secrets) text = text.replaceAll(value, "••••••••")
+    return text
+  }
+  const text =
+    view.tree ||
+    (await page.locator("body").innerText({ timeout: Math.max(1, deadline - Date.now()), signal }))
+  const tree = mask(text).replace(/data:[^\s"'<>]+/g, "data:")
+  let content = tree
+  if (input.text) {
+    const needle = input.text.toLowerCase()
+    content = content
+      .split("\n")
+      .filter((line) => line.toLowerCase().includes(needle))
+      .join("\n")
+  }
+  const start = input.offset ?? 0
+  const limit = start + (input.observe ? 6000 : 20000)
+  const line = content.lastIndexOf("\n", limit)
+  const end = content.length > limit && line > start ? line + 1 : limit
+  if (content.length > end) extra.nextOffset = end
+  const visible = content.slice(start, end)
+  const rendered = view.tree ? renderReferences(tree, visible, snapshot, ids, previous) : undefined
+  if (rendered) extra.accessibilityTree = rendered.text
+  else extra.visibleText = visible
+  extra.diagnostics = input.observe
+    ? []
+    : tab.diagnostics.slice(-20).map((entry) => ({ ...entry, text: mask(entry.text) }))
+  if (image) {
+    if (input.includeImage)
+      extra.screenshot = typeof image === "string" ? image : image.toString("base64")
+    if (input.save && typeof image !== "string") {
+      const file = join(scratch, randomUUID())
+      await writeFile(file, image)
+      extra.artifact = await artifact(tab, file, "screenshot.png", "image/png", image.length)
+    }
+  }
+  signal.throwIfAborted()
+  if (snapshot !== tab.snapshot) throw new Error("Snapshot interrupted. Take a fresh snapshot.")
+  tab.refs = rendered?.refs
+  return extra
+}
+
+async function resolveTarget(
+  tab: Tab,
+  selector: string | undefined,
+  signal: AbortSignal,
+  action = ""
+) {
+  if (!selector) return {}
+  const key = selector.replace(/^aria-ref=/, "")
+  const ref = tab.refs?.targets.get(key)
+  if (ref && !ref.startsWith("c")) return { locator: tab.page.getByRef(ref) }
+  if (!ref && (selector.startsWith("aria-ref=") || selector.startsWith("aznode=")))
+    throw new Error("Element reference is stale. Take a fresh snapshot.")
+  const prepared = await tab.chromium.prepare(selector, key, ref, action, signal)
+  return { locator: tab.page.locator(ref ? "aznode=" + key : selector), prepared }
 }
 
 async function operate(
   session: string,
   input: BrowserRequest,
-  viewer: string | null = null,
-  signal?: AbortSignal,
-  caller = session
+  viewer: string | null,
+  signal: AbortSignal,
+  caller: string
 ): Promise<BrowserResult> {
-  signal?.throwIfAborted()
+  signal.throwIfAborted()
   if (input.operation === "closeSession") {
     for (const tab of tabs.values())
       if (tab.session === session && (caller === session || tab.caller === caller))
@@ -687,7 +935,7 @@ async function operate(
     ].includes(input.operation)
   ) {
     return profileControl.run(null, async () => {
-      signal?.throwIfAborted()
+      signal.throwIfAborted()
       const id =
         input.operation === "createProfile" ? randomUUID() : (input.profileId ?? defaultProfileId)
       if (input.operation !== "createProfile" && !profiles.has(id))
@@ -749,6 +997,9 @@ async function operate(
       return result(session, caller)
     })
   }
+  const sessionControl = [...tabs.values()].find((item) => item.session === session)?.control
+  if (sessionControl?.viewer && sessionControl.viewer !== viewer)
+    throw new Error("Browser paused for human input. Wait for Done, then inspect the page.")
   let tab = input.tabId
     ? tabs.get(input.tabId)
     : [...tabs.values()].find((tab) => tab.session === session && tab.caller === caller)
@@ -757,10 +1008,20 @@ async function operate(
       throw new Error("Viewport area is too large")
     const profile = input.profileId ?? defaultProfileId
     tab = await profileControl.run(null, async () => {
-      signal?.throwIfAborted()
+      signal.throwIfAborted()
+      // A renderer with a live view can consume 256 MiB before the next action.
+      if (tabs.size && process.availableMemory() < 256 * 1024 * 1024)
+        throw new Error("Low browser memory. Close an unused tab or reuse an existing tab.")
       const browser = await context(profile, session)
-      signal?.throwIfAborted()
-      return attach(await browser.newPage(), session, profile, undefined, caller)
+      signal.throwIfAborted()
+      const page = await browser.newPage()
+      try {
+        signal.throwIfAborted()
+        return await attach(page, session, profile, undefined, caller)
+      } catch (error) {
+        await page.close().catch(() => {})
+        throw error
+      }
     })
     if (input.width && input.height) {
       await tab.page.setViewportSize({
@@ -770,18 +1031,7 @@ async function operate(
       tab.width = input.width
       tab.height = input.height
     }
-    if (viewer) {
-      const opened = tab
-      await opened.control.take(viewer)
-      opened.initialControl = setTimeout(
-        () => {
-          if (!opened.viewers.has(viewer) && opened.control.viewer === viewer)
-            void handoff(opened, viewer, "releaseControl").catch(() => {})
-        },
-        (input.timeoutMs ?? 15000) + 10000
-      )
-    }
-    tab.reveal = input.open === false ? 0 : Date.now()
+    if (input.open === false) tab.reveal = 0
   }
   if (!tab || tab.session !== session) throw new Error("Browser tab not found for this session")
   const selected = tab
@@ -795,8 +1045,9 @@ async function operate(
   const read = ["snapshot", "waitFor"].includes(input.operation)
   if (!read && !viewer && selected.caller !== caller)
     throw new Error("This tab belongs to another caller session")
+  if (viewer && !read) interact(selected, viewer)
   if (input.operation === "stopLoading") {
-    if (selected.control.viewer !== viewer) throw new Error("Take control of this tab first")
+    if (selected.control.viewer !== viewer) throw new Error("Browser is busy")
     // A navigation owns the mutation queue until it finishes. Stopping it
     // must interrupt Chromium directly instead of waiting behind it.
     await selected.cdp.send("Page.stopLoading")
@@ -805,40 +1056,53 @@ async function operate(
     return result(session, caller, { tabId: selected.id })
   }
   const budget = input.timeoutMs ?? (input.operation === "recordingStop" ? 120000 : 15000)
+  const deadline = Date.now() + budget
+  let missing: string[] | undefined
   const run = async (signal: AbortSignal): Promise<BrowserResult> => {
     signal.throwIfAborted()
     const page = selected.page
-    const timeout = budget
-    const deadline = Date.now() + timeout
-    const locator = target(selected, input.locator)
+    const timeout = Math.max(1, deadline - Date.now())
+    let action = ""
+    if (!selected.recording && page.frames().length === 1) {
+      if (input.operation === "click" && !input.button && !input.clickCount) action = "click"
+      if (input.operation === "type" && input.clear && input.text && !/[\r\n]/.test(input.text))
+        action = "fill"
+    }
+    const { locator, prepared } = await resolveTarget(selected, input.locator, signal, action)
     if (input.operation === "snapshot" && selected.dialog)
       return result(session, caller, { tabId: selected.id })
     report(selected, "action", input.operation)
-    if (locator && ["click", "hover", "type"].includes(input.operation)) {
-      const box = await locator.boundingBox({ timeout, signal })
+    if (prepared) {
+      moveCursor(selected, prepared.x, prepared.y, input.operation === "click")
+    } else if (
+      locator &&
+      (selected.viewers.size || selected.recording) &&
+      ["click", "hover", "type"].includes(input.operation)
+    ) {
+      let box = await locator.boundingBox({ timeout, signal })
+      if (
+        box &&
+        (box.x < 0 ||
+          box.y < 0 ||
+          box.x + box.width > selected.width ||
+          box.y + box.height > selected.height)
+      ) {
+        await locator.scrollIntoViewIfNeeded({ timeout, signal })
+        box = await locator.boundingBox({ timeout, signal })
+      }
       if (box)
-        selected.cursor = {
-          x: box.x + box.width / 2,
-          y: box.y + box.height / 2,
-          click: input.operation === "click",
-        }
-    }
-    signal.throwIfAborted()
-    if (
+        moveCursor(
+          selected,
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+          input.operation === "click"
+        )
+    } else if (
       input.x !== undefined &&
       input.y !== undefined &&
       ["click", "hover"].includes(input.operation)
     ) {
-      selected.cursor = {
-        x: input.x,
-        y: input.y,
-        click: input.operation === "click",
-      }
-      if (selected.recording)
-        await selected.recording.page.evaluate(
-          (cursor) => window.__agentzRecorder.cursor(cursor.x, cursor.y, cursor.click),
-          selected.cursor
-        )
+      moveCursor(selected, input.x, input.y, input.operation === "click")
     }
     const extra: Partial<BrowserResult> = { tabId: selected.id }
     signal.throwIfAborted()
@@ -857,106 +1121,32 @@ async function operate(
         const url = new URL(address)
         if (!["http:", "https:"].includes(url.protocol))
           throw new Error("Only HTTP and HTTPS navigation is supported")
-        selected.refs.clear()
-        await page.goto(url.href, { waitUntil: "domcontentloaded", timeout, signal })
+        selected.refs = undefined
         selected.error = undefined
+        const response = await page.goto(url.href, {
+          waitUntil: "domcontentloaded",
+          timeout,
+          signal,
+        })
+        extra.httpStatus = response?.status()
         break
       }
       case "close": {
         await page.close()
         break
       }
-      case "snapshot": {
-        selected.refs.clear()
-        const snapshot = ++selected.snapshot
-        const hidden = new Set<string>()
-        const passwordsByFrame = await Promise.all(
-          page.frames().map(async (frame) => {
-            if (snapshot !== selected.snapshot || Date.now() >= deadline)
-              throw new Error("Snapshot interrupted. Take a fresh snapshot.")
-            signal.throwIfAborted()
-            return frame.locator("input,textarea,[contenteditable]").evaluateAll((elements) =>
-              elements.flatMap((element) => {
-                const field =
-                  element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement
-                const dots = getComputedStyle(element).getPropertyValue("-webkit-text-security")
-                const password = element instanceof HTMLInputElement && element.type === "password"
-                if (!password && (dots === "none" || dots === "")) return []
-                const values = field
-                  ? [element.value, element.defaultValue]
-                  : [element.textContent ?? ""]
-                return values
-                  .flatMap((value) => [
-                    value,
-                    value
-                      .replace(/[\u200b\u00ad]/g, "")
-                      .trim()
-                      .replace(/\s+/g, " "),
-                  ])
-                  .filter(Boolean)
-              })
-            )
-          })
-        )
-        for (const passwords of passwordsByFrame) {
-          for (const value of passwords) {
-            if (value.length > 64000) throw new Error("A password field cannot be safely masked")
-            hidden.add(value)
-          }
-        }
-        let tree = await page.ariaSnapshot({
-          mode: "ai",
-          timeout: Math.max(1, deadline - Date.now()),
-          signal,
-        })
-        signal.throwIfAborted()
-        if (snapshot !== selected.snapshot)
-          throw new Error("Snapshot interrupted. Take a fresh snapshot.")
-        const refs = new Map<string, Locator>()
-        tree = tree.replace(/\[ref=([^\]]+)\]/g, (_, ref: string) => {
-          const id = `${snapshot}-${ref}`
-          refs.set(id, page.getByRef(ref))
-          return `[ref=${id}]`
-        })
-        let text = await page
-          .locator("body")
-          .innerText({ timeout: Math.max(1, deadline - Date.now()), signal })
-        for (const value of [...hidden].sort((a, b) => b.length - a.length)) {
-          text = text.split(value).join("••••••••")
-          tree = tree.split(value).join("••••••••")
-        }
-        extra.visibleText = text.replace(/data:[^\s"'<>]+/g, "data:").slice(0, 20000)
-        extra.accessibilityTree = tree.replace(/data:[^\s"'<>]+/g, "data:").slice(0, 20000)
-        extra.diagnostics = selected.diagnostics.map((diagnostic) => {
-          let text = diagnostic.text
-          for (const value of hidden) text = text.split(value).join("••••••••")
-          return { ...diagnostic, text }
-        })
-        extra.width = selected.width
-        extra.height = selected.height
-        if (input.includeImage || input.save) {
-          const image = await page.screenshot({ type: "png", timeout: 3000, signal })
-          signal.throwIfAborted()
-          if (input.includeImage) extra.screenshot = image.toString("base64")
-          if (input.save) {
-            const file = join(scratch, randomUUID())
-            await writeFile(file, image)
-            extra.artifact = await artifact(
-              selected,
-              file,
-              "screenshot.png",
-              "image/png",
-              image.length
-            )
-          }
-        }
-        signal.throwIfAborted()
-        if (snapshot !== selected.snapshot)
-          throw new Error("Snapshot interrupted. Take a fresh snapshot.")
-        selected.refs = refs
-        break
-      }
+      case "snapshot":
+        return result(session, caller, await snapshotPage(selected, input, deadline, signal))
       case "click":
+        if (prepared) {
+          await selected.chromium.click(prepared, signal)
+          if (selected.loading)
+            await page.waitForEvent("domcontentloaded", {
+              signal,
+              timeout: Math.max(1, deadline - Date.now()),
+            })
+          break
+        }
         if (locator)
           await locator.click({
             button: input.button,
@@ -980,7 +1170,8 @@ async function operate(
       case "type":
         if (input.text === undefined) throw new Error("Text is required")
         if (locator) {
-          if (input.clear) await locator.fill(input.text, { timeout, signal })
+          if (prepared) await page.keyboard.insertText(input.text)
+          else if (input.clear) await locator.fill(input.text, { timeout, signal })
           else await locator.pressSequentially(input.text, { timeout, signal })
         } else {
           if (input.clear) await page.keyboard.press("ControlOrMeta+A")
@@ -1009,8 +1200,8 @@ async function operate(
         extra.selected = await locator.selectOption(input.values, { timeout, signal })
         break
       case "drag": {
-        const source = target(selected, input.source)
-        const destination = target(selected, input.target)
+        const source = (await resolveTarget(selected, input.source, signal)).locator
+        const destination = (await resolveTarget(selected, input.target, signal)).locator
         if (!source || !destination) throw new Error("Source and target locators are required")
         await source.dragTo(destination, { timeout, signal })
         break
@@ -1075,22 +1266,27 @@ async function operate(
       case "waitFor": {
         if (!locator && !input.text && !input.urlIncludes)
           throw new Error("Supply at least one wait condition")
+        const text = input.text
+          ? page
+              .getByText(input.text)
+              .or(page.getByPlaceholder(input.text))
+              .or(page.getByAltText(input.text))
+              .filter({ visible: true })
+          : undefined
         for (;;) {
           signal.throwIfAborted()
           const checks = await Promise.all([
             locator ? locator.count().then((count) => count > 0) : true,
-            input.text
-              ? page
-                  .locator("body")
-                  .innerText({ timeout: Math.min(timeout, 1000), signal })
-                  .then((text) => text.includes(input.text ?? ""))
+            text
+              ? text
+                  .count()
+                  .then((count) => count > 0)
                   .catch(() => false)
               : true,
             !input.urlIncludes || page.url().includes(input.urlIncludes),
           ])
           if (checks.every(Boolean)) break
-          if (Date.now() >= deadline)
-            throw new Error("Timed out waiting for every browser condition")
+          missing = ["locator", "text", "URL"].filter((_, i) => !checks[i])
           await delay(100, undefined, { signal })
         }
         break
@@ -1100,7 +1296,7 @@ async function operate(
         if (input.accept) await selected.dialog.accept(input.promptText)
         else await selected.dialog.dismiss()
         selected.dialog = null
-        selected.refs.clear()
+        selected.refs = undefined
         selected.snapshot++
         break
       case "resize": {
@@ -1124,6 +1320,8 @@ async function operate(
           await page.setViewportSize({ width, height })
           selected.width = width
           selected.height = height
+          moveCursor(selected, selected.cursor.x, selected.cursor.y, false)
+          if (selected.recording) await screencast(selected)
         }
         if (input.zoom !== undefined) {
           await zoom(selected, input.zoom)
@@ -1137,10 +1335,14 @@ async function operate(
           colorScheme: selected.colorScheme === "system" ? null : selected.colorScheme,
         })
         break
-      case "history":
-        if (input.delta === -1) await page.goBack({ timeout, signal })
-        else await page.goForward({ timeout, signal })
+      case "history": {
+        // A subframe-only history entry never finishes a main-frame navigation.
+        const { entries, currentIndex } = await selected.cdp.send("Page.getNavigationHistory")
+        const entry = entries[currentIndex + (input.delta === -1 ? -1 : 1)]
+        signal.throwIfAborted()
+        if (entry) await selected.cdp.send("Page.navigateToHistoryEntry", { entryId: entry.id })
         break
+      }
       case "reload":
         if (input.ignoreCache)
           await selected.cdp.send("Network.setCacheDisabled", {
@@ -1157,32 +1359,20 @@ async function operate(
         break
       case "recordingStart": {
         if (selected.recording) throw new Error("Recording already running")
-        // Encoding needs an isolated page, not another Chromium process.
-        const browser = page.context().browser()
-        if (!browser) throw new Error("Browser disconnected")
-        const encoderContext = await browser.newContext()
-        const encoder = await encoderContext.newPage()
+        const recording = new Recording(
+          join(scratch, randomUUID()),
+          selected.width,
+          selected.height,
+          selected.cursor
+        )
+        selected.recording = recording
         try {
-          await encoder.evaluate(recordingEncoderScript)
-          const first = await page.screenshot({
-            type: "jpeg",
-            quality: 90,
-            timeout: 3000,
-          })
-          await encoder.evaluate(({ data, width }) => window.__agentzRecorder.frame(data, width), {
-            data: first.toString("base64"),
-            width: selected.width,
-          })
-          selected.recording = {
-            page: encoder,
-            context: encoderContext,
-            pending: Promise.resolve(),
-            busy: false,
-          }
           await screencast(selected)
+          await recording.ready(signal)
         } catch (error) {
           selected.recording = null
-          await encoderContext.close()
+          recording.discard()
+          await screencast(selected).catch(() => {})
           throw error
         }
         break
@@ -1192,30 +1382,15 @@ async function operate(
         if (!recording) throw new Error("No recording is running")
         selected.recording = null
         try {
-          await recording.pending
-          const stopped = await recording.page.evaluate(() => window.__agentzRecorder.stop())
-          if (!stopped.mimeType || stopped.bytes > 50 * 1024 * 1024)
-            throw new Error("Recording exceeds 50 MiB or produced no video")
-          const chunks: Buffer[] = []
-          for (let i = 0; i < stopped.count; i++)
-            chunks.push(
-              Buffer.from(
-                await recording.page.evaluate((index) => window.__agentzRecorder.chunk(index), i),
-                "base64"
-              )
-            )
-          const file = join(scratch, randomUUID())
-          const data = Buffer.concat(chunks)
-          await writeFile(file, data)
+          const bytes = await recording.stop(signal)
           extra.artifact = await artifact(
             selected,
-            file,
-            stopped.mimeType.startsWith("video/mp4") ? "recording.mp4" : "recording.webm",
-            stopped.mimeType,
-            data.length
+            recording.file,
+            "recording.mp4",
+            "video/mp4",
+            bytes
           )
         } finally {
-          await recording.context.close()
           await screencast(selected)
         }
         break
@@ -1224,16 +1399,40 @@ async function operate(
         throw new Error("Unsupported browser operation")
     }
     signal.throwIfAborted()
+    if (input.observe && !selected.dialog && !page.isClosed()) {
+      const until = Math.min(deadline, Date.now() + 1500)
+      for (let attempt = 0; attempt < 2 && Date.now() < until; attempt++) {
+        const revision = selected.snapshot
+        try {
+          const observation = await operate(
+            session,
+            {
+              operation: "snapshot",
+              tabId: selected.id,
+              observe: true,
+              timeoutMs: Math.max(1, until - Date.now()),
+            },
+            viewer,
+            signal,
+            caller
+          )
+          return { ...observation, ...extra }
+        } catch {
+          // A frame may have navigated during the first read. Only repeat the read.
+          if (signal.aborted || selected.snapshot <= revision + 1 || page.isClosed()) break
+        }
+      }
+      extra.observationError = "Action completed. Refresh the snapshot before continuing."
+    }
     return result(session, caller, extra)
   }
-  signal?.throwIfAborted()
   const execute = async (): Promise<BrowserResult> => {
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     if (selected.dialog && !["dialog", "snapshot", "close"].includes(input.operation))
       throw new Error("Answer the pending browser dialog first")
-    const deadline = new AbortController()
+    const timeout = new AbortController()
     const stop = new AbortController()
-    const operation = AbortSignal.any([deadline.signal, stop.signal, ...(signal ? [signal] : [])])
+    const operation = AbortSignal.any([timeout.signal, stop.signal, signal])
     const reply = Promise.withResolvers<BrowserResult>()
     const opened = () => reply.resolve(result(session, caller, { tabId: selected.id }))
     const stopped = () => stop.abort(new Error("Navigation stopped"))
@@ -1251,22 +1450,27 @@ async function operate(
         request.isNavigationRequest() &&
         request.frame() === selected.page.mainFrame()
       )
-        failure = `Navigation to ${new URL(request.url()).host} failed with ${error}. Its host may be unreachable or blocked by the sandbox egress policy.`
+        failure = `Navigation to ${new URL(request.url()).host} failed with ${error}. Check the main response and page dependencies.`
     }
     if (!read) selected.page.on("requestfailed", failed)
     const abort = () => {
       if (read) {
         reply.reject(operation.reason)
       } else {
-        selected.control.generation++
+        if (selected.control.viewer === viewer) selected.control.interrupt(selected.id)
         selected.snapshot++
-        selected.refs.clear()
+        selected.refs = undefined
       }
     }
     operation.addEventListener("abort", abort, { once: true })
     const timer = setTimeout(
-      () => deadline.abort(new Error(`Browser operation timed out after ${budget}ms`)),
-      budget
+      () => {
+        const message = missing?.length
+          ? `Timed out after ${budget}ms waiting for ${missing.join(", ")}. Inspect the current page with preview_snapshot before waiting again.`
+          : `Browser operation timed out after ${budget}ms`
+        timeout.abort(new Error(message))
+      },
+      Math.max(1, deadline - Date.now())
     )
     try {
       // A mutation holds the queue through cancellation. A pending dialog
@@ -1286,9 +1490,9 @@ async function operate(
       ) {
         await selected.cdp.send("Page.stopLoading").catch(() => {})
         selected.loading = false
-        if (deadline.signal.aborted)
+        if (timeout.signal.aborted)
           throw new Error(
-            `The page did not load within ${budget}ms, so the navigation was stopped. Its host may be unreachable or blocked by the sandbox egress policy.`
+            `The page did not load within ${budget}ms, so the navigation was stopped. Check the main response and page dependencies.`
           )
       }
       if (failure) throw new Error(failure)
@@ -1302,10 +1506,24 @@ async function operate(
       if (mayOpenDialog) selected.page.off("dialog", opened)
     }
   }
-  if (read) return execute()
-  return selected.control.run(viewer, execute, Date.now() + budget)
+  if (read) {
+    const generation = selected.control.generation
+    const response = await execute()
+    if (generation !== selected.control.generation)
+      throw new Error("Browser changed during observation. Inspect the page again.")
+    return response
+  }
+  try {
+    const pending = selected.control.run(viewer, execute, deadline, selected.id)
+    if (!viewer) publishSession(selected.control)
+    return await pending
+  } finally {
+    publishSession(selected.control)
+  }
 }
 
+// Retain no page content or input. A missing receipt after restart is an unknown outcome.
+const receipts = new Map<string, boolean>()
 const sockets = new WebSocketServer({ noServer: true, maxPayload: 128 * 1024 })
 const server = createServer(async (req, res) => {
   const abort = new AbortController()
@@ -1316,7 +1534,6 @@ const server = createServer(async (req, res) => {
     const loopback = req.socket.remoteAddress === "127.0.0.1"
     const { agent: agentToken, gateway: gatewayToken } = await credentials()
     if (req.url === "/health" && loopback) {
-      await context("default", "health")
       res.end("ok")
       return
     }
@@ -1331,9 +1548,15 @@ const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://browser")
     const session = url.searchParams.get("session")
     if (!session || session.length > 128) throw new Error("Session is required")
-    const caller = req.headers["x-browser-caller"]
+    const caller = req.headers["x-browser-caller"] ?? session
     if (Array.isArray(caller)) throw new Error("Invalid caller")
     if (Array.isArray(viewer)) throw new Error("Invalid viewer")
+    const operationId = agent ? req.headers["x-browser-operation"] : undefined
+    const receipt = operationId && JSON.stringify([session, caller, z.uuid().parse(operationId)])
+    if (receipt && req.method === "GET") {
+      res.writeHead(receipts.get(receipt) ? 204 : 404).end()
+      return
+    }
     const id = url.searchParams.get("artifact")
     if (req.method === "GET" && id) {
       const file = artifacts.get(id)
@@ -1362,12 +1585,22 @@ const server = createServer(async (req, res) => {
       chunks.push(chunk)
     }
     const body = Buffer.concat(chunks, bytes)
+    if (receipt) {
+      if (receipts.has(receipt))
+        throw new Error("Action already submitted. Check the page before continuing.")
+      if (receipts.size >= 512) {
+        const oldest = receipts.keys().next()
+        if (!oldest.done) receipts.delete(oldest.value)
+      }
+      receipts.set(receipt, false)
+    }
     if (req.method === "PUT") {
       const tab = tabs.get(url.searchParams.get("tabId") ?? "")
       if (!tab || tab.session !== session) throw new Error("Tab not found")
-      if (!viewer && tab.caller !== (caller ?? session))
+      if (!viewer && tab.caller !== caller)
         throw new Error("This tab belongs to another caller session")
-      await tab.control.run(viewer ?? null, async () => {
+      if (viewer) interact(tab, viewer)
+      const upload = async () => {
         abort.signal.throwIfAborted()
         const files: Array<{ name: string; mimeType: string; buffer: Buffer }> = []
         if (multipart) {
@@ -1396,23 +1629,26 @@ const server = createServer(async (req, res) => {
         signal.throwIfAborted()
         const locator = url.searchParams.get("locator")
         if (locator) {
-          const input = target(tab, locator)
+          const input = (await resolveTarget(tab, locator, signal)).locator
           if (!input) throw new Error("Upload target not found")
           await input.setInputFiles(files, { timeout: 15000, signal })
         } else if (tab.chooser) await tab.chooser.setFiles(files, { timeout: 15000, signal })
         else throw new Error("No file chooser is pending")
         tab.chooser = null
-      })
+      }
+      await tab.control.run(viewer ?? null, upload, Infinity, tab.id)
+      if (receipt && receipts.has(receipt)) receipts.set(receipt, true)
       res.writeHead(204).end()
       return
     }
     if (req.method !== "POST") {
       res.setHeader("Content-Type", "application/json")
-      res.end(JSON.stringify(result(session, caller ?? session)))
+      res.end(JSON.stringify(result(session, caller)))
       return
     }
     const input = zBrowserRequest.parse(JSON.parse(body.toString()))
-    const response = await operate(session, input, viewer ?? null, abort.signal, caller ?? session)
+    const response = await operate(session, input, viewer ?? null, abort.signal, caller)
+    if (receipt && receipts.has(receipt)) receipts.set(receipt, true)
     res.setHeader("Content-Type", "application/json")
     res.end(JSON.stringify(response))
   } catch (error) {
@@ -1434,242 +1670,180 @@ server.on("upgrade", async (req, socket, head) => {
   socket.off("error", onError)
   if (socket.destroyed) return
   if (origin || !tokens || !authorized(authorization, host, tokens.gateway)) {
-    socket.destroy()
+    socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
     return
   }
   const url = new URL(req.url ?? "/", "http://browser")
   const tab = tabs.get(url.searchParams.get("tabId") ?? "")
   const viewer = req.headers["x-browser-viewer"]
   if (!tab || tab.session !== url.searchParams.get("session") || !viewer || Array.isArray(viewer)) {
-    socket.destroy()
+    socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
     return
   }
-  sockets.handleUpgrade(req, socket, head, (ws) => {
-    tab.viewers.get(viewer)?.socket.close(4409, "Viewer reconnected")
-    const view: Viewer = {
-      socket: ws,
-      captureWidth:
-        zBrowserInput.shape.captureWidth.safeParse(Number(url.searchParams.get("captureWidth")))
-          .data ?? 2560,
-      captureHeight:
-        zBrowserInput.shape.captureHeight.safeParse(Number(url.searchParams.get("captureHeight")))
-          .data ?? 1600,
-      inFlight: [],
-      inFlightBytes: 0,
-      pending: null,
+  sockets.handleUpgrade(req, socket, head, (ws) => connectViewer(tab, viewer, ws, url))
+})
+
+function connectViewer(tab: Tab, viewer: string, ws: WebSocket, url: URL) {
+  const previousViewer = tab.control.viewer
+  if (previousViewer && previousViewer !== viewer && viewer.includes(":")) {
+    // The gateway prefixes each viewer ID with the authenticated user ID.
+    const user = viewer.slice(0, viewer.lastIndexOf(":"))
+    const previousUser = previousViewer.slice(0, previousViewer.lastIndexOf(":"))
+    if (previousUser === user) {
+      const connected = [...tabs.values()].some(
+        (other) => other.control === tab.control && other.viewers.has(previousViewer)
+      )
+      if (!connected) tab.control.viewer = viewer
     }
-    tab.viewers.set(viewer, view)
-    if (tab.control.viewer === viewer) clearTimeout(tab.initialControl)
-    let previous = ""
-    let published = 0
-    let dragging = false
-    let pendingMotion: { input: BrowserInput; generation: number } | undefined
-    const publish = () => {
-      if (ws.readyState !== WebSocket.OPEN) return
-      const canOperate = tab.control.viewer === viewer
-      if (!canOperate) view.pointer = undefined
-      if (canOperate && !tab.tracksPointer) {
-        tab.tracksPointer = true
-        void trackPointer(tab).catch(() => {})
-      }
-      const message = JSON.stringify({
-        type: "state",
-        state: state(tab, !canOperate),
-        canOperate,
-      })
-      // Static pages still need traffic so viewers can detect a broken link.
-      if (message === previous && Date.now() - published < 5000) return
-      previous = message
-      published = Date.now()
-      ws.send(message)
-    }
-    const status = setInterval(() => {
-      publish()
-      void refreshMetadata(tab).then(publish)
-    }, 500)
-    publish()
-    if (tab.frame) sendFrame(view, tab.frame)
-    void screencast(tab).catch(() => ws.close())
-    ws.on("message", (data) => {
-      void (async () => {
-        if (tab.viewers.get(viewer) !== view) return
-        let input = zBrowserInput.parse(JSON.parse(data.toString()))
-        if (input.type === "ack") {
-          const bytes = view.inFlight.shift()
-          if (bytes === undefined) return
-          view.inFlightBytes -= bytes
-          if (view.pending) sendFrame(view, view.pending)
-          return
-        }
-        if (input.type === "captureSize") {
-          if (!input.captureWidth || !input.captureHeight) return
-          view.captureWidth = input.captureWidth
-          view.captureHeight = input.captureHeight
-          await screencast(tab)
-          return
-        }
-        if (["takeControl", "releaseControl", "resetInput"].includes(input.type)) dragging = false
-        if (input.type === "mouse" && input.action === "down") dragging = true
-        if (input.type === "mouse" && input.action === "up") dragging = false
-        if (input.type === "takeControl" || input.type === "releaseControl") {
-          pendingMotion = undefined
-          await handoff(tab, viewer, input.type)
-          publish()
-          return
-        }
-        if (tab.dialog) return
-        const moving =
-          input.type === "mouse" &&
-          input.action === "move" &&
-          input.x !== undefined &&
-          input.y !== undefined &&
-          !dragging &&
-          !tab.buttons.size
-        const wheel = input.type === "wheel"
-        if (pendingMotion?.generation === tab.control.generation) {
-          const previous = pendingMotion.input
-          if (moving && previous.type === "mouse") {
-            pendingMotion.input = input
-            return
-          }
-          // Only merge queued wheel input at the same target and direction.
-          // Other input fences the batch, including modifier key changes.
-          if (
-            wheel &&
-            previous.type === "wheel" &&
-            previous.x === input.x &&
-            previous.y === input.y &&
-            Math.sign(previous.deltaX ?? 0) === Math.sign(input.deltaX ?? 0) &&
-            Math.sign(previous.deltaY ?? 0) === Math.sign(input.deltaY ?? 0)
-          ) {
-            previous.deltaX = (previous.deltaX ?? 0) + (input.deltaX ?? 0)
-            previous.deltaY = (previous.deltaY ?? 0) + (input.deltaY ?? 0)
-            return
-          }
-        }
-        const motion = moving || wheel ? { input, generation: tab.control.generation } : undefined
-        pendingMotion = motion
-        await tab.control.run(viewer, async () => {
-          if (tab.viewers.get(viewer) !== view) return
-          // While dragging, keep every move so gestures retain their path.
-          if (motion) {
-            input = motion.input
-            if (pendingMotion === motion) pendingMotion = undefined
-          }
-          if (tab.dialog) return
-          const dialog = Promise.withResolvers<void>()
-          const opened = () => dialog.resolve()
-          tab.page.once("dialog", opened)
-          const dispatch = async () => {
-            tab.used = Date.now()
-            if (input.type === "resetInput") {
-              await resetInput(tab)
-              return
-            }
-            if (input.type === "text" && input.text !== undefined) {
-              await tab.page.keyboard.insertText(input.text)
-              return
-            }
-            if (input.type === "key" && input.key) {
-              if (input.action === "up") {
-                await tab.page.keyboard.up(input.key)
-                tab.keys.delete(input.key)
-              } else {
-                await tab.page.keyboard.down(input.key)
-                tab.keys.add(input.key)
-              }
-              return
-            }
-            if (input.type === "wheel") {
-              const deltaX = input.deltaX ?? 0
-              const deltaY = input.deltaY ?? 0
-              if (input.x === undefined || input.y === undefined) {
-                await tab.page.mouse.wheel(deltaX, deltaY)
-                return
-              }
-              // A wheel event already carries a target position. Sending a
-              // synthetic mouse move first adds latency and triggers hover.
-              const modifiers =
-                (tab.keys.has("Alt") ? 1 : 0) |
-                (tab.keys.has("Control") ? 2 : 0) |
-                (tab.keys.has("Meta") ? 4 : 0) |
-                (tab.keys.has("Shift") ? 8 : 0)
-              await tab.cdp.send("Input.dispatchMouseEvent", {
-                type: "mouseWheel",
-                x: input.x,
-                y: input.y,
-                deltaX,
-                deltaY,
-                modifiers,
-              })
-              return
-            }
-            if (input.type === "mouse" && input.x !== undefined && input.y !== undefined) {
-              tab.cursor = {
-                x: input.x,
-                y: input.y,
-                click: input.action === "down",
-              }
-              if (tab.recording)
-                void tab.recording.page
-                  .evaluate(
-                    ({ x, y, click }) => window.__agentzRecorder.cursor(x, y, click),
-                    tab.cursor
-                  )
-                  .catch(() => {})
-              await tab.page.mouse.move(input.x, input.y)
-              if (input.action === "down") {
-                await tab.page.mouse.down({
-                  button: input.button,
-                  clickCount: input.clickCount,
-                })
-                tab.buttons.add(input.button ?? "left")
-              }
-              if (input.action === "up") {
-                await tab.page.mouse.up({
-                  button: input.button,
-                  clickCount: input.clickCount,
-                })
-                tab.buttons.delete(input.button ?? "left")
-              }
-            }
-          }
-          try {
-            // Free the queue when input opens a modal so its answer can run.
-            await Promise.race([dispatch(), dialog.promise])
-          } finally {
-            tab.page.off("dialog", opened)
-          }
-        })
-      })().catch((error) => {
-        if (ws.readyState === WebSocket.OPEN)
-          ws.send(
-            JSON.stringify({
-              type: "error",
-              message: error instanceof Error ? error.message : "Input failed",
-            })
-          )
-      })
+  }
+  const replaced = tab.viewers.get(viewer)
+  if (replaced) {
+    replaced.socket.close(4409, "Viewer reconnected")
+    if (tab.control.viewer === viewer)
+      void tab.control.run(viewer, () => resetInput(tab)).catch(() => {})
+  }
+  const view: Viewer = {
+    socket: ws,
+    publish,
+    captureWidth:
+      zBrowserInput.shape.captureWidth.safeParse(Number(url.searchParams.get("captureWidth")))
+        .data ?? 2560,
+    captureHeight:
+      zBrowserInput.shape.captureHeight.safeParse(Number(url.searchParams.get("captureHeight")))
+        .data ?? 1600,
+    inFlight: [],
+    slowFrames: 0,
+    inFlightBytes: 0,
+    pending: null,
+  }
+  tab.viewers.set(viewer, view)
+  ws.on("error", () => ws.terminate())
+  const started = performance.now()
+  ws.once("pong", () => {
+    view.latency = performance.now() - started
+  })
+  ws.ping()
+  let previous = ""
+  let published = 0
+  let dragging = false
+  let pendingMotion: MotionBatch | undefined
+  function publish() {
+    if (ws.readyState !== WebSocket.OPEN) return
+    const canOperate = tab.control.ready(viewer)
+    if (!canOperate) view.pointer = undefined
+    const message = JSON.stringify({
+      type: "state",
+      state: state(tab),
+      canOperate,
     })
-    ws.on("close", () => {
-      clearInterval(status)
-      if (tab.viewers.get(viewer)?.socket !== ws) return
-      tab.viewers.delete(viewer)
-      if (tab.control.viewer === viewer) {
-        void handoff(tab, viewer, "releaseControl").catch(() => {})
+    // Static pages still need traffic so viewers can detect a broken link.
+    if (message === previous && Date.now() - published < 5000) return
+    previous = message
+    published = Date.now()
+    ws.send(message)
+  }
+  if (!tab.tracksPointer) {
+    tab.tracksPointer = true
+    void trackPointer(tab).catch(() => {})
+  }
+  const status = setInterval(() => {
+    publish()
+    void refreshMetadata(tab).then(publish)
+  }, 500)
+  publish()
+  if (tab.frame) sendFrame(view, tab.frame)
+  void screencast(tab).catch(() => ws.close())
+  async function receive(data: RawData) {
+    if (tab.viewers.get(viewer) !== view) return
+    const input = zBrowserInput.parse(JSON.parse(data.toString()))
+    if (input.type === "ack") {
+      const frame = view.inFlight.shift()
+      if (!frame) return
+      view.inFlightBytes -= frame.bytes
+      // Keep the pipeline full on long links, but skip obsolete frames when
+      // transfer and decoding consistently exceed two frame intervals.
+      if (view.latency !== undefined) {
+        const slow = performance.now() - frame.sent - view.latency > 66
+        view.slowFrames = slow ? view.slowFrames + 1 : 0
       }
-      void screencast(tab).catch(() => {})
+      if (view.pending) sendFrame(view, view.pending)
+      return
+    }
+    if (input.type === "captureSize") {
+      if (!input.captureWidth || !input.captureHeight) return
+      view.captureWidth = input.captureWidth
+      view.captureHeight = input.captureHeight
+      await screencast(tab)
+      return
+    }
+    if (input.type === "resetInput") dragging = false
+    if (input.type === "mouse" && input.action === "down") dragging = true
+    if (input.type === "mouse" && input.action === "up") dragging = false
+    if (input.type === "takeControl" || input.type === "releaseControl") {
+      dragging = false
+      pendingMotion = undefined
+      await handoff(tab, viewer, input.type)
+      return
+    }
+    if (
+      !tab.control.viewer &&
+      (input.type === "resetInput" || input.action === "up" || input.action === "move")
+    )
+      return
+    if (tab.dialog) return
+    if (!tab.control.viewer) interact(tab, viewer)
+    let motion: MotionBatch | undefined
+    if (isMotion(input, dragging || tab.buttons.size > 0)) {
+      const { generation } = tab.control
+      if (pendingMotion?.generation === generation && appendMotion(pendingMotion.inputs, input))
+        return
+      motion = { inputs: [input], generation }
+    }
+    pendingMotion = motion
+    await tab.control.run(viewer, async () => {
+      if (tab.viewers.get(viewer) !== view) return
+      if (motion && pendingMotion === motion) pendingMotion = undefined
+      if (tab.dialog) return
+      const dialog = Promise.withResolvers<void>()
+      const opened = () => dialog.resolve()
+      tab.page.once("dialog", opened)
+      try {
+        // Free the queue when input opens a modal so its answer can run.
+        await Promise.race([dispatchInput(tab, input, motion?.inputs), dialog.promise])
+      } finally {
+        tab.page.off("dialog", opened)
+      }
+    })
+  }
+  ws.on("message", (data) => {
+    void receive(data).catch((error) => {
+      if (ws.readyState === WebSocket.OPEN)
+        ws.send(
+          JSON.stringify({
+            type: "error",
+            message: error instanceof Error ? error.message : "Input failed",
+          })
+        )
     })
   })
-})
+  ws.on("close", () => {
+    clearInterval(status)
+    if (tab.viewers.get(viewer)?.socket !== ws) return
+    tab.viewers.delete(viewer)
+    if (tab.control.viewer === viewer) {
+      void tab.control.run(viewer, () => resetInput(tab)).catch(() => {})
+    }
+    void screencast(tab).catch(() => {})
+  })
+}
+
 const cleanup = setInterval(() => {
   for (const tab of tabs.values())
     if (!tab.viewers.size && !tab.recording && Date.now() - tab.used > 30 * 60 * 1000)
       void tab.page.close()
   void profileControl
     .run(null, async () => {
-      for (const [key, pending] of contexts) {
-        if (key === "default") continue
+      for (const pending of contexts.values()) {
         const browser = await pending
         if (!browser.pages().length) await browser.close()
       }
@@ -1685,5 +1859,4 @@ for (const signal of ["SIGINT", "SIGTERM"] as const)
     ).finally(() => process.exit())
   })
 await credentials()
-await context("default", "startup")
 server.listen(port, "0.0.0.0", () => console.log(`Browser worker ready on ${port}`))

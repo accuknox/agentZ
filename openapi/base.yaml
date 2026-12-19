@@ -8965,6 +8965,11 @@ components:
           type: boolean
         open:
           type: boolean
+        observe:
+          type: boolean
+        offset:
+          type: integer
+          minimum: 0
         locator:
           type: string
         x:
@@ -9258,6 +9263,12 @@ components:
           items:
             $ref: '#/components/schemas/BrowserProfile'
         tabId:
+          type: string
+        httpStatus:
+          type: integer
+        nextOffset:
+          type: integer
+        observationError:
           type: string
         accessibilityTree:
           type: string

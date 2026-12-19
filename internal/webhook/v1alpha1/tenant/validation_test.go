@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -106,31 +105,16 @@ func TestValidatorTier(t *testing.T) {
 			Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("1Gi")},
 		},
 	}
-	noBrowser := valid.DeepCopy()
-	noBrowser.Agents.Request.Memory = resource.MustParse("64Mi")
-	request := func(memory string) corev1.ResourceList {
-		return corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}
-	}
-	pods := resources.TenantPods{
-		Filesystem: corev1.ResourceRequirements{Requests: request("16Mi")},
-		Browser:    corev1.ResourceRequirements{Requests: request("128Mi")},
-		Init:       corev1.ResourceRequirements{Requests: request("16Mi")},
-	}
 	cases := map[string]tierCase{
 		"catalog tier":            {tier: agentzv1alpha1.TierPro},
 		"custom":                  {tier: agentzv1alpha1.TierCustom, tierSpec: valid},
 		"tierSpec without custom": {tier: agentzv1alpha1.TierMax, tierSpec: valid, field: "spec.tierSpec"},
 		"custom without tierSpec": {tier: agentzv1alpha1.TierCustom, field: "spec.tierSpec"},
-		"no room for the browser": {
-			tier:     agentzv1alpha1.TierCustom,
-			tierSpec: noBrowser,
-			field:    "spec.tierSpec.agents.request[memory]",
-		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			issues := validateTier(agentzv1alpha1.TenantSpec{Tier: tc.tier, TierSpec: tc.tierSpec}, pods)
+			issues := validateTier(agentzv1alpha1.TenantSpec{Tier: tc.tier, TierSpec: tc.tierSpec}, resources.TenantPods{})
 			if tc.field == "" {
 				if len(issues) != 0 {
 					t.Fatalf("validateTier() = %v, want none", issues)

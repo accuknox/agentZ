@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
-import { type BrowserResult, type BrowserInput } from "@/lib/gateway/client"
+import { wakeAgent, type BrowserResult, type BrowserInput } from "@/lib/gateway/client"
 import { zBrowserStreamEvent } from "@/lib/gateway/client/zod.gen"
 import { getGatewayBaseURL, getGatewayToken } from "@/lib/gateway/browser-runtime"
 import type { browserQueryOptions } from "./browser-query"
@@ -9,12 +9,13 @@ import { type BrowserProps } from "./use-browser"
 
 export function useBrowserStream({
   workspaceId,
+  agentName,
   key,
   viewer,
   visible,
   tabId,
   endpoint,
-}: Pick<BrowserProps, "workspaceId" | "visible"> & {
+}: Pick<BrowserProps, "workspaceId" | "visible" | "agentName"> & {
   key: ReturnType<typeof browserQueryOptions>["queryKey"]
   viewer: string
   tabId?: string
@@ -42,8 +43,23 @@ export function useBrowserStream({
     setControl(false)
     setStreamError(undefined)
   }
+  const lastActivity = useRef(0)
   function send(input: BrowserInput) {
-    if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(input))
+    if (socket.current?.readyState !== WebSocket.OPEN) return
+    socket.current.send(JSON.stringify(input))
+    if (Date.now() - lastActivity.current < 60000) return
+    if (
+      input.type !== "text" &&
+      input.type !== "key" &&
+      input.type !== "wheel" &&
+      !(input.type === "mouse" && input.action === "down")
+    )
+      return
+    lastActivity.current = Date.now()
+    void wakeAgent({
+      path: { agentName },
+      headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    }).catch(() => {})
   }
 
   const receiveEvent = useEffectEvent((data: string) => {
@@ -72,6 +88,10 @@ export function useBrowserStream({
     return message
   })
 
+  const refreshTabs = useEffectEvent(() =>
+    queryClient.invalidateQueries({ queryKey: key, exact: true })
+  )
+
   useEffect(() => {
     if (!visible || !tabId) return
     const pageCanvas = canvas.current
@@ -81,10 +101,12 @@ export function useBrowserStream({
     let watchdog: ReturnType<typeof setInterval> | undefined
     let stopSizing: (() => void) | undefined
     let attempts = 0
+    let maxSize = 1440
     function scheduleRetry() {
       if (abort.signal.aborted) return
       clearTimeout(retry)
-      retry = setTimeout(() => void connect(), Math.min(1000 * 2 ** attempts++, 15000))
+      const delay = Math.min(250 * 2 ** attempts++, 10000)
+      retry = setTimeout(() => void connect(), delay * (0.8 + Math.random() * 0.4))
     }
     async function connect() {
       try {
@@ -93,7 +115,7 @@ export function useBrowserStream({
         const url = new URL(endpoint, base)
         url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
         const params = new URLSearchParams({ tabId: tabId ?? "", viewer })
-        let size = captureSize(canvas.current)
+        let size = captureSize(canvas.current, maxSize)
         if (size) {
           params.set("captureWidth", String(size.captureWidth))
           params.set("captureHeight", String(size.captureHeight))
@@ -138,7 +160,6 @@ export function useBrowserStream({
               }
               if (!rendered) {
                 rendered = true
-                attempts = 0
                 setHasFrame(true)
                 setStreamError(undefined)
               }
@@ -158,11 +179,11 @@ export function useBrowserStream({
         // State heartbeats distinguish a static page from a silent connection.
         // Receiving bytes alone does not mean the first frame was displayed.
         watchdog = setInterval(() => {
-          if (Date.now() - (rendered ? lastMessage : started) < 15000) return
+          if (Date.now() - (rendered ? lastMessage : started) < 10000) return
           // A broken link may never finish the WebSocket close handshake.
           // Replacing the effect reconnects without waiting for onclose.
           setReconnect((value) => value + 1)
-        }, 5000)
+        }, 2000)
         ws.onopen = () => {
           if (connection === socket.current) setConnected(true)
         }
@@ -181,7 +202,7 @@ export function useBrowserStream({
                   clearTimeout(settle)
                   // Keep the same stream and control while docking or resizing.
                   settle = setTimeout(() => {
-                    const next = captureSize(canvas.current)
+                    const next = captureSize(canvas.current, maxSize)
                     if (
                       !isCurrent() ||
                       !next ||
@@ -209,7 +230,7 @@ export function useBrowserStream({
           pending = event.data
           if (!decoding) void drawFrames()
         }
-        ws.onclose = () => {
+        ws.onclose = (event) => {
           if (abort.signal.aborted || connection !== socket.current) return
           clearInterval(watchdog)
           stopSizing?.()
@@ -217,7 +238,19 @@ export function useBrowserStream({
           pageCanvas?.removeAttribute("data-page-pointer")
           setConnected(false)
           setControl(false)
-          setStreamError("Connection lost. Reconnecting…")
+          setHasFrame(false)
+          if (event.code === 4409) {
+            setStreamError("This page is open in another window.")
+            return
+          }
+          void refreshTabs()
+          if (event.code === 4404) {
+            setStreamError("This tab closed.")
+            return
+          }
+          if (event.code === 4408) maxSize = Math.max(512, Math.floor(maxSize / 2))
+          if (rendered && Date.now() - started > 10000) attempts = 0
+          setStreamError("Reconnecting…")
           scheduleRetry()
         }
         ws.onerror = () => connection.close()
@@ -246,17 +279,17 @@ export function useBrowserStream({
     viewChanged,
     tabChanged,
     setReconnect,
-    control,
+    control: connected && hasFrame && control,
     canvas,
     send,
   }
 }
-function captureSize(canvas: HTMLCanvasElement | null) {
+function captureSize(canvas: HTMLCanvasElement | null, maxSize: number) {
   if (!canvas?.clientWidth || !canvas.clientHeight) return
   // Quantize in display pixels so small layout changes don't restart capture.
   const scale = window.devicePixelRatio
   return {
-    captureWidth: Math.min(1440, Math.ceil((canvas.clientWidth * scale) / 128) * 128),
-    captureHeight: Math.min(1440, Math.ceil((canvas.clientHeight * scale) / 128) * 128),
+    captureWidth: Math.min(maxSize, Math.ceil((canvas.clientWidth * scale) / 128) * 128),
+    captureHeight: Math.min(maxSize, Math.ceil((canvas.clientHeight * scale) / 128) * 128),
   }
 }

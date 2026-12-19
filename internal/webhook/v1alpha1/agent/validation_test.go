@@ -44,7 +44,7 @@ func TestValidatorNixStoreResize(t *testing.T) {
 			newAgt := oldAgt.DeepCopy()
 			newAgt.Spec.NixStoreSize = resource.MustParse(tt.size)
 
-			validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+			validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers)
 			_, err := validator.ValidateUpdate(t.Context(), oldAgt, newAgt)
 			if !tt.reject {
 				if err != nil {
@@ -87,7 +87,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	if !apiequality.Semantic.DeepEqual(old.Spec, updated.Spec) {
 		t.Fatal("metadata update changed the stored spec")
 	}
-	validator := NewValidator(nil, resources.Tiers{}, resources.TenantPods{})
+	validator := NewValidator(nil, resources.Tiers{})
 	if _, err := validator.ValidateUpdate(ctx, old, updated); err != nil {
 		t.Fatalf("finalizer removal: %v", err)
 	}
@@ -110,7 +110,7 @@ func TestValidatorRejectsEnvReferences(t *testing.T) {
 			},
 		},
 	}
-	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers)
 	_, err := validator.ValidateCreate(t.Context(), agt)
 	var status *apierrors.StatusError
 	if !errors.As(err, &status) {
@@ -130,7 +130,7 @@ func TestValidatorRejectsPlatformEnv(t *testing.T) {
 	t.Parallel()
 	agt := quotaAgent(workspaceNS, "agent")
 	agt.Spec.Env = []corev1.EnvVar{{Name: "GITHUB_TOKEN", Value: "agentz:resolve:env:GITHUB_TOKEN"}, {Name: "PATH", Value: "x"}}
-	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers)
 	_, err := validator.ValidateCreate(t.Context(), agt)
 	var status *apierrors.StatusError
 	if !errors.As(err, &status) {
@@ -146,7 +146,7 @@ func TestValidatorRejectsPlatformEnv(t *testing.T) {
 // can take a step worker's ServiceAccount name and its token.
 func TestValidatorRequiresLabelName(t *testing.T) {
 	t.Parallel()
-	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers)
 	for _, name := range []string{"x" + agentzv1alpha1.StepWorkerSuffix, "x" + agentzv1alpha1.ChatWorkerSuffix} {
 		_, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, name))
 		var status *apierrors.StatusError
@@ -257,7 +257,7 @@ func TestValidatorEnforcesTierAgentCount(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			validator := NewValidator(quotaClient(t, tc.tenant, tc.agents), tiers, resources.TenantPods{})
+			validator := NewValidator(quotaClient(t, tc.tenant, tc.agents), tiers)
 			_, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, "new"))
 			if tc.allow {
 				if err != nil {
@@ -278,22 +278,13 @@ func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 	request := func(memory string) corev1.ResourceList {
 		return corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}
 	}
-	pods := resources.TenantPods{
-		Filesystem: corev1.ResourceRequirements{Requests: request("16Mi")},
-		Browser:    corev1.ResourceRequirements{Requests: request("128Mi")},
-	}
 	cases := map[string]resourceOverrideCase{
 		"request only": {
 			resources: corev1.ResourceRequirements{Requests: request("1Gi")},
 			field:     "spec.resources.limits[memory]",
 		},
-		"no room for the browser": {
+		"shared with browser": {
 			resources: corev1.ResourceRequirements{Requests: request("128Mi"), Limits: request("1Gi")},
-			browser:   true,
-			field:     "spec.resources.requests[memory]",
-		},
-		"room for the browser": {
-			resources: corev1.ResourceRequirements{Requests: request("144Mi"), Limits: request("1Gi")},
 			browser:   true,
 		},
 	}
@@ -303,7 +294,7 @@ func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 			agt := quotaAgent(workspaceNS, "new")
 			agt.Spec.Resources = tc.resources
 			agt.Spec.Browser.Enabled = tc.browser
-			validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, pods)
+			validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers)
 			_, err := validator.ValidateCreate(t.Context(), agt)
 			if tc.field == "" {
 				if err != nil {
@@ -333,7 +324,7 @@ func TestValidatorRejectsStoredCPULimitOnSpecUpdate(t *testing.T) {
 			corev1.ResourceCPU:    resource.MustParse("500m"),
 		},
 	}
-	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers)
 	edited := stored.DeepCopy()
 	edited.Spec.Instruction = "updated"
 	_, err := validator.ValidateUpdate(t.Context(), stored, edited)

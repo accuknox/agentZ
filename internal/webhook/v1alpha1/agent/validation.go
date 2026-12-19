@@ -47,14 +47,13 @@ import (
 type Validator struct {
 	reader client.Reader
 	tiers  resources.Tiers
-	pods   resources.TenantPods
 }
 
 var _ admission.Validator[*agentzv1alpha1.Agent] = &Validator{}
 
 // NewValidator builds an Agent validator.
-func NewValidator(reader client.Reader, tiers resources.Tiers, pods resources.TenantPods) *Validator {
-	return &Validator{reader: reader, tiers: tiers, pods: pods}
+func NewValidator(reader client.Reader, tiers resources.Tiers) *Validator {
+	return &Validator{reader: reader, tiers: tiers}
 }
 
 // ValidateCreate validates Agent creation and enforces the Tenant's Agent
@@ -121,8 +120,6 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 	if !apiequality.Semantic.DeepEqual(agt.Spec.Resources, corev1.ResourceRequirements{}) {
 		path := specPath.Child("resources")
 		allErrs = append(allErrs, resources.ValidateRequirements(agt.Spec.Resources, path)...)
-		requests := agt.Spec.Resources.Requests
-		allErrs = append(allErrs, v.pods.ValidateAgentPodRequests(requests, agt.Spec.Browser.Enabled, path.Child("requests"))...)
 	}
 
 	if agt.Spec.Memory.Enabled {

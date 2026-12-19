@@ -7,6 +7,7 @@ COPY opencode/browser ./opencode/browser
 RUN cd opencode/browser && bun run build
 
 FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/browser
 COPY --from=build /src/opencode/browser/dist ./dist
 COPY --from=build /src/opencode/browser/node_modules ./node_modules

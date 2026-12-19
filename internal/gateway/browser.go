@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -38,7 +39,8 @@ func (s *Service) RunBrowser(w http.ResponseWriter, r *http.Request, agent gatew
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	read := req.Operation == gatewayapi.BrowserRequestOperationStatus || req.Operation == gatewayapi.BrowserRequestOperationProfiles
+	op := req.Operation
+	read := op == gatewayapi.BrowserRequestOperationStatus || op == gatewayapi.BrowserRequestOperationProfiles
 	s.proxyBrowser(w, r, agent, session, !read)
 }
 
@@ -63,7 +65,8 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 	}
 	origin := r.Header.Get("Origin")
 	if origin != "" && !slices.Contains(s.cfg.AllowedWebOrigins, origin) {
-		apiutil.WriteError(w, r, resourceForbidden(errors.New("browser origin is not allowed")))
+		err := errors.New("browser origin is not allowed")
+		apiutil.WriteError(w, r, resourceForbidden(err))
 		return
 	}
 	ctx, cancel, apiErr := s.authorizeStream(ctx)
@@ -90,7 +93,8 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		return
 	}
 	if !resolved.Agent.Spec.Browser.Enabled {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "browser_disabled", "Browser use is disabled for this agent", nil))
+		apiErr := apiutil.NewError(http.StatusConflict, "browser_disabled", "Browser use is disabled for this agent", nil)
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	secret := &corev1.Secret{}
@@ -100,7 +104,8 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 	}
 	err = s.kube.client.Get(ctx, key, secret)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser is starting", err))
+		apiErr := apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser is starting", err)
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	owner := metav1.GetControllerOf(secret)
@@ -136,6 +141,20 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		target = override
 	}
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		started := time.Now()
+		defer func() {
+			if ctx.Err() == nil || r.Context().Err() != nil {
+				return
+			}
+			reason := "access_check"
+			switch {
+			case auth.authority != s.streams.authority.Load():
+				reason = "authority_reset"
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				reason = "session_expired"
+			}
+			slog.InfoContext(ctx, "browser stream ended by gateway", "reason", reason, "duration", time.Since(started))
+		}()
 		agentWake := make(chan struct{}, 1)
 		agents := s.kube.resolver.agents.watch(ctx, access.namespace, func(agt *agentzv1alpha1.Agent) bool {
 			return agt.Name == agent
@@ -203,7 +222,8 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "browser_unavailable", "Browser is unavailable", err))
+			apiErr := apiutil.NewError(http.StatusBadGateway, "browser_unavailable", "Browser is unavailable", err)
+			apiutil.WriteError(w, r, apiErr)
 		},
 	}
 	proxy.ServeHTTP(w, r.WithContext(ctx))

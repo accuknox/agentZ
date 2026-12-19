@@ -4309,6 +4309,8 @@ type BrowserRequest struct {
 	Mode             *BrowserRequestMode        `json:"mode,omitempty"`
 	Modifiers        *[]BrowserRequestModifiers `json:"modifiers,omitempty"`
 	Name             *string                    `json:"name,omitempty"`
+	Observe          *bool                      `json:"observe,omitempty"`
+	Offset           *int                       `json:"offset,omitempty"`
 	Open             *bool                      `json:"open,omitempty"`
 	Operation        BrowserRequestOperation    `json:"operation"`
 	Orientation      *BrowserRequestOrientation `json:"orientation,omitempty"`
@@ -4371,6 +4373,9 @@ type BrowserResult struct {
 	Epoch             string               `json:"epoch"`
 	Generation        *int                 `json:"generation,omitempty"`
 	Height            *int                 `json:"height,omitempty"`
+	HttpStatus        *int                 `json:"httpStatus,omitempty"`
+	NextOffset        *int                 `json:"nextOffset,omitempty"`
+	ObservationError  *string              `json:"observationError,omitempty"`
 	Presets           *[]BrowserPreset     `json:"presets,omitempty"`
 	Profiles          []BrowserProfile     `json:"profiles"`
 	Screenshot        *string              `json:"screenshot,omitempty"`

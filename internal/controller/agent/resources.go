@@ -338,7 +338,6 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		Image:           image,
 		ImagePullPolicy: agt.Spec.ImagePullPolicy,
 		Command:         []string{"/bin/sh", "-ec", initTrust + "\nmkdir -p " + claimRootMount + "/" + homeSubPath},
-		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 		SecurityContext: agentSecurityContext(nil),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: agentClaimVolume, MountPath: claimRootMount},
@@ -464,7 +463,6 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 								"--addr=0.0.0.0:4097",
 								"--root=" + agentHomeDir,
 							},
-							Resources: *r.Config.TenantPods.Filesystem.DeepCopy(),
 							Ports: []corev1.ContainerPort{
 								{
 									Name:          filesystemContainerName,
@@ -487,20 +485,8 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 			},
 		},
 	}
-	pod := &deployment.Spec.Template.Spec
 	if agt.Spec.Browser.Enabled {
-		r.addBrowser(agt, pod)
-	}
-	// Kubernetes rejects container limits above the pod limit.
-	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
-		for i := range containers {
-			limits := containers[i].Resources.Limits
-			for name, podLimit := range podResources.Limits {
-				if limit, ok := limits[name]; ok && limit.Cmp(podLimit) > 0 {
-					limits[name] = podLimit
-				}
-			}
-		}
+		r.addBrowser(agt, &deployment.Spec.Template.Spec)
 	}
 	return deployment
 }

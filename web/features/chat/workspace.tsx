@@ -139,7 +139,9 @@ export function Workspace({
   if (browserAvailable) {
     views.push({
       id: "browser",
-      label: "Browser",
+      label: browser.data?.tabs.some((item) => item.owner === "human")
+        ? "Browser · Agent paused"
+        : "Browser",
       icon: Globe,
       render: ({ visible }) => (
         <Browser

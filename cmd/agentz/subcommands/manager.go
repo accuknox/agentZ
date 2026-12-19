@@ -741,8 +741,7 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 			return fmt.Errorf("register webhook: %w", err)
 		}
 	}
-	agentWebhookConfig := agentwebhook.WebhookConfig{Tiers: resourcesConfig.Tiers, TenantPods: resourcesConfig.TenantPods}
-	if err := agentwebhook.RegisterWithManager(mgr, agentWebhookConfig); err != nil {
+	if err := agentwebhook.RegisterWithManager(mgr, resourcesConfig.Tiers); err != nil {
 		return fmt.Errorf("register Agent webhook: %w", err)
 	}
 	err = workflowschedulewebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath)

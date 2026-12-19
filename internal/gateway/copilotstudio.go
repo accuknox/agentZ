@@ -560,7 +560,9 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 	recordCtx, cancelRecording := context.WithTimeout(context.WithoutCancel(r.Context()), 200*time.Millisecond)
 	defer cancelRecording()
 	correlation := r.Header.Get("x-ms-correlation-id")
-	err = s.storeCopilotStudioObservation(recordCtx, integration, registered.ExternalAgent, input, messages, result, decision, correlation, body)
+	err = s.storeCopilotStudioObservation(
+		recordCtx, integration, registered.ExternalAgent, input, messages, result, decision, correlation, body,
+	)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -571,7 +573,10 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 // copilotStudioAgent returns a connected agent and its guardrail assignment,
 // registering the agent on its first callback.
 func (s *Service) copilotStudioAgent(ctx context.Context, integrationID, agentID, name string) (gatewaydb.GatewayGetCopilotStudioAgentRow, error) {
-	lookup := gatewaydb.GatewayGetCopilotStudioAgentParams{IntegrationID: integrationID, AgentID: agentID}
+	lookup := gatewaydb.GatewayGetCopilotStudioAgentParams{
+		IntegrationID: integrationID,
+		AgentID:       agentID,
+	}
 	agent, err := s.db.queries.GatewayGetCopilotStudioAgent(ctx, lookup)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return agent, err
@@ -630,9 +635,11 @@ func (s *Service) evaluateCopilotStudio(ctx context.Context, namespace string, a
 		return result, err
 	}
 	result.Revision = bundle.Revision
-	if bundle.Guard == nil {
+	if len(bundle.Checks) == 0 {
 		return result, nil
 	}
+	name := "guard-" + bundle.Revision[:24]
+	requestURL := strings.TrimSuffix(s.cfg.DelegationGatewayURL, "/") + "/" + name + "/v1/chat/completions"
 	messages := make([]any, 0, len(conversation)+1)
 	for _, message := range conversation {
 		messages = append(messages, message)
@@ -658,59 +665,12 @@ func (s *Service) evaluateCopilotStudio(ctx context.Context, namespace string, a
 	if err != nil {
 		return result, err
 	}
-	return s.evaluateGuardrails(ctx, bundle, payload)
-}
-
-// evaluateGuardrails runs the parts of an evaluation concurrently. Results
-// merge in policy order and stop at the first block, as in one sequential
-// evaluation.
-func (s *Service) evaluateGuardrails(ctx context.Context, bundle *guardrails.Bundle, payload []byte) (gatewayapi.GuardrailEvaluationResult, error) {
-	result := gatewayapi.GuardrailEvaluationResult{
-		Revision:    bundle.Revision,
-		Evaluations: []gatewayapi.GuardrailRuntimeEvaluation{},
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	type outcome struct {
-		result gatewayapi.GuardrailEvaluationResult
-		err    error
-	}
-	outcomes := make([]chan outcome, len(guardrailEvaluationParts(bundle.Guard)))
-	for part := range outcomes {
-		outcomes[part] = make(chan outcome, 1)
-		go func() {
-			route := guardrailEvaluationRoute(bundle.Revision, part)
-			evaluated, err := s.evaluateGuardrailRoute(ctx, route, bundle.Revision, payload)
-			outcomes[part] <- outcome{evaluated, err}
-		}()
-	}
-	for _, done := range outcomes {
-		evaluated := <-done
-		if evaluated.err != nil {
-			return result, evaluated.err
-		}
-		result.Evaluations = append(result.Evaluations, evaluated.result.Evaluations...)
-		if evaluated.result.Blocked {
-			result.Blocked = true
-			break
-		}
-	}
-	return result, nil
-}
-
-// evaluateGuardrailRoute runs one part of an evaluation through its
-// AgentGateway route.
-func (s *Service) evaluateGuardrailRoute(ctx context.Context, route, revision string, payload []byte) (gatewayapi.GuardrailEvaluationResult, error) {
-	var result gatewayapi.GuardrailEvaluationResult
-	requestURL := strings.TrimSuffix(s.cfg.DelegationGatewayURL, "/") + "/" + route + "/v1/chat/completions"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(payload))
 	if err != nil {
 		return result, err
 	}
 	request.Header.Set("Content-Type", "application/json")
-	// Concurrent parts multiplex over the delegation gateway's HTTP/2 connections.
-	client := http.Client{Transport: s.delegation.transport}
-	response, err := client.Do(request)
+	response, err := s.outboundHTTP.Do(request)
 	if err != nil {
 		return result, err
 	}
@@ -721,7 +681,7 @@ func (s *Service) evaluateGuardrailRoute(ctx context.Context, route, revision st
 	if err = json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result); err != nil {
 		return result, fmt.Errorf("guardrail runtime result: %w", err)
 	}
-	if result.Revision != revision {
+	if result.Revision != bundle.Revision {
 		return result, errors.New("guardrail runtime has not applied the current policy revision")
 	}
 	for _, evaluation := range result.Evaluations {

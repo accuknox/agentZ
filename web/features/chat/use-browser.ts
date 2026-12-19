@@ -62,7 +62,16 @@ export function useBrowser({
   const queryClient = useQueryClient()
   const { addBrowserContext } = useFileWorkspace()
   const { queryKey: key } = browserQueryOptions(workspaceId, agentName, sessionId)
-  const [viewer] = useState(() => crypto.randomUUID())
+  const [viewer] = useState(() => {
+    const key = "agentz.browser.viewer"
+    try {
+      const id = sessionStorage.getItem(key) ?? crypto.randomUUID()
+      sessionStorage.setItem(key, id)
+      return id
+    } catch {
+      return crypto.randomUUID()
+    }
+  })
   const [selected, setSelected] = useState<string | undefined>(reveal?.id)
   const [lastReveal, setLastReveal] = useState(reveal)
   if (reveal && reveal !== lastReveal) {
@@ -109,7 +118,7 @@ export function useBrowser({
     control,
     canvas,
     send,
-  } = useBrowserStream({ workspaceId, key, viewer, visible, tabId, endpoint })
+  } = useBrowserStream({ workspaceId, agentName, key, viewer, visible, tabId, endpoint })
   let url = address
   if (tab && !editingAddress) url = tab.url === "about:blank" ? "" : tab.url
   const canNavigate = !!url.trim() && !busy && (!tabId || control)
@@ -181,7 +190,7 @@ export function useBrowser({
       queryClient.setQueryData(key, data)
       const updated = data.tabs.find((item) => item.id === data.tabId)
       if (updated) setSelected(updated.id)
-      if (body.operation === "close") {
+      if (body.operation === "close" && body.tabId === tabId) {
         const index = query.data?.tabs.findIndex((item) => item.id === body.tabId) ?? 0
         setSelected(data.tabs[Math.min(Math.max(0, index), data.tabs.length - 1)]?.id)
       }
@@ -207,7 +216,16 @@ export function useBrowser({
       })
   })
   useEffect(() => {
-    if (!fitPanel || !visible || floating || !control || !tabId || !viewport.current) return
+    if (
+      tab?.owner !== "human" ||
+      !fitPanel ||
+      !visible ||
+      floating ||
+      !control ||
+      !tabId ||
+      !viewport.current
+    )
+      return
     let timer: ReturnType<typeof setTimeout>
     const observer = new ResizeObserver(() => {
       clearTimeout(timer)
@@ -218,7 +236,7 @@ export function useBrowser({
       observer.disconnect()
       clearTimeout(timer)
     }
-  }, [fitPanel, visible, floating, control, tabId])
+  }, [fitPanel, visible, floating, control, tabId, tab?.owner])
 
   const wheel = useEffectEvent((event: WheelEvent) => {
     if (!control || !tab || !canvas.current) return
@@ -305,9 +323,8 @@ export function useBrowser({
   }
 
   const activeProfile = query.data?.profiles.find((item) => item.id === tab?.profileId)
-  let status = "Agent in control"
-  if (tab?.owner === "human") status = "Another viewer is in control"
-  if (control) status = "You are in control"
+  let status = control ? "Click or type to interact" : "Waiting for the browser…"
+  if (tab?.owner === "human") status = control ? "Agent paused" : "Browser busy…"
 
   return {
     query,
@@ -392,7 +409,6 @@ export function useBrowser({
       profileName,
       setProfileName,
       busy,
-      canvas,
       profile,
       tab,
       clearDownloads: () => setDownloadShelf((current) => ({ ...current, files: [] })),

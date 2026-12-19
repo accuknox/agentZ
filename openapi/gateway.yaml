@@ -1931,6 +1931,11 @@ components:
         name:
           maxLength: 48
           type: string
+        observe:
+          type: boolean
+        offset:
+          minimum: 0
+          type: integer
         open:
           type: boolean
         operation:
@@ -2067,6 +2072,12 @@ components:
           type: integer
         height:
           type: integer
+        httpStatus:
+          type: integer
+        nextOffset:
+          type: integer
+        observationError:
+          type: string
         presets:
           items:
             $ref: '#/components/schemas/BrowserPreset'

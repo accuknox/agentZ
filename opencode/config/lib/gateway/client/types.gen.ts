@@ -91,6 +91,8 @@ export type BrowserRequest = {
   name?: string
   reuseExistingTab?: boolean
   open?: boolean
+  observe?: boolean
+  offset?: number
   locator?: string
   x?: number
   y?: number
@@ -137,6 +139,9 @@ export type BrowserResult = {
   tabs: Array<BrowserTab>
   profiles: Array<BrowserProfile>
   tabId?: string
+  httpStatus?: number
+  nextOffset?: number
+  observationError?: string
   accessibilityTree?: string
   visibleText?: string
   diagnostics?: Array<BrowserDiagnostic>

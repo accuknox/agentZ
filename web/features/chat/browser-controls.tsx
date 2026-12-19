@@ -9,16 +9,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { gatewayAuthenticatedFetch, getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import type { BrowserArtifact, BrowserInput, BrowserProfile } from "@/lib/gateway/client"
-import {
-  Camera,
-  Circle,
-  Download,
-  Hand,
-  MousePointerClick,
-  ScanLine,
-  Square,
-  X,
-} from "lucide-react"
+import { Camera, Circle, Download, Check, MousePointerClick, ScanLine, X } from "lucide-react"
 import type { RefObject } from "react"
 import { toast } from "sonner"
 import { BrowserAction } from "./browser-navigation"
@@ -43,7 +34,6 @@ export function BrowserControls({
   profileName,
   setProfileName,
   busy,
-  canvas,
   profile,
   tab,
   clearDownloads,
@@ -70,7 +60,6 @@ export function BrowserControls({
     setPicking: (picking: boolean) => void
     profileDialog: ProfileDialog
     profileName: string
-    canvas: RefObject<HTMLCanvasElement | null>
     clearDownloads: () => void
     downloads: BrowserArtifact[]
     endpoint: string
@@ -164,13 +153,7 @@ export function BrowserControls({
         </div>
       ) : null}
       {tab ? (
-        <footer
-          className={
-            floating
-              ? "absolute inset-x-2 bottom-2 z-10 flex items-center gap-1 rounded-lg border bg-background/95 p-1 text-xs text-muted-foreground opacity-0 shadow-sm group-focus-within/browser:opacity-100 group-hover/browser:opacity-100 pointer-coarse:opacity-100"
-              : "flex shrink-0 items-center gap-0.5 border-t px-2 py-1 text-xs text-muted-foreground"
-          }
-        >
+        <footer className="flex shrink-0 items-center gap-0.5 border-t px-2 py-1 text-xs text-muted-foreground">
           <span className="mr-auto flex min-w-0 items-center gap-1.5" role="status">
             {connected ? (
               <span className="truncate">
@@ -221,31 +204,13 @@ export function BrowserControls({
             >
               <Camera />
             </BrowserAction>
-            <BrowserAction
-              label={tab.recording ? "Stop recording" : "Start recording"}
-              size="icon-sm"
-              variant="ghost"
-              disabled={!tabId || !control || busy}
-              onClick={() =>
-                void action({ operation: tab.recording ? "recordingStop" : "recordingStart" })
-              }
-            >
-              {tab.recording ? <Square className="text-destructive" /> : <Circle />}
-            </BrowserAction>
           </div>
-          <BrowserAction
-            label={control ? "Return control" : "Take control"}
-            size="xs"
-            variant={control ? "ghost" : "outline"}
-            disabled={!connected || (!control && tab.owner === "human")}
-            onClick={() => {
-              send({ type: control ? "releaseControl" : "takeControl" })
-              canvas.current?.focus()
-            }}
-          >
-            <Hand />
-            {control ? "Return control" : "Take control"}
-          </BrowserAction>
+          {tab.owner === "human" && control ? (
+            <Button size="xs" disabled={busy} onClick={() => send({ type: "releaseControl" })}>
+              <Check />
+              Done
+            </Button>
+          ) : null}
         </footer>
       ) : null}
       <Dialog open={viewportDialog} onOpenChange={setViewportDialog}>

@@ -126,7 +126,7 @@ export function Browser(props: BrowserProps) {
         className={
           floating
             ? "[container-type:size] relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/20"
-            : "relative flex min-h-0 flex-1 items-start justify-center overflow-auto bg-muted/20 p-2"
+            : "[container-type:size] relative flex min-h-0 flex-1 items-start justify-center overflow-hidden bg-muted/20 p-2"
         }
       >
         {!tab && query.isPending ? <Spinner className="m-auto" /> : null}
@@ -166,10 +166,10 @@ export function Browser(props: BrowserProps) {
                 aspectRatio: `${tab.width} / ${tab.height}`,
                 width: floating
                   ? `min(100cqw, calc(100cqh * ${tab.width / tab.height}))`
-                  : tab.width,
+                  : `min(100cqw, calc(100cqh * ${tab.width / tab.height}), ${tab.width}px)`,
               }}
               className={cn(
-                "h-auto max-w-full touch-none bg-white outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
+                "peer h-auto max-w-full touch-none bg-white outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background",
                 !floating && "self-start rounded-sm ring-1 ring-border",
                 !hasFrame && "invisible",
                 control && (picking ? "cursor-crosshair" : "data-[page-pointer]:cursor-pointer")
@@ -260,13 +260,19 @@ export function Browser(props: BrowserProps) {
               onPointerCancel={resetPointer}
               onContextMenu={(event) => event.preventDefault()}
             />
-            {tab.cursor && hasFrame && !control ? (
+            {tab.cursor && hasFrame ? (
               <MousePointer2
                 aria-hidden
-                className="pointer-events-none absolute size-5 text-primary drop-shadow"
+                className={cn(
+                  "pointer-events-none absolute size-5 origin-[3px_3px] -translate-0.75 fill-white text-blue-600 drop-shadow-sm",
+                  control && tab.owner === "human" && "peer-hover:hidden",
+                  tab.owner === "agent" &&
+                    "motion-safe:transition-[left,top] motion-safe:duration-100"
+                )}
                 style={{
                   left: `${(100 * tab.cursor.x) / tab.width}%`,
                   top: `${(100 * tab.cursor.y) / tab.height}%`,
+                  scale: `${tab.cursor.x > tab.width * 0.9 ? -1 : 1} ${tab.cursor.y > tab.height * 0.9 ? -1 : 1}`,
                 }}
               />
             ) : null}

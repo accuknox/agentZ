@@ -20,6 +20,8 @@ import {
   ArrowRight,
   Check,
   CircleUserRound,
+  Circle,
+  Square,
   Cookie,
   Eraser,
   ExternalLink,
@@ -120,7 +122,7 @@ export function BrowserNavigation({
               variant="ghost"
               size="icon-xs"
               aria-label={`Close ${item.title || "new tab"}`}
-              disabled={busy || item.id !== tabId || !control}
+              disabled={busy || !control}
               onClick={() => void action({ operation: "close", tabId: item.id })}
             >
               <X />
@@ -365,6 +367,15 @@ export function BrowserNavigation({
               >
                 <ExternalLink className="text-muted-foreground" />
                 Float browser
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!tabId || !control || busy}
+                onSelect={() =>
+                  void action({ operation: tab?.recording ? "recordingStop" : "recordingStart" })
+                }
+              >
+                {tab?.recording ? <Square className="text-destructive" /> : <Circle />}
+                {tab?.recording ? "Stop recording" : "Start recording"}
               </DropdownMenuItem>
             </DropdownMenuGroup>
             <DropdownMenuSeparator />

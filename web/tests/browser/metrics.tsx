@@ -17,6 +17,14 @@ const to = "2026-03-21T18:00:00Z"
 const from = "2026-03-21T12:00:00Z"
 function widget(kind: DashboardWidgetKind, title: string): DashboardWidget {
   const single = ["pie", "funnel", "horizontal_funnel", "sankey", "gauge"].includes(kind)
+  const series: DashboardWidget["series"] = []
+  if (single) series.push({ name: "total", label: "Total", aggregation: "last" })
+  if (!single && kind !== "table") {
+    series.push(
+      { name: "sent", label: "Sent", aggregation: "sum" },
+      { name: "received", label: "Received", aggregation: "sum" }
+    )
+  }
   return {
     name: kind.replaceAll("_", "-"),
     title,
@@ -24,21 +32,7 @@ function widget(kind: DashboardWidgetKind, title: string): DashboardWidget {
     mode: single ? "latest" : "temporal",
     width: "half",
     data_revision: "1",
-    series:
-      kind === "table"
-        ? []
-        : single
-          ? [
-              {
-                name: "total",
-                label: kind === "gauge" ? "Utilization (%)" : "Total",
-                aggregation: "last",
-              },
-            ]
-          : [
-              { name: "sent", label: "Sent", aggregation: "sum" },
-              { name: "received", label: "Received", aggregation: "sum" },
-            ],
+    series,
     columns:
       kind === "table"
         ? [
@@ -80,25 +74,18 @@ function result(widget: DashboardWidget): DashboardWidgetQueryResult {
     widget_name: widget.name,
     data_revision: "1",
     status: "ok",
-    points: Array.from({ length: 48 }, (_, i) => ({
-      at: new Date(Date.parse(from) + i * 450000).toISOString(),
-      values: [
-        100 + Math.sin(i / 4) * 24 + i * 1.8 + Math.cos(i) * 8,
-        50 + Math.cos(i / 6) * 20 + i * 1.5,
-      ],
-    })),
-    categories: (widget.kind.includes("funnel")
-      ? ["Opened", "Started", "Reviewed", "Completed"]
-      : ["East", "West", "North", "South"]
-    ).map((label, i) => ({
-      label,
-      values: [100 - i * 19, 68 - i * 17].slice(0, widget.series.length),
-    })),
-    scatter: Array.from({ length: 100 }, (_, i) => ({
-      x: i,
-      y: i + Math.sin(i) * 30 + 30,
-      series: i % 2,
-    })),
+    points: [
+      { at: from, values: [10, 20] },
+      { at: to, values: [15, 5] },
+    ],
+    categories: [
+      { label: "East", values: [75, 35].slice(0, widget.series.length) },
+      { label: "West", values: [25, 10].slice(0, widget.series.length) },
+    ],
+    scatter: [
+      { x: 1, y: 5, series: 0 },
+      { x: 2, y: 3, series: 1 },
+    ],
     sankey_nodes: [{ name: "Agent" }, { name: "API" }, { name: "Tools" }],
     sankey_links: [
       { source: 0, target: 1, value: 35 },

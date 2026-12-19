@@ -1,0 +1,80 @@
+{{- $bucket := printf "[%ds]" .Step -}}
+{{- $pod := printf "namespace=%s, pod=~%s" .Namespace .PodPattern -}}
+{{/* Exclude jobs and steps that share the agent label. */ -}}
+{{- $owner := printf `last_over_time(kube_pod_owner{%s, owner_kind="ReplicaSet", owner_name=~%s}%s)` $pod .ReplicaSetPattern $bucket -}}
+{{- $claim := printf "namespace=%s, persistentvolumeclaim=%s" .Namespace .Claim -}}
+
+{{/* Match the pod cgroup for usage and the pause container's interfaces for traffic. */ -}}
+sum by (field) (
+  (
+    label_replace(
+      rate(container_cpu_usage_seconds_total{ {{$pod}}, container="", image="" }{{$bucket}}),
+      "field", "cpu", "", ""
+    )
+    or label_replace(
+      rate(container_network_receive_bytes_total{ {{$pod}}, interface!="lo" }{{$bucket}}),
+      "field", "received", "", ""
+    )
+    or label_replace(
+      rate(container_network_transmit_bytes_total{ {{$pod}}, interface!="lo" }{{$bucket}}),
+      "field", "sent", "", ""
+    )
+  ) and on (pod) {{$owner}}
+)
+or max by (field) (
+  (
+    label_replace(
+      max_over_time(container_memory_working_set_bytes{ {{$pod}}, container="", image="" }{{$bucket}}),
+      "field", "memory", "", ""
+    )
+    or label_replace(
+      last_over_time(kube_pod_resource_limit{ {{$pod}}, resource="cpu" }{{$bucket}}) > 0,
+      "field", "cpu_limit", "", ""
+    )
+    or label_replace(
+      last_over_time(kube_pod_resource_limit{ {{$pod}}, resource="memory" }{{$bucket}}) > 0,
+      "field", "memory_limit", "", ""
+    )
+  ) and on (pod) {{$owner}}
+)
+{{/* KSM can first report a termination in the following bucket. */ -}}
+{{- $terminated := printf `last_over_time(kube_pod_container_status_last_terminated_timestamp{%s}%s)
+  > time() - %d` $pod $bucket .TerminationWindow -}}
+or (
+  (
+    label_replace({{$terminated}}, "field", "terminated", "", "")
+    or label_replace(
+      (increase(kube_pod_container_status_restarts_total{ {{$pod}} }{{$bucket}}) > 0)
+      unless on (pod, container) ({{$terminated}}),
+      "field", "restart", "", ""
+    )
+    or label_replace(
+      ({{$terminated}}) and on (pod, container)
+      (last_over_time(kube_pod_container_status_last_terminated_reason{ {{$pod}}, reason="OOMKilled" }{{$bucket}}) == 1),
+      "field", "oom", "", ""
+    )
+  ) and on (pod) {{$owner}}
+)
+or label_replace(
+  max(last_over_time(kube_deployment_labels{
+    namespace={{.Namespace}},
+    deployment={{.Deployment}},
+    label_agentz_accuknox_com_asleep="true"
+  }{{$bucket}})),
+  "field", "sleeping", "", ""
+)
+{{/* A claim can move between kubelets. Keep the series with the newest sample. */ -}}
+or label_replace(
+  max(
+    last_over_time(kubelet_volume_stats_used_bytes{ {{$claim}} }{{$bucket}})
+    and topk(1, max_over_time(timestamp(kubelet_volume_stats_used_bytes{ {{$claim}} })[{{.Step}}s:15s]))
+  ),
+  "field", "disk", "", ""
+)
+or label_replace(
+  max(
+    last_over_time(kubelet_volume_stats_capacity_bytes{ {{$claim}} }{{$bucket}})
+    and topk(1, max_over_time(timestamp(kubelet_volume_stats_capacity_bytes{ {{$claim}} })[{{.Step}}s:15s]))
+  ),
+  "field", "capacity", "", ""
+)

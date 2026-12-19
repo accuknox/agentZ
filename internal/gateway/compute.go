@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,9 +10,11 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"text/template"
 	"time"
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
@@ -58,7 +61,8 @@ func newComputeClient(base string) (*computeClient, error) {
 		return nil, nil
 	}
 	u, err := url.Parse(base)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	httpURL := err == nil && (u.Scheme == "http" || u.Scheme == "https")
+	if !httpURL || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("invalid Prometheus service URL")
 	}
 	cache, err := simplelru.NewLRU[computeKey, *computeRead](256, nil)
@@ -105,7 +109,8 @@ func (s *Service) GetAgentCompute(w http.ResponseWriter, r *http.Request, name s
 	}
 	points, err := s.compute.points(ctx, &agent, window, time.Now().Unix())
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "metrics_unavailable", "Compute metrics are temporarily unavailable.", err))
+		unavailable := apiutil.NewError(http.StatusServiceUnavailable, "metrics_unavailable", "Compute metrics are temporarily unavailable.", err)
+		apiutil.WriteError(w, r, unavailable)
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -129,7 +134,7 @@ func (c *computeClient) points(ctx context.Context, a *agentzv1alpha1.Agent, w c
 	c.mu.Unlock()
 
 	// The first viewer can leave while others still need this bounded read.
-	read.points, read.err = c.query(context.WithoutCancel(ctx), a, w, key.end)
+	read.points, read.err = c.load(context.WithoutCancel(ctx), a, w, key.end)
 	if read.err != nil {
 		c.mu.Lock()
 		if current, _ := c.cache.Peek(key); current == read {
@@ -141,64 +146,41 @@ func (c *computeClient) points(ctx context.Context, a *agentzv1alpha1.Agent, w c
 	return read.points, read.err
 }
 
-func computeQuery(namespace, name string, step int64) string {
-	// A Deployment adds the ReplicaSet hash and the pod suffix. The owner check
-	// excludes unrelated jobs and steps even when they share the Agent label.
-	pod := fmt.Sprintf(`namespace=%q,pod=~%q`, namespace, name+"-[a-z0-9]{1,10}-[a-z0-9]{5}")
-	owner := fmt.Sprintf(`%s,owner_kind="ReplicaSet",owner_name=~%q`, pod, name+"-[a-z0-9]{1,10}")
-	sleep := fmt.Sprintf(`namespace=%q,deployment=%q,label_agentz_accuknox_com_asleep="true"`, namespace, name)
-	claim := fmt.Sprintf("namespace=%q,persistentvolumeclaim=%q", namespace, name+"-nix")
-	bucket := fmt.Sprintf("[%ds]", step)
-	field := func(key, expr string) string {
-		return fmt.Sprintf(`label_replace(%s, "field", "%s", "", "")`, expr, key)
-	}
-	// The pod cgroup has no image or container. The pause container owns the network interface.
-	group := pod + `,container="",image=""`
-	network := pod + `,interface!="lo"`
-	rate := func(metric, filter string) string {
-		return "rate(" + metric + "{" + filter + "}" + bucket + ")"
-	}
-	last := func(metric, filter string) string {
-		return "last_over_time(" + metric + "{" + filter + "}" + bucket + ")"
-	}
-	// KSM may first report a termination in the following bucket.
-	terminated := last("kube_pod_container_status_last_terminated_timestamp", pod) + " > time() - " + strconv.FormatInt(2*step, 10)
-	reason := last("kube_pod_container_status_last_terminated_reason", pod+`,reason="OOMKilled"`)
-	owned := func(fields ...string) string {
-		return "(" + strings.Join(fields, " or ") + ") and on(pod) " + last("kube_pod_owner", owner)
-	}
-	rates := owned(
-		field("cpu", rate("container_cpu_usage_seconds_total", group)),
-		field("received", rate("container_network_receive_bytes_total", network)),
-		field("sent", rate("container_network_transmit_bytes_total", network)),
-	)
-	gauges := owned(
-		field("memory", "max_over_time(container_memory_working_set_bytes{"+group+"}"+bucket+")"),
-		field("cpu_limit", last("kube_pod_resource_limit", pod+`,resource="cpu"`)+" > 0"),
-		field("memory_limit", last("kube_pod_resource_limit", pod+`,resource="memory"`)+" > 0"),
-	)
-	events := owned(
-		field("terminated", terminated),
-		field("restart", "(increase(kube_pod_container_status_restarts_total{"+pod+"}"+bucket+") > 0) unless on(pod,container) ("+terminated+")"),
-		field("oom", "("+terminated+") and on(pod,container) ("+reason+" == 1)"),
-	)
-	// A claim can move between kubelets. Keep the series with the newest sample.
-	volume := func(metric string) string {
-		selector := "kubelet_volume_stats_" + metric + "_bytes{" + claim + "}"
-		newest := fmt.Sprintf("topk(1, max_over_time(timestamp(%s)[%ds:15s]))", selector, step)
-		return "max(last_over_time(" + selector + bucket + ") and " + newest + ")"
-	}
-	return strings.Join([]string{
-		"sum by(field) (" + rates + ")",
-		"max by(field) (" + gauges + ")",
-		"(" + events + ")",
-		field("sleeping", "max("+last("kube_deployment_labels", sleep)+")"),
-		field("disk", volume("used")),
-		field("capacity", volume("capacity")),
-	}, " or ")
+//go:embed compute.promql.tmpl
+var computePromQL string
+
+var computeTemplate = template.Must(template.New("compute").Parse(computePromQL))
+
+type computeQueryData struct {
+	Namespace         string
+	Deployment        string
+	Claim             string
+	PodPattern        string
+	ReplicaSetPattern string
+	Step              int64
+	TerminationWindow int64
 }
 
-func (c *computeClient) query(ctx context.Context, a *agentzv1alpha1.Agent, w computeRange, end int64) ([]gatewayapi.AgentComputePoint, error) {
+func computeQuery(namespace, name string, step int64) (string, error) {
+	replicaSet := regexp.QuoteMeta(name) + "-[a-z0-9]{1,10}"
+	data := computeQueryData{
+		Namespace:         strconv.Quote(namespace),
+		Deployment:        strconv.Quote(name),
+		Claim:             strconv.Quote(name + "-nix"),
+		PodPattern:        strconv.Quote(replicaSet + "-[a-z0-9]{5}"),
+		ReplicaSetPattern: strconv.Quote(replicaSet),
+		Step:              step,
+		TerminationWindow: 2 * step,
+	}
+	var query strings.Builder
+	query.Grow(4096)
+	if err := computeTemplate.Execute(&query, data); err != nil {
+		return "", fmt.Errorf("render compute query: %w", err)
+	}
+	return query.String(), nil
+}
+
+func (c *computeClient) load(ctx context.Context, a *agentzv1alpha1.Agent, w computeRange, end int64) ([]gatewayapi.AgentComputePoint, error) {
 	points := make([]gatewayapi.AgentComputePoint, w.intervals)
 	start := end - int64(w.intervals-1)*w.step
 	for i := range points {
@@ -206,51 +188,37 @@ func (c *computeClient) query(ctx context.Context, a *agentzv1alpha1.Agent, w co
 	}
 	// A range selector reads the entire preceding interval, including across name reuse.
 	first := start
-	for first <= end && first-w.step < a.CreationTimestamp.Unix() {
+	created := a.CreationTimestamp.Unix()
+	for first <= end && first-w.step < created {
 		first += w.step
 	}
 	if first > end {
 		return points, nil
 	}
+	query, err := computeQuery(a.Namespace, a.Name, w.step)
+	if err != nil {
+		return nil, err
+	}
 	form := url.Values{
-		"query":   {computeQuery(a.Namespace, a.Name, w.step)},
+		"query":   {query},
 		"start":   {strconv.FormatInt(first, 10)},
 		"end":     {strconv.FormatInt(end, 10)},
 		"step":    {strconv.FormatInt(w.step, 10)},
 		"timeout": {"5s"},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, strings.NewReader(form.Encode()))
+	matrix, err := c.queryRange(ctx, form)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	res, err := c.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Prometheus returned %s", res.Status)
-	}
-	var response struct {
-		Status string
-		Data   struct {
-			ResultType string
-			Result     model.Matrix
-		}
-	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&response); err != nil {
-		return nil, err
-	}
-	if response.Status != "success" || response.Data.ResultType != "matrix" {
-		return nil, errors.New("invalid Prometheus range response")
-	}
-	for _, series := range response.Data.Result {
+	for _, series := range matrix {
 		field := series.Metric["field"]
 		for _, sample := range series.Values {
 			at := sample.Timestamp.Unix()
 			v := float64(sample.Value)
-			if at < first || at > end || math.IsNaN(v) || math.IsInf(v, 0) {
+			if at < first || at > end {
+				continue
+			}
+			if math.IsNaN(v) || math.IsInf(v, 0) {
 				continue
 			}
 			if field == "terminated" || field == "oom" {
@@ -288,4 +256,38 @@ func (c *computeClient) query(ctx context.Context, a *agentzv1alpha1.Agent, w co
 		}
 	}
 	return points, nil
+}
+
+type prometheusResponse struct {
+	Status string
+	Data   prometheusRange
+}
+
+type prometheusRange struct {
+	ResultType string
+	Result     model.Matrix
+}
+
+func (c *computeClient) queryRange(ctx context.Context, form url.Values) (model.Matrix, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("query Prometheus: %s", res.Status)
+	}
+	var response prometheusResponse
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&response); err != nil {
+		return nil, err
+	}
+	if response.Status != "success" || response.Data.ResultType != "matrix" {
+		return nil, errors.New("invalid Prometheus range response")
+	}
+	return response.Data.Result, nil
 }

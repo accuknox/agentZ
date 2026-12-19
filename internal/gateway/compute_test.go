@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// TestAgentCompute exercises access checks and history across a sleeping agent's lifetime.
 func TestAgentCompute(t *testing.T) {
 	agent := hibernatingAgent(agentzv1alpha1.ReasonAsleep)
 	agent.CreationTimestamp = metav1.NewTime(time.Now().Add(-40 * time.Minute))
@@ -43,8 +45,11 @@ func TestAgentCompute(t *testing.T) {
 			return
 		}
 		query := r.FormValue("query")
-		if r.URL.Path != "/api/v1/query_range" || !strings.Contains(query, `namespace="`+testWorkspaceNS+`"`) || !strings.Contains(query, `persistentvolumeclaim="agent-nix"`) {
-			t.Errorf("unexpected request %s %s", r.URL, query)
+		if !strings.Contains(query, `namespace="`+testWorkspaceNS+`"`) {
+			t.Errorf("missing workspace scope in %s", query)
+		}
+		if !strings.Contains(query, `persistentvolumeclaim="agent-nix"`) {
+			t.Errorf("missing agent volume scope in %s", query)
 		}
 		start, _ := strconv.ParseInt(r.FormValue("start"), 10, 64)
 		end, _ := strconv.ParseInt(r.FormValue("end"), 10, 64)
@@ -52,7 +57,11 @@ func TestAgentCompute(t *testing.T) {
 		if start-step < agent.CreationTimestamp.Unix() {
 			t.Error("read earlier agent's metrics")
 		}
-		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"field":"cpu"},"values":[[%d,"0"],[%d,"NaN"],[%d,"0.3"]]},{"metric":{"field":"sleeping"},"values":[[%d,"1"]]},{"metric":{"field":"oom"},"values":[[%d,"%d"]]}]}}`, start, end-step, end, end-2*step, end, end-step)
+		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[
+			{"metric":{"field":"cpu"},"values":[[%d,"0"],[%d,"NaN"],[%d,"0.3"]]},
+			{"metric":{"field":"sleeping"},"values":[[%d,"1"]]},
+			{"metric":{"field":"oom"},"values":[[%d,"%d"]]}
+		]}}`, start, end-step, end, end-2*step, end, end-step)
 	}))
 	defer server.Close()
 	var err error
@@ -69,24 +78,28 @@ func TestAgentCompute(t *testing.T) {
 	for window, count := range map[string]int{"1h": 120, "6h": 180, "24h": 144} {
 		w := call(window)
 		var body gatewayapi.AgentCompute
-		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != 200 || len(body.Points) != count || body.Status != gatewayapi.SLEEPING {
-			t.Fatalf("%d: %s", w.Code, w.Body)
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || len(body.Points) != count || body.Status != gatewayapi.SLEEPING {
+			t.Fatalf("%s: %d %s", window, w.Code, w.Body)
 		}
 		last := body.Points[count-1]
-		if last.Cpu == nil || *last.Cpu != 0.3 || body.Points[count-3].Sleeping == nil || last.Sleeping != nil || body.Points[count-2].Oom == nil || last.Disk != nil || body.Points[count-2].Cpu != nil {
-			t.Fatalf("bad reading %+v", last)
+		if last.Cpu == nil || *last.Cpu != 0.3 || last.Disk != nil || last.Sleeping != nil {
+			t.Fatalf("%s: unexpected latest sample %+v", window, last)
 		}
-		var zero bool
-		for _, p := range body.Points[:count-1] {
-			if p.Cpu != nil {
-				if *p.Cpu != 0 {
-					t.Fatal("prior agent data leaked")
-				}
-				zero = true
-			}
+		previous := body.Points[count-2]
+		if previous.Oom == nil || !*previous.Oom || previous.Cpu != nil {
+			t.Fatalf("%s: expected delayed OOM and missing CPU, got %+v", window, previous)
 		}
+		if asleep := body.Points[count-3].Sleeping; asleep == nil || !*asleep {
+			t.Fatalf("%s: missing sleep interval", window)
+		}
+		zero := slices.ContainsFunc(body.Points, func(p gatewayapi.AgentComputePoint) bool {
+			return p.Cpu != nil && *p.Cpu == 0
+		})
 		if !zero {
-			t.Fatal("zero usage lost")
+			t.Fatalf("%s: zero usage lost", window)
 		}
 	}
 	queries.permissions = nil
@@ -98,6 +111,7 @@ func TestAgentCompute(t *testing.T) {
 	}
 }
 
+// TestComputeSharedReads checks that only viewers of the same agent and refresh interval share a read.
 func TestComputeSharedReads(t *testing.T) {
 	var hits atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {

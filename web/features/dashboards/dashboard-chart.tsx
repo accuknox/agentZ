@@ -29,6 +29,7 @@ import { dayjs } from "@/lib/format"
 import type { DashboardWidget, DashboardWidgetQueryResult } from "@/lib/gateway/client"
 
 const resizeDebounce = 250
+const plotProps = { className: "h-full w-full", resizeDebounce }
 const axis = {
   tick: { fill: "var(--muted-foreground)" },
   axisLine: false,
@@ -106,7 +107,7 @@ function WidgetTooltip({ time = false, portal }: { time?: boolean; portal?: HTML
 
 type ChartProps = { result: DashboardWidgetQueryResult; widget: DashboardWidget }
 
-export function DashboardChart({ result, widget }: ChartProps) {
+export default function DashboardChart({ result, widget }: ChartProps) {
   const gradientId = React.useId()
   if (widget.kind === "line" || widget.kind === "area" || widget.kind === "step") {
     const data = result.points.map(({ at, values }) => ({ at: Date.parse(at), values }))
@@ -114,7 +115,7 @@ export function DashboardChart({ result, widget }: ChartProps) {
     const format = timeFormat(span)
     return (
       <SeriesPlot widget={widget}>
-        <ChartContainer className="h-full w-full" resizeDebounce={resizeDebounce}>
+        <ChartContainer {...plotProps}>
           <ComposedChart data={data} margin={{ top: 8, right: format === "MMM D HH:mm" ? 40 : 24 }}>
             <CartesianGrid stroke="var(--border)" strokeDasharray="3 4" vertical={false} />
             <XAxis
@@ -176,8 +177,7 @@ export function DashboardChart({ result, widget }: ChartProps) {
         <ScrollablePlot>
           {(tooltip) => (
             <ChartContainer
-              className="h-full w-full"
-              resizeDebounce={resizeDebounce}
+              {...plotProps}
               style={horizontal ? { minHeight: size + 32 } : { minWidth: size + 48 }}
             >
               <BarChart
@@ -249,7 +249,7 @@ export function DashboardChart({ result, widget }: ChartProps) {
         {(tooltip) => (
           <div className="mx-auto flex h-full max-w-xl items-center gap-4 text-xs tabular-nums">
             <div className="relative h-full min-w-0 flex-1">
-              <ChartContainer className="h-full w-full" resizeDebounce={resizeDebounce}>
+              <ChartContainer {...plotProps}>
                 <PieChart>
                   {tooltip}
                   <Pie
@@ -296,11 +296,7 @@ export function DashboardChart({ result, widget }: ChartProps) {
     return (
       <ScrollablePlot>
         {(tooltip) => (
-          <ChartContainer
-            className="h-full w-full"
-            resizeDebounce={resizeDebounce}
-            style={{ minHeight: result.sankey_nodes.length * 40 }}
-          >
+          <ChartContainer {...plotProps} style={{ minHeight: result.sankey_nodes.length * 40 }}>
             <Sankey
               data={{ nodes: result.sankey_nodes, links: result.sankey_links }}
               dataKey="value"
@@ -352,7 +348,7 @@ export function DashboardChart({ result, widget }: ChartProps) {
 
   return (
     <div className="relative mx-auto h-full max-w-64 text-center tabular-nums">
-      <ChartContainer className="h-full w-full" resizeDebounce={resizeDebounce}>
+      <ChartContainer {...plotProps}>
         <RadialBarChart
           data={[{ value: percent, fill }]}
           endAngle={-32}

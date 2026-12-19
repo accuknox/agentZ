@@ -21,6 +21,8 @@ import type {
 
 CanvasChart.register(ScatterController, PointElement, LinearScale, CanvasTooltip)
 
+const format = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 8 })
+
 export default function DashboardScatterChart({
   axes,
   resizeDebounce,
@@ -65,7 +67,6 @@ export default function DashboardScatterChart({
         padding: 2,
       },
     })
-    const format = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 8 })
     const datasets: ChartDataset<"scatter", DashboardScatterPoint[]>[] = widget.series.map(
       (series, index) => ({
         backgroundColor: style.getPropertyValue(chartColorProperty(index)),
@@ -111,77 +112,48 @@ export default function DashboardScatterChart({
       },
     }
     const chart = new CanvasChart(canvas, config)
-    let height = chart.height
     let nearViewport = false
-    let resizePending = false
-    let resizeTimer: ReturnType<typeof setTimeout> | undefined
     let themePending = false
-    let themeTimer: ReturnType<typeof setTimeout> | undefined
-    let width = chart.width
-    const scheduleThemeUpdate = () => {
-      clearTimeout(themeTimer)
-      // Mutation observers share a microtask, so render each chart in its own task.
-      themeTimer = setTimeout(() => {
-        if (!nearViewport || !themePending) return
-        chart.update("none")
-        themePending = false
-      })
-    }
-    const scheduleResize = () => {
-      clearTimeout(resizeTimer)
-      if (!nearViewport || !resizePending) return
-      resizeTimer = setTimeout(() => {
-        if (!nearViewport || !resizePending) return
-        chart.resize(width, height)
-        resizePending = false
-      }, resizeDebounce)
-    }
-    const resizeObserver = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        if (entry.contentRect.width === 0 || entry.contentRect.height === 0) continue
-        if (entry.contentRect.width === width && entry.contentRect.height === height) continue
-        width = entry.contentRect.width
-        height = entry.contentRect.height
-        resizePending = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let pendingSize: DOMRectReadOnly | undefined
+
+    function draw() {
+      if (pendingSize || chart.currentDevicePixelRatio !== window.devicePixelRatio) {
+        chart.resize(pendingSize?.width, pendingSize?.height)
+        pendingSize = undefined
       }
-      scheduleResize()
-    })
-    const handleWindowResize = () => {
-      if (chart.currentDevicePixelRatio === window.devicePixelRatio) return
-      resizePending = true
-      scheduleResize()
-    }
-    const intersectionObserver = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) nearViewport = entry.isIntersecting
-        if (!nearViewport) {
-          clearTimeout(resizeTimer)
-          return
-        }
-
-        clearTimeout(resizeTimer)
-        if (resizePending) {
-          clearTimeout(themeTimer)
-          chart.resize(width, height)
-          resizePending = false
-          themePending = false
-          return
-        }
-        if (!themePending) return
-
-        scheduleThemeUpdate()
-      },
-      { rootMargin: `${container.clientHeight}px 0px` }
-    )
-    const themeObserver = new MutationObserver(() => {
+      if (!themePending) return
       chart.options.scales = { x: axis(axes.x), y: axis(axes.y) }
       for (const [index, dataset] of chart.data.datasets.entries()) {
         dataset.backgroundColor = style.getPropertyValue(chartColorProperty(index))
       }
-      themePending = true
-      if (!nearViewport) return
+      chart.update("none")
+      themePending = false
+    }
 
-      scheduleThemeUpdate()
+    function schedule(delay = 0) {
+      clearTimeout(timer)
+      if (nearViewport) timer = setTimeout(draw, delay)
+    }
+
+    const resizeObserver = new ResizeObserver(([entry]) => {
+      if (!entry || !entry.contentRect.width || !entry.contentRect.height) return
+      pendingSize = entry.contentRect
+      schedule(resizeDebounce)
+    })
+    const handleWindowResize = () => {
+      if (chart.currentDevicePixelRatio !== window.devicePixelRatio) schedule(resizeDebounce)
+    }
+    const intersectionObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) nearViewport = entry.isIntersecting
+        schedule()
+      },
+      { rootMargin: `${container.clientHeight}px 0px` }
+    )
+    const themeObserver = new MutationObserver(() => {
+      themePending = true
+      schedule()
     })
     intersectionObserver.observe(container)
     resizeObserver.observe(container)
@@ -191,8 +163,7 @@ export default function DashboardScatterChart({
     })
     window.addEventListener("resize", handleWindowResize)
     return () => {
-      clearTimeout(resizeTimer)
-      clearTimeout(themeTimer)
+      clearTimeout(timer)
       intersectionObserver.disconnect()
       resizeObserver.disconnect()
       themeObserver.disconnect()

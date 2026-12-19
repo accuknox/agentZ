@@ -69,40 +69,41 @@ function format(value: number | undefined, metric: Metric, formatter = reading) 
     index++
   }
   const number = value > 0 && value < 0.001 ? value.toExponential(2) : formatter.format(value)
-  const unit =
-    metric.key === "cpu"
-      ? value === 1
-        ? "core"
-        : "cores"
-      : `${units[index]}${metric.limit ? "" : "/s"}`
-  return { number, unit }
+  if (metric.key === "cpu") return { number, unit: value === 1 ? "core" : "cores" }
+  return { number, unit: metric.limit ? units[index] : `${units[index]}/s` }
 }
 
 function timestamp(point: Point) {
   return dayjs.unix(point.at).format("MMM D, HH:mm:ss")
 }
 
-function history(points: Point[]) {
+function timeline(points: Point[]) {
   const events: { at: number; index: number; label: string }[] = []
+  let latest = points.length - 1
   let sleep = ""
   let lines = ""
   let after: string | undefined
   const reasons = points.map((point, index) => {
-    const event = point.oom ? "OOM killed" : point.restart ? "Restarted" : undefined
     const running =
       point.cpu !== undefined ||
       point.memory !== undefined ||
       point.received !== undefined ||
       point.sent !== undefined
-    if (point.sleeping || running) after = undefined
-    const reason = event ?? (point.sleeping ? "Sleeping" : after)
+    if (running || point.disk !== undefined) latest = index
     if (point.sleeping) sleep += `M${index - 0.5} 0h1v1h-1Z`
-    if (event) {
-      events.push({ at: point.at, index, label: event })
+    if (point.oom || point.restart) {
+      const label = point.oom ? "OOM killed" : "Restarted"
+      events.push({ at: point.at, index, label: `${label} at ${timestamp(point)}` })
       lines += `M${index} 0v1`
       after = point.oom ? "After OOM kill" : "After restart"
+      return label
     }
-    return reason
+    if (point.sleeping || running) after = undefined
+    return point.sleeping ? "Sleeping" : after
+  })
+  const times = Array.from({ length: 7 }, (_, i) => {
+    const point = points[Math.round(((points.length - 1) * i) / 6)]
+    return point && dayjs.unix(point.at).format("HH:mm")
   })
   const markers = (
     <svg
@@ -120,7 +121,7 @@ function history(points: Point[]) {
       />
     </svg>
   )
-  return { reasons, events, markers }
+  return { reasons, events, markers, latest, times }
 }
 
 function series(points: Point[], metric: Metric) {
@@ -354,20 +355,16 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
   const [hover, setHover] = useState<number>()
   const [pinnedAt, pin] = useState<number>()
   const rows = useMemo(() => metrics.map((metric) => series(points, metric)), [points])
-  const { reasons, events, markers } = useMemo(() => history(points), [points])
+  const { reasons, events, markers, latest, times } = useMemo(() => timeline(points), [points])
   const [lane, setLane] = useState<Metric["key"]>("memory")
   const last = points.length - 1
-  const latest = useMemo(
-    () => points.findLastIndex((p) => metrics.some((m) => p[m.key] !== undefined)),
-    [points]
-  )
   const first = points[0]
   if (!first) return <p>No samples for this period</p>
   // Longer ranges slide by less than one bucket on refresh.
   const pinned =
     pinnedAt === undefined || pinnedAt < first.at ? -1 : points.findIndex((p) => p.at >= pinnedAt)
   const active = pinned >= 0 ? pinned : hover
-  const index = active ?? (latest >= 0 ? latest : last)
+  const index = active ?? latest
   const point = points[index]!
   const date = timestamp(point)
   const x = `${(index / last) * 100}cqw`
@@ -452,7 +449,7 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
           {events.map(({ at, label, index }) => (
             <button
               key={at}
-              aria-label={`${label} at ${timestamp(points[index]!)}`}
+              aria-label={label}
               className="absolute -top-3 z-30 grid size-6 -translate-x-1/2 place-items-center text-amber-600 dark:text-amber-400"
               style={{ left: `${(index / last) * 100}%` }}
               onPointerEnter={() => setHover(index)}
@@ -462,12 +459,12 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
               <OctagonAlert className="size-4 bg-background" />
             </button>
           ))}
-          {Array.from({ length: 7 }, (_, i) => (
+          {times.map((time, i) => (
             <span
               key={i}
               className={cn("relative flex w-0 justify-center", i % 2 !== 0 && "hidden @2xl:flex")}
             >
-              {dayjs.unix(points[Math.round((last * i) / 6)]!.at).format("HH:mm")}
+              {time}
             </span>
           ))}
         </div>

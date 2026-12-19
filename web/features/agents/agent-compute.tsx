@@ -62,6 +62,13 @@ export function AgentComputeView({
   )
 
   const sleeping = data?.status === "SLEEPING"
+  let message: string | undefined
+  if (isError) {
+    message = data
+      ? "Could not refresh metrics. Showing the last readings."
+      : "Could not load compute metrics."
+  }
+  if (data === null) message = "You no longer have access to compute metrics."
   return (
     <div className="@container space-y-4 px-4 pb-6 md:px-6">
       <div className="flex items-center justify-between gap-2">
@@ -104,16 +111,12 @@ export function AgentComputeView({
           </Button>
         </div>
       </div>
-      {(isError || data === null) && (
+      {message && (
         <div
           role="alert"
           className="flex items-center justify-between gap-3 rounded-xl border p-4 text-sm"
         >
-          {data === null
-            ? "You no longer have access to compute metrics."
-            : data
-              ? "Could not refresh metrics. Showing the last readings."
-              : "Could not load compute metrics."}
+          {message}
           <Button size="sm" variant="outline" onClick={() => void refetch()} disabled={isFetching}>
             Retry
           </Button>
@@ -124,11 +127,8 @@ export function AgentComputeView({
         inert={isPlaceholderData}
         className="transition-opacity inert:opacity-60"
       >
-        {data ? (
-          <Charts key={range} points={data.points} />
-        ) : (
-          data === undefined && !isError && <ChartSkeletons />
-        )}
+        {data && <Charts key={range} points={data.points} />}
+        {!data && !message && <ChartSkeletons />}
       </div>
     </div>
   )

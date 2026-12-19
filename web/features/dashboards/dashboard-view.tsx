@@ -52,13 +52,10 @@ import {
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { RequestError } from "@/components/request-error"
 
-const DashboardChart = dynamic(
-  () => import("./dashboard-chart").then((module) => module.DashboardChart),
-  {
-    loading: () => <DashboardWidgetBodySkeleton />,
-    ssr: false,
-  }
-)
+const DashboardChart = dynamic(() => import("./dashboard-chart"), {
+  loading: DashboardWidgetBodySkeleton,
+  ssr: false,
+})
 
 export function DashboardView({
   dashboard,
@@ -401,26 +398,23 @@ function DashboardTable({
     () =>
       widget.columns.map((column, index) => ({
         id: column.name,
-        accessorFn: (row) => row.cells.at(index)?.[column.type],
+        accessorFn: (row) => row.cells[index]?.[column.type],
         header: column.label,
         enableSorting: column.sortable,
         cell: ({ row }) => {
+          const cell = row.original.cells[index]
+          if (!cell) return <EmptyValue />
           switch (column.type) {
             case "text":
-              return row.original.cells.at(index)?.text || <EmptyValue />
-            case "number": {
-              const value = row.original.cells.at(index)?.number
-              return value === undefined ? <EmptyValue /> : value.toLocaleString("en-US")
-            }
-            case "boolean": {
-              const value = row.original.cells.at(index)?.boolean
-              if (value === undefined) return <EmptyValue />
-              return value ? "True" : "False"
-            }
-            case "datetime": {
-              const value = row.original.cells.at(index)?.datetime
-              return value === undefined ? <EmptyValue /> : <RelativeDateTime value={value} />
-            }
+              return cell.text || <EmptyValue />
+            case "number":
+              return cell.number?.toLocaleString("en-US") ?? <EmptyValue />
+            case "boolean":
+              if (cell.boolean === undefined) return <EmptyValue />
+              return cell.boolean ? "True" : "False"
+            case "datetime":
+              if (cell.datetime === undefined) return <EmptyValue />
+              return <RelativeDateTime value={cell.datetime} />
           }
         },
       })),

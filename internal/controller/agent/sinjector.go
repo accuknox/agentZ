@@ -31,9 +31,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/networkpolicy"
@@ -45,38 +43,46 @@ const sinjectorProvisionInterval = 15 * time.Minute
 
 var errOpenBaoUnconfigured = errors.New("openbao provisioner is not configured")
 
-func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, allowedHosts []string) error {
+func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, allowedHosts []string) (*appsv1.Deployment, error) {
 	hosts, err := sandboxutil.ParseHostList(allowedHosts)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	sipLabels := sinjectorLabels(agt)
 	sipName := sinjectorName(agt)
 	if err := r.reconcileServiceAccount(ctx, agt, sipName, sipLabels); err != nil {
-		return err
+		return nil, err
 	}
 	if err := r.reconcileSinjectorAccess(ctx, agt); err != nil {
-		return err
+		return nil, err
 	}
 	if r.Bao == nil {
-		return errOpenBaoUnconfigured
+		return nil, errOpenBaoUnconfigured
 	}
 	opts := sinjectorOpenBaoOptions(agt)
 	last, ok := r.provisioned.Load(opts)
 	if !ok || time.Since(last.(time.Time)) >= sinjectorProvisionInterval {
 		if err := r.Bao.ProvisionSinjector(ctx, r.Config, opts); err != nil {
-			return err
+			return nil, err
 		}
 		r.provisioned.Store(opts, time.Now())
 	}
 
 	if err := r.reconcileSinjectorService(ctx, agt); err != nil {
-		return err
+		return nil, err
 	}
-	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas, hosts); err != nil {
-		return err
+	desired := r.buildSinjectorDeployment(agt, tier, replicas, hosts)
+	dep, err := r.applyDeployment(ctx, agt, desired, corev1.TLSCertKey)
+	if err != nil {
+		return nil, fmt.Errorf("create or patch sinjector deployment: %w", err)
 	}
-	return r.reconcileSinjectorPolicy(ctx, agt, hosts)
+	if err := r.reconcileSinjectorPolicy(ctx, agt, hosts); err != nil {
+		return nil, err
+	}
+	if replicas > 0 && !deploymentReady(dep) {
+		return dep, podCreateFailure(dep)
+	}
+	return dep, nil
 }
 
 func (r *Reconciler) cleanupSinjector(ctx context.Context, agt *agentzv1alpha1.Agent) error {
@@ -174,15 +180,6 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 	})
 }
 
-func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host) error {
-	desired := r.buildSinjectorDeployment(agt, tier, replicas, hosts)
-	_, err := r.applyDeployment(ctx, agt, desired, corev1.TLSCertKey)
-	if err != nil {
-		return fmt.Errorf("create or patch sinjector deployment: %w", err)
-	}
-	return nil
-}
-
 func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1alpha1.Agent) error {
 	name := sinjectorName(agt)
 	role := &rbacv1.Role{
@@ -224,9 +221,7 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 	}
 	return r.apply(ctx, agt, policy, sinjectorLabels(agt), func() error {
 		policy.Spec = &ciliumapi.Rule{
-			EndpointSelector: ciliumapi.NewESFromLabels(
-				networkpolicy.PodLabel(sinjectorLabel, agt.Name),
-			),
+			EndpointSelector: ciliumapi.NewESFromLabels(networkpolicy.PodLabel(sinjectorLabel, agt.Name)),
 			Ingress: []ciliumapi.IngressRule{
 				networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{
 					networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name),
@@ -333,17 +328,4 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 		},
 		Spec: spec,
 	}
-}
-
-func (r *Reconciler) sinjectorReady(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
-	dep := &appsv1.Deployment{}
-	depKey := types.NamespacedName{Name: sinjectorName(agt), Namespace: agt.Namespace}
-	err := r.Get(ctx, depKey, dep)
-	if err != nil {
-		return false, client.IgnoreNotFound(err)
-	}
-	if dep.Status.ReadyReplicas > 0 {
-		return true, nil
-	}
-	return false, podCreateFailure(dep)
 }

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
-	appsv1 "k8s.io/api/apps/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/networkpolicy"
@@ -13,6 +12,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// TestSinjectorPolicy limits proxy access to the agent and its workers.
 func TestSinjectorPolicy(t *testing.T) {
 	t.Parallel()
 	agt := testAgent(agentzv1alpha1.AgentSpec{})
@@ -56,13 +56,9 @@ func TestSinjectorRolloutAnnotationSurvivesReconcile(t *testing.T) {
 	agt := testAgent(agentzv1alpha1.AgentSpec{})
 	agt.Annotations = map[string]string{"agent.example/keep": "yes"}
 	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{}, agt)
-	tier := agentzv1alpha1.TierSpec{}
-	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil); err != nil {
-		t.Fatal(err)
-	}
-	key := client.ObjectKey{Namespace: agt.Namespace, Name: sinjectorName(agt)}
-	dep := &appsv1.Deployment{}
-	if err := r.Get(t.Context(), key, dep); err != nil {
+	r.Bao = &fakeBao{}
+	dep, err := r.reconcileSinjector(t.Context(), agt, tiers.Free, 1, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	const restartedAt = "2026-12-14T06:10:36Z"
@@ -70,10 +66,8 @@ func TestSinjectorRolloutAnnotationSurvivesReconcile(t *testing.T) {
 	if err := r.Update(t.Context(), dep); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Get(t.Context(), key, dep); err != nil {
+	dep, err = r.reconcileSinjector(t.Context(), agt, tiers.Free, 1, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	got := dep.Spec.Template.Annotations["kubectl.kubernetes.io/restartedAt"]

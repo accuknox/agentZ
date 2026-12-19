@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -13,7 +14,6 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -106,15 +106,6 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 			}},
 		},
 	)
-	pod.InitContainers = append(pod.InitContainers, corev1.Container{
-		Name:            "browser-profile",
-		Image:           r.Config.BrowserImage,
-		ImagePullPolicy: corev1.PullIfNotPresent,
-		Command:         []string{"node", "-e", "require('node:fs').mkdirSync('/pvc/browser', {recursive:true,mode:448})"},
-		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
-		SecurityContext: ctrlutil.RestrictedContainer(new(true), new(agentRuntimeUID), nil),
-		VolumeMounts:    []corev1.VolumeMount{{Name: agentClaimVolume, MountPath: claimRootMount}},
-	})
 	agent := &pod.Containers[0]
 	agent.Env = append(agent.Env, corev1.EnvVar{
 		Name:  "AGENTZ_BROWSER_TOKEN_PATH",
@@ -125,9 +116,6 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 		MountPath: tokenDir,
 		ReadOnly:  true,
 	})
-	health := corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{
-		"node", "-e", "fetch('http://127.0.0.1:4098/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
-	}}}
 	seccomp := &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
 	if r.Config.BrowserSeccompProfile != "" {
 		seccomp = &corev1.SeccompProfile{
@@ -163,15 +151,28 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 			{Name: "browser-shm", MountPath: "/dev/shm"},
 		},
 		ReadinessProbe: &corev1.Probe{
-			ProbeHandler:   health,
+			ProbeHandler:   browserHealth(1),
 			PeriodSeconds:  10,
 			TimeoutSeconds: 3,
 		},
 		StartupProbe: &corev1.Probe{
-			ProbeHandler:     health,
-			PeriodSeconds:    5,
+			ProbeHandler:     browserHealth(10),
+			PeriodSeconds:    1,
 			TimeoutSeconds:   3,
-			FailureThreshold: 30,
+			FailureThreshold: 150,
 		},
 	})
+}
+
+func browserHealth(attempts int) corev1.ProbeHandler {
+	return corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{
+		"node", "--input-type=module", "-e", `
+import { setTimeout as wait } from "node:timers/promises"
+for (let remaining = Number(process.argv[1]); remaining > 0; remaining--) {
+    const response = await fetch("http://127.0.0.1:4098/health").catch(() => undefined)
+    if (response?.ok) process.exit(0)
+    if (remaining > 1) await wait(100)
+}
+process.exit(1)`, strconv.Itoa(attempts),
+	}}}
 }

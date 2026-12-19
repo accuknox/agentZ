@@ -64,6 +64,7 @@ type activityQueries struct {
 	activity gatewaydb.GatewayAgentActivityRow
 }
 
+// GatewayAgentActivity reports the stored activity for this test.
 func (q *activityQueries) GatewayAgentActivity(context.Context, gatewaydb.GatewayAgentActivityParams) (gatewaydb.GatewayAgentActivityRow, error) {
 	return q.activity, nil
 }
@@ -286,14 +287,20 @@ func TestStoppingAgentGetsNoWork(t *testing.T) {
 	failNextLeaseUpdate(svc)
 
 	res := call()
-	if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), apiutil.AgentUnreachableCode) {
+	unreachable := strings.Contains(res.Body.String(), apiutil.AgentUnreachableCode)
+	if res.Code != http.StatusBadGateway || !unreachable {
 		t.Fatalf("failed renewal returned %d: %s", res.Code, res.Body)
 	}
+	before := leaseUpdates(svc)
 	for range 2 {
 		res := call()
-		if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), apiutil.AgentNotReadyCode) {
+		notReady := strings.Contains(res.Body.String(), apiutil.AgentNotReadyCode)
+		if res.Code != http.StatusConflict || !notReady {
 			t.Fatalf("status = %d, want %d %s: %s", res.Code, http.StatusConflict, apiutil.AgentNotReadyCode, res.Body)
 		}
+	}
+	if updates := leaseUpdates(svc) - before; updates != 1 {
+		t.Fatalf("got %d lease updates for the same wake, want 1", updates)
 	}
 	if upstream.hits.Load() != 0 {
 		t.Fatal("gateway sent work to an Agent that is stopping")
@@ -315,6 +322,7 @@ type frameConn struct {
 	r io.Reader
 }
 
+// Read supplies the scripted WebSocket frames.
 func (c frameConn) Read(p []byte) (int, error) {
 	return c.r.Read(p)
 }
@@ -532,6 +540,7 @@ func TestQueuedPromptWaitsForAgent(t *testing.T) {
 
 type failedAgentTransport struct{ err error }
 
+// RoundTrip simulates a failure at a specific point in the request.
 func (transport failedAgentTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return nil, transport.err
 }
@@ -557,6 +566,7 @@ type statusQueries struct {
 	*readinessQueries
 }
 
+// GatewayUnconfirmedRunningAgents returns the Agent while its turn is busy.
 func (q *statusQueries) GatewayUnconfirmedRunningAgents(context.Context, pgtype.Timestamptz) ([]gatewaydb.GatewayUnconfirmedRunningAgentsRow, error) {
 	if !q.busy {
 		return nil, nil
@@ -568,6 +578,7 @@ func (q *statusQueries) GatewayUnconfirmedRunningAgents(context.Context, pgtype.
 	}}, nil
 }
 
+// GatewaySyncAgentChatSessionStatuses records whether the turn is still busy.
 func (q *statusQueries) GatewaySyncAgentChatSessionStatuses(_ context.Context, arg gatewaydb.GatewaySyncAgentChatSessionStatusesParams) error {
 	q.busy = slices.Contains(arg.BusySessionIds, readinessSessionID)
 	return nil
@@ -658,13 +669,21 @@ func TestExternalClientWakesAgent(t *testing.T) {
 		t.Fatal("an event stream woke the Agent")
 	}
 
-	done := make(chan *httptest.ResponseRecorder)
-	go func() { done <- externalCall(t.Context(), svc, "/api/info") }()
+	leases := svc.kube.clientset.CoordinationV1().Leases(testWorkspaceNS)
+	events, err := leases.Watch(t.Context(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Stop()
+	ctx, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- externalCall(ctx, svc, "/api/info") }()
 	for !woken(t, svc) {
 		select {
 		case res := <-done:
 			t.Fatalf("read returned %d before the Agent woke: %s", res.Code, res.Body)
-		case <-time.After(10 * time.Millisecond):
+		case <-events.ResultChan():
 		}
 	}
 	if upstream.hits.Load() != 0 {

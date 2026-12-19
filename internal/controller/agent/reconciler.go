@@ -118,6 +118,7 @@ func (r *Reconciler) degraded(ctx context.Context, agt *agentzv1alpha1.Agent, st
 }
 
 type deploymentInputs struct {
+	claimUID     string
 	sandbox      sandboxConfig
 	tier         agentzv1alpha1.TierSpec
 	opencode     []byte
@@ -176,59 +177,51 @@ func (r *Reconciler) reconcileResources(ctx context.Context, agt *agentzv1alpha1
 	if err := r.reconcileService(ctx, agt); err != nil {
 		return r.degraded(ctx, agt, "reconcile service", err)
 	}
-	if err := r.reconcilePVCs(ctx, agt); err != nil {
+	cfg.claimUID, err = r.reconcileClaim(ctx, agt)
+	if err != nil {
 		return r.degraded(ctx, agt, "reconcile agent pvcs", err)
 	}
-
 	return nil
 }
 
 func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.Agent, cfg *deploymentInputs) (ctrl.Result, error) {
-	replicas, requeueAfter, err := r.reconcileActivity(ctx, agt, cfg.tier.Agents.IdleTimeout.Duration)
+	lease, err := r.activityLease(ctx, agt)
+	if err != nil {
+		return ctrl.Result{}, r.degraded(ctx, agt, "get activity lease", err)
+	}
+	// A conflicting renewal can reject the sleep mark written by reconcileActivity.
+	waking := wasAsleep(agt, lease)
+	replicas, requeueAfter, err := r.reconcileActivity(ctx, agt, lease, cfg.tier.Agents.IdleTimeout.Duration)
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile activity", err)
 	}
-	awake := replicas > 0
-	if awake {
-		retried, err := r.wakeRetried(ctx, agt)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if retried {
-			replicas, requeueAfter = 0, wakePoll
-		}
+	state := runtimeState{awake: replicas > 0, waking: waking}
+	failed := agt.Status.FailedWake()
+	retry := lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation]
+	if state.awake && failed != "" && retry == failed {
+		replicas, requeueAfter = 0, wakePoll
 	}
 
-	err = r.reconcileSinjector(ctx, agt, cfg.tier, replicas, cfg.sandbox.AllowedHosts)
+	state.proxy, err = r.reconcileSinjector(ctx, agt, cfg.tier, replicas, cfg.sandbox.AllowedHosts)
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile sinjector", err)
 	}
-	if replicas > 0 {
-		ready, err := r.sinjectorReady(ctx, agt)
-		if err != nil {
-			return ctrl.Result{}, r.degraded(ctx, agt, "check sinjector readiness", err)
-		}
-		if !ready {
-			_, err := r.updateAgentStatus(ctx, client.ObjectKeyFromObject(agt), nil, awake)
-			if err != nil {
-				return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
-			}
-			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
-		}
+	// A rollout may resume interrupted work on startup and needs the proxy first.
+	if replicas > 0 && !deploymentReady(state.proxy) && !state.waking {
+		return r.reconcileStatus(ctx, agt, nil, state, 2*time.Second)
 	}
 
 	if err := r.reconcileEgressPolicy(ctx, agt, cfg.sandbox); err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile egress policy", err)
 	}
-	skills, err := r.reconcileSkillsJob(ctx, agt, cfg.sandbox.Skills, cfg.tier.Placement)
+	blocked, err := r.reconcileSkillsJob(ctx, agt, cfg.sandbox.Skills, cfg.tier.Placement)
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile skills job", err)
 	}
 
-	hash := configHash(cfg.opencode, cfg.instructions, agt.Spec.Env, cfg.sandbox, agt.Spec.Tools)
 	// The sync Job writes into the Agent's ReadWriteOnce claim. Scaling to
 	// zero frees the claim and keeps the template's environment.
-	if skills != nil {
+	if blocked != nil {
 		replicas = 0
 	}
 	if replicas > 0 {
@@ -240,26 +233,22 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 			replicas, requeueAfter = 0, wakePoll
 		}
 	}
-	if replicas > 0 {
-		if err := r.markAwake(ctx, agt); err != nil {
-			return ctrl.Result{}, err
-		}
-	}
-	environment, err := r.reconcileDeployment(ctx, agt, cfg.tier, replicas, awake, hash, cfg.sandbox)
+	state.agent, err = r.reconcileDeployment(ctx, agt, cfg, replicas, state.awake)
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile deployment", err)
 	}
 
-	if environment != "" && cfg.sandbox.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
+	switch {
+	case state.agent == nil:
+		blocked = environmentBlocker(cfg.sandbox.EnvironmentReady)
+	case cfg.sandbox.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding:
+		environment := deploymentEnvironment(state.agent)
 		if err := r.reconcileSteps(ctx, agt, cfg.tier, cfg.sandbox, environment); err != nil {
 			return ctrl.Result{}, r.degraded(ctx, agt, "reconcile steps", err)
 		}
 	}
 
-	if environment == "" {
-		skills = environmentBlocker(cfg.sandbox.EnvironmentReady)
-	}
-	return r.reconcileStatus(ctx, agt, skills, awake, requeueAfter)
+	return r.reconcileStatus(ctx, agt, blocked, state, requeueAfter)
 }
 
 func environmentBlocker(ready *metav1.Condition) *blocker {
@@ -274,8 +263,8 @@ func environmentBlocker(ready *metav1.Condition) *blocker {
 	return blocked
 }
 
-func (r *Reconciler) reconcileStatus(ctx context.Context, agt *agentzv1alpha1.Agent, blocked *blocker, awake bool, requeueAfter time.Duration) (ctrl.Result, error) {
-	waking, err := r.updateAgentStatus(ctx, client.ObjectKeyFromObject(agt), blocked, awake)
+func (r *Reconciler) reconcileStatus(ctx context.Context, agt *agentzv1alpha1.Agent, blocked *blocker, state runtimeState, requeueAfter time.Duration) (ctrl.Result, error) {
+	waking, err := r.updateAgentStatus(ctx, client.ObjectKeyFromObject(agt), blocked, state)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 	}
@@ -444,7 +433,7 @@ func agentRequests(agents []agentzv1alpha1.Agent) []reconcile.Request {
 	return requests
 }
 
-func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agent) error {
+func (r *Reconciler) reconcileClaim(ctx context.Context, agt *agentzv1alpha1.Agent) (string, error) {
 	nixPVC := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      agt.Name + "-nix",
@@ -462,10 +451,10 @@ func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agen
 		return ctrl.SetControllerReference(agt, nixPVC, r.Scheme)
 	})
 	if err != nil {
-		return fmt.Errorf("ensure agent nix pvc: %w", err)
+		return "", fmt.Errorf("ensure agent nix pvc: %w", err)
 	}
 
-	return nil
+	return string(nixPVC.UID), nil
 }
 
 func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {

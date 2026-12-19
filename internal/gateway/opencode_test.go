@@ -451,7 +451,8 @@ func TestRejectedInputReleasesMessageID(t *testing.T) {
 func TestWorkflowResultIsSynthetic(t *testing.T) {
 	service := &Service{db: database{queries: &chatQueries{}}}
 	agent := &v2Agent{messages: map[string]string{}}
-	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult), true)
+	row := chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult)
+	row, err := service.admitChatInput(t.Context(), agent, row, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,6 +460,12 @@ func TestWorkflowResultIsSynthetic(t *testing.T) {
 		t.Fatalf("prompts = %d, synthetic = %d, state = %s", len(agent.prompts), len(agent.synthetic), row.State)
 	}
 	result := agent.synthetic[0]
+	if !strings.Contains(result.Text, quietWorkflowReply) {
+		t.Fatalf("workflow prompt missing the quiet reply %q", quietWorkflowReply)
+	}
+	if strings.Contains(result.Text, "NO_UPDATE") {
+		t.Fatal("workflow prompt still requests the legacy marker")
+	}
 	if !strings.HasSuffix(result.Text, "Report ready") || *result.Delivery != "queue" {
 		t.Fatalf("synthetic = %q via %v", result.Text, *result.Delivery)
 	}

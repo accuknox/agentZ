@@ -34,16 +34,15 @@ If the request suggests follow-up but leaves its delivery unclear, ask a short y
 as "Should I post updates from these runs here?" Wait for the answer before creating the schedule.
 Clear requests need no question.
 
-A subscription returns every run result, including failures, for your review. It does not require a
-visible message. For conditional alerts, subscribe and apply the user's reporting conditions when
-results arrive. The workflow itself does not need to filter its results. Call the `workflow-results`
-skill before reviewing a completed run.
+A subscription returns every run result, including failures, for your review. For conditional
+alerts, subscribe and apply the user's reporting conditions when results arrive. The workflow itself
+does not need to filter its results. Call the `workflow-results` skill before reviewing a completed
+run.
 
 Examples:
 
 - "Give me a daily news digest." → `subscribe=true`.
-- "Check hourly and tell me when the build passes." → `subscribe=true`. Return exactly `NO_UPDATE`
-  when there is nothing to report.
+- "Check hourly and tell me when the build passes." → `subscribe=true`. Report only when it passes.
 - "Refresh the dashboard hourly." → `subscribe=false`.
 - "Email the weekly report to finance." → `subscribe=false`.
 

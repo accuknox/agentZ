@@ -155,6 +155,8 @@ func (s *Service) guardChat(r *http.Request, access resourceAccess, route *openc
 //go:embed prompts/workflow-notification.md
 var workflowNotificationInstruction string
 
+const quietWorkflowReply = "Nothing new to report from this run."
+
 func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAccess, row gatewaydb.ChatInput) error {
 	if row.State == string(gatewayapi.ChatInputStateFailed) {
 		_, err := s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
@@ -185,102 +187,78 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	if err != nil {
 		return err
 	}
-	result, err := readNotification(history, row.MessageID)
+	outcome, err := readNotification(history, row.MessageID, row.Origin)
 	if err != nil {
 		return err
 	}
-	if result.failed {
-		_, err = s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
-			ID:    row.ID,
-			Error: "The agent could not process the results.",
-		})
-		return err
+	unconfirmed := outcome == "" || outcome == gatewaydb.ChatBackgroundOutcomeCanceled
+	if unconfirmed && time.Since(row.UpdatedAt) < time.Minute {
+		return nil
 	}
-	if !result.terminal {
-		if time.Since(row.UpdatedAt) < time.Minute {
-			return nil
-		}
-		if result.superseded {
-			_, err = s.db.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
-				ID: row.ID,
-				Outcome: gatewaydb.NullChatBackgroundOutcome{
-					ChatBackgroundOutcome: gatewaydb.ChatBackgroundOutcomeCanceled,
-					Valid:                 true,
-				},
-			})
-			return err
+	if outcome == "" || outcome == gatewaydb.ChatBackgroundOutcomeFailed {
+		message := "The agent could not process the results."
+		if outcome == "" {
+			message = "The agent did not confirm processing the results. They will not be sent again automatically."
 		}
 		_, err = s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
-			Error: "The agent did not confirm processing the results. They will not be sent again automatically.",
+			Error: message,
 		})
 		return err
-	}
-	outcome := gatewaydb.ChatBackgroundOutcomeUpdate
-	text := strings.TrimSpace(result.text)
-	if text == "NO_UPDATE" || strings.HasSuffix(text, "\nNO_UPDATE") {
-		outcome = gatewaydb.ChatBackgroundOutcomeQuiet
 	}
 	_, err = s.db.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
 		ID:      row.ID,
 		Outcome: gatewaydb.NullChatBackgroundOutcome{ChatBackgroundOutcome: outcome, Valid: true},
 	})
-	if err == nil {
+	if err == nil && outcome != gatewaydb.ChatBackgroundOutcomeCanceled {
 		s.notifyChatInput(ctx, row)
 	}
 	return err
 }
 
-// notification records the outcome of a background turn in the session history.
-type notification struct {
-	superseded bool
-	terminal   bool
-	// failed is set by the turn's outcome, not by an interrupted step. The
-	// turn of an agent restart continues after it.
-	failed bool
-	text   string
-}
-
-func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string) (notification, error) {
-	var result notification
-	started := false
+// readNotification returns the outcome of one background turn. An empty outcome
+// means OpenCode has not confirmed delivery yet.
+func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string, origin gatewaydb.ChatInputOrigin) (gatewaydb.ChatBackgroundOutcome, error) {
+	var outcome gatewaydb.ChatBackgroundOutcome
 	var text strings.Builder
+	var started, superseded bool
 	for _, message := range history {
+		if superseded {
+			break
+		}
 		kind, err := message.Discriminator()
 		if err != nil {
-			return result, err
+			return "", err
 		}
 		switch {
-		case !started:
-			if kind == "synthetic" {
-				synthetic, err := message.AsOpencodeSessionMessageSynthetic()
-				if err != nil {
-					return result, err
-				}
-				started = synthetic.Id == id
-			}
-		case result.superseded:
-		case kind == "user":
-			result.superseded = true
 		case kind == "synthetic":
-			// Other AgentZ inputs supersede the notification. OpenCode's own
-			// synthetic messages, such as sub-agent results, continue its run.
 			synthetic, err := message.AsOpencodeSessionMessageSynthetic()
 			if err != nil {
-				return result, err
+				return "", err
 			}
-			result.superseded = synthetic.Metadata != nil && (*synthetic.Metadata)[opencodeInputMetadataKey] != nil
+			if !started {
+				started = synthetic.Id == id
+				continue
+			}
+			// OpenCode's own synthetic messages, such as sub-agent results, continue the turn.
+			superseded = synthetic.Metadata != nil && (*synthetic.Metadata)[opencodeInputMetadataKey] != nil
+		case !started:
+			continue
+		case kind == "user":
+			superseded = true
 		case kind == "idle":
 			idle, err := message.AsOpencodeSessionMessageIdle()
 			if err != nil {
-				return result, err
+				return "", err
 			}
-			result.failed = idle.Outcome != gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded
-			result.terminal = result.terminal || result.failed
+			// Replaying an admitted input can append a successful idle event without a new reply.
+			if idle.Outcome != gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded {
+				return gatewaydb.ChatBackgroundOutcomeFailed, nil
+			}
 		case kind == "assistant":
 			assistant, err := message.AsOpencodeSessionMessageAssistant()
 			if err != nil {
-				return result, err
+				return "", err
 			}
 			finish := assistant.Finish
 			if assistant.Time.Completed == nil || finish == nil {
@@ -294,25 +272,33 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 				// Without an idle outcome it does not confirm delivery.
 				continue
 			}
-			result.terminal = true
+			outcome = gatewaydb.ChatBackgroundOutcomeUpdate
 			for _, item := range assistant.Content {
 				kind, err := item.Discriminator()
 				if err != nil {
-					return result, err
+					return "", err
 				}
 				if kind != "text" {
 					continue
 				}
 				value, err := item.AsOpencodeSessionMessageAssistantText()
 				if err != nil {
-					return result, err
+					return "", err
 				}
 				text.WriteString(value.Text)
 			}
 		}
 	}
-	result.text = text.String()
-	return result, nil
+	if outcome == "" && superseded {
+		return gatewaydb.ChatBackgroundOutcomeCanceled, nil
+	}
+	if origin == gatewaydb.ChatInputOriginWorkflowResult {
+		switch strings.TrimSpace(text.String()) {
+		case quietWorkflowReply, "NO_UPDATE": // Older prompts may still be in flight.
+			return gatewaydb.ChatBackgroundOutcomeQuiet, nil
+		}
+	}
+	return outcome, nil
 }
 
 // authorizeWorkflowDelivery returns pgx.ErrNoRows for confirmed denial. Other failures remain retryable.

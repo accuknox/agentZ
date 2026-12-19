@@ -182,7 +182,7 @@ func TestAgentPodsKubernetesAccepts(t *testing.T) {
 				Resources: tc.override,
 				Browser:   agentzv1alpha1.BrowserConfig{Enabled: tc.browser},
 			})
-			_, err := r.reconcileDeployment(t.Context(), agt, freeTier(t, r), 1, "hash", sandboxConfig{Environment: testEnvironment})
+			_, err := r.reconcileDeployment(t.Context(), agt, freeTier(t, r), 1, true, "hash", sandboxConfig{Environment: testEnvironment})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -235,7 +235,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 		"agent": {
 			deployment: "agent",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				_, err := r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", sandboxConfig{Environment: testEnvironment})
+				_, err := r.reconcileDeployment(t.Context(), agt, tier, 1, true, "hash", sandboxConfig{Environment: testEnvironment})
 				return err
 			},
 		},
@@ -345,7 +345,7 @@ func TestOpenCodeServerCredential(t *testing.T) {
 		t.Fatalf("service config %q does not hold the password: %v", secret.Data[opencodeServiceKey], err)
 	}
 
-	_, err = r.reconcileDeployment(t.Context(), agt, agentzv1alpha1.TierSpec{}, 1, "hash", sandboxConfig{Environment: testEnvironment})
+	_, err = r.reconcileDeployment(t.Context(), agt, agentzv1alpha1.TierSpec{}, 1, true, "hash", sandboxConfig{Environment: testEnvironment})
 	if err != nil {
 		t.Fatal(err)
 	}

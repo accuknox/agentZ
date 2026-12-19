@@ -179,7 +179,7 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 // a new environment builds, or after its build fails, the Deployment keeps the
 // environment it already runs. It returns the environment the Agent runs on,
 // or "" when there is none yet.
-func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hash string, envCfg sandboxConfig) (string, error) {
+func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, awake bool, hash string, envCfg sandboxConfig) (string, error) {
 	current := &appsv1.Deployment{}
 	err := r.Get(ctx, client.ObjectKeyFromObject(agt), current)
 	if err != nil && !apierr.IsNotFound(err) {
@@ -198,7 +198,10 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 		return "", nil
 	}
 
-	current, err = r.applyDeployment(ctx, agt, r.buildDeployment(agt, tier, replicas, hash, envCfg, environment))
+	desired := r.buildDeployment(agt, tier, replicas, hash, envCfg, environment)
+	// Zero replicas can also mean a skills sync or a wake retry.
+	desired.Labels["agentz.accuknox.com/asleep"] = strconv.FormatBool(!awake)
+	current, err = r.applyDeployment(ctx, agt, desired)
 	if err != nil {
 		return "", fmt.Errorf("create or patch deployment: %w", err)
 	}

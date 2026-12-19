@@ -31,6 +31,10 @@ var gatewayServeCmd = &cli.Command{
 			Usage: "Entra resource application ID. Setting it enables Copilot Studio",
 		},
 		&cli.StringFlag{
+			Name:  "prometheus-url",
+			Usage: "Private Prometheus service URL for agent compute metrics",
+		},
+		&cli.StringFlag{
 			Name:  "guardrail-stub-url",
 			Usage: "Private completion stub URL used by guardrail evaluations",
 		},
@@ -194,6 +198,7 @@ var gatewayServeCmd = &cli.Command{
 	Action: func(ctx context.Context, c *cli.Command) error {
 		return gateway.Serve(ctx, gateway.Config{
 			Addr:                           c.String("addr"),
+			PrometheusURL:                  c.String("prometheus-url"),
 			OpenCodeAddr:                   c.String("opencode-addr"),
 			CodingGitHubClientID:           c.String("coding-github-client-id"),
 			CodingGitHubClientSecret:       c.String("coding-github-client-secret"),

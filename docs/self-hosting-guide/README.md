@@ -737,3 +737,15 @@ kubectl get deployments,pods,ingress -n agentz-system
 ```
 
 Open `https://${AGENTZ_HOST}/signup` and register with `ADMIN_EMAIL`.
+
+## Enable agent Compute history (optional)
+
+```bash
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
+  --version 96.8.1 --namespace agentz-system \
+  -f docs/self-hosting-guide/kube-prometheus-stack-values.yaml --wait --timeout 10m
+```
+
+In `agentz-values.yaml`, set `gateway.config.prometheusURL` to
+`http://kube-prometheus-stack-prometheus:9090` and rerun the [AgentZ Helm command](#install-agentz).

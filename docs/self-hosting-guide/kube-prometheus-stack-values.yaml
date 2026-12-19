@@ -1,0 +1,143 @@
+alertmanager:
+  enabled: false
+grafana:
+  enabled: false
+defaultRules:
+  create: false
+nodeExporter:
+  enabled: false
+kubeApiServer:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+coreDns:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+prometheusOperator:
+  namespaces:
+    releaseNamespace: true
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+  serviceMonitor:
+    selfMonitor: false
+
+prometheus:
+  serviceMonitor:
+    selfMonitor: false
+  prometheusSpec:
+    scrapeInterval: 15s
+    retention: 24h
+    retentionSize: 4GB
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          accessModes: [ReadWriteOnce]
+          resources:
+            requests:
+              storage: 5Gi
+
+kubelet:
+  serviceMonitor:
+    probes: false
+    metricRelabelings:
+    - action: keep
+      sourceLabels: [__name__, namespace]
+      regex: kubelet_volume_stats_(used|capacity)_bytes;ws-.+
+    cAdvisorInterval: 10s
+    cAdvisorMetricRelabelings:
+    - action: keep
+      sourceLabels: [namespace]
+      regex: ws-.+
+    # CPU and memory come from the pod cgroup. Network counters can carry a pause image.
+    - action: keep
+      sourceLabels: [__name__, container, image]
+      regex: container_(cpu_usage_seconds_total|memory_working_set_bytes);;|container_network_(receive|transmit)_bytes_total;.*
+
+kube-state-metrics:
+  collectors: [pods, deployments]
+  metricLabelsAllowlist:
+  - deployments=[agentz.accuknox.com/asleep]
+  metricAllowlist:
+  - kube_deployment_labels
+  - kube_pod_owner
+  - kube_pod_container_status_restarts_total
+  - kube_pod_container_status_last_terminated_timestamp
+  - kube_pod_container_status_last_terminated_reason
+  prometheus:
+    monitor:
+      metricRelabelings:
+      - action: drop
+        sourceLabels: [__name__, label_agentz_accuknox_com_asleep]
+        regex: kube_deployment_labels;(|false)
+      - action: keep
+        sourceLabels: [namespace]
+        regex: ws-.+
+
+kubeScheduler:
+  serviceMonitor:
+    relabelings:
+    - action: drop
+      sourceLabels: [__metrics_path__]
+      regex: /metrics
+    resource:
+      enabled: true
+      # Keep the workload's labels instead of the scheduler's discovery labels.
+      relabelings:
+      - action: labeldrop
+        regex: namespace|pod
+      metricRelabelings:
+      - action: keep
+        sourceLabels: [__name__, namespace]
+        regex: kube_pod_resource_limit;ws-.+
+
+extraManifests:
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: prometheus-operator
+  spec:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/instance: kube-prometheus-stack
+        app.kubernetes.io/component: prometheus-operator
+    policyTypes: [Ingress]
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: prometheus
+  spec:
+    podSelector:
+      matchLabels:
+        operator.prometheus.io/name: kube-prometheus-stack-prometheus
+    policyTypes: [Ingress]
+    ingress:
+    - from:
+      - podSelector:
+          matchLabels:
+            app.kubernetes.io/instance: agentz
+            app.kubernetes.io/name: gateway
+      ports:
+      - port: 9090
+- apiVersion: networking.k8s.io/v1
+  kind: NetworkPolicy
+  metadata:
+    name: kube-state-metrics
+  spec:
+    podSelector:
+      matchLabels:
+        app.kubernetes.io/name: kube-state-metrics
+        app.kubernetes.io/instance: kube-prometheus-stack
+    policyTypes: [Ingress]
+    ingress:
+    - from:
+      - podSelector:
+          matchLabels:
+            operator.prometheus.io/name: kube-prometheus-stack-prometheus
+      ports:
+      - port: 8080

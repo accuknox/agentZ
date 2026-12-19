@@ -1,11 +1,15 @@
 import type { Dashboard, DashboardWidget, DashboardWidgetWidth } from "@/lib/gateway/client"
+import { cn } from "@/lib/utils"
 import { Skeleton } from "@/components/ui/skeleton"
 
-export const dashboardWidgetWidthClasses = {
+const dashboardWidgetWidthClasses = {
   full: "col-span-12",
-  half: "col-span-12 lg:col-span-6",
-  third: "col-span-12 md:col-span-6 xl:col-span-4",
+  half: "col-span-12 @xl:col-span-6",
+  third: "col-span-12 @xl:col-span-6 @min-[60rem]:col-span-4",
 } satisfies Record<DashboardWidgetWidth, string>
+
+export const dashboardGridClass =
+  "metrics-palette @container mx-3.5 grid grid-cols-12 gap-px overflow-clip tabular-nums sm:mx-6"
 
 export function DashboardSkeleton({ dashboard }: { dashboard?: Dashboard }) {
   return (
@@ -19,33 +23,51 @@ export function DashboardSkeleton({ dashboard }: { dashboard?: Dashboard }) {
           <Skeleton className="size-7" />
         </div>
       </div>
-      <div className="grid grid-cols-12 gap-2 bg-muted/30 p-2">
+      <div className={dashboardGridClass}>
         {dashboard?.widgets.map((widget) => (
-          <DashboardWidgetSkeleton key={widget.name} widget={widget} />
-        )) ?? <DashboardWidgetSkeleton />}
+          <DashboardWidgetFrame key={widget.name} widget={widget} />
+        )) ?? <DashboardWidgetFrame />}
       </div>
     </div>
   )
 }
 
-function DashboardWidgetSkeleton({ widget }: { widget?: DashboardWidget }) {
+export function DashboardWidgetFrame({
+  widget,
+  children,
+  pending = true,
+}: {
+  widget?: DashboardWidget
+  children?: React.ReactNode
+  pending?: boolean
+}) {
   return (
     <section
-      className={`${widget?.kind === "gauge" ? "h-56" : "h-80"} flex min-w-0 flex-col overflow-hidden rounded-lg border bg-card ${dashboardWidgetWidthClasses[widget?.width ?? "full"]}`}
+      aria-busy={pending}
+      aria-label={widget?.title}
+      className={cn(
+        "flex h-75 min-w-0 flex-col overflow-hidden shadow-[-1px_-1px_var(--border)] @xl:px-5.5 @xl:py-1.25",
+        widget?.kind !== "scatter" && "[content-visibility:auto]",
+        dashboardWidgetWidthClasses[widget?.width ?? "full"]
+      )}
     >
-      <header className="flex h-11 shrink-0 items-center border-b px-4">
-        <h2 className="truncate text-sm font-medium">
+      <header className="flex h-12 shrink-0 items-center">
+        <h2 className="truncate text-sm font-semibold" title={widget?.title}>
           {widget?.title ?? <Skeleton className="h-4 w-32" />}
         </h2>
       </header>
-      <div className="min-h-0 min-w-0 flex-1">
-        {widget?.kind === "table" ? (
-          <DashboardTableSkeleton columnCount={widget.columns.length} />
-        ) : (
-          <div className="h-full p-3">
-            <DashboardWidgetBodySkeleton />
-          </div>
+      <div
+        className={cn(
+          "min-h-0 min-w-0 flex-1 overflow-auto",
+          widget?.kind !== "table" && "pt-1 pb-4"
         )}
+      >
+        {children ??
+          (widget?.kind === "table" ? (
+            <DashboardTableSkeleton columnCount={widget.columns.length} />
+          ) : (
+            <DashboardWidgetBodySkeleton />
+          ))}
       </div>
     </section>
   )
@@ -88,7 +110,7 @@ export function DashboardWidgetBodySkeleton() {
 export function DashboardTableSkeleton({ columnCount }: { columnCount: number }) {
   return (
     <div aria-hidden="true" className="flex h-full min-w-0 flex-col overflow-hidden">
-      <div className="flex h-8 shrink-0 border-b">
+      <div className="flex h-9 shrink-0 border-b">
         {Array.from({ length: columnCount }, (_, column) => (
           <div className="flex min-w-32 flex-1 items-center px-4" key={column}>
             <Skeleton className="h-3 w-20" />
@@ -106,7 +128,7 @@ export function DashboardTableSkeleton({ columnCount }: { columnCount: number })
           </div>
         ))}
       </div>
-      <div className="flex h-14 shrink-0 items-center justify-end gap-2 px-2">
+      <div className="flex h-11 shrink-0 items-center justify-end gap-2 px-2">
         <Skeleton className="h-7 w-20" />
         <Skeleton className="h-7 w-16" />
       </div>

@@ -1640,6 +1640,40 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/agent/{agentName}/compute:
+    get:
+      operationId: getAgentCompute
+      summary: Read resource usage without waking the agent.
+      tags: [agents]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: range
+        in: query
+        required: true
+        schema:
+          type: string
+          enum: [1h, 6h, 24h]
+      responses:
+        '200':
+          description: Rolling intervals ending at each timestamp. Missing fields mean no sample.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentCompute'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          description: Compute metrics temporarily unavailable.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+
   /api/agent/{agentName}/tools:
     get:
       operationId: listAgentTools
@@ -10235,10 +10269,43 @@ components:
           type: string
       required: [tools, resource_version, applied, status, message]
 
+    AgentCompute:
+      type: object
+      additionalProperties: false
+      required: [status, points]
+      properties:
+        status:
+          $ref: '#/components/schemas/AgentStatus'
+        points:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentComputePoint'
+
+    AgentComputePoint:
+      type: object
+      additionalProperties: false
+      required: [at]
+      properties:
+        at: {type: integer, format: int64, description: Unix seconds at the end of the interval.}
+        cpu: {type: number, format: double, description: Average CPU cores.}
+        cpu_limit: {type: number, format: double, description: Pod CPU limit in cores.}
+        memory: {type: number, format: double, description: Peak working set in bytes.}
+        memory_limit: {type: number, format: double, description: Pod memory limit in bytes.}
+        disk: {type: number, format: double, description: Persistent volume bytes used.}
+        capacity: {type: number, format: double, description: Persistent volume capacity in bytes.}
+        received: {type: number, format: double, description: Incoming bytes per second.}
+        sent: {type: number, format: double, description: Outgoing bytes per second.}
+        restart: {type: boolean}
+        oom: {type: boolean}
+        sleeping: {type: boolean, description: Agent sleep observed during this interval.}
+
     AgentCapabilities:
       type: object
       additionalProperties: false
       properties:
+        compute:
+          type: boolean
+          description: Compute monitoring is configured and the caller can use the agent.
         use:
           type: boolean
         modify:
@@ -10256,6 +10323,7 @@ components:
         delete_secrets:
           type: boolean
       required:
+      - compute
       - use
       - modify
       - delete

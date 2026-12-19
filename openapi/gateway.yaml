@@ -756,6 +756,9 @@ components:
     AgentCapabilities:
       additionalProperties: false
       properties:
+        compute:
+          description: Compute monitoring is configured and the caller can use the agent.
+          type: boolean
         delete:
           type: boolean
         delete_secrets:
@@ -773,6 +776,7 @@ components:
         write_secrets:
           type: boolean
       required:
+      - compute
       - use
       - modify
       - delete
@@ -781,6 +785,68 @@ components:
       - read_secrets
       - write_secrets
       - delete_secrets
+      type: object
+    AgentCompute:
+      additionalProperties: false
+      properties:
+        points:
+          items:
+            $ref: '#/components/schemas/AgentComputePoint'
+          type: array
+        status:
+          $ref: '#/components/schemas/AgentStatus'
+      required:
+      - status
+      - points
+      type: object
+    AgentComputePoint:
+      additionalProperties: false
+      properties:
+        at:
+          description: Unix seconds at the end of the interval.
+          format: int64
+          type: integer
+        capacity:
+          description: Persistent volume capacity in bytes.
+          format: double
+          type: number
+        cpu:
+          description: Average CPU cores.
+          format: double
+          type: number
+        cpu_limit:
+          description: Pod CPU limit in cores.
+          format: double
+          type: number
+        disk:
+          description: Persistent volume bytes used.
+          format: double
+          type: number
+        memory:
+          description: Peak working set in bytes.
+          format: double
+          type: number
+        memory_limit:
+          description: Pod memory limit in bytes.
+          format: double
+          type: number
+        oom:
+          type: boolean
+        received:
+          description: Incoming bytes per second.
+          format: double
+          type: number
+        restart:
+          type: boolean
+        sent:
+          description: Outgoing bytes per second.
+          format: double
+          type: number
+        sleeping:
+          description: Agent sleep observed during this interval.
+          type: boolean
+      required:
+      - at
       type: object
     AgentFile:
       allOf:
@@ -24858,6 +24924,47 @@ paths:
       - GatewayBearer:
         - agent.use_shared
       summary: Answer a browser file chooser.
+      tags:
+      - agents
+  /api/agent/{agentName}/compute:
+    get:
+      operationId: getAgentCompute
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - in: query
+        name: range
+        required: true
+        schema:
+          enum:
+          - 1h
+          - 6h
+          - 24h
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentCompute'
+          description: Rolling intervals ending at each timestamp. Missing fields mean no sample.
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Compute metrics temporarily unavailable.
+      security:
+      - GatewayBearer:
+        - agent.use_shared
+      summary: Read resource usage without waking the agent.
       tags:
       - agents
   /api/agent/{agentName}/dashboard:

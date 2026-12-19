@@ -46,18 +46,16 @@ import { cn } from "@/lib/utils"
 import {
   DashboardTableSkeleton,
   DashboardWidgetBodySkeleton,
-  dashboardWidgetWidthClasses,
+  dashboardGridClass,
+  DashboardWidgetFrame,
 } from "./dashboard-skeleton"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { RequestError } from "@/components/request-error"
 
-const DashboardChart = dynamic(
-  () => import("./dashboard-chart").then((module) => module.DashboardChart),
-  {
-    loading: () => <DashboardWidgetBodySkeleton />,
-    ssr: false,
-  }
-)
+const DashboardChart = dynamic(() => import("./dashboard-chart"), {
+  loading: DashboardWidgetBodySkeleton,
+  ssr: false,
+})
 
 export function DashboardView({
   dashboard,
@@ -222,9 +220,9 @@ export function DashboardView({
           }}
         />
       ) : null}
-      <div className="grid grid-cols-12 gap-2 bg-muted/30 p-2">
+      <div className={dashboardGridClass}>
         {dashboard.widgets.map((widget) => (
-          <Widget
+          <DashboardWidgetCard
             key={widget.name}
             dashboard={dashboard}
             from={from}
@@ -241,7 +239,7 @@ export function DashboardView({
   )
 }
 
-function Widget({
+export const DashboardWidgetCard = React.memo(function DashboardWidgetCard({
   dashboard,
   from,
   pending,
@@ -282,34 +280,32 @@ function Widget({
       />
     )
   } else if (pending) {
-    body = <DashboardWidgetBodySkeleton />
+    body = null
   } else if (!result || result.status === "empty") {
     body = (
       <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
         No data
       </div>
     )
+  } else if (result.status !== "ok") {
+    body = <WidgetError message={result.error?.message} />
   } else {
     body = <DashboardChart widget={widget} result={result} />
   }
 
   return (
-    <section
-      aria-busy={pending}
-      className={cn(
-        "flex min-w-0 flex-col overflow-hidden rounded-lg border bg-card",
-        widget.kind === "gauge" ? "h-56" : "h-80",
-        widget.kind !== "scatter" && "[content-visibility:auto]",
-        dashboardWidgetWidthClasses[widget.width]
-      )}
-    >
-      <header className="flex h-11 shrink-0 items-center border-b px-4">
-        <h2 className="truncate text-sm font-medium">{widget.title}</h2>
-      </header>
-      <div className={cn("min-h-0 min-w-0 flex-1 overflow-auto", widget.kind !== "table" && "p-3")}>
-        {body}
-      </div>
-    </section>
+    <DashboardWidgetFrame widget={widget} pending={pending && widget.kind !== "table"}>
+      {body}
+    </DashboardWidgetFrame>
+  )
+})
+
+function WidgetError({ message }: { message?: string }) {
+  return (
+    <Alert variant="destructive" className="p-4">
+      <CircleAlert aria-hidden="true" />
+      <AlertDescription>{message ?? "Could not load widget data."}</AlertDescription>
+    </Alert>
   )
 }
 
@@ -402,26 +398,23 @@ function DashboardTable({
     () =>
       widget.columns.map((column, index) => ({
         id: column.name,
-        accessorFn: (row) => row.cells.at(index)?.[column.type],
+        accessorFn: (row) => row.cells[index]?.[column.type],
         header: column.label,
         enableSorting: column.sortable,
         cell: ({ row }) => {
+          const cell = row.original.cells[index]
+          if (!cell) return <EmptyValue />
           switch (column.type) {
             case "text":
-              return row.original.cells.at(index)?.text || <EmptyValue />
-            case "number": {
-              const value = row.original.cells.at(index)?.number
-              return value === undefined ? <EmptyValue /> : value.toLocaleString("en-US")
-            }
-            case "boolean": {
-              const value = row.original.cells.at(index)?.boolean
-              if (value === undefined) return <EmptyValue />
-              return value ? "True" : "False"
-            }
-            case "datetime": {
-              const value = row.original.cells.at(index)?.datetime
-              return value === undefined ? <EmptyValue /> : <RelativeDateTime value={value} />
-            }
+              return cell.text || <EmptyValue />
+            case "number":
+              return cell.number?.toLocaleString("en-US") ?? <EmptyValue />
+            case "boolean":
+              if (cell.boolean === undefined) return <EmptyValue />
+              return cell.boolean ? "True" : "False"
+            case "datetime":
+              if (cell.datetime === undefined) return <EmptyValue />
+              return <RelativeDateTime value={cell.datetime} />
           }
         },
       })),
@@ -474,37 +467,40 @@ function DashboardTable({
       />
     )
 
+  const next = data?.next_page_token
   return (
-    <AdminDataGrid
-      ariaLabel={widget.title}
-      className="h-full gap-0 [&_[data-slot=table-head]]:h-8 [&_[data-slot=table-head]]:px-4 [&>nav]:h-14 [&>nav]:shrink-0"
-      emptyState={
-        <div className="flex h-full items-center justify-center text-sm text-muted-foreground">
-          {query.error || data?.error ? (
-            <Alert variant="destructive" className="p-4">
-              <CircleAlert aria-hidden="true" />
-              <AlertDescription>{query.error?.message ?? data?.error?.message}</AlertDescription>
-            </Alert>
-          ) : (
-            "No data"
-          )}
-        </div>
-      }
-      layout={layout}
-      pagination={
-        data ? (
+    <div className="flex h-full flex-col" aria-busy={query.isFetching}>
+      {query.error || data?.status === "query_failed" || data?.status === "limit_exceeded" ? (
+        <WidgetError message={query.error?.message ?? data?.error?.message} />
+      ) : null}
+      <AdminDataGrid
+        ariaLabel={widget.title}
+        className="min-h-0 flex-1 gap-0"
+        tableClassName="tabular-nums [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:bg-muted [&_td]:h-9 [&_td]:text-[13px]"
+        emptyState={
+          data?.status === "empty" || data?.status === "ok" ? (
+            <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+              No data
+            </div>
+          ) : null
+        }
+        layout={layout}
+        rows={rows}
+        table={table}
+        viewportClassName="min-h-0 flex-1 overflow-y-auto"
+      />
+      {pageTokens.length > 1 || next ? (
+        <div className="py-2">
           <TablePagination
-            canGoNext={data.next_page_token !== ""}
+            page={pageTokens.length}
             canGoPrevious={pageTokens.length > 1}
-            goNext={() => setPageTokens((tokens) => [...tokens, data.next_page_token])}
-            goPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
+            canGoNext={!!next}
             pending={query.isFetching}
+            goPrevious={() => setPageTokens((tokens) => tokens.slice(0, -1))}
+            goNext={() => setPageTokens((tokens) => [...tokens, next])}
           />
-        ) : null
-      }
-      rows={rows}
-      table={table}
-      viewportClassName="min-h-0 flex-1 overflow-y-auto"
-    />
+        </div>
+      ) : null}
+    </div>
   )
 }

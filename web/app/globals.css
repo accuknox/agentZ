@@ -167,6 +167,22 @@
   --app-scrollbar-thumb-hover: color-mix(in srgb, var(--foreground) 12%, transparent);
 }
 
+.metrics-palette {
+  --chart-1: #2782ec;
+  --chart-2: #7051ef;
+  --chart-3: #dc9320;
+  --chart-4: #079e85;
+  --chart-5: #e4557c;
+}
+
+.dark .metrics-palette {
+  --chart-1: #62acff;
+  --chart-2: #a497ff;
+  --chart-3: #f3b651;
+  --chart-4: #3bd3b3;
+  --chart-5: #fc7f9d;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

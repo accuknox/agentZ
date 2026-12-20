@@ -1,60 +1,26 @@
-import { useState } from "react"
 import { Button } from "@/components/ui/button"
-import { gatewayAuthenticatedFetch, getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { Download, Eye, Keyboard, MousePointer2, X } from "lucide-react"
 import { toast } from "sonner"
 import type { useBrowser } from "./use-browser"
 
 export function BrowserControls({
-  workspaceId,
-  viewer,
   fullscreen,
   connected,
   control,
   inControl,
-  busy: pending,
+  busy,
+  uploading,
   tab,
   clearDownloads,
   downloads,
-  endpoint,
   download,
+  upload,
   takeOver,
   release,
   keyboard,
   canOperate,
   action,
 }: ReturnType<typeof useBrowser>) {
-  const [uploading, setUploading] = useState(false)
-  const busy = pending || uploading
-
-  async function upload(files: File[]) {
-    if (!files.length || !tab) return
-    if (
-      files.length > 20 ||
-      files.reduce((total, file) => total + file.size, 0) > 90 * 1024 * 1024
-    ) {
-      toast.error("Choose at most 20 files totalling 90 MiB")
-      return
-    }
-    const form = new FormData()
-    for (const file of files) form.append("files", file, file.name)
-    setUploading(true)
-    try {
-      const base = await getGatewayBaseURL()
-      const params = new URLSearchParams({ viewer, tabId: tab.id })
-      const response = await gatewayAuthenticatedFetch(`${base}${endpoint}?${params}`, {
-        method: "PUT",
-        headers: { "X-AgentZ-Workspace-ID": workspaceId },
-        body: form,
-      })
-      if (!response.ok) toast.error("Upload failed")
-    } catch {
-      toast.error("Upload failed")
-    } finally {
-      setUploading(false)
-    }
-  }
-
   const human = tab?.owner === "human"
   const recording = tab?.recording && (
     <>

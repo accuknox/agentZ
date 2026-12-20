@@ -73,7 +73,7 @@ export interface Tab {
   navigation?: AbortController
 }
 
-function context() {
+function chromium() {
   if (browser) return browser
   const chrome = new Chromium(join(root, "default"))
   chrome.once("closed", () => {
@@ -519,66 +519,62 @@ async function attach(
 }
 
 function dispatchInput(tab: Tab, stream: WebSocket, input: BrowserInput) {
+  const send = (message: object) => stream.send(JSON.stringify(message))
   const down = input.action === "down"
-  if (input.type === "resetInput") {
-    for (const key of tab.keys) dispatchInput(tab, stream, { type: "key", action: "up", key })
-    for (const button of tab.buttons)
-      dispatchInput(tab, stream, {
-        type: "mouse",
-        action: "up",
-        button,
-        x: tab.cursor.x,
-        y: tab.cursor.y,
-      })
-    return
-  }
-  if (input.type === "copy") return stream.send('{"type":"input_read_clipboard"}')
-  if (input.type === "text")
-    return stream.send(JSON.stringify({ type: "input_insert_text", text: input.text }))
-  if (input.type === "key" && input.key) {
-    if (down) tab.keys.add(input.key)
-    else tab.keys.delete(input.key)
-  }
-  const modifiers = ["Alt", "Control", "Meta", "Shift"].reduce(
-    (bits, key, index) => (tab.keys.has(key) ? bits | (1 << index) : bits),
-    0
-  )
-  if (input.type === "key") {
-    stream.send(
-      JSON.stringify({
+  const modifiers = () =>
+    ["Alt", "Control", "Meta", "Shift"].reduce(
+      (bits, key, index) => (tab.keys.has(key) ? bits | (1 << index) : bits),
+      0
+    )
+  switch (input.type) {
+    case "resetInput":
+      for (const key of tab.keys) dispatchInput(tab, stream, { type: "key", action: "up", key })
+      for (const button of tab.buttons) {
+        const { x, y } = tab.cursor
+        dispatchInput(tab, stream, { type: "mouse", action: "up", button, x, y })
+      }
+      return
+    case "copy":
+      return send({ type: "input_read_clipboard" })
+    case "text":
+      return send({ type: "input_insert_text", text: input.text })
+    case "key":
+      if (input.key && down) tab.keys.add(input.key)
+      else if (input.key) tab.keys.delete(input.key)
+      return send({
         type: "input_keyboard",
         eventType: down ? "keyDown" : "keyUp",
         key: input.key,
-        modifiers,
+        modifiers: modifiers(),
         text: down && input.key === "Enter" ? "\r" : undefined,
       })
-    )
-  } else if (input.type === "mouse" || input.type === "wheel") {
-    const button = input.button ?? "left"
-    if (down) tab.buttons.add(button)
-    if (input.action === "up") tab.buttons.delete(button)
-    let eventType = "mouseMoved"
-    if (input.type === "wheel") eventType = "mouseWheel"
-    else if (down) eventType = "mousePressed"
-    else if (input.action === "up") eventType = "mouseReleased"
-    const buttons =
-      (tab.buttons.has("left") ? 1 : 0) |
-      (tab.buttons.has("right") ? 2 : 0) |
-      (tab.buttons.has("middle") ? 4 : 0)
-    stream.send(
-      JSON.stringify({
+    case "mouse":
+    case "wheel": {
+      const button = input.button ?? "left"
+      const up = input.action === "up"
+      if (down) tab.buttons.add(button)
+      if (up) tab.buttons.delete(button)
+      let eventType = "mouseMoved"
+      if (input.type === "wheel") eventType = "mouseWheel"
+      else if (down) eventType = "mousePressed"
+      else if (up) eventType = "mouseReleased"
+      const pressed = eventType === "mousePressed" || eventType === "mouseReleased"
+      return send({
         type: "input_mouse",
         eventType,
         x: input.x,
         y: input.y,
         deltaX: input.deltaX,
         deltaY: input.deltaY,
-        modifiers,
-        button: eventType === "mouseMoved" || eventType === "mouseWheel" ? "none" : button,
-        buttons,
+        modifiers: modifiers(),
+        button: pressed ? button : "none",
+        buttons:
+          (tab.buttons.has("left") ? 1 : 0) |
+          (tab.buttons.has("right") ? 2 : 0) |
+          (tab.buttons.has("middle") ? 4 : 0),
         clickCount: input.clickCount ?? 1,
       })
-    )
+    }
   }
 }
 
@@ -603,28 +599,21 @@ async function fit(tab: Tab, { width, height }: typeof viewport) {
   tab.height = height
 }
 
-async function handoff(
-  tab: Tab,
-  viewer: string,
-  operation: "takeControl" | "releaseControl",
-  input?: BrowserRequest
-) {
-  if (operation === "takeControl") {
-    if (!tab.viewers.has(viewer)) throw new Error("Connect the browser viewer first")
-    const changed = await tab.control.begin(viewer, async () => {
-      for (const other of tabs.values()) {
-        if (other.control !== tab.control) continue
-        if (other.recording) await stopRecording(other)
-        invalidateReferences(other)
-      }
-    })
-    if (changed) publishSession(tab.control)
-    const width = input?.viewerWidth
-    const height = input?.viewerHeight
-    if (width && height && !tab.dialog)
-      await tab.control.run(viewer, () => fit(tab, { width, height }))
-    return
-  }
+async function takeControl(tab: Tab, viewer: string, width?: number, height?: number) {
+  if (!tab.viewers.has(viewer)) throw new Error("Connect the browser viewer first")
+  const changed = await tab.control.begin(viewer, async () => {
+    for (const other of tabs.values()) {
+      if (other.control !== tab.control) continue
+      if (other.recording) await stopRecording(other)
+      invalidateReferences(other)
+    }
+  })
+  if (changed) publishSession(tab.control)
+  if (width && height && !tab.dialog)
+    await tab.control.run(viewer, () => fit(tab, { width, height }))
+}
+
+async function releaseControl(tab: Tab, viewer: string) {
   await tab.control.release(viewer, async () => {
     for (const other of tabs.values()) {
       if (other.control !== tab.control) continue
@@ -745,7 +734,6 @@ async function runAction(
   signal: AbortSignal,
   deadline: number
 ): Promise<Partial<BrowserResult>> {
-  signal.throwIfAborted()
   const command = (action: string, params: object = {}) => driver(tab).run(action, params, signal)
   const locator = selector(tab, input.locator)
   const extra: Partial<BrowserResult> = { tabId: tab.id }
@@ -837,14 +825,13 @@ async function runAction(
       if (input.paths?.length) throw new Error("Transfer upload bytes through the file endpoint")
       await upload(tab, [], input.locator, signal)
       break
-    case "evaluate": {
+    case "evaluate":
       if (!input.expression) throw new Error("Expression is required")
       extra.value = (await command("evaluate", { script: input.expression })).result
       if (Buffer.byteLength(JSON.stringify(extra.value ?? null)) > 64000)
         throw new Error("Evaluation result exceeds 64 KB")
       break
-    }
-    case "waitFor": {
+    case "waitFor":
       if (!locator && !input.text && !input.urlIncludes)
         throw new Error("Supply at least one wait condition")
       if (locator)
@@ -867,7 +854,6 @@ async function runAction(
         })
       }
       break
-    }
     case "dialog":
       if (!tab.dialog) throw new Error("No dialog is pending")
       await command("dialog", { accept: !!input.accept, promptText: input.promptText })
@@ -900,14 +886,14 @@ function openTab(session: string, caller: string, signal: AbortSignal) {
     // A renderer with a live view can consume 256 MiB before the next action.
     if (tabs.size && process.availableMemory() < 256 * 1024 * 1024)
       throw new Error("Low browser memory. Close an unused tab or reuse an existing tab.")
-    const browser = await context()
+    const chrome = await chromium()
     signal.throwIfAborted()
-    const { targetId } = await browser.send("Target.createTarget", { url: "about:blank" })
+    const { targetId } = await chrome.send("Target.createTarget", { url: "about:blank" })
     try {
       signal.throwIfAborted()
-      return await attach(browser, targetId, session, caller)
+      return await attach(chrome, targetId, session, caller)
     } catch (error) {
-      await browser.send("Target.closeTarget", { targetId }).catch(() => {})
+      await chrome.send("Target.closeTarget", { targetId }).catch(() => {})
       throw error
     }
   })
@@ -945,14 +931,15 @@ export async function operate(
   tab.used = Date.now()
   if (input.operation === "takeControl" || input.operation === "releaseControl") {
     if (!viewer) throw new Error("A human viewer is required")
-    await handoff(tab, viewer, input.operation, input)
+    if (input.operation === "takeControl")
+      await takeControl(tab, viewer, input.viewerWidth, input.viewerHeight)
+    else await releaseControl(tab, viewer)
     return result(session, caller, { tabId: tab.id })
   }
   if (!viewer && tab.caller !== caller)
     throw new Error("This tab belongs to another caller session")
   if (viewer && tab.control.viewer !== viewer) throw new Error("Take control before interacting")
   if (input.operation === "stopLoading") {
-    if (tab.control.viewer !== viewer) throw new Error("Browser is busy")
     // A navigation owns the mutation queue until it finishes. Stopping it
     // must interrupt Chromium directly instead of waiting behind it.
     await tab.cdp.send("Page.stopLoading")
@@ -1083,8 +1070,8 @@ export async function connectViewer(tab: Tab, viewer: string, ws: WebSocket) {
       if (view.frame !== undefined) stream.send(JSON.stringify({ type: "ack", seq: view.frame }))
       return
     }
-    if (input.type === "takeControl" || input.type === "releaseControl")
-      return handoff(tab, viewer, input.type).finally(publish)
+    if (input.type === "takeControl") return takeControl(tab, viewer).finally(publish)
+    if (input.type === "releaseControl") return releaseControl(tab, viewer).finally(publish)
     if (tab.dialog || tab.control.viewer !== viewer || !tab.control.ready(viewer)) return
     tab.used = Date.now()
     dispatchInput(tab, stream, input)

@@ -129,15 +129,11 @@ export function TimelineRowView({
 }) {
   const { previewFile } = useFileWorkspace()
   const { sessionId } = useChatContext()
-  const agent = {
-    name: agentName,
-    workspaceId,
-    openFile: useCallback(
-      (path: string, name: string) => previewFile(agentName, { name, path }),
-      [agentName, previewFile]
-    ),
-    chat: sessionId,
-  }
+  const openFile = useCallback(
+    (path: string, name: string) => previewFile(agentName, { name, path }),
+    [agentName, previewFile]
+  )
+  const agent = { name: agentName, workspaceId, openFile, chat: sessionId }
   if (row.type !== "pending" && row.type !== "user")
     return (
       <TranscriptRow

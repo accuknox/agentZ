@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { readFile, rm } from "node:fs/promises"
+import type { IncomingMessage } from "node:http"
 import { connect } from "node:net"
+import type { Duplex } from "node:stream"
 import { setTimeout as delay } from "node:timers/promises"
 import { WebSocket, WebSocketServer } from "ws"
 import type { Chromium } from "./chromium"
@@ -9,11 +11,7 @@ import type { Chromium } from "./chromium"
 const connections = new Map<string, (socket: WebSocket) => void>()
 const relay = new WebSocketServer({ noServer: true })
 
-export function attachDriver(
-  req: import("node:http").IncomingMessage,
-  socket: import("node:stream").Duplex,
-  head: Buffer
-) {
+export function attachDriver(req: IncomingMessage, socket: Duplex, head: Buffer) {
   const accept = connections.get(req.url ?? "")
   if (!accept || req.headers.origin || req.socket.remoteAddress !== "127.0.0.1") return false
   relay.handleUpgrade(req, socket, head, accept)

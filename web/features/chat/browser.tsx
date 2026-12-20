@@ -41,12 +41,12 @@ export function Browser(props: BrowserProps) {
     wasFullscreen.current = fullscreen
   }, [fullscreen])
   const input = useRef<HTMLInputElement>(null)
-  const composingRef = useRef(false)
-  const clicksRef = useRef(1)
-  const touchRef = useRef<{ x: number; y: number; moved: boolean }>(null)
+  const composing = useRef(false)
+  const clicks = useRef(1)
+  const touch = useRef<{ x: number; y: number; moved: boolean }>(null)
   const forwardedKeys = useRef(new Set<string>())
   const resetPointer = () => {
-    touchRef.current = null
+    touch.current = null
     if (control) send({ type: "resetInput" })
   }
   return (
@@ -198,8 +198,8 @@ export function Browser(props: BrowserProps) {
                   event.currentTarget.setPointerCapture(event.pointerId)
                   if (event.pointerType === "touch") {
                     event.preventDefault()
-                    clicksRef.current = 1
-                    touchRef.current = { x: event.clientX, y: event.clientY, moved: false }
+                    clicks.current = 1
+                    touch.current = { x: event.clientX, y: event.clientY, moved: false }
                   }
                 }}
                 onMouseDown={(event) => {
@@ -207,19 +207,19 @@ export function Browser(props: BrowserProps) {
                   // Prevent the canvas's default mouse focus from stealing the
                   // textarea. Mouse events carry the browser's click count.
                   event.preventDefault()
-                  clicksRef.current = Math.max(1, Math.min(3, event.detail))
+                  clicks.current = Math.max(1, Math.min(3, event.detail))
                   send({
                     type: "mouse",
                     action: "down",
                     ...pageCoordinates(event, event.currentTarget, tab),
                     button: mouseButtons[event.button] ?? "left",
-                    clickCount: clicksRef.current,
+                    clickCount: clicks.current,
                   })
                 }}
                 onPointerMove={(event) => {
                   if (!control) return
-                  if (event.pointerType === "touch" && touchRef.current) {
-                    const previous = touchRef.current
+                  if (event.pointerType === "touch" && touch.current) {
+                    const previous = touch.current
                     const deltaX = previous.x - event.clientX
                     const deltaY = previous.y - event.clientY
                     if (Math.abs(deltaX) + Math.abs(deltaY) > 3 || previous.moved) {
@@ -230,7 +230,7 @@ export function Browser(props: BrowserProps) {
                         deltaX: (deltaX * tab.width) / rect.width,
                         deltaY: (deltaY * tab.height) / rect.height,
                       })
-                      touchRef.current = { x: event.clientX, y: event.clientY, moved: true }
+                      touch.current = { x: event.clientX, y: event.clientY, moved: true }
                     }
                     return
                   }
@@ -244,8 +244,8 @@ export function Browser(props: BrowserProps) {
                   if (!control) return
                   if (!event.currentTarget.hasPointerCapture(event.pointerId)) return
                   if (event.pointerType === "touch") {
-                    const gesture = touchRef.current
-                    touchRef.current = null
+                    const gesture = touch.current
+                    touch.current = null
                     if (!gesture || gesture.moved) return
                     send({
                       type: "mouse",
@@ -259,7 +259,7 @@ export function Browser(props: BrowserProps) {
                     action: "up",
                     ...pageCoordinates(event, event.currentTarget, tab),
                     button: mouseButtons[event.button] ?? "left",
-                    clickCount: clicksRef.current,
+                    clickCount: clicks.current,
                   })
                 }}
                 onLostPointerCapture={resetPointer}
@@ -315,7 +315,7 @@ export function Browser(props: BrowserProps) {
                 autoCorrect="off"
                 spellCheck={false}
                 onKeyDown={(event) => {
-                  if (!control || composingRef.current || event.nativeEvent.isComposing) return
+                  if (!control || composing.current || event.nativeEvent.isComposing) return
                   if (event.key === "Escape" && event.shiftKey) {
                     event.preventDefault()
                     event.currentTarget.blur()
@@ -334,11 +334,11 @@ export function Browser(props: BrowserProps) {
                   send({ type: "key", action: "down", key: event.key })
                 }}
                 onKeyUp={(event) => {
-                  if (control && !composingRef.current && forwardedKeys.current.delete(event.key))
+                  if (control && !composing.current && forwardedKeys.current.delete(event.key))
                     send({ type: "key", action: "up", key: event.key })
                 }}
                 onInput={(event) => {
-                  if (!control || composingRef.current) return
+                  if (!control || composing.current) return
                   const native = event.nativeEvent
                   if (native instanceof InputEvent && native.isComposing) return
                   if (
@@ -356,21 +356,17 @@ export function Browser(props: BrowserProps) {
                   event.currentTarget.value = inputSentinel
                 }}
                 onCompositionStart={() => {
-                  composingRef.current = true
+                  composing.current = true
                 }}
                 onCompositionEnd={(event) => {
-                  composingRef.current = false
+                  composing.current = false
                   if (control && event.data) send({ type: "text", text: event.data })
                   event.currentTarget.value = inputSentinel
                 }}
                 onPaste={(event) => {
-                  if (control) {
-                    event.preventDefault()
-                    send({
-                      type: "text",
-                      text: event.clipboardData.getData("text/plain"),
-                    })
-                  }
+                  if (!control) return
+                  event.preventDefault()
+                  send({ type: "text", text: event.clipboardData.getData("text/plain") })
                 }}
                 onCopy={(event) => {
                   if (!control) return

@@ -52,9 +52,6 @@ var reserved = append(BrowserNames(),
 // Validate rejects definitions that cannot safely register alongside runtime tools.
 // Both the gateway and webhook use it so direct Kubernetes writes have the same contract.
 func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
-	if len(tools) == 0 {
-		return nil
-	}
 	const invalidName = "use at most 64 lowercase letters, digits or underscores, starting with a letter"
 	var errs field.ErrorList
 	if len(tools) > 32 {

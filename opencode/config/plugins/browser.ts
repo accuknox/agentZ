@@ -23,35 +23,65 @@ import { ask } from "../lib/permission"
 
 const workerURL = "http://127.0.0.1:4098/"
 const maxFileBytes = 90 * 1024 * 1024
+const readOperations: BrowserRequest["operation"][] = ["status", "waitFor"]
+const observedOperations: BrowserRequest["operation"][] = [
+  "open",
+  "navigate",
+  "waitFor",
+  "dialog",
+  "click",
+  "select",
+  "press",
+  "history",
+  "reload",
+  "check",
+  "uncheck",
+]
+
+type Session = {
+  id: string
+  root: string
+  directory: string
+  exported: Map<string, string>
+}
 
 function recordingLink(path: string) {
   const href = path.split("/").map(encodeURIComponent).join("/")
   return `[Browser recording](${href.replaceAll("(", "%28").replaceAll(")", "%29")})`
 }
 
-const fields = zBrowserRequest.omit({ operation: true })
 const definitions = {
-  preview_status: ["status", "List this session's tabs, dialogs, downloads and control state.", {}],
+  preview_status: [
+    { operation: "status" },
+    "List this session's tabs, dialogs, downloads and control state.",
+    {},
+  ],
   preview_recording_start: [
-    "recordingStart",
+    { operation: "recordingStart" },
     "Start a silent 30 fps MP4 with an animated pointer and click highlights on this tab. Record only when requested. Stop before closing or handing off. Capture ends automatically on takeover, after ten minutes or near 80 MiB.",
-    { tabId: fields.shape.tabId },
+    { tabId: zBrowserRequest.shape.tabId },
   ],
   preview_recording_stop: [
-    "recordingStop",
+    { operation: "recordingStop" },
     "Finish the tab's video. Include the returned videoMarkdown verbatim in your reply so the user can play or download it.",
-    { tabId: fields.shape.tabId },
+    { tabId: zBrowserRequest.shape.tabId },
   ],
   preview_navigate: [
-    "navigate",
+    { operation: "navigate" },
     "Navigate to an HTTP(S) URL or the agent's development server port.",
-    fields.pick({ tabId: true, url: true, port: true, protocol: true, path: true, timeoutMs: true })
-      .shape,
+    zBrowserRequest.pick({
+      tabId: true,
+      url: true,
+      port: true,
+      protocol: true,
+      path: true,
+      timeoutMs: true,
+    }).shape,
   ],
   preview_snapshot: [
-    "snapshot",
+    { operation: "snapshot" },
     "Inspect the page, accessibility tree and aria-ref locators. Searches and pagination preserve references to unchanged elements. A full snapshot, navigation or control handoff resets them. includeImage=true returns an image, and save=true saves a PNG. Use text to find matching lines anywhere on the page, or pass nextOffset as offset to read more.",
-    fields.pick({
+    zBrowserRequest.pick({
       tabId: true,
       text: true,
       offset: true,
@@ -61,40 +91,49 @@ const definitions = {
     }).shape,
   ],
   preview_evaluate: [
-    "evaluate",
+    { operation: "evaluate" },
     "Execute JavaScript in the page. It can mutate state. Results are limited to 64 KB.",
-    fields.pick({
+    zBrowserRequest.pick({
       tabId: true,
       expression: true,
       timeoutMs: true,
     }).shape,
   ],
   preview_wait_for: [
-    "waitFor",
+    { operation: "waitFor" },
     "Wait for every supplied locator, text and URL condition. Text matches visible elements, placeholders and image alt text, ignoring case and extra whitespace. Use preview_snapshot to inspect the page if a condition times out.",
-    fields.pick({ tabId: true, locator: true, text: true, urlIncludes: true, timeoutMs: true })
-      .shape,
+    zBrowserRequest.pick({
+      tabId: true,
+      locator: true,
+      text: true,
+      urlIncludes: true,
+      timeoutMs: true,
+    }).shape,
   ],
   preview_dialog: [
-    "dialog",
+    { operation: "dialog" },
     "Accept or dismiss a pending dialog. promptText answers a prompt.",
-    fields.pick({ tabId: true, accept: true, promptText: true }).shape,
+    zBrowserRequest.pick({ tabId: true, accept: true, promptText: true }).shape,
   ],
   preview_back: [
-    "history",
+    { operation: "history", delta: -1 },
     "Go back one page.",
-    { tabId: fields.shape.tabId, delta: z.literal(-1).default(-1) },
+    { tabId: zBrowserRequest.shape.tabId },
   ],
   preview_forward: [
-    "history",
+    { operation: "history", delta: 1 },
     "Go forward one page.",
-    { tabId: fields.shape.tabId, delta: z.literal(1).default(1) },
+    { tabId: zBrowserRequest.shape.tabId },
   ],
-  preview_reload: ["reload", "Reload the current page.", { tabId: fields.shape.tabId }],
+  preview_reload: [
+    { operation: "reload" },
+    "Reload the current page.",
+    { tabId: zBrowserRequest.shape.tabId },
+  ],
   preview_close: [
-    "close",
+    { operation: "close" },
     "Close a browser tab belonging to this session.",
-    fields.pick({ tabId: true }).shape,
+    { tabId: zBrowserRequest.shape.tabId },
   ],
 } as const
 
@@ -103,10 +142,27 @@ export default {
   async setup(ctx) {
     const tokenPath = process.env.AGENTZ_BROWSER_TOKEN_PATH ?? ""
     if (!tokenPath) return
-    const roots = new Map<
-      string,
-      { id: string; directory: string; exported: Map<string, string> }
-    >()
+    const sessions = new Map<string, Session>()
+
+    async function resolveSession(id: string) {
+      const cached = sessions.get(id)
+      if (cached) return cached
+      const ancestors = new Set([id])
+      let current = await ctx.session.get({ sessionID: id })
+      while (current.parentID) {
+        if (ancestors.has(current.parentID)) throw new Error("Session ancestry contains a cycle")
+        ancestors.add(current.parentID)
+        current = await ctx.session.get({ sessionID: current.parentID })
+      }
+      const session: Session = {
+        id,
+        root: current.id,
+        directory: current.location.directory,
+        exported: new Map(),
+      }
+      sessions.set(id, session)
+      return session
+    }
 
     async function requestWorker(
       query: URLSearchParams,
@@ -130,57 +186,26 @@ export default {
     }
 
     async function call(
-      session: string,
+      session: Session,
       input: BrowserRequest,
       signal: AbortSignal,
       file?: { bytes: ReadableStream<Uint8Array>; contentType: string }
     ) {
       signal.throwIfAborted()
-      let root = roots.get(session)
-      if (!root) {
-        let id = session
-        const ancestors = new Set<string>()
-        for (;;) {
-          if (ancestors.has(id)) throw new Error("Session ancestry contains a cycle")
-          ancestors.add(id)
-          const current = await ctx.session.get({ sessionID: id })
-          if (!current.parentID) {
-            root = { id, directory: current.location.directory, exported: new Map() }
-            break
-          }
-          id = current.parentID
-        }
-        roots.set(session, root)
-      }
-      const query = new URLSearchParams({ session: root.id })
+      const query = new URLSearchParams({ session: session.root })
       if (file) {
         if (input.tabId) query.set("tabId", input.tabId)
         if (input.locator) query.set("locator", input.locator)
       }
       const read =
-        ["status", "waitFor"].includes(input.operation) ||
-        (input.operation === "snapshot" && !input.save)
+        readOperations.includes(input.operation) || (input.operation === "snapshot" && !input.save)
       const operationId = read ? undefined : crypto.randomUUID()
       const timeout = input.timeoutMs ?? (input.operation === "recordingStop" ? 120000 : 15000)
       const deadline = AbortSignal.any([
         signal,
         AbortSignal.timeout(timeout + (file ? 60000 : 5000)),
       ])
-      const observe =
-        input.observe ??
-        [
-          "open",
-          "navigate",
-          "waitFor",
-          "dialog",
-          "click",
-          "select",
-          "press",
-          "history",
-          "reload",
-          "check",
-          "uncheck",
-        ].includes(input.operation)
+      const observe = input.observe ?? observedOperations.includes(input.operation)
       const data = file?.bytes ?? Buffer.from(JSON.stringify({ ...input, observe }))
       const send = () =>
         requestWorker(
@@ -192,7 +217,7 @@ export default {
             signal: deadline,
             headers: {
               ...(operationId && { "x-browser-operation": operationId }),
-              "x-browser-caller": session,
+              "x-browser-caller": session.id,
               "content-type": file?.contentType ?? "application/json",
               ...(Buffer.isBuffer(data) && { "content-length": data.length }),
             },
@@ -204,7 +229,7 @@ export default {
         if (!operationId) return send()
         const receipt = await requestWorker(query, {
           method: "GET",
-          headers: { "x-browser-caller": session, "x-browser-operation": operationId },
+          headers: { "x-browser-caller": session.id, "x-browser-operation": operationId },
           signal: AbortSignal.any([signal, AbortSignal.timeout(2000)]),
         }).catch(() => undefined)
         receipt?.resume()
@@ -229,16 +254,17 @@ export default {
       throw new Error(message)
     }
 
-    async function exportArtifact(artifact: BrowserArtifact, context: ToolContext) {
-      const root = roots.get(context.sessionID)
-      if (!root) throw new Error("Browser session could not be resolved")
-      const saved = root.exported.get(artifact.id)
+    async function exportArtifact(
+      session: Session,
+      artifact: BrowserArtifact,
+      signal: AbortSignal
+    ) {
+      const saved = session.exported.get(artifact.id)
       if (saved) return saved
-      if (artifact.sizeBytes > maxFileBytes) throw new Error("Browser artifact exceeds 90 MiB")
       const output = join(ctx.location.directory, ".agentz", "browser")
       await mkdir(output, { recursive: true })
-      const query = new URLSearchParams({ session: root.id, artifact: artifact.id })
-      const response = await requestWorker(query, { signal: context.signal })
+      const query = new URLSearchParams({ session: session.root, artifact: artifact.id })
+      const response = await requestWorker(query, { signal })
       if (response.statusCode !== 200) {
         response.resume()
         throw new Error("Browser artifact unavailable")
@@ -246,19 +272,20 @@ export default {
       const path = join(output, `${artifact.id}-${basename(artifact.fileName)}`)
       const temporary = join(output, crypto.randomUUID())
       try {
-        await writeFile(temporary, response, { signal: context.signal, flag: "wx" })
+        await writeFile(temporary, response, { signal, flag: "wx" })
         await rename(temporary, path)
       } catch (error) {
         await rm(temporary, { force: true })
         throw error
       }
-      root.exported.set(artifact.id, path)
+      session.exported.set(artifact.id, path)
       return path
     }
 
     async function formatResult(
+      session: Session,
       bytes: Buffer,
-      context: ToolContext,
+      signal: AbortSignal,
       name: string
     ): Promise<Result> {
       let result: BrowserResult
@@ -273,10 +300,9 @@ export default {
       let artifactPath: string | undefined
       const downloads = []
       try {
-        if (result.artifact) artifactPath = await exportArtifact(result.artifact, context)
+        if (result.artifact) artifactPath = await exportArtifact(session, result.artifact, signal)
         for (const artifact of result.downloads ?? []) {
-          if (artifact.sizeBytes > maxFileBytes) continue
-          const path = await exportArtifact(artifact, context)
+          const path = await exportArtifact(session, artifact, signal)
           downloads.push({
             id: artifact.id,
             path,
@@ -287,7 +313,7 @@ export default {
           })
         }
       } catch (cause) {
-        context.signal.throwIfAborted()
+        signal.throwIfAborted()
         throw new Error(
           "Browser operation completed, but saving artifacts failed. Inspect browser state before retrying.",
           { cause }
@@ -350,21 +376,24 @@ export default {
         ],
       }
     }
-    async function uploadFiles(input: BrowserRequest, paths: string[], context: ToolContext) {
+    async function uploadFiles(
+      session: Session,
+      input: BrowserRequest,
+      paths: string[],
+      signal: AbortSignal
+    ) {
       const homePath = "/home/agentz"
       const home = await realpath(homePath)
-      const response = await call(context.sessionID, { operation: "status" }, context.signal)
+      const response = await call(session, { operation: "status" }, signal)
       const status = zBrowserResult.parse(JSON.parse(response.toString()))
       const tabId = input.tabId ?? status.tabs.find((tab) => tab.ownedByCaller)?.id
       if (!tabId) throw new Error("No browser tab is open")
       let allowed = [home]
       if (process.env.AGENTZ_WORKSPACE_TYPE === "coding") {
-        const root = roots.get(context.sessionID)
-        if (!root) throw new Error("Browser session could not be resolved")
-        const checkout = relative(homePath, root.directory)
+        const checkout = relative(homePath, session.directory)
         if (!checkout || checkout === ".." || checkout.startsWith(`..${sep}`))
           throw new Error("Session checkout must be under the agent home")
-        allowed = [join(home, checkout), join(home, ".agentz", "attachments", root.id)]
+        allowed = [join(home, checkout), join(home, ".agentz", "attachments", session.root)]
       }
       const form = new FormData()
       let total = 0
@@ -381,7 +410,7 @@ export default {
       const upload = new Request("http://localhost", { method: "POST", body: form })
       const contentType = upload.headers.get("content-type")
       if (!contentType || !upload.body) throw new Error("Multipart content type is missing")
-      await call(context.sessionID, { ...input, tabId }, context.signal, {
+      await call(session, { ...input, tabId }, signal, {
         bytes: upload.body,
         contentType,
       })
@@ -397,19 +426,20 @@ export default {
         save: ["*"],
         metadata: name === "preview_act" ? { ...metadata, action: input.operation } : metadata,
       })
+      const session = await resolveSession(context.sessionID)
       if (input.operation === "upload" && input.paths?.length)
-        return uploadFiles(input, input.paths, context)
-      const response = await call(context.sessionID, input, context.signal)
-      return formatResult(response, context, name)
+        return uploadFiles(session, input, input.paths, context.signal)
+      const response = await call(session, input, context.signal)
+      return formatResult(session, response, context.signal, name)
     }
     await ctx.tool.transform((tools) => {
-      for (const [name, [operation, description, args]] of Object.entries(definitions)) {
+      for (const [name, [request, description, args]] of Object.entries(definitions)) {
         tools.add({
           name,
           description,
           input: z.object(args),
           options: { codemode: false },
-          execute: (input, context) => execute({ ...input, operation }, context, name),
+          execute: (input, context) => execute({ ...input, ...request }, context, name),
         })
       }
       tools.add({
@@ -418,7 +448,7 @@ export default {
         description:
           "Open or reuse your tab. target connects to a development server in the agent's environment. reuseExistingTab=false creates a tab, and open=false leaves the current tab selected.",
         input: z.object({
-          ...fields.pick({
+          ...zBrowserRequest.pick({
             url: true,
             tabId: true,
             reuseExistingTab: true,
@@ -458,7 +488,7 @@ export default {
         description:
           'Act on your tab using locator="aria-ref=<ref>" from preview_snapshot or coordinates. For upload, first click the attachment button, then supply paths without a locator to answer its file chooser. An upload locator must target an input[type=file], never the attachment button. In coding workspaces, upload files from the session checkout or its attachments. Use clear=true to fill a field in one step. Click, select and press return a fresh page view. Set observe=true for other actions when needed.',
         input: z.object({
-          ...fields.pick({
+          ...zBrowserRequest.pick({
             tabId: true,
             timeoutMs: true,
             locator: true,
@@ -503,12 +533,12 @@ Use preview_wait_for for observable conditions and preview_close for tabs you no
         types: ["session.deleted", "session.execution.failed", "session.execution.interrupted"],
         signal: events.signal,
       })) {
-        const session = event.data.sessionID
-        if (!roots.has(session)) continue
+        const session = sessions.get(event.data.sessionID)
+        if (!session) continue
         await call(session, { operation: "closeSession" }, AbortSignal.timeout(10000)).catch(
           () => {}
         )
-        roots.delete(session)
+        sessions.delete(session.id)
       }
     })().catch(() => undefined)
     return () => events.abort()

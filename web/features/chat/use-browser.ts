@@ -27,10 +27,10 @@ export function useBrowser(
   const queryClient = useQueryClient()
   const { queryKey: key } = browserQueryOptions(workspaceId, agentName, sessionId)
   const [viewer] = useState(() => {
-    const key = "agentz.browser.viewer"
+    const storageKey = "agentz.browser.viewer"
     try {
-      const id = sessionStorage.getItem(key) ?? crypto.randomUUID()
-      sessionStorage.setItem(key, id)
+      const id = sessionStorage.getItem(storageKey) ?? crypto.randomUUID()
+      sessionStorage.setItem(storageKey, id)
       return id
     } catch {
       return crypto.randomUUID()
@@ -39,6 +39,7 @@ export function useBrowser(
   const [selected, setSelected] = useState<string>()
   const textInput = useRef<HTMLTextAreaElement>(null)
   const [pending, setPending] = useState(0)
+  const [uploading, setUploading] = useState(false)
 
   const tabs = query.data?.tabs ?? []
   const tab =
@@ -70,6 +71,32 @@ export function useBrowser(
     link.download = file.fileName
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 60000)
+  }
+
+  async function upload(files: File[]) {
+    if (!files.length || !tab) return
+    const bytes = files.reduce((total, file) => total + file.size, 0)
+    if (files.length > 20 || bytes > 90 * 1024 * 1024) {
+      toast.error("Choose at most 20 files totalling 90 MiB")
+      return
+    }
+    const form = new FormData()
+    for (const file of files) form.append("files", file, file.name)
+    setUploading(true)
+    try {
+      const base = await getGatewayBaseURL()
+      const params = new URLSearchParams({ viewer, tabId: tab.id })
+      const response = await gatewayAuthenticatedFetch(`${base}${endpoint}?${params}`, {
+        method: "PUT",
+        headers: { "X-AgentZ-Workspace-ID": workspaceId },
+        body: form,
+      })
+      if (!response.ok) toast.error("Upload failed")
+    } catch {
+      toast.error("Upload failed")
+    } finally {
+      setUploading(false)
+    }
   }
 
   async function action(body: BrowserRequest) {
@@ -133,13 +160,12 @@ export function useBrowser(
 
   return {
     ...stream,
-    workspaceId,
-    viewer,
     fullscreen,
     textInput,
     inControl,
     control,
-    busy: pending > 0,
+    busy: pending > 0 || uploading,
+    uploading,
     tab,
     tabs,
     setSelected,
@@ -148,8 +174,8 @@ export function useBrowser(
     release: () => send({ type: "releaseControl" }),
     clearDownloads: () => setDismissed(files.at(-1)?.id),
     downloads,
-    endpoint,
     download,
+    upload,
     takeOver,
     canOperate,
   }

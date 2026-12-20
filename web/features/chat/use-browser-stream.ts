@@ -99,11 +99,10 @@ export function useBrowserStream({
   )
 
   useEffect(() => {
-    if (!visible || !tabId || !canvas.current) return
     const pageCanvas = canvas.current
+    const renderer = pageCanvas?.getContext("bitmaprenderer")
+    if (!visible || !tabId || !pageCanvas || !renderer) return
     const params = new URLSearchParams({ tabId, viewer })
-    const renderer = pageCanvas.getContext("bitmaprenderer")
-    const fallback = renderer ? null : pageCanvas.getContext("2d")
     let disposed = false
     let retry: ReturnType<typeof setTimeout> | undefined
     let watchdog: ReturnType<typeof setInterval> | undefined
@@ -114,7 +113,7 @@ export function useBrowserStream({
       const delay = Math.min(250 * 2 ** attempts++, 10000)
       retry = setTimeout(() => void connect(), delay * (0.8 + Math.random() * 0.4))
     }
-    async function connect() {
+    const connect = async () => {
       try {
         const [base, token] = await Promise.all([getGatewayBaseURL(), getGatewayToken(workspaceId)])
         if (disposed) return
@@ -132,16 +131,14 @@ export function useBrowserStream({
         const isCurrent = () =>
           socket.current === connection && connection.readyState === WebSocket.OPEN
 
-        async function drawFrame(frame: Blob) {
+        const drawFrame = async (frame: Blob) => {
           let image: ImageBitmap | undefined
           try {
             image = await createImageBitmap(frame)
             if (!isCurrent()) return
             if (pageCanvas.width !== image.width) pageCanvas.width = image.width
             if (pageCanvas.height !== image.height) pageCanvas.height = image.height
-            if (renderer) renderer.transferFromImageBitmap(image)
-            else if (fallback) fallback.drawImage(image, 0, 0)
-            else throw new Error("Browser canvas is unavailable")
+            renderer.transferFromImageBitmap(image)
             if (!rendered) {
               rendered = true
               setPhase("streaming")

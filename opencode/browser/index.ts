@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process"
+import { once } from "node:events"
 import { createReadStream } from "node:fs"
 import { pipeline } from "node:stream/promises"
 import { setTimeout as delay } from "node:timers/promises"
@@ -103,6 +105,18 @@ const profileFile = join(root, "profiles.json")
 await mkdir(root, { recursive: true, mode: 0o700 })
 await rm(scratch, { recursive: true, force: true })
 await mkdir(scratch, { recursive: true, mode: 0o700 })
+// The agent shares the pod network namespace, so Xvfb serves only its socket file in this
+// container's /tmp, never TCP or abstract sockets. A non-root Xvfb cannot create the directory.
+await mkdir("/tmp/.X11-unix", { recursive: true, mode: 0o700 })
+const xvfb = spawn("Xvfb", ["-displayfd", "3", "-nolisten", "tcp", "-nolisten", "local"], {
+  stdio: ["ignore", "ignore", "ignore", "pipe"],
+})
+xvfb.once("exit", (code, signal) => {
+  console.error(`Xvfb exited with ${signal ?? code}`)
+  process.exit(1)
+})
+const [display] = await once(xvfb.stdio[3]!, "data")
+process.env.DISPLAY = `:${String(display).trim()}`
 const catalogFile = await open(profileFile, "a+", 0o600)
 const saved = await catalogFile.readFile("utf8")
 await catalogFile.close()
@@ -210,29 +224,44 @@ function context(profile: string, session: string) {
     if (contexts.get(key) === pending) contexts.delete(key)
     if (selected.incognito) void rm(directory, { recursive: true, force: true }).catch(() => {})
   }
-  const pending = chromium
-    .launchPersistentContext(directory, {
-      headless: true,
-      chromiumSandbox: true,
-      // The worker closes contexts before exiting so profile writes finish.
-      handleSIGINT: false,
-      handleSIGTERM: false,
-      viewport: { width: 1280, height: 800 },
-      acceptDownloads: true,
-      env: Object.fromEntries(
-        Object.entries(process.env).filter(
-          ([name, value]) => value !== undefined && !/proxy/i.test(name)
-        )
-      ),
-    })
-    .then(async (browser) => {
+  // Chromium refuses a profile lock left by a worker that exited uncleanly, permanently once the
+  // pod hostname changes. The worker is the volume's only writer and runs one browser per profile.
+  const pending = Promise.all(
+    ["SingletonLock", "SingletonCookie", "SingletonSocket"].map((name) =>
+      rm(join(directory, name), { force: true })
+    )
+  )
+    .then(() =>
+      chromium.launchPersistentContext(directory, {
+        headless: false,
+        chromiumSandbox: true,
+        // Cloudflare rejects clearances from clients advertising navigator.webdriver.
+        args: ["--disable-blink-features=AutomationControlled"],
+        // The worker closes contexts before exiting so profile writes finish.
+        handleSIGINT: false,
+        handleSIGTERM: false,
+        viewport: { width: 1280, height: 800 },
+        acceptDownloads: true,
+        env: Object.fromEntries(
+          Object.entries(process.env).filter(
+            ([name, value]) => value !== undefined && !/proxy/i.test(name)
+          )
+        ),
+      })
+    )
+    .then((browser) => {
       browser.on("close", dispose)
-      for (const page of browser.pages()) await page.close()
       return browser
     })
   contexts.set(key, pending)
   void pending.catch(dispose)
   return pending
+}
+
+// Headed Chromium exits with its last window. The page it launches with keeps the window
+// open and never becomes a tab.
+function unused(browser: BrowserContext) {
+  return browser.pages().length <= 1
 }
 
 function moveCursor(tab: Tab, x: number, y: number, click: boolean) {
@@ -523,7 +552,7 @@ async function attach(
       // Serialize the emptiness check with creation of new tabs.
       void profileControl
         .run(null, async () => {
-          if (!browser.pages().length) await browser.close()
+          if (unused(browser)) await browser.close()
         })
         .catch(() => {})
     }
@@ -959,14 +988,11 @@ async function operate(
           break
         case "clearCache": {
           const browser = await context(id, session)
-          const existing = browser.pages()[0]
-          const page = existing ?? (await browser.newPage())
-          const cdp = await browser.newCDPSession(page)
+          const cdp = await browser.newCDPSession(browser.pages()[0])
           try {
             await cdp.send("Network.clearBrowserCache")
           } finally {
             await cdp.detach()
-            if (!existing) await page.close()
           }
           return result(session, caller)
         }
@@ -1844,7 +1870,7 @@ const cleanup = setInterval(() => {
     .run(null, async () => {
       for (const pending of contexts.values()) {
         const browser = await pending
-        if (!browser.pages().length) await browser.close()
+        if (unused(browser)) await browser.close()
       }
     })
     .catch((error) => console.error("Browser profile cleanup failed", error))

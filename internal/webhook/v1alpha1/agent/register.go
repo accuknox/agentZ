@@ -23,16 +23,10 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// WebhookConfig configures Agent validation.
-type WebhookConfig struct {
-	Tiers      resources.Tiers
-	TenantPods resources.TenantPods
-}
-
 // RegisterWithManager registers the Agent webhook with the manager.
-func RegisterWithManager(mgr ctrl.Manager, cfg WebhookConfig) error {
+func RegisterWithManager(mgr ctrl.Manager, tiers resources.Tiers) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Agent{}).
-		WithValidator(NewValidator(mgr.GetAPIReader(), cfg.Tiers, cfg.TenantPods)).
+		WithValidator(NewValidator(mgr.GetAPIReader(), tiers)).
 		WithDefaulter(&Defaulter{}).
 		Complete()
 }

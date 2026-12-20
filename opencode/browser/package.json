@@ -8,13 +8,15 @@
     "test": "bun test"
   },
   "dependencies": {
-    "playwright-core": "1.65.1",
+    "@remix-run/multipart-parser": "1.1.3",
+    "agent-browser": "0.45.1",
     "ws": "8.23.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
     "@types/ws": "8.18.2",
+    "devtools-protocol": "0.0.1778351",
     "typescript": "7.0.2"
   }
 }

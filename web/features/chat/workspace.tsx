@@ -12,7 +12,6 @@ import {
 import { useFileWorkspace } from "./file-workspace-store"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { BrowserTab } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
 import { browserQueryOptions } from "./browser-query"
 
@@ -32,9 +31,6 @@ const FilesWorkspace = dynamic(
     ),
   }
 )
-
-type WorkspacePanel =
-  { tab: string; mode: "closed" | "docked" } | { tab: string; mode: "floating"; tabId: string }
 
 type WorkspaceTool = {
   id: string
@@ -74,51 +70,18 @@ export function Workspace({
   const readiness = agentReadiness(agent)
   const away = readiness.kind !== "idle" && readiness.kind !== "unknown"
   const browserAvailable = !!sessionId && agent?.status === "IDLE" && agent.browser.enabled
-  const [panel, setPanel] = useState<WorkspacePanel>({ tab: initialTool, mode: "closed" })
-  const { tab } = panel
-  const docked = panel.mode === "docked"
-  const browserFloating = panel.mode === "floating"
-  const visibleTool = browserFloating ? "browser" : docked ? tab : undefined
+  const [{ tab, docked }, setPanel] = useState({ tab: initialTool, docked: false })
+  const visibleTool = docked ? tab : undefined
   const [visited, setVisited] = useState(() => new Set<string>())
   const [width, setWidth] = useState(480)
   const [expanded, setExpanded] = useState(false)
   const [editorOpen, setEditorOpen] = useState(false)
-  const [revealed, setRevealed] = useState<{
-    epoch: string
-    time: number
-    tab?: Pick<BrowserTab, "id" | "reveal">
-  }>()
   const browser = useQuery({
     ...browserQueryOptions(workspaceId, agentName, sessionId),
     enabled: browserAvailable,
-    refetchInterval: browserAvailable ? 3000 : false,
+    refetchInterval: visibleTool === "browser" ? 3000 : 30000,
   })
-  let latest: BrowserTab | undefined
-  let reveal = 0
-  for (const candidate of browser.data?.tabs ?? []) {
-    const time = candidate.reveal ?? 0
-    if (time <= reveal) continue
-    latest = candidate
-    reveal = time
-  }
-  if (browser.data && browser.data.epoch !== revealed?.epoch) {
-    // The first list is a baseline, not a new agent action. Reloading must
-    // not resurrect previews the viewer already dismissed.
-    setRevealed({ epoch: browser.data.epoch, time: reveal })
-    if (browserFloating) setPanel({ tab, mode: "closed" })
-  } else if (latest && revealed && reveal > revealed.time) {
-    setRevealed({ epoch: revealed.epoch, time: reveal, tab: latest })
-    // Keep the agent's selection for when Browser opens, even if a panel is docked.
-    if (!docked) {
-      setPanel({ tab, mode: "floating", tabId: latest.id })
-    }
-  } else if (
-    browserFloating &&
-    browser.data &&
-    !browser.data.tabs.some(({ id }) => id === panel.tabId)
-  ) {
-    setPanel({ tab, mode: "closed" })
-  }
+  const humanControl = browser.data?.tabs.some((item) => item.owner === "human")
   const views: WorkspaceTool[] = [
     {
       id: "files",
@@ -134,7 +97,6 @@ export function Workspace({
         />
       ),
     },
-    ...tools,
   ]
   if (browserAvailable) {
     views.push({
@@ -148,15 +110,11 @@ export function Workspace({
           workspaceId={workspaceId}
           visible={visible}
           query={browser}
-          floating={browserFloating}
-          reveal={revealed?.tab}
-          onFloat={(tabId) => setPanel({ tab: "browser", mode: "floating", tabId })}
-          onDock={() => setPanel({ tab: "browser", mode: "docked" })}
-          onClosePreview={() => setPanel({ tab, mode: "closed" })}
         />
       ),
     })
   }
+  views.push(...tools)
   const active = views.find((view) => view.id === tab)
 
   useEffect(() => {
@@ -167,16 +125,18 @@ export function Workspace({
   const [handledPreview, setHandledPreview] = useState<typeof pendingPreview>()
   if (pendingPreview?.agent === agentName && pendingPreview !== handledPreview) {
     setHandledPreview(pendingPreview)
-    setPanel({ tab: "files", mode: "docked" })
+    setExpanded(false)
+    setPanel({ tab: "files", docked: true })
   }
   if (visibleTool && !visited.has(visibleTool) && !away) {
     setVisited(new Set(visited).add(visibleTool))
   }
 
   const togglePanel = useCallback((id: string) => {
+    setExpanded(false)
     setPanel((current) => ({
       tab: id,
-      mode: current.tab === id && current.mode === "docked" ? "closed" : "docked",
+      docked: current.tab !== id || !current.docked,
     }))
   }, [])
 
@@ -227,22 +187,24 @@ export function Workspace({
               {active.count} {active.count === 1 ? "file" : "files"}
             </span>
           ) : null}
-          <Button
-            className="hidden lg:inline-flex"
-            aria-label={expanded ? "Restore panel size" : "Expand panel"}
-            title={expanded ? "Restore panel size" : "Expand panel"}
-            size="icon-sm"
-            variant="ghost"
-            onClick={() => setExpanded(!expanded)}
-          >
-            {expanded ? <Minimize2 /> : <Maximize2 />}
-          </Button>
+          {tab !== "browser" && (
+            <Button
+              className="hidden lg:inline-flex"
+              aria-label={expanded ? "Restore panel size" : "Expand panel"}
+              title={expanded ? "Restore panel size" : "Expand panel"}
+              size="icon-sm"
+              variant="ghost"
+              onClick={() => setExpanded(!expanded)}
+            >
+              {expanded ? <Minimize2 /> : <Maximize2 />}
+            </Button>
+          )}
           <Button
             aria-label="Close workspace panel"
             title="Close workspace panel"
             size="icon-sm"
             variant="ghost"
-            onClick={() => setPanel((current) => ({ tab: current.tab, mode: "closed" }))}
+            onClick={() => setPanel((current) => ({ tab: current.tab, docked: false }))}
           >
             <PanelRightClose />
           </Button>
@@ -262,14 +224,10 @@ export function Workspace({
           visited.has(view.id) ? (
             <div
               key={view.id}
-              className={
-                view.id === "browser" && browserFloating
-                  ? "contents"
-                  : cn(
-                      "flex min-h-0 flex-1 flex-col",
-                      (away || visibleTool !== view.id) && "hidden"
-                    )
-              }
+              className={cn(
+                "flex min-h-0 flex-1 flex-col",
+                (away || visibleTool !== view.id) && "hidden"
+              )}
             >
               {view.render({
                 visible: visibleTool === view.id,
@@ -277,8 +235,8 @@ export function Workspace({
                 onExpand: () => setExpanded(true),
                 onClose: () =>
                   setPanel((current) =>
-                    current.mode === "docked" && current.tab === view.id
-                      ? { tab: current.tab, mode: "closed" }
+                    current.docked && current.tab === view.id
+                      ? { tab: current.tab, docked: false }
                       : current
                   ),
               })}
@@ -293,18 +251,27 @@ export function Workspace({
       >
         {views.map(({ id, label, icon: Icon, count }) => {
           const pressed = visibleTool === id
+          const active = pressed || (id === "browser" && humanControl)
+          const showActivity = id === "browser" && !active && !!browser.data?.tabs.length
           return (
             <Tooltip key={id}>
               <TooltipTrigger asChild>
                 <Button
                   aria-label={label}
+                  aria-description={showActivity ? "Browser active" : undefined}
                   aria-pressed={pressed}
-                  variant={pressed ? "secondary" : "ghost"}
+                  variant={active ? "secondary" : "ghost"}
                   size="icon"
-                  className={cn("relative", pressed && "text-primary")}
+                  className={cn("relative", active && "text-primary")}
                   onClick={() => togglePanel(id)}
                 >
                   <Icon />
+                  {showActivity && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute top-0.5 right-0.5 size-2 rounded-full bg-primary ring-2 ring-sidebar"
+                    />
+                  )}
                   {count !== undefined && count > 0 ? (
                     <span className="absolute top-0 right-0 min-w-3.5 rounded-full bg-primary px-0.5 text-[11px] leading-3.5 text-primary-foreground tabular-nums">
                       {count}

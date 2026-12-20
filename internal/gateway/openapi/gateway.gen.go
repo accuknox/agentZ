@@ -122,6 +122,11 @@ const (
 	BearerToken BedrockProviderConfigAuthMode = "BearerToken"
 )
 
+// Defines values for BrowserClipboardType.
+const (
+	Clipboard BrowserClipboardType = "clipboard"
+)
+
 // Defines values for BrowserCursorHintType.
 const (
 	Cursor BrowserCursorHintType = "cursor"
@@ -136,13 +141,6 @@ const (
 const (
 	BrowserDevTargetProtocolHttp  BrowserDevTargetProtocol = "http"
 	BrowserDevTargetProtocolHttps BrowserDevTargetProtocol = "https"
-)
-
-// Defines values for BrowserDiagnosticKind.
-const (
-	Action  BrowserDiagnosticKind = "action"
-	Console BrowserDiagnosticKind = "console"
-	Network BrowserDiagnosticKind = "network"
 )
 
 // Defines values for BrowserInputAction.
@@ -162,7 +160,7 @@ const (
 // Defines values for BrowserInputType.
 const (
 	BrowserInputTypeAck            BrowserInputType = "ack"
-	BrowserInputTypeCaptureSize    BrowserInputType = "captureSize"
+	BrowserInputTypeCopy           BrowserInputType = "copy"
 	BrowserInputTypeKey            BrowserInputType = "key"
 	BrowserInputTypeMouse          BrowserInputType = "mouse"
 	BrowserInputTypeReleaseControl BrowserInputType = "releaseControl"
@@ -179,24 +177,10 @@ const (
 	BrowserRequestButtonRight  BrowserRequestButton = "right"
 )
 
-// Defines values for BrowserRequestColorScheme.
-const (
-	BrowserRequestColorSchemeDark   BrowserRequestColorScheme = "dark"
-	BrowserRequestColorSchemeLight  BrowserRequestColorScheme = "light"
-	BrowserRequestColorSchemeSystem BrowserRequestColorScheme = "system"
-)
-
 // Defines values for BrowserRequestDelta.
 const (
 	BrowserRequestDeltaMinus1 BrowserRequestDelta = -1
 	BrowserRequestDeltaN1     BrowserRequestDelta = 1
-)
-
-// Defines values for BrowserRequestMode.
-const (
-	Fill     BrowserRequestMode = "fill"
-	Freeform BrowserRequestMode = "freeform"
-	Preset   BrowserRequestMode = "preset"
 )
 
 // Defines values for BrowserRequestModifiers.
@@ -209,46 +193,32 @@ const (
 
 // Defines values for BrowserRequestOperation.
 const (
-	BrowserRequestOperationClearCache        BrowserRequestOperation = "clearCache"
-	BrowserRequestOperationClearCookies      BrowserRequestOperation = "clearCookies"
-	BrowserRequestOperationClearProfile      BrowserRequestOperation = "clearProfile"
-	BrowserRequestOperationClick             BrowserRequestOperation = "click"
-	BrowserRequestOperationClose             BrowserRequestOperation = "close"
-	BrowserRequestOperationCloseSession      BrowserRequestOperation = "closeSession"
-	BrowserRequestOperationCreateProfile     BrowserRequestOperation = "createProfile"
-	BrowserRequestOperationDeleteProfile     BrowserRequestOperation = "deleteProfile"
-	BrowserRequestOperationDialog            BrowserRequestOperation = "dialog"
-	BrowserRequestOperationDrag              BrowserRequestOperation = "drag"
-	BrowserRequestOperationEvaluate          BrowserRequestOperation = "evaluate"
-	BrowserRequestOperationHistory           BrowserRequestOperation = "history"
-	BrowserRequestOperationHover             BrowserRequestOperation = "hover"
-	BrowserRequestOperationNavigate          BrowserRequestOperation = "navigate"
-	BrowserRequestOperationOpen              BrowserRequestOperation = "open"
-	BrowserRequestOperationPress             BrowserRequestOperation = "press"
-	BrowserRequestOperationProfiles          BrowserRequestOperation = "profiles"
-	BrowserRequestOperationRecordingStart    BrowserRequestOperation = "recordingStart"
-	BrowserRequestOperationRecordingStop     BrowserRequestOperation = "recordingStop"
-	BrowserRequestOperationReleaseControl    BrowserRequestOperation = "releaseControl"
-	BrowserRequestOperationReload            BrowserRequestOperation = "reload"
-	BrowserRequestOperationRenameProfile     BrowserRequestOperation = "renameProfile"
-	BrowserRequestOperationResize            BrowserRequestOperation = "resize"
-	BrowserRequestOperationScroll            BrowserRequestOperation = "scroll"
-	BrowserRequestOperationSelect            BrowserRequestOperation = "select"
-	BrowserRequestOperationSetColorScheme    BrowserRequestOperation = "setColorScheme"
-	BrowserRequestOperationSetDefaultProfile BrowserRequestOperation = "setDefaultProfile"
-	BrowserRequestOperationSnapshot          BrowserRequestOperation = "snapshot"
-	BrowserRequestOperationStatus            BrowserRequestOperation = "status"
-	BrowserRequestOperationStopLoading       BrowserRequestOperation = "stopLoading"
-	BrowserRequestOperationTakeControl       BrowserRequestOperation = "takeControl"
-	BrowserRequestOperationType              BrowserRequestOperation = "type"
-	BrowserRequestOperationUpload            BrowserRequestOperation = "upload"
-	BrowserRequestOperationWaitFor           BrowserRequestOperation = "waitFor"
-)
-
-// Defines values for BrowserRequestOrientation.
-const (
-	Landscape BrowserRequestOrientation = "landscape"
-	Portrait  BrowserRequestOrientation = "portrait"
+	BrowserRequestOperationCheck          BrowserRequestOperation = "check"
+	BrowserRequestOperationClick          BrowserRequestOperation = "click"
+	BrowserRequestOperationClose          BrowserRequestOperation = "close"
+	BrowserRequestOperationCloseSession   BrowserRequestOperation = "closeSession"
+	BrowserRequestOperationDialog         BrowserRequestOperation = "dialog"
+	BrowserRequestOperationDrag           BrowserRequestOperation = "drag"
+	BrowserRequestOperationEvaluate       BrowserRequestOperation = "evaluate"
+	BrowserRequestOperationHistory        BrowserRequestOperation = "history"
+	BrowserRequestOperationHover          BrowserRequestOperation = "hover"
+	BrowserRequestOperationNavigate       BrowserRequestOperation = "navigate"
+	BrowserRequestOperationOpen           BrowserRequestOperation = "open"
+	BrowserRequestOperationPress          BrowserRequestOperation = "press"
+	BrowserRequestOperationRecordingStart BrowserRequestOperation = "recordingStart"
+	BrowserRequestOperationRecordingStop  BrowserRequestOperation = "recordingStop"
+	BrowserRequestOperationReleaseControl BrowserRequestOperation = "releaseControl"
+	BrowserRequestOperationReload         BrowserRequestOperation = "reload"
+	BrowserRequestOperationScroll         BrowserRequestOperation = "scroll"
+	BrowserRequestOperationSelect         BrowserRequestOperation = "select"
+	BrowserRequestOperationSnapshot       BrowserRequestOperation = "snapshot"
+	BrowserRequestOperationStatus         BrowserRequestOperation = "status"
+	BrowserRequestOperationStopLoading    BrowserRequestOperation = "stopLoading"
+	BrowserRequestOperationTakeControl    BrowserRequestOperation = "takeControl"
+	BrowserRequestOperationType           BrowserRequestOperation = "type"
+	BrowserRequestOperationUncheck        BrowserRequestOperation = "uncheck"
+	BrowserRequestOperationUpload         BrowserRequestOperation = "upload"
+	BrowserRequestOperationWaitFor        BrowserRequestOperation = "waitFor"
 )
 
 // Defines values for BrowserRequestProtocol.
@@ -262,18 +232,10 @@ const (
 	BrowserStreamErrorTypeError BrowserStreamErrorType = "error"
 )
 
-// Defines values for BrowserTabColorScheme.
-const (
-	BrowserTabColorSchemeDark   BrowserTabColorScheme = "dark"
-	BrowserTabColorSchemeLight  BrowserTabColorScheme = "light"
-	BrowserTabColorSchemeSystem BrowserTabColorScheme = "system"
-)
-
 // Defines values for BrowserTabOwner.
 const (
-	BrowserTabOwnerAgent     BrowserTabOwner = "agent"
-	BrowserTabOwnerHuman     BrowserTabOwner = "human"
-	BrowserTabOwnerUnclaimed BrowserTabOwner = "unclaimed"
+	BrowserTabOwnerAgent BrowserTabOwner = "agent"
+	BrowserTabOwnerHuman BrowserTabOwner = "human"
 )
 
 // Defines values for BrowserViewerStateType.
@@ -4209,6 +4171,15 @@ type BrowserArtifact struct {
 	Url       string `json:"url"`
 }
 
+// BrowserClipboard defines model for BrowserClipboard.
+type BrowserClipboard struct {
+	Text string               `json:"text"`
+	Type BrowserClipboardType `json:"type"`
+}
+
+// BrowserClipboardType defines model for BrowserClipboard.Type.
+type BrowserClipboardType string
+
 // BrowserCursorHint defines model for BrowserCursorHint.
 type BrowserCursorHint struct {
 	Pointer bool                  `json:"pointer"`
@@ -4232,16 +4203,6 @@ type BrowserDevTargetKind string
 // BrowserDevTargetProtocol defines model for BrowserDevTarget.Protocol.
 type BrowserDevTargetProtocol string
 
-// BrowserDiagnostic defines model for BrowserDiagnostic.
-type BrowserDiagnostic struct {
-	Kind      BrowserDiagnosticKind `json:"kind"`
-	Text      string                `json:"text"`
-	Timestamp string                `json:"timestamp"`
-}
-
-// BrowserDiagnosticKind defines model for BrowserDiagnostic.Kind.
-type BrowserDiagnosticKind string
-
 // BrowserDialog defines model for BrowserDialog.
 type BrowserDialog struct {
 	DefaultValue string `json:"defaultValue"`
@@ -4251,18 +4212,16 @@ type BrowserDialog struct {
 
 // BrowserInput defines model for BrowserInput.
 type BrowserInput struct {
-	Action        *BrowserInputAction `json:"action,omitempty"`
-	Button        *BrowserInputButton `json:"button,omitempty"`
-	CaptureHeight *int                `json:"captureHeight,omitempty"`
-	CaptureWidth  *int                `json:"captureWidth,omitempty"`
-	ClickCount    *int                `json:"clickCount,omitempty"`
-	DeltaX        *float32            `json:"deltaX,omitempty"`
-	DeltaY        *float32            `json:"deltaY,omitempty"`
-	Key           *string             `json:"key,omitempty"`
-	Text          *string             `json:"text,omitempty"`
-	Type          BrowserInputType    `json:"type"`
-	X             *float32            `json:"x,omitempty"`
-	Y             *float32            `json:"y,omitempty"`
+	Action     *BrowserInputAction `json:"action,omitempty"`
+	Button     *BrowserInputButton `json:"button,omitempty"`
+	ClickCount *int                `json:"clickCount,omitempty"`
+	DeltaX     *float32            `json:"deltaX,omitempty"`
+	DeltaY     *float32            `json:"deltaY,omitempty"`
+	Key        *string             `json:"key,omitempty"`
+	Text       *string             `json:"text,omitempty"`
+	Type       BrowserInputType    `json:"type"`
+	X          *float32            `json:"x,omitempty"`
+	Y          *float32            `json:"y,omitempty"`
 }
 
 // BrowserInputAction defines model for BrowserInput.Action.
@@ -4274,52 +4233,29 @@ type BrowserInputButton string
 // BrowserInputType defines model for BrowserInput.Type.
 type BrowserInputType string
 
-// BrowserPreset defines model for BrowserPreset.
-type BrowserPreset struct {
-	Height int    `json:"height"`
-	Id     string `json:"id"`
-	Label  string `json:"label"`
-	Width  int    `json:"width"`
-}
-
-// BrowserProfile defines model for BrowserProfile.
-type BrowserProfile struct {
-	Id        string `json:"id"`
-	Incognito bool   `json:"incognito"`
-	Name      string `json:"name"`
-}
-
 // BrowserRequest defines model for BrowserRequest.
 type BrowserRequest struct {
 	Accept           *bool                      `json:"accept,omitempty"`
-	AwaitPromise     *bool                      `json:"awaitPromise,omitempty"`
 	Button           *BrowserRequestButton      `json:"button,omitempty"`
 	Clear            *bool                      `json:"clear,omitempty"`
 	ClickCount       *int                       `json:"clickCount,omitempty"`
-	ColorScheme      *BrowserRequestColorScheme `json:"colorScheme,omitempty"`
 	Delta            *BrowserRequestDelta       `json:"delta,omitempty"`
 	DeltaX           *float32                   `json:"deltaX,omitempty"`
 	DeltaY           *float32                   `json:"deltaY,omitempty"`
 	Expression       *string                    `json:"expression,omitempty"`
-	Height           *int                       `json:"height,omitempty"`
-	IgnoreCache      *bool                      `json:"ignoreCache,omitempty"`
 	IncludeImage     *bool                      `json:"includeImage,omitempty"`
 	Key              *string                    `json:"key,omitempty"`
 	Locator          *string                    `json:"locator,omitempty"`
-	Mode             *BrowserRequestMode        `json:"mode,omitempty"`
 	Modifiers        *[]BrowserRequestModifiers `json:"modifiers,omitempty"`
-	Name             *string                    `json:"name,omitempty"`
+	Observe          *bool                      `json:"observe,omitempty"`
+	Offset           *int                       `json:"offset,omitempty"`
 	Open             *bool                      `json:"open,omitempty"`
 	Operation        BrowserRequestOperation    `json:"operation"`
-	Orientation      *BrowserRequestOrientation `json:"orientation,omitempty"`
 	Path             *string                    `json:"path,omitempty"`
 	Paths            *[]string                  `json:"paths,omitempty"`
 	Port             *int                       `json:"port,omitempty"`
-	Preset           *string                    `json:"preset,omitempty"`
-	ProfileId        *string                    `json:"profileId,omitempty"`
 	PromptText       *string                    `json:"promptText,omitempty"`
 	Protocol         *BrowserRequestProtocol    `json:"protocol,omitempty"`
-	ReturnByValue    *bool                      `json:"returnByValue,omitempty"`
 	ReuseExistingTab *bool                      `json:"reuseExistingTab,omitempty"`
 	Save             *bool                      `json:"save,omitempty"`
 	Source           *string                    `json:"source,omitempty"`
@@ -4330,23 +4266,17 @@ type BrowserRequest struct {
 	Url              *string                    `json:"url,omitempty"`
 	UrlIncludes      *string                    `json:"urlIncludes,omitempty"`
 	Values           *[]string                  `json:"values,omitempty"`
-	Width            *int                       `json:"width,omitempty"`
+	ViewerHeight     *int                       `json:"viewerHeight,omitempty"`
+	ViewerWidth      *int                       `json:"viewerWidth,omitempty"`
 	X                *float32                   `json:"x,omitempty"`
 	Y                *float32                   `json:"y,omitempty"`
-	Zoom             *float32                   `json:"zoom,omitempty"`
 }
 
 // BrowserRequestButton defines model for BrowserRequest.Button.
 type BrowserRequestButton string
 
-// BrowserRequestColorScheme defines model for BrowserRequest.ColorScheme.
-type BrowserRequestColorScheme string
-
 // BrowserRequestDelta defines model for BrowserRequest.Delta.
 type BrowserRequestDelta int
-
-// BrowserRequestMode defines model for BrowserRequest.Mode.
-type BrowserRequestMode string
 
 // BrowserRequestModifiers defines model for BrowserRequest.Modifiers.
 type BrowserRequestModifiers string
@@ -4354,32 +4284,25 @@ type BrowserRequestModifiers string
 // BrowserRequestOperation defines model for BrowserRequest.Operation.
 type BrowserRequestOperation string
 
-// BrowserRequestOrientation defines model for BrowserRequest.Orientation.
-type BrowserRequestOrientation string
-
 // BrowserRequestProtocol defines model for BrowserRequest.Protocol.
 type BrowserRequestProtocol string
 
 // BrowserResult defines model for BrowserResult.
 type BrowserResult struct {
-	AccessibilityTree *string              `json:"accessibilityTree,omitempty"`
-	Artifact          *BrowserArtifact     `json:"artifact,omitempty"`
-	Available         bool                 `json:"available"`
-	DefaultProfileId  *string              `json:"defaultProfileId,omitempty"`
-	Diagnostics       *[]BrowserDiagnostic `json:"diagnostics,omitempty"`
-	Downloads         *[]BrowserArtifact   `json:"downloads,omitempty"`
-	Epoch             string               `json:"epoch"`
-	Generation        *int                 `json:"generation,omitempty"`
-	Height            *int                 `json:"height,omitempty"`
-	Presets           *[]BrowserPreset     `json:"presets,omitempty"`
-	Profiles          []BrowserProfile     `json:"profiles"`
-	Screenshot        *string              `json:"screenshot,omitempty"`
-	Selected          *[]string            `json:"selected,omitempty"`
-	TabId             *string              `json:"tabId,omitempty"`
-	Tabs              []BrowserTab         `json:"tabs"`
-	Value             interface{}          `json:"value,omitempty"`
-	VisibleText       *string              `json:"visibleText,omitempty"`
-	Width             *int                 `json:"width,omitempty"`
+	AccessibilityTree *string            `json:"accessibilityTree,omitempty"`
+	Artifact          *BrowserArtifact   `json:"artifact,omitempty"`
+	Available         bool               `json:"available"`
+	Downloads         *[]BrowserArtifact `json:"downloads,omitempty"`
+	Height            *int               `json:"height,omitempty"`
+	HttpStatus        *int               `json:"httpStatus,omitempty"`
+	NextOffset        *int               `json:"nextOffset,omitempty"`
+	ObservationError  *string            `json:"observationError,omitempty"`
+	Screenshot        *string            `json:"screenshot,omitempty"`
+	Selected          *[]string          `json:"selected,omitempty"`
+	TabId             *string            `json:"tabId,omitempty"`
+	Tabs              []BrowserTab       `json:"tabs"`
+	Value             interface{}        `json:"value,omitempty"`
+	Width             *int               `json:"width,omitempty"`
 }
 
 // BrowserStreamError defines model for BrowserStreamError.
@@ -4398,9 +4321,8 @@ type BrowserStreamEvent struct {
 
 // BrowserTab defines model for BrowserTab.
 type BrowserTab struct {
-	CanGoBack    *bool                 `json:"canGoBack,omitempty"`
-	CanGoForward *bool                 `json:"canGoForward,omitempty"`
-	ColorScheme  BrowserTabColorScheme `json:"colorScheme"`
+	CanGoBack    *bool `json:"canGoBack,omitempty"`
+	CanGoForward *bool `json:"canGoForward,omitempty"`
 	Cursor       *struct {
 		Click bool    `json:"click"`
 		X     float32 `json:"x"`
@@ -4409,26 +4331,18 @@ type BrowserTab struct {
 	Dialog        *BrowserDialog  `json:"dialog,omitempty"`
 	Error         *string         `json:"error,omitempty"`
 	FileChooser   bool            `json:"fileChooser"`
-	Generation    int             `json:"generation"`
 	Height        int             `json:"height"`
 	Id            string          `json:"id"`
 	Loading       bool            `json:"loading"`
 	OpenerTabId   *string         `json:"openerTabId,omitempty"`
 	OwnedByCaller *bool           `json:"ownedByCaller,omitempty"`
 	Owner         BrowserTabOwner `json:"owner"`
-	ProfileId     string          `json:"profileId"`
-	Recording     bool            `json:"recording"`
+	Recording     *bool           `json:"recording,omitempty"`
 	Reveal        *int            `json:"reveal,omitempty"`
-	SessionId     string          `json:"sessionId"`
 	Title         string          `json:"title"`
 	Url           string          `json:"url"`
-	Visible       bool            `json:"visible"`
 	Width         int             `json:"width"`
-	Zoom          float32         `json:"zoom"`
 }
-
-// BrowserTabColorScheme defines model for BrowserTab.ColorScheme.
-type BrowserTabColorScheme string
 
 // BrowserTabOwner defines model for BrowserTab.Owner.
 type BrowserTabOwner string
@@ -15834,15 +15748,9 @@ type DeleteAgentParams struct {
 
 // StreamBrowserParams defines parameters for StreamBrowser.
 type StreamBrowserParams struct {
-	Viewer *string `form:"viewer,omitempty" json:"viewer,omitempty"`
-	TabId  *string `form:"tabId,omitempty" json:"tabId,omitempty"`
-
-	// CaptureWidth Initial preview width in display pixels.
-	CaptureWidth *int `form:"captureWidth,omitempty" json:"captureWidth,omitempty"`
-
-	// CaptureHeight Initial preview height in display pixels.
-	CaptureHeight *int    `form:"captureHeight,omitempty" json:"captureHeight,omitempty"`
-	Artifact      *string `form:"artifact,omitempty" json:"artifact,omitempty"`
+	Viewer   *string `form:"viewer,omitempty" json:"viewer,omitempty"`
+	TabId    *string `form:"tabId,omitempty" json:"tabId,omitempty"`
+	Artifact *string `form:"artifact,omitempty" json:"artifact,omitempty"`
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
@@ -17953,6 +17861,32 @@ func (t *BrowserStreamEvent) FromBrowserCursorHint(v BrowserCursorHint) error {
 
 // MergeBrowserCursorHint performs a merge with any union data inside the BrowserStreamEvent, using the provided BrowserCursorHint
 func (t *BrowserStreamEvent) MergeBrowserCursorHint(v BrowserCursorHint) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsBrowserClipboard returns the union data inside the BrowserStreamEvent as a BrowserClipboard
+func (t BrowserStreamEvent) AsBrowserClipboard() (BrowserClipboard, error) {
+	var body BrowserClipboard
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromBrowserClipboard overwrites any union data inside the BrowserStreamEvent as the provided BrowserClipboard
+func (t *BrowserStreamEvent) FromBrowserClipboard(v BrowserClipboard) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeBrowserClipboard performs a merge with any union data inside the BrowserStreamEvent, using the provided BrowserClipboard
+func (t *BrowserStreamEvent) MergeBrowserClipboard(v BrowserClipboard) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err

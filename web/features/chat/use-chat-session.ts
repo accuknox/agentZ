@@ -18,7 +18,6 @@ import type { ChatScope } from "./chat-context"
 import { type ChatDraft } from "./chat-input"
 import { sessionActivityOptions, turnActivity } from "./session-activity"
 import { sessionDrafts } from "./drafts"
-import { useFileWorkspace } from "./file-workspace-store"
 import { chatSessionWatchOptions, threadStateOptions } from "./thread"
 import { useOpencodeChat, useSessionRemoved } from "./use-opencode-chat"
 
@@ -46,33 +45,6 @@ export function useChatDraft({
   Pick<ChatProps, "draftId" | "initialMessage" | "createSession" | "onSessionCreated">) {
   const queryClient = useQueryClient()
   const composerRef = useRef<PromptInputController | null>(null)
-
-  const { browserContext, clearBrowserContext } = useFileWorkspace()
-  useEffect(() => {
-    if (!browserContext || browserContext.sessionId !== sessionId) return
-    const composer = composerRef.current
-    if (!composer) return
-    const current = composer.getMessage()
-    const file = browserContext.image
-    const files = [...current.files]
-    if (file) {
-      files.push({
-        source: "local",
-        type: "file",
-        file,
-        filename: file.name,
-        mediaType: file.type,
-        size: file.size,
-        url: URL.createObjectURL(file),
-      })
-    }
-    composer.setMessage({
-      ...current,
-      text: [current.text, browserContext.text].filter(Boolean).join("\n\n"),
-      files,
-    })
-    clearBrowserContext()
-  }, [browserContext, clearBrowserContext, sessionId])
 
   const { data: authSession } = authClient.useSession()
 

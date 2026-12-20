@@ -6,11 +6,14 @@ COPY opencode/config/lib/gateway/client ./opencode/config/lib/gateway/client
 COPY opencode/browser ./opencode/browser
 RUN cd opencode/browser && bun run build
 
-FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+RUN apt-get update && apt-get install -y --no-install-recommends chromium-headless-shell ffmpeg tini curl ca-certificates fonts-liberation fonts-noto-color-emoji fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/browser
 COPY --from=build /src/opencode/browser/dist ./dist
 COPY --from=build /src/opencode/browser/node_modules ./node_modules
 COPY opencode/browser/package.json ./
+RUN ln -s /opt/browser/node_modules/@agent-browser/cli-linux-*-gnu/bin/agent-browser /usr/local/bin/agent-browser && \
+    install -d -o 1000 -g 1000 /var/lib/browser
 USER 1000:1000
-ENV HOME=/tmp
-ENTRYPOINT ["node", "dist/index.js"]
+ENV HOME=/tmp BROWSER_DATA=/var/lib/browser
+ENTRYPOINT ["tini", "--", "sh", "-c", "exec flock -n -F \"$BROWSER_DATA\" node dist/index.js"]

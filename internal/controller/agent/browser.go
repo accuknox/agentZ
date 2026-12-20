@@ -111,7 +111,6 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 		Image:           r.Config.BrowserImage,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         []string{"node", "-e", "require('node:fs').mkdirSync('/pvc/browser', {recursive:true,mode:448})"},
-		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 		SecurityContext: ctrlutil.RestrictedContainer(new(true), new(agentRuntimeUID), nil),
 		VolumeMounts:    []corev1.VolumeMount{{Name: agentClaimVolume, MountPath: claimRootMount}},
 	})
@@ -126,7 +125,7 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 		ReadOnly:  true,
 	})
 	health := corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{
-		"node", "-e", "fetch('http://127.0.0.1:4098/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+		"curl", "-q", "--noproxy", "*", "-fsS", "http://127.0.0.1:4098/health",
 	}}}
 	seccomp := &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}
 	if r.Config.BrowserSeccompProfile != "" {
@@ -154,7 +153,6 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 			},
 		},
 		Ports:           []corev1.ContainerPort{{Name: "browser", ContainerPort: agentzv1alpha1.BrowserPort}},
-		Resources:       *r.Config.TenantPods.Browser.DeepCopy(),
 		SecurityContext: security,
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: authVolume, MountPath: tokenDir, ReadOnly: true},

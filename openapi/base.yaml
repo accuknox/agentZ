@@ -1492,20 +1492,6 @@ paths:
         schema:
           type: string
           maxLength: 2048
-      - name: captureWidth
-        in: query
-        description: Initial preview width in display pixels.
-        schema:
-          type: integer
-          minimum: 1
-          maximum: 1440
-      - name: captureHeight
-        in: query
-        description: Initial preview height in display pixels.
-        schema:
-          type: integer
-          minimum: 1
-          maximum: 1440
       - name: artifact
         in: query
         schema:
@@ -8807,7 +8793,7 @@ components:
           - takeControl
           - releaseControl
           - resetInput
-          - captureSize
+          - copy
         x:
           type: number
         'y':
@@ -8834,14 +8820,6 @@ components:
           type: number
         deltaY:
           type: number
-        captureWidth:
-          type: integer
-          minimum: 1
-          maximum: 1440
-        captureHeight:
-          type: integer
-          minimum: 1
-          maximum: 1440
       required:
       - type
     BrowserViewerState:
@@ -8886,28 +8864,25 @@ components:
       required:
       - type
       - pointer
+    BrowserClipboard:
+      type: object
+      additionalProperties: false
+      properties:
+        type:
+          type: string
+          enum:
+          - clipboard
+        text:
+          type: string
+      required:
+      - type
+      - text
     BrowserStreamEvent:
       oneOf:
       - $ref: '#/components/schemas/BrowserViewerState'
       - $ref: '#/components/schemas/BrowserStreamError'
       - $ref: '#/components/schemas/BrowserCursorHint'
-    BrowserPreset:
-      type: object
-      additionalProperties: false
-      properties:
-        id:
-          type: string
-        label:
-          type: string
-        width:
-          type: integer
-        height:
-          type: integer
-      required:
-      - id
-      - label
-      - width
-      - height
+      - $ref: '#/components/schemas/BrowserClipboard'
     BrowserRequest:
       type: object
       additionalProperties: false
@@ -8924,6 +8899,8 @@ components:
           - type
           - hover
           - select
+          - check
+          - uncheck
           - drag
           - upload
           - press
@@ -8931,8 +8908,6 @@ components:
           - evaluate
           - waitFor
           - dialog
-          - resize
-          - setColorScheme
           - recordingStart
           - recordingStop
           - takeControl
@@ -8940,31 +8915,30 @@ components:
           - history
           - reload
           - stopLoading
-          - profiles
-          - createProfile
-          - renameProfile
-          - setDefaultProfile
-          - deleteProfile
-          - clearProfile
-          - clearCookies
           - closeSession
-          - clearCache
         tabId:
           type: string
           maxLength: 128
         url:
           type: string
           maxLength: 2048
-        profileId:
-          type: string
-          maxLength: 128
-        name:
-          type: string
-          maxLength: 48
+        viewerWidth:
+          type: integer
+          minimum: 240
+          maximum: 1280
+        viewerHeight:
+          type: integer
+          minimum: 240
+          maximum: 1000
         reuseExistingTab:
           type: boolean
         open:
           type: boolean
+        observe:
+          type: boolean
+        offset:
+          type: integer
+          minimum: 0
         locator:
           type: string
         x:
@@ -9017,8 +8991,6 @@ components:
         expression:
           type: string
           maxLength: 64000
-        awaitPromise:
-          type: boolean
         urlIncludes:
           type: string
         timeoutMs:
@@ -9029,37 +9001,6 @@ components:
           type: boolean
         promptText:
           type: string
-        mode:
-          type: string
-          enum:
-          - fill
-          - freeform
-          - preset
-        preset:
-          type: string
-        orientation:
-          type: string
-          enum:
-          - portrait
-          - landscape
-        width:
-          type: integer
-          minimum: 240
-          maximum: 3840
-        height:
-          type: integer
-          minimum: 240
-          maximum: 3840
-        colorScheme:
-          type: string
-          enum:
-          - light
-          - dark
-          - system
-        zoom:
-          type: number
-          minimum: 0.25
-          maximum: 5
         includeImage:
           type: boolean
         save:
@@ -9080,26 +9021,8 @@ components:
           - https
         path:
           type: string
-        returnByValue:
-          type: boolean
-        ignoreCache:
-          type: boolean
       required:
       - operation
-    BrowserProfile:
-      type: object
-      additionalProperties: false
-      properties:
-        id:
-          type: string
-        name:
-          type: string
-        incognito:
-          type: boolean
-      required:
-      - id
-      - name
-      - incognito
     BrowserDialog:
       type: object
       additionalProperties: false
@@ -9143,21 +9066,12 @@ components:
           type: boolean
         canGoForward:
           type: boolean
-        sessionId:
-          type: string
-        profileId:
-          type: string
         owner:
           type: string
           enum:
           - agent
           - human
-          - unclaimed
-        generation:
-          type: integer
         loading:
-          type: boolean
-        visible:
           type: boolean
         openerTabId:
           type: string
@@ -9165,19 +9079,11 @@ components:
           type: integer
         height:
           type: integer
-        zoom:
-          type: number
-        colorScheme:
-          type: string
-          enum:
-          - system
-          - light
-          - dark
-        recording:
-          type: boolean
         dialog:
           $ref: '#/components/schemas/BrowserDialog'
         fileChooser:
+          type: boolean
+        recording:
           type: boolean
         error:
           type: string
@@ -9185,36 +9091,11 @@ components:
       - id
       - url
       - title
-      - sessionId
-      - profileId
       - owner
-      - generation
       - loading
-      - visible
       - width
       - height
-      - zoom
-      - colorScheme
-      - recording
       - fileChooser
-    BrowserDiagnostic:
-      type: object
-      additionalProperties: false
-      properties:
-        kind:
-          type: string
-          enum:
-          - console
-          - network
-          - action
-        text:
-          type: string
-        timestamp:
-          type: string
-      required:
-      - kind
-      - text
-      - timestamp
     BrowserArtifact:
       type: object
       additionalProperties: false
@@ -9239,34 +9120,22 @@ components:
       type: object
       additionalProperties: false
       properties:
-        defaultProfileId:
-          type: string
-        presets:
-          type: array
-          items:
-            $ref: "#/components/schemas/BrowserPreset"
         available:
           type: boolean
-        epoch:
-          type: string
         tabs:
           type: array
           items:
             $ref: '#/components/schemas/BrowserTab'
-        profiles:
-          type: array
-          items:
-            $ref: '#/components/schemas/BrowserProfile'
         tabId:
+          type: string
+        httpStatus:
+          type: integer
+        nextOffset:
+          type: integer
+        observationError:
           type: string
         accessibilityTree:
           type: string
-        visibleText:
-          type: string
-        diagnostics:
-          type: array
-          items:
-            $ref: '#/components/schemas/BrowserDiagnostic'
         screenshot:
           type: string
         width:
@@ -9284,13 +9153,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BrowserArtifact'
-        generation:
-          type: integer
       required:
       - available
-      - epoch
       - tabs
-      - profiles
 
     AgentMemoryConfig:
       type: object

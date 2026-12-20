@@ -123,20 +123,21 @@ func (s *Service) routes() http.Handler {
 			}
 			agentPath, isAgent := strings.CutPrefix(r.URL.Path, "/api/agent/")
 			_, route, _ := strings.Cut(agentPath, "/")
-			if isAgent && strings.HasPrefix(route, "browser/") {
-				limit := int64(50 << 20)
-				if r.Method == http.MethodPut {
-					limit = 50_000_000
-					if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
-						// The worker checks the decoded files against the 50 MB limit.
-						limit += 1 << 20
-					}
-				}
-				r.Body = http.MaxBytesReader(w, r.Body, limit)
-				browser.ServeHTTP(w, r)
+			if !isAgent || !strings.HasPrefix(route, "browser/") {
+				next.ServeHTTP(w, r)
 				return
 			}
-			next.ServeHTTP(w, r)
+
+			limit := int64(1 << 20)
+			if r.Method == http.MethodPut {
+				limit = 90 << 20
+				// Allow multipart overhead. The worker limits the decoded files to 90 MiB.
+				if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+					limit += 1 << 20
+				}
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+			browser.ServeHTTP(w, r)
 		})
 	})
 	managementCORS := corsHandler(func(origin string) bool {

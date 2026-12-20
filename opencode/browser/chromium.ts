@@ -35,9 +35,16 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
   constructor(directory: string) {
     super()
     this.child = spawn(
-      "/usr/lib/chromium/chromium-headless-shell",
+      "/usr/bin/xvfb-run",
       [
+        "-a",
+        "-s",
+        "-screen 0 1280x900x24 -nolisten local",
+        "/usr/lib/chromium/chromium",
         "--remote-debugging-pipe",
+        // cloudflare rejects clearances from clients advertising
+        // navigator.webdriver.
+        "--disable-blink-features=AutomationControlled",
         "--no-first-run",
         "--disable-background-networking",
         "--disable-backgrounding-occluded-windows",

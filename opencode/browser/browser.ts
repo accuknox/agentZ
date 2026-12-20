@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { on } from "node:events"
 import { readFile, mkdir, rm, stat } from "node:fs/promises"
 import { basename, join } from "node:path"
 import { Chromium, type Page } from "./chromium"
@@ -61,6 +62,7 @@ export interface Tab {
   opener?: string
   title: string
   loading: boolean
+  unseenLoad: boolean
   canGoBack: boolean
   canGoForward: boolean
   metadataPending: boolean
@@ -74,8 +76,16 @@ export interface Tab {
 }
 
 function chromium() {
-  if (browser) return browser
-  const chrome = new Chromium(join(root, "default"))
+  browser ??= Chromium.launch(join(root, "default"))
+    .then(prepare)
+    .catch((error) => {
+      browser = undefined
+      throw error
+    })
+  return browser
+}
+
+async function prepare(chrome: Chromium) {
   chrome.once("closed", () => {
     for (const tab of tabs.values()) disposeTab(tab)
     browser = undefined
@@ -120,17 +130,20 @@ function chromium() {
     const tab = tabs.get(targetId)
     if (tab) disposeTab(tab)
   })
-  const pending = Promise.all([
-    chrome.send("Target.setDiscoverTargets", { discover: true }),
-    chrome.send("Browser.setDownloadBehavior", {
-      behavior: "allowAndName",
-      downloadPath: scratch,
-      eventsEnabled: true,
-    }),
-  ]).then(() => chrome)
-  browser = pending
-  void pending.catch(() => chrome.close())
-  return pending
+  try {
+    await Promise.all([
+      chrome.send("Target.setDiscoverTargets", { discover: true }),
+      chrome.send("Browser.setDownloadBehavior", {
+        behavior: "allowAndName",
+        downloadPath: scratch,
+        eventsEnabled: true,
+      }),
+    ])
+  } catch (error) {
+    await chrome.close()
+    throw error
+  }
+  return chrome
 }
 
 function moveCursor(tab: Tab, x: number, y: number, click: boolean) {
@@ -274,6 +287,7 @@ async function artifact(tab: Tab, file: string, fileName: string, mimeType: stri
     artifactBytes -= first[1].info.sizeBytes
     evicted.push(first[1].path)
   }
+  publishSession(tab.control)
   await Promise.all(evicted.map((path) => rm(path, { force: true })))
   return info
 }
@@ -377,6 +391,7 @@ function disposeTab(tab: Tab) {
   tab.driver?.close()
   for (const viewer of tab.viewers.values()) viewer.socket.close(4404, "Tab closed")
   clearUploads(tab)
+  publishSession(tab.control)
   if (!tabs.size) {
     // Reuse a warm process for consecutive jobs, then release the profile and memory.
     setTimeout(() => {
@@ -424,6 +439,7 @@ async function attach(
     used: Date.now(),
     title: "New tab",
     loading: false,
+    unseenLoad: false,
     canGoBack: false,
     canGoForward: false,
     metadataPending: false,
@@ -435,20 +451,23 @@ async function attach(
   tabs.set(tab.id, tab)
   cdp.on("Page.frameAttached", ({ frameId }) => tab.frames.add(frameId))
   cdp.on("Page.frameDetached", ({ frameId }) => tab.frames.delete(frameId))
+  // agent-browser rejects references into a replaced iframe document itself.
+  // Ads navigate iframes constantly, so only a new page resets them.
   cdp.on("Page.frameNavigated", ({ frame }) => {
+    if (frame.parentId) return
     invalidateReferences(tab)
     tab.chooser = undefined
-    if (!frame.parentId) {
-      tab.error = undefined
-      clearUploads(tab)
-    }
+    tab.error = undefined
+    clearUploads(tab)
   })
   cdp.on(
     "Page.navigatedWithinDocument",
     () => void refreshMetadata(tab).then(() => publishSession(tab.control))
   )
   cdp.on("Page.frameStartedLoading", ({ frameId }) => {
-    if (frameId === id) tab.loading = true
+    if (frameId !== id) return
+    tab.loading = true
+    tab.unseenLoad = true
   })
   cdp.on("Page.frameStoppedLoading", ({ frameId }) => {
     if (frameId !== id) return
@@ -509,8 +528,11 @@ async function attach(
       })()`,
       }),
       cdp.send("Page.setInterceptFileChooserDialog", { enabled: true }),
+      // Windows compete for one X focus. Keep every page focused.
+      cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true }),
       driver(tab).run("viewport", { width: tab.width, height: tab.height }),
     ])
+    publishSession(tab.control)
     return tab
   } catch (error) {
     disposeTab(tab)
@@ -637,8 +659,10 @@ async function releaseControl(tab: Tab, viewer: string) {
 async function snapshotPage(
   tab: Tab,
   input: BrowserRequest,
+  deadline: number,
   signal: AbortSignal
 ): Promise<Partial<BrowserResult>> {
+  await settle(tab, deadline, signal)
   const extra: Partial<BrowserResult> = { tabId: tab.id, width: tab.width, height: tab.height }
   const previous = tab.refs
   const snapshot = invalidateReferences(tab)
@@ -653,9 +677,9 @@ async function snapshotPage(
   if (snapshot !== tab.snapshot) throw new Error("Snapshot interrupted. Take a fresh snapshot.")
   if (view.kind !== "full") {
     if (!previous || view.baseRevision !== previous.revision)
-      return snapshotPage(tab, input, signal)
+      return snapshotPage(tab, input, deadline, signal)
     extra.accessibilityTree = renderChanges(view, previous)
-    if (extra.accessibilityTree.length > 6000) return snapshotPage(tab, input, signal)
+    if (extra.accessibilityTree.length > 6000) return snapshotPage(tab, input, deadline, signal)
     tab.refs = previous
     return extra
   }
@@ -704,6 +728,23 @@ async function snapshotPage(
   return extra
 }
 
+// Show a page once it loads. A page still loading after five seconds is shown
+// as it is, and half of the remaining budget stays for the snapshot.
+async function settle(tab: Tab, deadline: number, signal: AbortSignal) {
+  if (!tab.unseenLoad) return
+  tab.unseenLoad = false
+  if (!tab.loading) return
+  const timeout = AbortSignal.timeout(Math.max(0, Math.min(5000, (deadline - Date.now()) / 2)))
+  try {
+    for await (const [{ frameId }] of on(tab.cdp, "Page.frameStoppedLoading", {
+      signal: AbortSignal.any([signal, timeout]),
+    }))
+      if (frameId === tab.id) return
+  } catch {
+    signal.throwIfAborted()
+  }
+}
+
 function selector(tab: Tab, locator?: string) {
   if (!locator) return
   const trimmed = locator.trim()
@@ -737,6 +778,8 @@ async function runAction(
   const command = (action: string, params: object = {}) => driver(tab).run(action, params, signal)
   const locator = selector(tab, input.locator)
   const extra: Partial<BrowserResult> = { tabId: tab.id }
+  // A popup shares its opener's window, and only the window's selected tab renders.
+  await tab.cdp.send("Page.bringToFront")
   switch (input.operation) {
     case "recordingStart":
       await startRecording(tab, signal)
@@ -771,7 +814,7 @@ async function runAction(
       break
     case "snapshot":
       if (tab.dialog) return extra
-      return snapshotPage(tab, input, signal)
+      return snapshotPage(tab, input, deadline, signal)
     case "click":
     case "hover": {
       const { x, y, button = "left", clickCount = 1 } = input
@@ -856,7 +899,11 @@ async function runAction(
       break
     case "dialog":
       if (!tab.dialog) throw new Error("No dialog is pending")
-      await command("dialog", { accept: !!input.accept, promptText: input.promptText })
+      // agent-browser queues this behind the navigation the dialog blocks.
+      await tab.cdp.send("Page.handleJavaScriptDialog", {
+        accept: !!input.accept,
+        promptText: input.promptText,
+      })
       invalidateReferences(tab)
       break
     case "history":
@@ -871,7 +918,12 @@ async function runAction(
   signal.throwIfAborted()
   if (input.observe && !tab.dialog && !tab.closed) {
     try {
-      const observation = await snapshotPage(tab, { operation: "snapshot", observe: true }, signal)
+      const observation = await snapshotPage(
+        tab,
+        { operation: "snapshot", observe: true },
+        deadline,
+        signal
+      )
       return { ...observation, ...extra }
     } catch {
       extra.observationError = "Action completed. Refresh the snapshot before continuing."
@@ -888,7 +940,11 @@ function openTab(session: string, caller: string, signal: AbortSignal) {
       throw new Error("Low browser memory. Close an unused tab or reuse an existing tab.")
     const chrome = await chromium()
     signal.throwIfAborted()
-    const { targetId } = await chrome.send("Target.createTarget", { url: "about:blank" })
+    // Background tabs are hidden, which stops rendering and screenshots.
+    const { targetId } = await chrome.send("Target.createTarget", {
+      url: "about:blank",
+      newWindow: true,
+    })
     try {
       signal.throwIfAborted()
       return await attach(chrome, targetId, session, caller)
@@ -919,7 +975,11 @@ export async function operate(
   let selected = input.tabId
     ? tabs.get(input.tabId)
     : tabs.values().find((tab) => tab.session === session && tab.caller === caller)
-  if (input.operation === "open" && (!selected || input.reuseExistingTab === false)) {
+  const opens =
+    input.operation === "open"
+      ? !selected || input.reuseExistingTab === false
+      : input.operation === "navigate" && !selected && !input.tabId
+  if (opens) {
     selected = await openTab(session, caller, signal)
     if (input.open === false) selected.reveal = 0
   }
@@ -956,11 +1016,11 @@ export async function operate(
     if (tab.dialog && !["dialog", "snapshot", "close"].includes(input.operation))
       throw new Error("Answer the pending browser dialog first")
     const stop = new AbortController()
-    const operation = AbortSignal.any([
-      signal,
-      stop.signal,
-      AbortSignal.timeout(Math.max(1, deadline - Date.now())),
-    ])
+    const finished = new AbortController()
+    // agent-browser times out its own waits. Interrupting one would discard the tab's references.
+    const expiry =
+      input.operation === "waitFor" ? [] : [AbortSignal.timeout(Math.max(1, deadline - Date.now()))]
+    const operation = AbortSignal.any([signal, stop.signal, finished.signal, ...expiry])
     const navigation = ["open", "navigate", "history", "reload"].includes(input.operation)
     if (navigation) tab.navigation = stop
     const reply = Promise.withResolvers<Partial<BrowserResult>>()
@@ -986,6 +1046,8 @@ export async function operate(
       tab.navigation = undefined
       operation.removeEventListener("abort", abort)
       tab.cdp.off("Page.javascriptDialogOpening", opened)
+      // A dialog returns before the action ends. Stop the rest of it.
+      finished.abort()
     }
   }
   try {
@@ -1002,6 +1064,8 @@ export async function connectViewer(tab: Tab, viewer: string, ws: WebSocket) {
   const stream = await driver(tab).view()
   stream.on("close", () => ws.close())
   if (ws.readyState !== WebSocket.OPEN) return stream.terminate()
+  // A popup shares its opener's window, and only the window's selected tab renders.
+  void tab.cdp.send("Page.bringToFront").catch(() => {})
 
   const previousViewer = tab.control.viewer
   if (previousViewer && previousViewer !== viewer && viewer.includes(":")) {
@@ -1053,6 +1117,16 @@ export async function connectViewer(tab: Tab, viewer: string, ws: WebSocket) {
     const message = JSON.stringify({
       type: "state",
       state: state(tab),
+      tabs: tabs
+        .values()
+        .filter((other) => other.session === tab.session)
+        .map((other) => state(other))
+        .toArray(),
+      downloads: artifacts
+        .values()
+        .filter((file) => file.session === tab.session)
+        .map((file) => file.info)
+        .toArray(),
       canOperate,
     })
     // Static pages still need traffic so viewers can detect a broken link.

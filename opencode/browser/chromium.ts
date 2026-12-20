@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process"
+import { spawn, type ChildProcess } from "node:child_process"
 import { EventEmitter } from "node:events"
 import type { Readable, Writable } from "node:stream"
 import type { ProtocolMapping } from "devtools-protocol/types/protocol-mapping"
@@ -32,18 +32,33 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
   private readonly routes = new Map<string, WebSocket>()
   readonly targets = new Map<string, Target>()
 
-  constructor(directory: string) {
+  // Start Xvfb separately so only Chromium holds the DevTools pipe and its
+  // exit always closes it.
+  static async launch(directory: string) {
+    const display = spawn(
+      "/usr/bin/Xvfb",
+      ["-displayfd", "3", "-screen", "0", "1280x900x24", "-nolisten", "tcp", "-nolisten", "local"],
+      { stdio: ["ignore", "ignore", "ignore", "pipe"] }
+    )
+    const ready = display.stdio[3] as Readable
+    const number = await new Promise<string>((resolve, reject) => {
+      display.once("error", reject)
+      display.once("exit", () => reject(new Error("Xvfb exited")))
+      ready.setEncoding("utf8").once("data", (line: string) => resolve(line.trim()))
+    }).finally(() => ready.destroy())
+    return new Chromium(directory, display, number)
+  }
+
+  private constructor(directory: string, display: ChildProcess, number: string) {
     super()
     this.child = spawn(
-      "/usr/bin/xvfb-run",
+      "/usr/lib/chromium/chromium",
       [
-        "-a",
-        "-s",
-        "-screen 0 1280x900x24 -nolisten local",
-        "/usr/lib/chromium/chromium",
         "--remote-debugging-pipe",
         // Cloudflare rejects clearances from clients advertising navigator.webdriver.
         "--disable-blink-features=AutomationControlled",
+        // Render WebGL on the CPU because the pod has no GPU.
+        "--enable-unsafe-swiftshader",
         "--no-first-run",
         "--disable-background-networking",
         "--disable-backgrounding-occluded-windows",
@@ -58,10 +73,10 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
       ],
       {
         stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
-        env: { HOME: "/tmp", PATH: process.env.PATH },
-        detached: true,
+        env: { HOME: "/tmp", PATH: process.env.PATH, DISPLAY: ":" + number },
       }
     )
+    display.once("exit", () => this.child.kill("SIGKILL"))
     this.pipe = this.child.stdio[3] as Writable
     const output = this.child.stdio[4] as Readable
     let partial = ""
@@ -75,10 +90,11 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
       }
       partial += chunk.slice(start)
     })
-    this.pipe.on("error", () => this.kill("SIGTERM"))
+    this.pipe.on("error", () => this.child.kill())
     this.child.once("error", (error) => console.error("Chromium startup failed", error))
     this.exited = new Promise((resolve) =>
       this.child.once("close", () => {
+        display.kill()
         for (const [id, reply] of this.replies) reply({ id, error: { message: "Chromium exited" } })
         this.replies.clear()
         this.emit("closed")
@@ -96,17 +112,6 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
       this.targets.set(targetInfo.targetId, targetInfo)
     )
     this.on("Target.targetDestroyed", ({ targetId }) => this.targets.delete(targetId))
-  }
-
-  // xvfb-run does not forward signals, and Chromium and Xvfb inherit the pipe.
-  // Signal the whole group so the pipe closes and "close" fires.
-  private kill(signal: NodeJS.Signals) {
-    if (!this.child.pid) return
-    try {
-      process.kill(-this.child.pid, signal)
-    } catch {
-      // The group already exited.
-    }
   }
 
   private receive(message: Notification | Reply, text: string) {
@@ -210,7 +215,7 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
 
   async close() {
     if (this.pipe.destroyed) return this.exited
-    const kill = setTimeout(() => this.kill("SIGKILL"), 5000)
+    const kill = setTimeout(() => this.child.kill("SIGKILL"), 5000)
     void this.send("Browser.close").catch(() => {})
     await this.exited
     clearTimeout(kill)

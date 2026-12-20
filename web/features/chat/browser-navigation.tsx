@@ -2,15 +2,8 @@ import { ArrowLeft, ArrowRight, Globe, LockKeyhole, RefreshCw, X } from "lucide-
 import { Button } from "@/components/ui/button"
 import type { useBrowser } from "./use-browser"
 
-export function BrowserNavigation({
-  tab,
-  tabs,
-  control,
-  busy,
-  action,
-  setSelected,
-}: ReturnType<typeof useBrowser>) {
-  if (!tab || (!control && tabs.length < 2)) return null
+export function BrowserNavigation({ tab, control, busy, action }: ReturnType<typeof useBrowser>) {
+  if (!tab) return null
   const url = URL.canParse(tab.url) ? new URL(tab.url) : undefined
   const Icon = url?.protocol === "https:" ? LockKeyhole : Globe
   return (
@@ -53,20 +46,6 @@ export function BrowserNavigation({
       <span className="min-w-0 flex-1 truncate text-xs font-medium" title={tab.url}>
         {url?.host || "Browser"}
       </span>
-      {tabs.length > 1 && (
-        <select
-          aria-label="Switch tab"
-          className="max-w-1/4 truncate rounded-md border bg-background p-1 text-xs"
-          value={tab.id}
-          onChange={(event) => setSelected(event.target.value)}
-        >
-          {tabs.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.title || item.url}
-            </option>
-          ))}
-        </select>
-      )}
     </nav>
   )
 }

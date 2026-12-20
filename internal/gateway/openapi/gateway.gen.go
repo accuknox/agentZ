@@ -4350,7 +4350,9 @@ type BrowserTabOwner string
 // BrowserViewerState defines model for BrowserViewerState.
 type BrowserViewerState struct {
 	CanOperate bool                   `json:"canOperate"`
+	Downloads  []BrowserArtifact      `json:"downloads"`
 	State      BrowserTab             `json:"state"`
+	Tabs       []BrowserTab           `json:"tabs"`
 	Type       BrowserViewerStateType `json:"type"`
 }
 

@@ -948,6 +948,8 @@ export type BrowserInput = {
 export type BrowserViewerState = {
   type: "state"
   state: BrowserTab
+  tabs: Array<BrowserTab>
+  downloads: Array<BrowserArtifact>
   canOperate: boolean
 }
 

@@ -9,17 +9,14 @@ export function BrowserControls({
   control,
   inControl,
   busy,
-  uploading,
   tab,
   clearDownloads,
   downloads,
   download,
-  upload,
   takeOver,
   release,
   keyboard,
   canOperate,
-  action,
 }: ReturnType<typeof useBrowser>) {
   const human = tab?.owner === "human"
   const recording = tab?.recording && (
@@ -35,36 +32,27 @@ export function BrowserControls({
     <>
       {!fullscreen && (recording || (human && connected)) && (
         <div
-          className="my-2 flex items-center justify-center gap-1 text-xs text-muted-foreground"
+          className="my-2 flex items-center justify-center gap-2 text-xs text-muted-foreground"
           role="status"
         >
-          {recording || (inControl ? "You’re in control" : "In use")}
+          {recording ||
+            (inControl ? (
+              <>
+                You’re in control
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={!canOperate || busy}
+                  onClick={release}
+                >
+                  Return to agent
+                </Button>
+              </>
+            ) : (
+              "Another viewer is in control"
+            ))}
         </div>
       )}
-      {tab?.fileChooser && control ? (
-        <div className="flex shrink-0 items-center gap-2 border-t p-3">
-          <label className="min-w-0 flex-1 text-xs">
-            {uploading ? "Uploading…" : "Choose a file"}
-            <input
-              type="file"
-              disabled={busy}
-              multiple
-              onChange={(event) => {
-                void upload(Array.from(event.currentTarget.files ?? []))
-                event.currentTarget.value = ""
-              }}
-            />
-          </label>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy}
-            onClick={() => void action({ operation: "upload", paths: [] })}
-          >
-            Cancel upload
-          </Button>
-        </div>
-      ) : null}
       {downloads.length > 0 ? (
         <div aria-label="Downloads" className="flex shrink-0 items-center border-t">
           <div className="flex max-h-24 min-w-0 flex-1 flex-wrap gap-1 overflow-auto p-2">

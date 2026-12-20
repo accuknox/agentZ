@@ -36,18 +36,20 @@ export function useBrowser(
       return crypto.randomUUID()
     }
   })
-  const [selected, setSelected] = useState<string>()
+  const [choice, setChoice] = useState<{ id: string; revealed: number }>()
   const textInput = useRef<HTMLTextAreaElement>(null)
   const [pending, setPending] = useState(0)
   const [uploading, setUploading] = useState(false)
 
   const tabs = query.data?.tabs ?? []
+  const newest = tabs.reduce<BrowserTab | undefined>(
+    (current, item) => (!current || (item.reveal ?? 0) > (current.reveal ?? 0) ? item : current),
+    undefined
+  )
+  const revealed = newest?.reveal ?? 0
+  // A tab revealed after the viewer's choice, such as a popup, takes the view.
   const tab =
-    tabs.find((item) => item.id === selected) ??
-    tabs.reduce<BrowserTab | undefined>(
-      (current, item) => (!current || (item.reveal ?? 0) > (current.reveal ?? 0) ? item : current),
-      undefined
-    )
+    (choice && revealed <= choice.revealed && tabs.find((item) => item.id === choice.id)) || newest
   const tabId = tab?.id
 
   const endpoint = `/api/agent/${encodeURIComponent(agentName)}/browser/${encodeURIComponent(sessionId)}`
@@ -168,7 +170,7 @@ export function useBrowser(
     uploading,
     tab,
     tabs,
-    setSelected,
+    select: (id: string) => setChoice({ id, revealed }),
     action,
     keyboard: () => textInput.current?.focus({ preventScroll: true }),
     release: () => send({ type: "releaseControl" }),

@@ -1073,9 +1073,19 @@ export const zBrowserTab = z.object({
   error: z.string().optional(),
 })
 
+export const zBrowserArtifact = z.object({
+  id: z.string(),
+  fileName: z.string(),
+  mimeType: z.string(),
+  sizeBytes: z.int(),
+  url: z.string(),
+})
+
 export const zBrowserViewerState = z.object({
   type: z.enum(["state"]),
   state: zBrowserTab,
+  tabs: z.array(zBrowserTab),
+  downloads: z.array(zBrowserArtifact),
   canOperate: z.boolean(),
 })
 
@@ -1085,14 +1095,6 @@ export const zBrowserStreamEvent = z.union([
   zBrowserCursorHint,
   zBrowserClipboard,
 ])
-
-export const zBrowserArtifact = z.object({
-  id: z.string(),
-  fileName: z.string(),
-  mimeType: z.string(),
-  sizeBytes: z.int(),
-  url: z.string(),
-})
 
 export const zBrowserResult = z.object({
   available: z.boolean(),

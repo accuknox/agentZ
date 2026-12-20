@@ -5,11 +5,12 @@ import { FocusScope } from "@radix-ui/react-focus-scope"
 import { Globe, Maximize2, Minimize2, MousePointer2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button, buttonVariants } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Spinner } from "@/components/ui/spinner"
 import { BrowserNavigation } from "./browser-navigation"
 import { BrowserControls } from "./browser-controls"
+import { BrowserPrompt } from "./browser-prompt"
+import { BrowserTabs } from "./browser-tabs"
 import { type BrowserProps, useBrowser, pageCoordinates } from "./use-browser"
 
 // The hidden input keeps one zero-width character so Backspace still produces an input event.
@@ -22,25 +23,13 @@ export function Browser(props: BrowserProps) {
   const wasFullscreen = useRef(false)
   const { query } = props
   const browser = useBrowser(props, fullscreen)
-  const {
-    textInput,
-    connected,
-    hasFrame,
-    streamError,
-    setReconnect,
-    control,
-    busy,
-    canvas,
-    tab,
-    send,
-    action,
-  } = browser
+  const { textInput, connected, hasFrame, streamError, setReconnect, control, canvas, tab, send } =
+    browser
   if (fullscreen && (!props.visible || !tab)) setFullscreen(false)
   useLayoutEffect(() => {
     if (fullscreen !== wasFullscreen.current) toggle.current?.focus({ preventScroll: true })
     wasFullscreen.current = fullscreen
   }, [fullscreen])
-  const input = useRef<HTMLInputElement>(null)
   const composing = useRef(false)
   const clicks = useRef(1)
   const touch = useRef<{ x: number; y: number; moved: boolean }>(null)
@@ -88,6 +77,7 @@ export function Browser(props: BrowserProps) {
             </Button>
           </header>
         )}
+        <BrowserTabs {...browser} />
         {query.isError && !hasFrame ? (
           <Alert variant="destructive" className="m-3 w-auto">
             <AlertDescription>Cannot reach the browser. Retrying automatically…</AlertDescription>
@@ -100,37 +90,6 @@ export function Browser(props: BrowserProps) {
           <Alert variant="destructive">
             <AlertDescription>{tab.error}</AlertDescription>
           </Alert>
-        ) : null}
-        {tab?.dialog && control ? (
-          <div className="space-y-2 border-b p-3">
-            <p className="text-sm">{tab.dialog.message}</p>
-            {tab.dialog.type === "prompt" ? (
-              <Input
-                key={tab.dialog.message}
-                ref={input}
-                aria-label="Dialog answer"
-                defaultValue={tab.dialog.defaultValue}
-                disabled={busy}
-              />
-            ) : null}
-            <Button
-              size="sm"
-              disabled={busy}
-              onClick={() =>
-                void action({ operation: "dialog", accept: true, promptText: input.current?.value })
-              }
-            >
-              Accept
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void action({ operation: "dialog", accept: false })}
-            >
-              Dismiss
-            </Button>
-          </div>
         ) : null}
         <div
           className={cn(
@@ -159,9 +118,12 @@ export function Browser(props: BrowserProps) {
                   role="status"
                 >
                   <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground">
-                    <Spinner className="size-3 shrink-0" />
+                    {!streamError || streamError.retrying ? (
+                      <Spinner className="size-3 shrink-0" />
+                    ) : null}
                     <span>
-                      {streamError ?? (connected ? "Waiting for the page…" : "Connecting…")}
+                      {streamError?.message ??
+                        (connected ? "Waiting for the page…" : "Connecting…")}
                     </span>
                     {streamError ? (
                       <Button
@@ -266,6 +228,7 @@ export function Browser(props: BrowserProps) {
                 onPointerCancel={resetPointer}
                 onContextMenu={(event) => event.preventDefault()}
               />
+              <BrowserPrompt {...browser} />
               {tab.cursor && hasFrame ? (
                 <MousePointer2
                   aria-hidden

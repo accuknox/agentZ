@@ -2086,8 +2086,16 @@ components:
       properties:
         canOperate:
           type: boolean
+        downloads:
+          items:
+            $ref: '#/components/schemas/BrowserArtifact'
+          type: array
         state:
           $ref: '#/components/schemas/BrowserTab'
+        tabs:
+          items:
+            $ref: '#/components/schemas/BrowserTab'
+          type: array
         type:
           enum:
           - state
@@ -2095,6 +2103,8 @@ components:
       required:
       - type
       - state
+      - tabs
+      - downloads
       - canOperate
       type: object
     CancelStepBatchResponse:

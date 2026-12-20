@@ -8832,11 +8832,21 @@ components:
           - state
         state:
           $ref: '#/components/schemas/BrowserTab'
+        tabs:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserTab'
+        downloads:
+          type: array
+          items:
+            $ref: '#/components/schemas/BrowserArtifact'
         canOperate:
           type: boolean
       required:
       - type
       - state
+      - tabs
+      - downloads
       - canOperate
     BrowserStreamError:
       type: object

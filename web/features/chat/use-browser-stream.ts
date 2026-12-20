@@ -24,7 +24,7 @@ export function useBrowserStream({
   const queryClient = useQueryClient()
 
   const [phase, setPhase] = useState<"disconnected" | "connected" | "streaming">("disconnected")
-  const [streamError, setStreamError] = useState<string>()
+  const [streamError, setStreamError] = useState<{ message: string; retrying: boolean }>()
   const [reconnect, setReconnect] = useState(0)
   const [ready, setReady] = useState(false)
 
@@ -79,17 +79,10 @@ export function useBrowserStream({
       return
     }
     if (!message.canOperate) canvas.current?.removeAttribute("data-page-pointer")
-    queryClient.setQueryData<BrowserResult>(key, (previous) => {
-      if (!previous) return previous
-      return {
-        ...previous,
-        tabs: previous.tabs.map((item) =>
-          item.id === message.state.id
-            ? { ...message.state, ownedByCaller: item.ownedByCaller }
-            : item
-        ),
-      }
-    })
+    queryClient.setQueryData<BrowserResult>(
+      key,
+      (previous) => previous && { ...previous, tabs: message.tabs, downloads: message.downloads }
+    )
     setReady(message.canOperate)
     return message.state
   })
@@ -186,22 +179,25 @@ export function useBrowserStream({
           setPhase("disconnected")
           setReady(false)
           if (event.code === 4409) {
-            setStreamError("This page is open in another window.")
+            setStreamError({ message: "This page is open in another window.", retrying: false })
             return
           }
           void refreshTabs()
           if (event.code === 4404) {
-            setStreamError("This tab closed.")
+            setStreamError({ message: "This tab closed.", retrying: false })
             return
           }
           if (rendered && Date.now() - started > 10000) attempts = 0
-          setStreamError("Reconnecting…")
+          setStreamError({ message: "Reconnecting…", retrying: true })
           scheduleRetry()
         }
         connection.onerror = () => connection.close()
       } catch (error) {
         if (disposed) return
-        setStreamError(error instanceof Error ? error.message : "Browser connection failed")
+        setStreamError({
+          message: error instanceof Error ? error.message : "Browser connection failed",
+          retrying: true,
+        })
         scheduleRetry()
       }
     }

@@ -42,8 +42,7 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
         "-screen 0 1280x900x24 -nolisten local",
         "/usr/lib/chromium/chromium",
         "--remote-debugging-pipe",
-        // cloudflare rejects clearances from clients advertising
-        // navigator.webdriver.
+        // Cloudflare rejects clearances from clients advertising navigator.webdriver.
         "--disable-blink-features=AutomationControlled",
         "--no-first-run",
         "--disable-background-networking",
@@ -60,6 +59,7 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
       {
         stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
         env: { HOME: "/tmp", PATH: process.env.PATH },
+        detached: true,
       }
     )
     this.pipe = this.child.stdio[3] as Writable
@@ -75,7 +75,7 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
       }
       partial += chunk.slice(start)
     })
-    this.pipe.on("error", () => this.child.kill())
+    this.pipe.on("error", () => this.kill("SIGTERM"))
     this.child.once("error", (error) => console.error("Chromium startup failed", error))
     this.exited = new Promise((resolve) =>
       this.child.once("close", () => {
@@ -96,6 +96,17 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
       this.targets.set(targetInfo.targetId, targetInfo)
     )
     this.on("Target.targetDestroyed", ({ targetId }) => this.targets.delete(targetId))
+  }
+
+  // xvfb-run does not forward signals, and Chromium and Xvfb inherit the pipe.
+  // Signal the whole group so the pipe closes and "close" fires.
+  private kill(signal: NodeJS.Signals) {
+    if (!this.child.pid) return
+    try {
+      process.kill(-this.child.pid, signal)
+    } catch {
+      // The group already exited.
+    }
   }
 
   private receive(message: Notification | Reply, text: string) {
@@ -199,7 +210,7 @@ export class Chromium extends EventEmitter<Events & { closed: [] }> {
 
   async close() {
     if (this.pipe.destroyed) return this.exited
-    const kill = setTimeout(() => this.child.kill("SIGKILL"), 5000)
+    const kill = setTimeout(() => this.kill("SIGKILL"), 5000)
     void this.send("Browser.close").catch(() => {})
     await this.exited
     clearTimeout(kill)

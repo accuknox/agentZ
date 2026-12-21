@@ -18,7 +18,7 @@ const input = z.object({
 export default {
   name: "get_workflow_run",
   description:
-    "Inspect a workflow run: its status, trigger, times, inputs, each node's progress, token usage and orchestrator session.",
+    "Inspect a workflow run: its status, trigger, times, inputs, what a scheduled run observed and whether it stayed quiet, each node's progress, token usage and orchestrator session.",
   input,
   options: { codemode: false },
   async execute({ workflow_name, run_name }, context) {
@@ -45,6 +45,8 @@ function render(run: WorkflowRunDetail) {
     `- Created: ${run.created_at}, started: ${run.started_at ?? "no"}, finished: ${run.completed_at ?? "no"}`,
     `- Timeout: ${run.timeout_seconds ? `${run.timeout_seconds} seconds` : "none"}`,
     `- Inputs: ${JSON.stringify(run.inputs)}`,
+    ...(run.quiet ? ["- Delivery: quiet, it found nothing to report"] : []),
+    ...(run.observation ? [`- Observation: ${run.observation}`] : []),
     `- Orchestrator tokens: ${run.orchestrator_tokens ?? tokens}`,
     `- Orchestrator session: ${run.session_id ?? "not started"}`,
     "",

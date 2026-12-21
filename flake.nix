@@ -186,6 +186,8 @@
                 fi
                 export OPENCODE_DISABLE_PROJECT_CONFIG=1
                 export OPENCODE_DISABLE_MODELS_FETCH=1
+                # Lets tools read a sender's local time, such as with TZ=Asia/Kolkata date.
+                export TZDIR="''${TZDIR:-${pkgs.tzdata}/share/zoneinfo}"
                 export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"
                 exec ${opencode}/bin/opencode "$@"
               '')

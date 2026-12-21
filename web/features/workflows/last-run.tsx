@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { Status, statuses } from "@/components/status"
+import { runStatus, Status } from "@/components/status"
 import { RelativeDateTime } from "@/components/ui/table"
 import type { WorkflowRunSummary } from "@/lib/gateway/client"
 import { workflowRunPath } from "@/lib/workflow-routes"
@@ -35,7 +35,7 @@ export function LastRun({
             href={workflowRunPath(workspacePath, agentName, workflowName, current.name)}
             className="flex rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
           >
-            <Status {...statuses.run[current.status]} />
+            <Status {...runStatus(current)} />
           </Link>
           <RelativeDateTime value={current.started_at ?? current.created_at} />
         </>

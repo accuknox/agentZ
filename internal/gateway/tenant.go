@@ -630,6 +630,7 @@ var agentRouteVerbs = map[string]string{
 	"POST /api/workflow/{agentName}/{workflowName}/schedule":                               "create-workflow-schedule",
 	"DELETE /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}":              "delete-workflow-schedule",
 	"PUT /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}":                 "update-workflow-schedule",
+	"POST /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}/run":            "start-workflow-run",
 	"GET /api/workflow/{agentName}/{workflowName}/run":                                     "list-workflow-runs",
 	"POST /api/workflow/{agentName}/{workflowName}/run":                                    "start-workflow-run",
 	"GET /api/workflow/{agentName}/{workflowName}/run/{runName}":                           "get-workflow-run",

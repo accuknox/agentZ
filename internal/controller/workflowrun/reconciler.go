@@ -88,10 +88,35 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if message != "" && !run.Status.Phase.Terminal() {
 		return ctrl.Result{}, r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonGatewayError, message)
 	}
+	if skipped := skipMessage(run); skipped != "" {
+		if !run.Status.Phase.Terminal() {
+			return ctrl.Result{}, r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonSkipped, skipped)
+		}
+		err := r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+			ready := apimeta.FindStatusCondition(status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+			if ready != nil && ready.Reason == agentzv1alpha1.WorkflowRunReasonSkipped {
+				status.Message = skipped
+			}
+		})
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	if run.Spec.Delivery != nil {
 		return r.reconcileDelivery(ctx, run)
 	}
 	return r.reconcileSpec(ctx, run)
+}
+
+// skipMessage explains why a scheduled run never started, including the later
+// ticks of its streak.
+func skipMessage(run *agentzv1alpha1.WorkflowRun) string {
+	skipped := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped]
+	later := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkippedLater]
+	if skipped != "" && later != "" {
+		return skipped + " " + later
+	}
+	return skipped
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {

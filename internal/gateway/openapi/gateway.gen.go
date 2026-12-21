@@ -3374,6 +3374,7 @@ const (
 	WorkflowRunReasonGatewayError   WorkflowRunReason = "GatewayError"
 	WorkflowRunReasonPending        WorkflowRunReason = "Pending"
 	WorkflowRunReasonSessionRunning WorkflowRunReason = "SessionRunning"
+	WorkflowRunReasonSkipped        WorkflowRunReason = "Skipped"
 	WorkflowRunReasonSucceeded      WorkflowRunReason = "Succeeded"
 	WorkflowRunReasonTimedOut       WorkflowRunReason = "TimedOut"
 	WorkflowRunReasonUnacked        WorkflowRunReason = "Unacked"
@@ -4431,9 +4432,12 @@ type ChatInputContent struct {
 	} `json:"model"`
 
 	// Skills OpenCode skill IDs selected for this message.
-	Skills  *[]string `json:"skills,omitempty"`
-	Text    string    `json:"text"`
-	Variant *string   `json:"variant,omitempty"`
+	Skills *[]string `json:"skills,omitempty"`
+	Text   string    `json:"text"`
+
+	// TimeZone IANA time zone of the sender, shown to the agent with the message.
+	TimeZone *string `json:"time_zone,omitempty"`
+	Variant  *string `json:"variant,omitempty"`
 }
 
 // ChatInputRequest defines model for ChatInputRequest.
@@ -5099,14 +5103,19 @@ type CreateWorkflowScheduleRequest struct {
 	Inputs                 *JSONValue        `json:"inputs"`
 
 	// Name WorkflowSchedule resource name.
-	Name                       WorkflowScheduleName `json:"name"`
-	Schedule                   string               `json:"schedule"`
-	SuccessfulRunsHistoryLimit *int32               `json:"successful_runs_history_limit,omitempty"`
-	Suspend                    *bool                `json:"suspend,omitempty"`
-	TimeZone                   *string              `json:"time_zone,omitempty"`
+	Name WorkflowScheduleName `json:"name"`
 
-	// TimeoutSeconds Seconds a run may take. 0 means no timeout.
-	TimeoutSeconds int32 `json:"timeout_seconds"`
+	// RunAt Future time a one-off schedule runs once. Give schedule or run_at.
+	RunAt *time.Time `json:"run_at,omitempty"`
+
+	// Schedule Cron expression for a recurring schedule. Give schedule or run_at.
+	Schedule                   *string `json:"schedule,omitempty"`
+	SuccessfulRunsHistoryLimit *int32  `json:"successful_runs_history_limit,omitempty"`
+	Suspend                    *bool   `json:"suspend,omitempty"`
+	TimeZone                   *string `json:"time_zone,omitempty"`
+
+	// TimeoutSeconds Seconds a run may take. 0 means no timeout. Defaults to 3600.
+	TimeoutSeconds *int32 `json:"timeout_seconds,omitempty"`
 }
 
 // CreateWorkspaceRequest defines model for CreateWorkspaceRequest.
@@ -6712,10 +6721,13 @@ type MascotColor = agentzv1alpha1.MascotColor
 
 // MessageActor Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata. Senders cannot set it.
 type MessageActor struct {
-	Id      string              `json:"id"`
-	Name    string              `json:"name"`
-	Type    EventTrailActorType `json:"type"`
-	Version MessageActorVersion `json:"version"`
+	Id   string `json:"id"`
+	Name string `json:"name"`
+
+	// TimeZone IANA time zone the sender's browser reported with the message.
+	TimeZone *string             `json:"time_zone,omitempty"`
+	Type     EventTrailActorType `json:"type"`
+	Version  MessageActorVersion `json:"version"`
 }
 
 // MessageActorVersion defines model for MessageActor.Version.
@@ -14214,8 +14226,14 @@ type PatchWorkflowRunNodeStatusRequest struct {
 
 // PatchWorkflowRunStatusRequest defines model for PatchWorkflowRunStatusRequest.
 type PatchWorkflowRunStatusRequest struct {
-	Message *string                  `json:"message,omitempty"`
-	Phase   WorkflowRunTerminalPhase `json:"phase"`
+	Message *string `json:"message,omitempty"`
+
+	// Observation What a scheduled run found, kept for its schedule's next run to compare against.
+	Observation *string                  `json:"observation,omitempty"`
+	Phase       WorkflowRunTerminalPhase `json:"phase"`
+
+	// Quiet A succeeded scheduled run found nothing its instructions ask to report, so its result is not delivered.
+	Quiet *bool `json:"quiet,omitempty"`
 }
 
 // PrepareCodingCheckoutRequest defines model for PrepareCodingCheckoutRequest.
@@ -14941,18 +14959,23 @@ type UpdateSkillRequest struct {
 	Version     int64   `json:"version"`
 }
 
-// UpdateWorkflowScheduleRequest defines model for UpdateWorkflowScheduleRequest.
+// UpdateWorkflowScheduleRequest Changes the given fields. Omitted fields keep their saved values.
 type UpdateWorkflowScheduleRequest struct {
-	Delivery                   *WorkflowDelivery `json:"delivery,omitempty"`
-	FailedRunsHistoryLimit     *int32            `json:"failed_runs_history_limit,omitempty"`
-	Inputs                     *JSONValue        `json:"inputs"`
-	Schedule                   string            `json:"schedule"`
-	SuccessfulRunsHistoryLimit *int32            `json:"successful_runs_history_limit,omitempty"`
-	Suspend                    *bool             `json:"suspend,omitempty"`
-	TimeZone                   *string           `json:"time_zone,omitempty"`
+	Delivery               *WorkflowDelivery `json:"delivery,omitempty"`
+	FailedRunsHistoryLimit *int32            `json:"failed_runs_history_limit,omitempty"`
+	Inputs                 *JSONValue        `json:"inputs"`
+
+	// RunAt Future time to run once. Makes a recurring schedule one-off.
+	RunAt *time.Time `json:"run_at,omitempty"`
+
+	// Schedule Cron expression. Makes a one-off schedule recurring.
+	Schedule                   *string `json:"schedule,omitempty"`
+	SuccessfulRunsHistoryLimit *int32  `json:"successful_runs_history_limit,omitempty"`
+	Suspend                    *bool   `json:"suspend,omitempty"`
+	TimeZone                   *string `json:"time_zone,omitempty"`
 
 	// TimeoutSeconds Seconds a run may take. 0 means no timeout.
-	TimeoutSeconds int32 `json:"timeout_seconds"`
+	TimeoutSeconds *int32 `json:"timeout_seconds,omitempty"`
 }
 
 // UpdateWorkspaceLifecycleRequest defines model for UpdateWorkspaceLifecycleRequest.
@@ -15260,13 +15283,19 @@ type WorkflowRunDetail struct {
 	Name         WorkflowRunName         `json:"name"`
 	NodeStatuses []WorkflowRunNodeStatus `json:"node_statuses"`
 
+	// Observation What the run found, for its schedule's next run to compare against.
+	Observation *string `json:"observation,omitempty"`
+
 	// OrchestratorTokens Tokens the run's session and the native sub-agent sessions it started used, recorded once they settle after the run ends. Absent before then, when the provider reported no usage, and when they did not settle in time. Steps report their own tokens.
 	OrchestratorTokens *int64 `json:"orchestrator_tokens,omitempty"`
 
 	// OrchestratorTokensPending True while orchestrator_tokens can still be recorded: until the run ends, then for a few minutes while its session settles. Absent once the run's token accounting is final.
 	OrchestratorTokensPending *bool `json:"orchestrator_tokens_pending,omitempty"`
 
-	// Reason Why the run is in its current status. `message` explains it in words.
+	// Quiet The run found nothing to report, so its result was not delivered.
+	Quiet *bool `json:"quiet,omitempty"`
+
+	// Reason Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
 	Reason WorkflowRunReason `json:"reason"`
 
 	// ScheduleName WorkflowSchedule resource name.
@@ -15310,7 +15339,7 @@ type WorkflowRunNodeStatus struct {
 	StartedAt *time.Time           `json:"started_at,omitempty"`
 }
 
-// WorkflowRunReason Why the run is in its current status. `message` explains it in words.
+// WorkflowRunReason Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
 type WorkflowRunReason string
 
 // WorkflowRunStageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
@@ -15337,7 +15366,10 @@ type WorkflowRunSummary struct {
 	// Name WorkflowRun resource name.
 	Name WorkflowRunName `json:"name"`
 
-	// Reason Why the run is in its current status. `message` explains it in words.
+	// Quiet The run found nothing to report, so its result was not delivered.
+	Quiet *bool `json:"quiet,omitempty"`
+
+	// Reason Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
 	Reason WorkflowRunReason `json:"reason"`
 
 	// ScheduleName WorkflowSchedule resource name.
@@ -15374,13 +15406,18 @@ type WorkflowSchedule struct {
 	// Name WorkflowSchedule resource name.
 	Name WorkflowScheduleName `json:"name"`
 
-	// NextRunAt Next time the schedule fires. Absent while suspended.
-	NextRunAt                  *time.Time `json:"next_run_at,omitempty"`
-	Schedule                   string     `json:"schedule"`
-	SuccessfulRunsHistoryLimit int32      `json:"successful_runs_history_limit"`
-	Suspend                    bool       `json:"suspend"`
-	TimeZone                   *string    `json:"time_zone,omitempty"`
-	TimeoutSeconds             int32      `json:"timeout_seconds"`
+	// NextRunAt Next time the schedule fires. Absent while suspended and after a one-off schedule ran.
+	NextRunAt *time.Time `json:"next_run_at,omitempty"`
+
+	// RunAt When a one-off schedule runs. Absent for a recurring schedule.
+	RunAt *time.Time `json:"run_at,omitempty"`
+
+	// Schedule Cron expression of a recurring schedule. Absent for a one-off schedule.
+	Schedule                   *string `json:"schedule,omitempty"`
+	SuccessfulRunsHistoryLimit int32   `json:"successful_runs_history_limit"`
+	Suspend                    bool    `json:"suspend"`
+	TimeZone                   *string `json:"time_zone,omitempty"`
+	TimeoutSeconds             int32   `json:"timeout_seconds"`
 
 	// WorkflowName Workflow name scoped to an agent.
 	WorkflowName WorkflowName `json:"workflow_name"`

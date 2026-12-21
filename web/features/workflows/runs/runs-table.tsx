@@ -40,7 +40,7 @@ import {
 } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { useTokenPagination } from "@/lib/use-token-pagination"
-import { Status, statuses } from "@/components/status"
+import { runStatus, Status } from "@/components/status"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -165,7 +165,7 @@ export function RunsTable({
               )}
             >
               <span className={cn("flex shrink-0", whileHidden(layout.status))}>
-                <Status {...statuses.run[original.status]} message={original.message} />
+                <Status {...runStatus(original)} message={original.message} />
               </span>
               <span className="truncate">{triggerLabel(original)}</span>
               <span aria-hidden="true">·</span>
@@ -180,7 +180,7 @@ export function RunsTable({
         id: "status",
         header: "Status",
         cell: ({ row }) => (
-          <Status {...statuses.run[row.original.status]} message={row.original.message} />
+          <Status {...runStatus(row.original)} message={row.original.message} />
         ),
       },
       {

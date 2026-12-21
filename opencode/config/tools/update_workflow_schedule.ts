@@ -6,40 +6,84 @@ import {
   gatewayError,
   updateWorkflowSchedule,
   zUpdateWorkflowScheduleRequest,
-  zWorkflowName,
   zWorkflowScheduleName,
 } from "../lib/gateway"
-import { runInputArgs, runInputs } from "../lib/workflow"
+import { describeSchedule, replacePrompt, runAtInstant } from "../lib/schedule"
+import { listSchedules, runInputArgs, runInputs } from "../lib/workflow"
 
 const { shape } = zUpdateWorkflowScheduleRequest
 const input = z.object({
-  name: zWorkflowScheduleName.describe("Schedule to update."),
-  workflow_name: zWorkflowName.describe("Saved workflow the schedule runs."),
-  schedule: shape.schedule.describe("New cron expression for when the workflow runs."),
+  name: zWorkflowScheduleName.describe("Schedule to change."),
+  prompt: z
+    .string()
+    .min(1)
+    .max(16384)
+    .optional()
+    .describe(
+      "New instructions for every run, replacing the whole prompt. Only for a schedule whose workflow is one prompt."
+    ),
+  schedule: z
+    .string()
+    .optional()
+    .describe("New cron expression. Makes a one-off schedule recurring."),
+  run_at: z
+    .string()
+    .optional()
+    .describe(
+      "Local date and time to run once, such as 2026-12-22T17:00, in time_zone or the saved one. Makes a recurring schedule one-off."
+    ),
+  time_zone: z.string().min(1).optional().describe("New IANA time zone for the timing."),
+  paused: z
+    .boolean()
+    .optional()
+    .describe("true pauses future runs without deleting anything. false resumes them."),
   ...runInputArgs,
   timeout_seconds: shape.timeout_seconds.describe(
-    "Longest a scheduled run may take, in seconds. 0 means no timeout."
+    "Longest a run may take, in seconds. 0 means no timeout."
   ),
 })
 
 export default {
   name: "update_workflow_schedule",
   description:
-    "Replace a workflow schedule's cron expression, inputs and timeout. Load the workflow-scheduler skill first. Give every setting, since omitted inputs are cleared. Conversation delivery stays as it is.",
+    "Change, pause or resume a schedule. Give only what changes: everything left out, including where results go, stays as it is.",
   input,
   options: { codemode: false },
-  async execute({ name, workflow_name, schedule, timeout_seconds, ...args }, context) {
-    await context.progress({ title: `Update workflow schedule ${name}` })
+  async execute(
+    { name, prompt, schedule, run_at, time_zone, paused, timeout_seconds, ...args },
+    context
+  ) {
+    await context.progress({ title: `Update schedule ${name}` })
+    const current = (await listSchedules(context.signal)).find((item) => item.name === name)
+    if (!current) {
+      throw new Error(`Schedule ${name} does not exist.`)
+    }
+    if (prompt) {
+      await replacePrompt(current.workflow_name, prompt, context.signal)
+    }
+    const hasInputs = args.inputs !== undefined || args.arbitrary_json !== undefined
+    const zone = time_zone ?? current.time_zone ?? "UTC"
     const result = await updateWorkflowSchedule({
-      path: { agentName: agentName(), workflowName: workflow_name, scheduleName: name },
-      body: { schedule: schedule.trim(), inputs: runInputs(args), timeout_seconds },
+      path: { agentName: agentName(), workflowName: current.workflow_name, scheduleName: name },
+      body: {
+        schedule: schedule?.trim(),
+        run_at: run_at ? runAtInstant(run_at, zone).toISOString() : undefined,
+        time_zone,
+        suspend: paused,
+        inputs: hasInputs ? runInputs(args) : undefined,
+        timeout_seconds,
+      },
       signal: context.signal,
     })
     if (!result.data) {
-      throw gatewayError(`Updating workflow schedule ${name}`, result.error)
+      throw gatewayError(`Updating schedule ${name}`, result.error)
     }
-    return {
-      content: `Updated workflow schedule ${result.data.name}. It runs workflow ${result.data.workflow_name} on schedule ${result.data.schedule}.`,
+    const lines = ["Saved schedule:", describeSchedule(result.data, context.sessionID)]
+    if (prompt || hasInputs) {
+      lines.push(
+        "Its work changed, so its next run has no earlier result to compare against and reports what it finds."
+      )
     }
+    return { content: lines.join("\n") }
   },
 } satisfies Info<typeof input>

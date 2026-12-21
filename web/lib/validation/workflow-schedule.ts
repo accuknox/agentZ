@@ -118,6 +118,11 @@ export const workflowScheduleFormSchema = z.object({
 
 export type WorkflowScheduleFormValues = z.infer<typeof workflowScheduleFormSchema>
 
+/** A one-off schedule keeps its time while its cron field stays empty. */
+export const oneOffScheduleFormSchema = workflowScheduleFormSchema.extend({
+  schedule: z.literal("").or(workflowScheduleFormSchema.shape.schedule),
+})
+
 export function buildWorkflowInputFormSchema(contract: WorkflowInputContract) {
   return z.object({
     inputs: contract.arbitrary_json
@@ -133,8 +138,9 @@ export type WorkflowInputFormValues = z.infer<ReturnType<typeof buildWorkflowInp
 
 export type CreateWorkflowScheduleFormValues = WorkflowScheduleFormValues & WorkflowInputFormValues
 
-export function buildWorkflowScheduleFormSchema(contract: WorkflowInputContract) {
-  return workflowScheduleFormSchema.extend(buildWorkflowInputFormSchema(contract).shape)
+export function buildWorkflowScheduleFormSchema(contract: WorkflowInputContract, oneOff = false) {
+  const schema = oneOff ? oneOffScheduleFormSchema : workflowScheduleFormSchema
+  return schema.extend(buildWorkflowInputFormSchema(contract).shape)
 }
 
 const arbitraryJSONTextSchema = z

@@ -228,6 +228,15 @@ func validateChatInput(input gatewayapi.ChatInputContent, coding bool) error {
 	return nil
 }
 
+// knownTimeZone drops a sender time zone this gateway cannot resolve, rather
+// than block a message from a browser with newer zone data.
+func knownTimeZone(name *string) *string {
+	if name == nil || *name == "" || inputworkflow.ValidateTimeZone(*name) != nil {
+		return nil
+	}
+	return name
+}
+
 // SubmitChatInput durably records intent before acknowledging the composer.
 func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent string, session string) {
 	var input gatewayapi.ChatInputRequest
@@ -923,6 +932,10 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 		}
 		text.WriteString(strings.TrimSpace(content.Text))
 		metadata := attributeMessage(nil, author, row.ID.String())
+		if actor, ok := (*metadata)[opencodeActorMetadataKey].(gatewayapi.MessageActor); ok {
+			actor.TimeZone = knownTimeZone(content.TimeZone)
+			(*metadata)[opencodeActorMetadataKey] = actor
+		}
 		unprocessed, err := s.db.queries.GatewayUnprocessedSteps(ctx, row.ID)
 		if err != nil {
 			return row, err

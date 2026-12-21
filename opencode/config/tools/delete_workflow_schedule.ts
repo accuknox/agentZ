@@ -25,7 +25,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "delete_workflow_schedule",
     description:
-      "Delete a workflow schedule. It stops future runs and their conversation notifications. Load the workflow-scheduler skill first.",
+      "Delete a schedule, which stops its future runs and their notifications. The workflow it ran stays saved. To stop runs for a while, pause the schedule with update_workflow_schedule instead.",
     input,
     options: { codemode: false },
     async execute({ name, confirmed }, context) {

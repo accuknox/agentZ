@@ -10,7 +10,7 @@ import * as z from "zod"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { RoutedTableRow } from "@/components/routed-table-row"
-import { Status, statuses } from "@/components/status"
+import { runStatus, Status } from "@/components/status"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   RelativeDateTime,
@@ -135,7 +135,7 @@ async function Workflows({ params, searchParams }: Props) {
                           )}
                           className="inline-flex rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background"
                         >
-                          <Status {...statuses.run[lastRun.status]} />
+                          <Status {...runStatus(lastRun)} />
                         </Link>
                         <RelativeDateTime
                           value={lastRun.started_at ?? lastRun.created_at}

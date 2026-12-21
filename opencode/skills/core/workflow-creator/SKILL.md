@@ -1,6 +1,6 @@
 ---
 name: workflow-creator
-description: Use when creating or revising saved workflow definitions.
+description: Use when creating or revising saved workflow definitions with several stages.
 license: Apache-2.0
 compatibility: opencode
 metadata:
@@ -16,16 +16,13 @@ Treat the workflow as a saved directed acyclic graph:
 - each edge is one allowed transition
 - branching belongs on edges, not inside node instructions
 
+A single task that runs on a schedule needs no hand-built workflow: `create_workflow_schedule` saves
+its prompt as one. Build a graph when the work has stages, branches or fan-outs.
+
 ## Authoring Rules
 
-- Treat recurring automation, scheduled execution, and reusable procedures as workflow-authoring
-  tasks, not graph-only tasks.
-- Before calling `create_workflow`, execute the requested task manually once with the concrete user
-  inputs or the closest accessible substitute.
-- For non-trivial reusable logic, create or update a skill or script before saving the workflow so
-  the repeated behavior lives in one deterministic place.
-- End-to-end verification is required before saving the workflow. Brief or shallow checks are not
-  enough.
+- Base the graph on how the work actually goes: sample the real sources or inputs before deciding
+  the stages, so each node's instructions name what it really reads and produces.
 - Finalize the full graph before calling `create_workflow`.
 - Keep `workflow_name` to a DNS label up to 32 characters, for example `repo-triage`.
 - Keep each `node.name` unique and in the same DNS-label format.
@@ -35,6 +32,8 @@ Treat the workflow as a saved directed acyclic graph:
   `done_criteria`.
 - Add `preferred_skills` when a node should load specific OpenCode skills before execution.
 - Add `preferred_tools` only when it gives real execution guidance.
+- When a run is safe to repeat, start it once with `start_workflow_run` after saving, and read its
+  result before scheduling it or reporting it as working.
 
 ## Fan-out nodes
 
@@ -46,8 +45,6 @@ plain nodes and edges.
 
 - Model a fan-out as one node whose instructions describe a single piece and how to split the work,
   followed by a node that combines the pieces' results.
-- During the manual execution, run the per-piece procedure on at least one real piece, then the
-  combining node on real results.
 - Steps never see the agent's files or skills under `~/.agents/skills`. Sub-agent steps get the
   sandbox's skills and MCP tools. Script steps get only the image and packages. In the node
   instructions, name the script each piece runs, so the run can inline it or upload it as a step
@@ -101,39 +98,6 @@ plain nodes and edges.
 
 Call the `workflow-scheduler` skill before scheduling a saved workflow. Call the `workflow-results`
 skill before investigating a failed run.
-
-## Pre-Save Checklist
-
-Before saving a workflow, confirm all of the following:
-
-- [ ] You manually executed the intended task once.
-- [ ] The reusable logic was extracted into a skill or script when the procedure was not trivial.
-- [ ] You exercised the full happy path end-to-end.
-- [ ] The workflow DAG reflects the verified procedure rather than a guess from the prose request.
-- [ ] Each fan-out node ran on at least one real piece and names the logic its pieces run.
-
-If any checklist item is blocked, keep working on the blocker or report it explicitly. Do not save
-the workflow as if the task had already been verified.
-
-## Example: Daily Tech News Aggregation Workflow
-
-User request:
-
-> Every morning, collect important tech news from a list of sources and produce a short digest
-> grouped by topic.
-
-Expected authoring behavior:
-
-1. Manually fetch today's articles from each configured source once, and summarize each source.
-2. De-duplicate articles that cover the same story.
-3. Verify ranking logic for importance, freshness, and source credibility.
-4. Create or update a deterministic summarization skill with script(s) for summarizing one source
-   and for clustering and formatting the digest, perhaps python scripts.
-5. Only after the manual aggregation succeeds end-to-end, save the verified procedure as three
-   nodes: `collect-sources`, then `summarize-sources`, then `write-digest`. `summarize-sources` fans
-   out one piece per source, and each piece runs the per-source script.
-
-Do not jump directly from this prose request to `create_workflow`.
 
 ## Valid Pattern
 
@@ -215,6 +179,3 @@ Do not jump directly from this prose request to `create_workflow`.
 - `"inputs": { "target_url": "string" }`
 - `"inputs": { "repo": { "type": "object", "required": true } }`
 - `"inputs": { "first_input": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "required": true } }`
-- Saving a workflow directly from a prose request without manually exercising the task first.
-- Skipping skill or script creation for non-trivial reusable automation.
-- Relying on brief testing instead of a real end-to-end run of the verified path.

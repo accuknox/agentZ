@@ -54,9 +54,23 @@ func (d *Defaulter) Default(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	if err != nil {
 		return err
 	}
-	if request.Operation != admissionv1.Create || len(run.Spec.Definition.Raw) != 0 {
+	if request.Operation != admissionv1.Create {
 		return nil
 	}
+	if len(run.Spec.Definition.Raw) == 0 {
+		if err := d.freeze(ctx, run); err != nil {
+			return err
+		}
+	}
+	// A changed prompt or inputs makes the previous observation no baseline.
+	key := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationBaselineKey]
+	if key != "" && key != workflow.WorkKey(run.Spec.Definition.Raw, run.Spec.Inputs.Raw) {
+		run.Spec.Baseline = ""
+	}
+	return nil
+}
+
+func (d *Defaulter) freeze(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
 	definition, err := workflow.Load(
 		ctx, d.gatewayClient, d.tokenPath, run.Namespace,
 		run.GroupVersionKind().GroupKind(), run.Name,

@@ -60,7 +60,16 @@ function skillMarks(text: string, ids: string[]) {
   for (const { start, end, id } of ranges) {
     if (start < offset) continue
     kept.add(id)
-    marks.push(text.slice(offset, start), <mark key={start}>{text.slice(start, end)}</mark>)
+    marks.push(
+      text.slice(offset, start),
+      <mark
+        key={start}
+        data-pad-start={!/\S/.test(text.charAt(start - 1)) || undefined}
+        data-pad-end={!/\S/.test(text.charAt(end)) || undefined}
+      >
+        {text.slice(start, end)}
+      </mark>
+    )
     offset = end
   }
   if (!kept.size) return

@@ -33,9 +33,16 @@
 }
 /* The native field owns wrapping, selection and undo. Marks share its grid cell
    without contributing any intrinsic size to the auto-growing row. */
+.body textarea,
 .skillMarks {
+  word-spacing: 0.175em;
+}
+.skillMarks {
+  --skill-padding: 3px;
   grid-area: 1 / 1 / 2 / -1;
   contain: size;
+  margin-inline: calc(-1 * var(--skill-padding));
+  padding-inline: var(--skill-padding);
   overflow: hidden;
   pointer-events: none;
   user-select: none;
@@ -48,10 +55,19 @@
 }
 .skillMarks mark {
   color: transparent;
+  padding-block: 1px;
   border-radius: 0.25rem;
-  background: color-mix(in oklab, var(--primary) 14%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 23%, transparent);
+  background: color-mix(in oklab, var(--primary) 12%, transparent);
   box-decoration-break: clone;
+
+  &[data-pad-start] {
+    margin-inline-start: calc(-1 * var(--skill-padding));
+    padding-inline-start: var(--skill-padding);
+  }
+  &[data-pad-end] {
+    margin-inline-end: calc(-1 * var(--skill-padding));
+    padding-inline-end: var(--skill-padding);
+  }
 }
 .body textarea {
   contain: inline-size;

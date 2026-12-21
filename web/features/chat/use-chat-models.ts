@@ -22,7 +22,7 @@ export const DEFAULT_REASONING_LEVEL = "__default__"
 export type AssistantUsage = {
   usage: TokenUsage
   usedTokens: number
-  maxTokens?: number
+  maxTokens: number
 }
 
 function getAssistantUsage(
@@ -46,8 +46,9 @@ function getAssistantUsage(
       return item.providerID === message.model.providerID && item.modelID === message.model.id
     })
 
+    if (!model?.contextLimit || model.contextLimit <= 0) return
     return {
-      maxTokens: model?.contextLimit,
+      maxTokens: model.contextLimit,
       usedTokens: total,
       usage: {
         inputTokens: message.tokens.input,
@@ -298,7 +299,8 @@ export function useChatModels(
       setModeSelection({ mode: item.content.agent, agent: session?.agent })
   }
   let modelNotice: ChatNotice | undefined
-  if (live && !selectedModel && !modelCatalog.isPending) {
+  const loading = modelCatalog.isPending || Boolean(sessionId && !session && !selectedModel)
+  if (live && !selectedModel && !loading) {
     modelNotice = modelCatalog.isFetching
       ? { message: "Checking models…" }
       : {
@@ -315,7 +317,7 @@ export function useChatModels(
       modelSelectorOpen,
       setModelSelectorOpen,
       modelBrands,
-      loading: modelCatalog.isPending,
+      loading,
       models,
       chefs,
       selectedModel,

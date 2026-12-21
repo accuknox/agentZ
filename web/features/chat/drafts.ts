@@ -1,7 +1,7 @@
 "use client"
 
 import { openDB, type DBSchema } from "idb"
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import type { ChatInput, CodingProject, CodingTextRequest } from "@/lib/gateway/client"
@@ -54,10 +54,23 @@ function setMetadata(
   metadata.set(key, info)
 }
 
+// Start the pending IndexedDB transaction while a refresh is still navigating.
+// By pagehide the browser may already be tearing down the document.
+function flushDrafts() {
+  sessionDrafts.flush()
+}
+
+function cancelSave(key: string) {
+  clearTimeout(writes.get(key))
+  writes.delete(key)
+  if (!writes.size) window.removeEventListener("beforeunload", flushDrafts)
+}
+
 function forget() {
   generation += 1
   for (const timer of writes.values()) clearTimeout(timer)
   writes.clear()
+  window.removeEventListener("beforeunload", flushDrafts)
   syncing.clear()
   records.clear()
   metadata.clear()
@@ -68,8 +81,7 @@ function forget() {
 
 function forgetDraft(key: string) {
   syncing.delete(key)
-  clearTimeout(writes.get(key))
-  writes.delete(key)
+  cancelSave(key)
   records.delete(key)
   metadata.delete(key)
   persisted.delete(key)
@@ -191,6 +203,24 @@ export function recoverMessage(
   }
 }
 
+export function withDraftLock<T>(
+  draft: Pick<SessionDraft, "scope" | "id">,
+  submit: () => Promise<T>
+) {
+  return navigator.locks.request(
+    `agentz-draft:${JSON.stringify([draft.scope, draft.id])}`,
+    { ifAvailable: true },
+    (lock) => {
+      if (!lock) {
+        const error = new Error("This draft is being sent in another tab")
+        toast.error(error.message)
+        throw error
+      }
+      return submit()
+    }
+  )
+}
+
 export const sessionDrafts = {
   get(scope: string, id: string): SessionDraft | undefined {
     return records.get(JSON.stringify([scope, id]))
@@ -302,6 +332,7 @@ export const sessionDrafts = {
     const contentOnly = Object.keys(change).every((key) => key === "message")
     if (!contentOnly) setMetadata(key, draft)
     if (!contentOnly || !active.has(key)) publish(scope)
+    if (!writes.size) window.addEventListener("beforeunload", flushDrafts)
     clearTimeout(writes.get(key))
     writes.set(
       key,
@@ -309,11 +340,10 @@ export const sessionDrafts = {
     )
   },
   flush(scope?: string, id?: string): void {
-    for (const [key, timer] of writes) {
+    for (const key of writes.keys()) {
       const draft = records.get(key)
       if (scope && (draft?.scope !== scope || draft.id !== id)) continue
-      clearTimeout(timer)
-      writes.delete(key)
+      cancelSave(key)
       if (!draft) continue
       const write = Symbol()
       writing.set(key, write)
@@ -393,10 +423,13 @@ export const sessionDrafts = {
   },
 }
 
-export function useSessionDrafts(scope: string): SessionDraft[] {
+export function useSessionDrafts(scope: string): SessionDraft[] | undefined {
+  const [unavailable, setUnavailable] = useState<string>()
   useEffect(() => {
-    if (scope)
-      void sessionDrafts.load(scope).catch(() => toast.error("Could not load saved drafts"))
+    void sessionDrafts.load(scope).catch(() => {
+      setUnavailable(scope)
+      toast.error("Could not load saved drafts")
+    })
   }, [scope])
   return useSyncExternalStore(
     (listener) => {
@@ -405,8 +438,8 @@ export function useSessionDrafts(scope: string): SessionDraft[] {
         listeners.delete(listener)
       }
     },
-    () => snapshots.get(scope) ?? empty,
-    () => empty
+    () => snapshots.get(scope) ?? (unavailable === scope ? empty : undefined),
+    () => undefined
   )
 }
 

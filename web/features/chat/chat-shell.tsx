@@ -3,7 +3,8 @@
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import type { ChatProps } from "./chat"
-import type { AgentStatus, ChatSessionPreference, CodingThread } from "@/lib/gateway/client"
+import type { ChatAgent } from "./agent-picker"
+import type { ChatSessionPreference, CodingThread } from "@/lib/gateway/client"
 import type { Route } from "next"
 import { useRouter } from "@bprogress/next/app"
 import { useEffect, useState, type ReactNode } from "react"
@@ -28,6 +29,7 @@ import { workflowRunPath } from "@/lib/workflow-routes"
 import { agentzMetadata } from "@/lib/opencode/metadata"
 import { useSessionDeletion } from "./session-deletion"
 import { threadStateOptions } from "./thread"
+import { sessionDrafts } from "./drafts"
 
 type ChatShellProps = Pick<
   ChatProps,
@@ -45,8 +47,7 @@ type ChatShellProps = Pick<
   draftPath?: string
   headerContext?: ReactNode
   agentName: string
-  agentStatus?: AgentStatus
-  agentNames?: string[]
+  initialAgents: ChatAgent[]
   codingThread?: CodingThread
   chatPreferences?: ChatSessionPreference
   projectName?: string
@@ -66,7 +67,7 @@ const GitActions = dynamic(
 const workspaceRailSkeleton = (
   <div
     aria-hidden
-    className="flex w-12 shrink-0 flex-col items-center gap-1 border-l bg-sidebar py-2"
+    className="hidden w-12 shrink-0 flex-col items-center gap-1 border-l bg-sidebar py-2 lg:flex"
   >
     <Skeleton className="size-8 rounded-lg bg-sidebar-border" />
   </div>
@@ -109,18 +110,26 @@ const chatBodySkeleton = (
     aria-label="Loading chat"
     className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden"
   >
-    <div className="min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto in-data-draft:hidden">
+    <div className="min-h-0 flex-1 overflow-hidden in-data-draft:hidden">
       <div className="w-[calc(100%-var(--browser-preview-right,0px))]">
         <HistorySkeleton />
       </div>
     </div>
     <div className="@container/chat absolute right-[var(--browser-preview-right,0px)] bottom-0 left-0 flex max-h-full min-h-0 flex-col bg-background pb-4 in-data-draft:top-1/2 in-data-draft:bottom-auto in-data-draft:-translate-y-1/2 in-data-draft:pb-0">
-      <div className="mx-auto flex min-h-0 w-[calc(100%-1.5rem)] max-w-3xl flex-col gap-8 in-data-browser-beside:mr-3 sm:w-[calc(100%-2.5rem)] sm:in-data-browser-beside:mr-5">
-        <div className="hidden justify-center px-4 in-data-draft:flex">
-          <Skeleton className="h-8 w-2/3 @xl/chat:h-9" />
+      <div className="mx-auto flex min-h-0 w-[calc(100%-1.5rem)] max-w-3xl flex-col gap-6 in-data-browser-beside:mr-3 sm:w-[calc(100%-2.5rem)] sm:in-data-browser-beside:mr-5 @xl/chat:gap-8">
+        <div className="hidden h-16 items-center justify-center px-4 in-data-draft:flex @xl/chat:h-9 [@media(max-height:30rem)]:hidden!">
+          <Skeleton className="h-6 w-2/3 @xl/chat:h-8" />
         </div>
         <div className={cn(styles.shell, "relative w-full shrink-0")}>
-          <div className={cn(styles.context, "hidden h-11 in-data-draft:block")} />
+          <div
+            className={cn(
+              styles.context,
+              "hidden h-11 items-center gap-1.5 px-4 in-data-draft:flex sm:px-5"
+            )}
+          >
+            <Skeleton className="size-5 rounded-full bg-border" />
+            <Skeleton className="h-3 w-16 bg-border" />
+          </div>
           <div
             className={cn(
               styles.host,
@@ -129,7 +138,7 @@ const chatBodySkeleton = (
             )}
           >
             <Skeleton className="col-span-full mt-1 h-4 w-1/2 self-start bg-border" />
-            <Skeleton className="size-8 bg-border @xl/chat:w-36" />
+            <Skeleton className="h-4 w-24 max-w-full bg-border @xl/chat:w-36" />
             <div className="col-start-3 flex items-center gap-2">
               <Skeleton className="size-8 rounded-full bg-border" />
               <Skeleton className="size-9 shrink-0 rounded-full bg-border sm:size-8" />
@@ -146,7 +155,7 @@ const Chat = dynamic(() => import("./chat"), {
   loading: () => chatBodySkeleton,
 })
 
-export function ChatSkeleton({ draft }: { draft: boolean }) {
+export function ChatSkeleton({ draft, coding = false }: { draft: boolean; coding?: boolean }) {
   return (
     <div className="relative flex h-full min-h-0 min-w-0 overflow-hidden">
       <ChatFrame
@@ -165,7 +174,7 @@ export function ChatSkeleton({ draft }: { draft: boolean }) {
           {chatBodySkeleton}
         </div>
       </ChatFrame>
-      {workspaceRailSkeleton}
+      {!(coding && draft) && workspaceRailSkeleton}
     </div>
   )
 }
@@ -184,8 +193,7 @@ export function ChatShell({
   draftId,
   headerContext,
   agentName: initialAgentName,
-  agentStatus,
-  agentNames: initialAgentNames,
+  initialAgents,
   chatPreferences,
   codingThread: initialThread,
   projectName,
@@ -216,10 +224,13 @@ export function ChatShell({
     sessionRoute && target[0]
       ? decodeURIComponent(target[0])
       : (search.get("agent") ?? initialAgentName)
-  const { data: agents = [] } = useQuery(watchAgentsQueryOptions(workspaceId))
+  const { data: agents = initialAgents } = useQuery({
+    ...watchAgentsQueryOptions(workspaceId),
+    placeholderData: undefined,
+    select: (items) =>
+      items.filter((item) => item.capabilities.use || (sessionRoute && item.name === agentName)),
+  })
   const agent = agents.find((agent) => agent.name === agentName)
-  const agentNames =
-    initialAgentNames ?? agents.filter((agent) => agent.capabilities.use).map((agent) => agent.name)
   const appearance = agent ? (agent.appearance ?? defaultAgentAppearance) : null
   const coding = initialThread !== undefined || createSession !== undefined
   const draftKey = search.get("draft")
@@ -251,6 +262,16 @@ export function ChatShell({
     url.searchParams.set("draft", activeDraftId)
     window.history.replaceState(null, "", `${url.pathname}${url.search}`)
   }, [activeDraftId, agentName, coding, draftKey, draftPath, pathname])
+  const userID = actor?.user.id
+  useEffect(() => {
+    if (!userID || coding) return
+    const scope = activeSessionId
+      ? `${userID}:${workspaceId}:${agentName}:${activeSessionId}`
+      : `${userID}:${workspaceId}`
+    void sessionDrafts.load(scope).catch(() => {
+      // The composer handles storage errors and still allows typing.
+    })
+  }, [activeSessionId, agentName, coding, userID, workspaceId])
   const deletion = useSessionDeletion(workspaceId, agentName, activeSessionId)
   // The Agent's own copy is current, but only the gateway answers while it sleeps.
   const sessionInfo = useQuery({
@@ -307,12 +328,15 @@ export function ChatShell({
   const branch = gitStatus.data?.branch ?? codingThread?.worktree.branch
 
   return (
-    <AgentAppearanceContext value={appearance ?? null}>
+    <AgentAppearanceContext value={appearance}>
       <ChatHeaderContext value={headerActions}>
         <div data-chat-workspace className="relative flex h-full min-h-0 min-w-0 overflow-hidden">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col has-[+aside[data-overlay]]:invisible">
             <ChatTopBar>
-              <div ref={setPresenceSlot} className="flex size-8 shrink-0 items-center" />
+              <div
+                ref={setPresenceSlot}
+                className="flex size-8 shrink-0 items-center empty:rounded-full empty:bg-muted"
+              />
               <div className="max-w-1/3 min-w-0 truncate text-sm font-medium text-muted-foreground">
                 {codingThread ? (
                   <Link
@@ -391,8 +415,7 @@ export function ChatShell({
                   }
                   revertDisabled={codingThread?.worktree.shared}
                   agentName={agentName}
-                  agentStatus={agentName === initialAgentName ? agentStatus : undefined}
-                  agentNames={agentNames}
+                  agents={agents}
                   chatPreferences={chatPreferences}
                   projectName={projectName}
                   firstName={firstName ?? actor?.user.name.trim().split(/\s+/, 1)[0]}

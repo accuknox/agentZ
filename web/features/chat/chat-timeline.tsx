@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils"
 import { LegendList } from "@legendapp/list/react"
 import { useMemo, type ReactNode } from "react"
 import { useChatContext } from "./chat-context"
-import styles from "./composer.module.css"
 import { QuickTurnNav } from "./quick-turn-nav"
 import { TimelineRowView } from "./timeline-row"
 import type { HistoryPaging } from "./use-chat-session"
@@ -70,12 +69,7 @@ export function ChatTimeline({
       {visible && !showStarter ? (
         <div className="relative h-full" aria-busy={showHistorySkeleton}>
           {showHistorySkeleton ? (
-            <div
-              className={cn(
-                styles.historyLoading,
-                "absolute inset-0 [scrollbar-gutter:stable] overflow-y-auto"
-              )}
-            >
+            <div className="absolute inset-0 overflow-hidden">
               <div className="w-[calc(100%-var(--browser-preview-right,0px))]">
                 <HistorySkeleton />
               </div>
@@ -86,10 +80,7 @@ export function ChatTimeline({
               aria-label="Chat transcript"
               role="region"
               tabIndex={0}
-              className={cn(
-                styles.historyReady,
-                "h-full min-h-0 [scrollbar-gutter:stable] overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
-              )}
+              className="h-full min-h-0 [scrollbar-gutter:stable_both-edges] overflow-x-hidden overscroll-y-contain [overflow-anchor:none]"
               contentContainerClassName="w-[calc(100%-var(--browser-preview-right,0px))]"
               data={timelineRows}
               // Leave capacity for short rows when earlier turns are loaded.

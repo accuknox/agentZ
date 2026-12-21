@@ -49,11 +49,7 @@ export function chatActivityRow({
   if (activity?.phase === "drafting") label = "Writing"
   if (showWork && activity?.phase === "thinking") label = "Thinking"
   return (
-    <div
-      className={cn(styles.historyReady, "mb-3 flex min-h-12 items-center gap-2")}
-      role="status"
-      aria-live="polite"
-    >
+    <div className="mb-3 flex min-h-12 items-center gap-2" role="status" aria-live="polite">
       <AgentPresence {...motion} size={44} />
       {waitingReason ? (
         <span className="text-sm text-muted-foreground">{waitingReason}</span>
@@ -150,13 +146,13 @@ type ComposerDraft = {
   draftId?: string
   draftKey: QueryKey
   draftMessage?: PromptInputMessage
-  initialMessage?: PromptInputMessage
   composerRef: ComposerRef
 }
 type PromptActions = {
   inputDisabled: boolean
   submitDisabled: boolean
   busy: boolean
+  sending: boolean
   isStopping: boolean
   canStop: boolean
   handleStop: () => Promise<void>
@@ -198,7 +194,7 @@ export function ChatControls({
   }
 }) {
   const { agentName, sessionId, workspaceId, userID, coding } = useChatContext()
-  const { draftId, draftKey, draftMessage, initialMessage, composerRef } = draft
+  const { draftId, draftKey, draftMessage, composerRef } = draft
   const { queueEdit, editSaving, closeQueueEdit, editStale, saveQueueEdit } = edit
   const {
     inputDisabled,
@@ -270,7 +266,7 @@ export function ChatControls({
           </AlertDescription>
         </Alert>
       ) : null}
-      {!sessionId && (
+      {!sessionId && !actions.sending && (
         <div className={cn(styles.context, "flex min-h-11 items-center gap-1 px-2 sm:px-3")}>
           {children}
         </div>
@@ -291,7 +287,7 @@ export function ChatControls({
               }
             : undefined)
         }
-        initialMessage={queueEdit?.message ?? initialMessage}
+        initialMessage={queueEdit?.message ?? draftMessage}
         className={cn(styles.host, "relative z-10 rounded-xl")}
         controllerRef={composerRef}
         disabled={inputDisabled || editSaving}
@@ -350,8 +346,8 @@ export function ChatControls({
           </div>
           <SkillTextarea
             skills={skills}
-            defaultValue={draftMessage?.text}
-            className="col-span-full col-start-1 row-start-1 self-stretch px-0 py-0 text-base leading-6 placeholder:text-muted-foreground lg:text-base"
+            defaultValue={(queueEdit?.message ?? draftMessage)?.text}
+            className="col-span-full col-start-1 row-start-1 self-stretch px-0 py-0 text-base leading-6 placeholder:text-muted-foreground md:text-base lg:text-base"
             disabled={inputDisabled || editSaving}
             placeholder={
               showWakeButton
@@ -388,16 +384,14 @@ export function ChatControls({
             }}
           />
           <div className="contents">
-            <div className="col-start-1 row-start-2 min-w-0">{modelSelector}</div>
+            <div className="col-start-1 row-start-2 flex h-8 min-w-0 items-center">
+              {modelSelector}
+            </div>
             <div className={cn(styles.actions, "col-start-3 row-start-2 flex items-center gap-2")}>
+              {(sessionId || actions.sending) && (
+                <div className="size-7">{contextUsage && <Context {...contextUsage} />}</div>
+              )}
               <PromptInputAttachmentButton disabled={inputDisabled} />
-              {contextUsage?.maxTokens && contextUsage.maxTokens > 0 ? (
-                <Context
-                  maxTokens={contextUsage.maxTokens}
-                  usage={contextUsage.usage}
-                  usedTokens={contextUsage.usedTokens}
-                />
-              ) : null}
               <PromptInputAction
                 busy={busy}
                 stopping={isStopping}

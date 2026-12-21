@@ -36,7 +36,7 @@ const loadChat = cache(
     if (state.error) return { error: state.error }
     if (coding?.error) return { error: coding.error }
     return {
-      agentStatus: agent.status,
+      agent: { name: agent.name, status: agent.status, appearance: agent.appearance },
       coding: coding?.data,
       title: state.data.title.trim() || sessionId,
     }
@@ -86,7 +86,7 @@ async function ChatPageContent({ params }: ChatPageProps) {
       <ChatShell
         codingThread={chat.coding}
         agentName={agentName}
-        agentStatus={chat.agentStatus}
+        initialAgents={[chat.agent]}
         sessionId={sessionId}
         title={chat.title}
         workspaceId={scope.workspace.id}

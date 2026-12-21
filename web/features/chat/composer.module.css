@@ -19,7 +19,7 @@
   background: var(--background);
   border: 1px solid var(--chat-composer-outline);
 }
-.context ~ .host {
+:global([data-draft]) .context ~ .host {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
   border-top-color: var(--border);
@@ -31,7 +31,30 @@
   padding-top: 1rem;
   padding-bottom: 0.75rem;
 }
+/* The native field owns wrapping, selection and undo. Marks share its grid cell
+   without contributing any intrinsic size to the auto-growing row. */
+.skillMarks {
+  grid-area: 1 / 1 / 2 / -1;
+  contain: size;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+  align-self: stretch;
+  color: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  font-size: var(--text-base);
+  line-height: 1.5rem;
+}
+.skillMarks mark {
+  color: transparent;
+  border-radius: 0.25rem;
+  background: color-mix(in oklab, var(--primary) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 23%, transparent);
+  box-decoration-break: clone;
+}
 .body textarea {
+  contain: inline-size;
   min-height: 3rem;
   max-height: clamp(4rem, 26dvh, 12rem);
 }
@@ -54,12 +77,6 @@
   }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .historyLoading {
-    animation: history-reveal 150ms ease-out 150ms both;
-  }
-  .historyReady {
-    animation: history-reveal 150ms ease-out both;
-  }
   .body {
     transition:
       min-height 80ms ease-out,
@@ -77,15 +94,6 @@
     transition: transform 80ms ease-out;
   }
 }
-@keyframes history-reveal {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
 @media (max-height: 26rem) {
   [data-chat-request] ~ .shell {
     display: none;

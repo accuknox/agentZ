@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/select"
 import type { ProviderModelItem } from "@/data/types"
 import { ProviderIcons } from "@/features/inference/providers/provider-shared"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { CheckIcon, ChevronDownIcon, GaugeIcon, Settings2Icon } from "lucide-react"
 import { DEFAULT_REASONING_LEVEL } from "./use-chat-models"
@@ -62,6 +63,13 @@ export function ModelSelector({
   promptMobile: boolean
   inputDisabled: boolean
 }) {
+  if (live && loading)
+    return (
+      <Skeleton
+        aria-label="Loading models"
+        className="h-4 w-24 max-w-full bg-border @xl/chat:w-36"
+      />
+    )
   const selectedModelID = selectedModel?.id ?? ""
   const reasoningVariants = selectedModel?.variants ?? []
   return (
@@ -174,7 +182,7 @@ export function ModelSelector({
         <Command className="**:data-[slot=command-input-wrapper]:h-auto">
           <CommandInput className="h-auto py-3.5" placeholder="Search models…" />
           <CommandList>
-            <CommandEmpty>{loading ? "Loading models…" : "No models found."}</CommandEmpty>
+            <CommandEmpty>No models found.</CommandEmpty>
             {chefs.map((chef) => (
               <CommandGroup heading={chef} key={chef}>
                 {models

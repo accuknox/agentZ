@@ -5,7 +5,7 @@ import type { ChatBackground } from "@/lib/gateway/client"
 import { type ChatInput } from "@/lib/gateway/client"
 import { describeMessageError } from "@/lib/opencode/errors"
 import { queryOptions, useQuery } from "@tanstack/react-query"
-import { useEffect, useMemo, useRef } from "react"
+import { useEffect, useMemo, useRef, type Dispatch, type SetStateAction } from "react"
 import { z } from "zod"
 import type { ChatHistory, HistoryPaging } from "./use-chat-session"
 import type { PendingSubmission } from "./use-opencode-send"
@@ -47,6 +47,7 @@ type PendingInputs = {
   user?: typeof authClient.$Infer.Session.user
   queue: ChatInput[]
   pendingMessages: PendingSubmission[]
+  setPending: Dispatch<SetStateAction<PendingSubmission[]>>
   hasSession: boolean
   isStopping: boolean
   isPending: boolean
@@ -73,9 +74,9 @@ export function useTimelineRows(
     revertPending,
     recoverRejection,
   }: Recovery,
-  { user, queue, pendingMessages, hasSession, isStopping, isPending }: PendingInputs
+  { user, queue, pendingMessages, setPending, hasSession, isStopping, isPending }: PendingInputs
 ) {
-  const sending = pendingMessages.length > 0
+  const sending = pendingMessages.some((item) => !item.accepted)
   const { activity, guardrailMessageID, reverted, rows } = useMemo(
     () =>
       projectTimeline({
@@ -167,7 +168,26 @@ export function useTimelineRows(
     renderedInputs.add(row.key)
     renderedMessages.add(row.messageID)
   }
-  const submissions = pendingMessages.filter((item) => !renderedInputs.has(`input:${item.id}`))
+  // Delivered steers leave the gateway queue before OpenCode's event may arrive.
+  // Keep the bubble until the transcript or an explicit failure takes its place.
+  const submissions = pendingMessages.filter(
+    ({ id }) =>
+      !renderedInputs.has(`input:${id}`) &&
+      !queue.some(
+        (item) =>
+          item.id === id && (item.error || item.state === "failed" || item.state === "recovered")
+      )
+  )
+  const last = messages.at(-1)
+  const starting =
+    !isBusy &&
+    last?.type === "user" &&
+    pendingMessages.some(({ id }) => rows.at(-1)?.key === `input:${id}`)
+  useEffect(() => {
+    if (starting || !pendingMessages.length || submissions.length === pendingMessages.length) return
+    const done = pendingMessages.filter((item) => item.accepted && !submissions.includes(item))
+    if (done.length) setPending((items) => items.filter((item) => !done.includes(item)))
+  }, [pendingMessages, setPending, starting, submissions])
   const inputs = queue.filter(
     (item) =>
       item.state === "failed" ||
@@ -185,7 +205,7 @@ export function useTimelineRows(
       .filter(({ input }) => input.delivery === "steer")
       .map(({ id, input, progress }) => ({
         id,
-        text: input.text,
+        text: input.text.trim(),
         files: input.files,
         progress,
         author: user,
@@ -259,7 +279,9 @@ export function useTimelineRows(
       submissions: submissions.filter(({ input }) => input.delivery === "queue"),
     },
     steering:
-      activeSteers.length > 0 || pendingMessages.some(({ input }) => input.delivery === "steer"),
+      starting ||
+      activeSteers.length > 0 ||
+      submissions.some(({ input }) => input.delivery === "steer"),
     timelineRows,
     actorProfiles,
     showStarter,

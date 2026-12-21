@@ -36,7 +36,7 @@ export function NewSessionGreeting({
   else if (firstName) greeting = template.replace("{name}", () => firstName)
 
   return (
-    <div className="pointer-events-none flex justify-center px-4 text-center">
+    <div className="pointer-events-none flex min-h-16 items-center justify-center px-4 text-center @xl/chat:min-h-9">
       <h1 className="min-w-0 text-2xl font-semibold tracking-tight text-balance wrap-anywhere text-foreground @xl/chat:text-3xl">
         {greeting}
       </h1>

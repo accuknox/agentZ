@@ -21,7 +21,7 @@ import { toast } from "sonner"
 import { v4 as uuidv4 } from "uuid"
 import { uploadChatAttachments } from "./attachments"
 import type { AgentReady } from "./delivery"
-import { sessionDrafts, type SessionDraft } from "./drafts"
+import { sessionDrafts, withDraftLock, type SessionDraft } from "./drafts"
 import { updateSessionInfo, useSessionRemoved } from "./use-opencode-chat"
 
 export type CreateSession = (input: {
@@ -31,7 +31,7 @@ export type CreateSession = (input: {
 }) => Promise<SessionInfo>
 
 export type SendMessageInput = PromptInputMessage & {
-  draft?: Pick<SessionDraft, "scope" | "id">
+  draft?: Pick<SessionDraft, "scope" | "id"> & { submission: PromptInputMessage }
   agent?: SessionInfo["agent"]
   model?: ProviderModelItem
   sessionID?: string
@@ -39,7 +39,12 @@ export type SendMessageInput = PromptInputMessage & {
   delivery: ChatInputRequest["delivery"]
 }
 
-export type PendingSubmission = { id: string; input: SendMessageInput; progress?: string }
+export type PendingSubmission = {
+  id: string
+  input: SendMessageInput
+  progress?: string
+  accepted?: boolean
+}
 type InputChange = {
   item: ChatInput
   action: ChatInputUpdate["action"]
@@ -141,9 +146,7 @@ export function useOpencodeSend(
     onSettled: () => queryClient.invalidateQueries({ queryKey: queueKey }),
   })
   const send = useMutation({
-    mutationFn: async (input: SendMessageInput) => {
-      const requestID = input.requestID ?? uuidv4()
-      setPending((current) => [...current, { id: requestID, input }])
+    mutationFn: async ({ id: requestID, input }: PendingSubmission) => {
       const previous = submission.current
       const next = Promise.withResolvers<void>()
       submission.current = next.promise
@@ -251,14 +254,42 @@ export function useOpencodeSend(
           promoted.current = true
           onSessionCreated?.(id)
         }
+        return result.data
       } finally {
-        setPending((current) => current.filter((item) => item.id !== requestID))
         next.resolve()
       }
     },
     onError: () =>
       toast.error("Message was not saved", { description: "Your draft is still here." }),
   })
+  async function sendMessage(input: SendMessageInput) {
+    const id = input.requestID ?? uuidv4()
+    const item = { id, input }
+    // Paint the local turn in the same commit that clears the composer, before
+    // acquiring the cross-tab lock or starting any network work.
+    setPending((current) => [...current, item])
+    const { draft } = input
+    const submit = async () => {
+      if (draft) sessionDrafts.update(draft.scope, draft.id, { submission: draft.submission })
+      const result = await send.mutateAsync(item)
+      if (draft) sessionDrafts.update(draft.scope, draft.id, { submission: undefined })
+      return result
+    }
+    let accepted = false
+    try {
+      const result = await (draft ? withDraftLock(draft, submit) : submit())
+      accepted = result?.delivery === "steer" && result.state !== "removed" && !result.error
+    } finally {
+      setPending((current) =>
+        accepted
+          ? current.map((entry) =>
+              entry.id === id ? { ...entry, accepted: true, progress: undefined } : entry
+            )
+          : current.filter((entry) => entry.id !== id)
+      )
+    }
+  }
+
   return {
     creationStarted,
     resolvedSessionID,
@@ -269,9 +300,10 @@ export function useOpencodeSend(
     stepsActive: queue.data?.steps_active,
     canSubmit: !abort.isPending && !queue.data?.stopping,
     isStopping: abort.isPending || queue.data?.stopping === true,
-    sendMessage: send.mutateAsync,
+    sendMessage,
+    setPending,
     pending,
-    sendState: pending.length ? ("submitted" as const) : undefined,
+    sendState: pending.some((entry) => !entry.accepted) ? ("submitted" as const) : undefined,
     queue: queue.data?.items ?? [],
     queueError: queue.error?.message,
     queueLoaded: queue.isSuccess,

@@ -126,6 +126,15 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
     () => new Map(availableAgents.map((agent) => [agent.name, agent])),
     [availableAgents]
   )
+  if (!drafts)
+    return (
+      <div className="flex min-h-48 flex-1 flex-col">
+        <SessionToolbar {...toolbar} />
+        <div className="overflow-hidden px-(--sidebar-content-inset)">
+          <SessionListSkeleton groupBy={preferences.group_by} coding={workspaceType === "coding"} />
+        </div>
+      </div>
+    )
   const closeSearch = () => {
     setSearchOpen(false)
     setSearchText("")

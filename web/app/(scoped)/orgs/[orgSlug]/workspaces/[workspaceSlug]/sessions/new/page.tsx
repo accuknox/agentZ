@@ -105,6 +105,7 @@ async function NewSessionContent({ params, searchParams }: Props) {
     authSession?.session.user.email.split("@")[0]?.trim() ||
     undefined
 
+  const chatAgents = agents.map(({ name, appearance, status }) => ({ name, appearance, status }))
   if (scope.workspace.type === "coding") {
     if (!query.project) {
       const projects = await listCodingProjects({
@@ -150,7 +151,7 @@ async function NewSessionContent({ params, searchParams }: Props) {
           key={project.data.project.id}
           project={project.data.project}
           greetingIndex={randomInt(5)}
-          agentNames={agents.map((agent) => agent.name)}
+          initialAgents={chatAgents}
           chatPreferences={preference.data}
           workspaceId={scope.workspace.id}
           workspacePath={workspacePath}
@@ -163,7 +164,7 @@ async function NewSessionContent({ params, searchParams }: Props) {
       <RememberRoute />
       <ChatShell
         agentName={selected.name}
-        agentNames={agents.map((agent) => agent.name)}
+        initialAgents={chatAgents}
         chatPreferences={preference.data}
         firstName={firstName}
         greetingIndex={randomInt(10)}

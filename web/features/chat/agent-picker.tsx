@@ -1,12 +1,6 @@
 import { useState } from "react"
-import { useQuery } from "@tanstack/react-query"
 import { ChevronDown } from "lucide-react"
-import {
-  agentReadiness,
-  AgentStatusGlyph,
-  agentStatusLabels,
-  watchAgentsQueryOptions,
-} from "@/components/agent-readiness"
+import { agentReadiness, AgentStatusGlyph, agentStatusLabels } from "@/components/agent-readiness"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import {
   Command,
@@ -15,55 +9,26 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import type { Agent } from "@/lib/gateway/client"
 import { useChatContext } from "./chat-context"
 
-function AgentOptions({ names, onSelect }: { names: string[]; onSelect: (name: string) => void }) {
-  const { agentName, workspaceId } = useChatContext()
-  const { data: agents } = useQuery({
-    ...watchAgentsQueryOptions(workspaceId),
-    enabled: false,
-    select: (items) => new Map(items.map((agent) => [agent.name, agent])),
-  })
-  return names.map((name) => {
-    const agent = agents?.get(name)
-    const readiness = agentReadiness(agent)
-    return (
-      <CommandItem
-        key={name}
-        className="gap-3 px-3 py-2.5 [contain-intrinsic-block-size:auto_2.75rem] [content-visibility:auto]"
-        value={name}
-        data-checked={name === agentName}
-        onSelect={onSelect}
-      >
-        <AgentAvatar appearance={agent?.appearance} size={24} />
-        <span className="min-w-0 flex-1 truncate font-medium">{name}</span>
-        {readiness.kind !== "idle" && (
-          <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
-            <AgentStatusGlyph readiness={readiness} />
-            {agentStatusLabels[readiness.kind]}
-          </span>
-        )}
-      </CommandItem>
-    )
-  })
-}
+export type ChatAgent = Pick<Agent, "name" | "appearance" | "status">
 
 export function AgentPicker({
-  agent,
-  agentNames,
+  agents,
   disabled,
   onAgentChange,
 }: {
-  agent?: Agent
-  agentNames: string[]
+  agents: ChatAgent[]
   disabled: boolean
   onAgentChange: (agent: string) => void
 }) {
   const { agentName } = useChatContext()
   const [open, setOpen] = useState(false)
-  const canChoose = agentNames.length > 1
+  const agent = agents.find((item) => item.name === agentName)
+  const canChoose = agents.length > 1
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -73,7 +38,11 @@ export function AgentPicker({
           aria-label={canChoose ? "Choose agent" : agentName}
           className="inline-flex h-8 min-w-0 items-center gap-1.5 rounded-md px-2 text-sm font-medium focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none enabled:hover:bg-foreground/5"
         >
-          <AgentAvatar appearance={agent?.appearance} size={20} />
+          {agent ? (
+            <AgentAvatar appearance={agent.appearance} size={20} />
+          ) : (
+            <Skeleton className="size-5 shrink-0 rounded-full" />
+          )}
           <span className="truncate">{agentName}</span>
           <AgentStatusGlyph readiness={agentReadiness(agent)} />
           {canChoose && <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />}
@@ -89,13 +58,30 @@ export function AgentPicker({
           <CommandInput placeholder="Find an agent" className="text-base sm:text-sm" />
           <CommandList className="mt-1">
             <CommandEmpty>No matching agents</CommandEmpty>
-            <AgentOptions
-              names={agentNames}
-              onSelect={(name) => {
-                setOpen(false)
-                if (!disabled && name !== agentName) onAgentChange(name)
-              }}
-            />
+            {agents.map((item) => {
+              const readiness = agentReadiness(item)
+              return (
+                <CommandItem
+                  key={item.name}
+                  className="gap-3 px-3 py-2.5 [contain-intrinsic-block-size:auto_2.75rem] [content-visibility:auto]"
+                  value={item.name}
+                  data-checked={item.name === agentName}
+                  onSelect={() => {
+                    setOpen(false)
+                    if (!disabled && item.name !== agentName) onAgentChange(item.name)
+                  }}
+                >
+                  <AgentAvatar appearance={item.appearance} size={24} />
+                  <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
+                  {readiness.kind !== "idle" && (
+                    <span className="flex shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                      <AgentStatusGlyph readiness={readiness} />
+                      {agentStatusLabels[readiness.kind]}
+                    </span>
+                  )}
+                </CommandItem>
+              )
+            })}
           </CommandList>
         </Command>
       </PopoverContent>

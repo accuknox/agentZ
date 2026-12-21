@@ -137,7 +137,7 @@ export function TimelineRowView({
         </div>
       ))}
       {row.text.length > 0 ? (
-        <p className="text-base leading-relaxed wrap-break-word whitespace-pre-wrap text-foreground/80">
+        <p className="text-base leading-relaxed font-normal wrap-break-word whitespace-pre-wrap text-message-foreground">
           {row.text}
         </p>
       ) : null}

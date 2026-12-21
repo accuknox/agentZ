@@ -1,7 +1,16 @@
 import type { PermissionRuleset } from "@opencode/client"
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import { CornerDownLeft } from "lucide-react"
-import { type ComponentProps, useId, useLayoutEffect, useMemo, useRef, useState } from "react"
+import {
+  type ComponentProps,
+  type ReactNode,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import {
   PromptInputTextarea,
   usePromptInputAttachments,
@@ -10,6 +19,7 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import type { ResourceReference } from "@/lib/gateway/client"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { useChatContext } from "./chat-context"
+import styles from "./composer.module.css"
 
 export type SkillSource = {
   attached?: ResourceReference[]
@@ -29,6 +39,35 @@ function skillAtCaret(input: HTMLTextAreaElement) {
   return { start: end - query.length - 1, end, query: query.toLowerCase(), index: 0 }
 }
 
+function skillMarks(text: string, ids: string[]) {
+  const ranges = []
+  for (const id of ids) {
+    const token = "$" + id
+    for (
+      let start = text.indexOf(token);
+      start >= 0;
+      start = text.indexOf(token, start + token.length)
+    ) {
+      const end = start + token.length
+      if (!/[\w$-]/.test(text.charAt(start - 1)) && !/[\w-]/.test(text.charAt(end)))
+        ranges.push({ start, end, id })
+    }
+  }
+  ranges.sort((a, b) => a.start - b.start || b.end - a.end)
+  const kept = new Set<string>()
+  const marks: ReactNode[] = []
+  let offset = 0
+  for (const { start, end, id } of ranges) {
+    if (start < offset) continue
+    kept.add(id)
+    marks.push(text.slice(offset, start), <mark key={start}>{text.slice(start, end)}</mark>)
+    offset = end
+  }
+  if (!kept.size) return
+  marks.push(text.slice(offset), "\u200b")
+  return { ids: kept.size === ids.length ? ids : ids.filter((id) => kept.has(id)), marks }
+}
+
 export function SkillTextarea({
   skills: { attached, live, directory, permissions },
   onInput,
@@ -36,8 +75,27 @@ export function SkillTextarea({
   ...props
 }: ComponentProps<typeof PromptInputTextarea> & { skills: SkillSource }) {
   const { agentName, workspaceId } = useChatContext()
-  const { addSkill } = usePromptInputAttachments()
+  const { skills: skillsRef } = usePromptInputAttachments()
+  const [marks, setMarks] = useState<ReactNode[]>()
+  const mirror = useRef<HTMLDivElement>(null)
+  const skillHistory = useRef(new Set<string>())
+  const syncSkills = useCallback(
+    (field: HTMLTextAreaElement) => {
+      for (const id of skillsRef.current ?? []) skillHistory.current.add(id)
+      const highlighted = skillsRef.current && skillMarks(field.value, skillsRef.current)
+      skillsRef.current = highlighted?.ids
+      setMarks(highlighted?.marks)
+    },
+    [skillsRef]
+  )
   const input = useRef<HTMLTextAreaElement>(null)
+  const attach = useCallback(
+    (field: HTMLTextAreaElement | null) => {
+      input.current = field
+      if (field && skillsRef.current) syncSkills(field)
+    },
+    [skillsRef, syncSkills]
+  )
   const list = useRef<HTMLDivElement>(null)
   const id = useId()
   const [trigger, setTrigger] = useState<ReturnType<typeof skillAtCaret>>(null)
@@ -47,6 +105,7 @@ export function SkillTextarea({
       queryKey: ["opencode", "skills", workspaceId, agentName, directory],
       enabled: live && active,
       retry: false,
+      staleTime: 30_000,
       queryFn: async () => {
         const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
         const result = await client.skill.list()
@@ -88,6 +147,11 @@ export function SkillTextarea({
     list.current?.children[index]?.scrollIntoView({ block: "nearest" })
   }, [index, query])
 
+  const highlighted = Boolean(marks)
+  useLayoutEffect(() => {
+    if (mirror.current && input.current) mirror.current.scrollTop = input.current.scrollTop
+  }, [highlighted])
+
   function complete(skillID: string) {
     const field = input.current
     if (
@@ -101,7 +165,8 @@ export function SkillTextarea({
     const end = next === " " ? trigger.end + 1 : trigger.end
     const space = next && /[\n\t.,!?;:)\]}，。！？：、]/.test(next) ? "" : " "
     const replacement = `$${skillID}${space}`
-    addSkill(skillID)
+    if (!skillsRef.current?.includes(skillID))
+      skillsRef.current = [...(skillsRef.current ?? []), skillID]
     field.setSelectionRange(trigger.start, end)
     // Native insertion keeps the replacement in the textarea's undo history.
     if (!document.execCommand?.("insertText", false, replacement)) {
@@ -113,9 +178,18 @@ export function SkillTextarea({
 
   return (
     <>
+      {marks && (
+        <div ref={mirror} aria-hidden="true" className={styles.skillMarks}>
+          {marks}
+        </div>
+      )}
       <PromptInputTextarea
         {...props}
-        ref={input}
+        ref={attach}
+        spellCheck={marks ? false : undefined}
+        onScroll={({ currentTarget }) => {
+          if (mirror.current) mirror.current.scrollTop = currentTarget.scrollTop
+        }}
         aria-autocomplete="list"
         aria-controls={open ? id : undefined}
         aria-activedescendant={open && selected ? `${id}-${index}` : undefined}
@@ -131,8 +205,14 @@ export function SkillTextarea({
         onInput={(event) => {
           onInput?.(event)
           const native = event.nativeEvent
+          const history =
+            native instanceof InputEvent &&
+            (native.inputType === "historyUndo" || native.inputType === "historyRedo")
+          if (!native.isTrusted) skillHistory.current.clear()
+          if (history && skillHistory.current.size) skillsRef.current = [...skillHistory.current]
+          if (skillsRef.current || marks) syncSkills(event.currentTarget)
           const next =
-            native.isTrusted && !(native instanceof InputEvent && native.isComposing)
+            !history && native.isTrusted && !(native instanceof InputEvent && native.isComposing)
               ? skillAtCaret(event.currentTarget)
               : null
           if (next || trigger) setTrigger(next)

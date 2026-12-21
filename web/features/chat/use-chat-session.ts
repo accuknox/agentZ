@@ -56,7 +56,15 @@ export function useChatDraft({
     authSession?.user.id,
     sessionId ?? draftId ?? "new",
   ]
-  const draftMessage = queryClient.getQueryData<ChatDraft>(draftKey) ?? initialMessage
+  const userID = authSession?.user.id
+  const scope = sessionId
+    ? `${userID}:${workspaceId}:${agentName}:${sessionId}`
+    : `${userID}:${workspaceId}`
+  const draftID = sessionId ?? draftId
+  const draftMessage =
+    queryClient.getQueryData<ChatDraft>(draftKey) ??
+    initialMessage ??
+    (userID && draftID && !createSession ? sessionDrafts.get(scope, draftID)?.message : undefined)
 
   const promoteDraft = (id: string) => {
     // Carry unsent input into the session draft scope on promotion.

@@ -49,7 +49,7 @@ type PromptInputItem = PromptInputFile & { id: string }
 interface AttachmentsContext {
   files: PromptInputItem[]
   add: (files: File[] | FileList) => void
-  addSkill: (id: string) => void
+  skills: RefObject<string[] | undefined>
   remove: (id: string) => void
   openFileDialog: () => void
 }
@@ -77,15 +77,6 @@ export interface PromptInputMessage {
   text: string
   skills?: string[]
   files: PromptInputFile[]
-}
-
-function mentionsSkill(text: string, id: string) {
-  const token = "$" + id
-  for (let at = text.indexOf(token); at >= 0; at = text.indexOf(token, at + token.length)) {
-    if (!/[\w$-]/.test(text.charAt(at - 1)) && !/[\w-]/.test(text.charAt(at + token.length)))
-      return true
-  }
-  return false
 }
 
 // Imperative handle for seeding the uncontrolled composer from outside, e.g.
@@ -337,9 +328,7 @@ export const PromptInput = ({
   const attachmentsCtx = useMemo<AttachmentsContext>(
     () => ({
       add,
-      addSkill: (id) => {
-        if (!skills.current?.includes(id)) skills.current = [...(skills.current ?? []), id]
-      },
+      skills,
       files: items,
       openFileDialog,
       remove,
@@ -368,8 +357,11 @@ export const PromptInput = ({
         files: submitted.map(({ id: _id, ...file }) => file),
       }
       if (clearOnSubmit) {
-        if (textarea) textarea.value = ""
         skills.current = undefined
+        if (textarea) {
+          textarea.value = ""
+          if (message.skills) textarea.dispatchEvent(new Event("input", { bubbles: true }))
+        }
         setHasText(false)
         replaceItems([])
         onMessageChange?.({ requestID: requestID.current, text: "", files: [] })
@@ -427,10 +419,6 @@ export const PromptInput = ({
               onInput?.(event)
               const text = event.currentTarget.querySelector("textarea")?.value ?? ""
               setHasText(Boolean(text.trim()))
-              if (skills.current) {
-                const remaining = skills.current.filter((id) => mentionsSkill(text, id))
-                skills.current = remaining.length ? remaining : undefined
-              }
               onMessageChange?.({
                 requestID: requestID.current,
                 text,

@@ -54,16 +54,7 @@ type PendingInputs = {
 }
 
 export function useTimelineRows(
-  {
-    background,
-    coding,
-    showWork,
-    isBusy,
-    messages,
-    session,
-    undelivered,
-    textByPart,
-  }: TranscriptSource,
+  { background, coding, showWork, isBusy, messages, session, undelivered }: TranscriptSource,
   {
     sessionId,
     hasEarlierMessages,
@@ -87,18 +78,8 @@ export function useTimelineRows(
         messages,
         pending: undelivered,
         revertMessageID: session?.revert?.messageID,
-        textByPart,
       }),
-    [
-      showWork,
-      background,
-      coding,
-      isBusy,
-      messages,
-      undelivered,
-      session?.revert?.messageID,
-      textByPart,
-    ]
+    [showWork, background, coding, isBusy, messages, undelivered, session?.revert?.messageID]
   )
   // The first loaded rejection may itself include an older blocked prompt.
   // Find its preceding turn so automatic recovery removes the original cause.

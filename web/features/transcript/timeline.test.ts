@@ -267,6 +267,13 @@ test("tool file output becomes an attachment except automatic browser captures",
   )
 })
 
+test("an admitted first prompt is not waiting on a previous step", () => {
+  const { rows } = projectTimeline({ messages: [user], pending: [user.id], isBusy: true })
+  const [prompt] = rows
+  assert.ok(prompt?.type === "user")
+  assert.equal(prompt.isWaiting, false)
+})
+
 test("a steering message does not finish the assistant that is still streaming", () => {
   const { rows } = projectTimeline({
     messages: [user, assistant, steer],
@@ -785,26 +792,17 @@ test("presence follows current work even when tool details are collapsed", () =>
   assert.deepEqual(activity([finished, { type: "text", text: "Hello" }]), {
     phase: "responding",
     eventId: assistant.id + ":1",
-    replyLength: 5,
   })
-  assert.equal(
-    project([user, { ...assistant, time: { created: 1, completed: 3 } }], true).activity?.phase,
-    "working"
-  )
   assert.equal(project([user, assistant], false).activity, undefined)
 })
 
-test("the eyes follow incoming text while the first paragraph is buffered", () => {
-  const key = assistant.id + ":0"
-  const { activity } = projectTimeline({
-    messages: [user, assistant],
-    showWork: true,
-    isBusy: true,
-    textByPart: { [key]: "" },
-  })
-  assert.deepEqual(activity, {
-    phase: "drafting",
-    eventId: key,
-    replyLength: "My roast is still streaming".length,
-  })
+test("the reply replaces the working indicator until the idle event arrives", () => {
+  const complete = { ...assistant, time: { created: 2, completed: 3 } }
+  for (const step of [assistant, complete]) {
+    const { rows, activity } = project([user, step], true)
+    assert.equal(rows.at(-1)?.type, "assistant")
+    assert.equal(activity?.phase, "responding")
+  }
+  const next = { ...assistant, id: "msg_03", content: [] }
+  assert.equal(project([user, complete, next], true).activity?.phase, "working")
 })

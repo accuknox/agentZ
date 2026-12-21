@@ -5,16 +5,13 @@ import {
   PromptInputBody,
   PromptInputButton,
 } from "@/components/ai-elements/prompt-input"
-import { Shimmer } from "@/components/ai-elements/shimmer"
-import { AgentPresence } from "@/components/interior/agent-presence"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import type { Activity } from "@/features/transcript/timeline"
 import type { ChatInput } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
 import type { QueryKey } from "@tanstack/react-query"
 import { CircleAlert, HammerIcon, LockKeyhole, PencilRulerIcon } from "lucide-react"
-import type { ComponentProps, ReactNode, RefObject } from "react"
+import type { ReactNode } from "react"
 import { toast } from "sonner"
 import { chatAttachmentConfig, chatAttachmentErrorMessage } from "./attachments"
 import { useChatContext } from "./chat-context"
@@ -33,60 +30,30 @@ import type { AssistantUsage } from "./use-chat-models"
 
 export type ChatNotice = { message: string; action?: string; onClick?: () => void }
 
-export function chatActivityRow({
-  motion,
-  activity,
-  showWork,
-  waitingReason,
-}: {
-  motion: Omit<ComponentProps<typeof AgentPresence>, "size">
-  activity?: Activity
-  showWork: boolean
-  waitingReason?: string
-}) {
-  if (!waitingReason && (activity?.phase === "responding" || activity?.workShown)) return null
-  let label = activity?.text ?? "Working"
-  if (activity?.phase === "drafting") label = "Writing"
-  if (showWork && activity?.phase === "thinking") label = "Thinking"
-  return (
-    <div className="mb-3 flex min-h-12 items-center gap-2" role="status" aria-live="polite">
-      <AgentPresence {...motion} size={44} />
-      {waitingReason ? (
-        <span className="text-sm text-muted-foreground">{waitingReason}</span>
-      ) : (
-        <Shimmer className="min-w-0 truncate text-sm">{label}</Shimmer>
-      )}
-    </div>
-  )
-}
-
 export function ChatComposer({
-  composerDock,
   showStarter,
   greeting,
   notice,
   requests,
   recoveredError,
   statusRow,
-  activity,
   children,
 }: {
-  composerDock: RefObject<HTMLDivElement | null>
   showStarter: boolean
   greeting: ReactNode
   notice?: ChatNotice
   requests: ReactNode
   recoveredError?: { label: string; body?: string }
   statusRow: ReactNode
-  activity: ReactNode
   children: ReactNode
 }) {
   return (
     <div
-      ref={composerDock}
       className={cn(
-        "@container/chat pointer-events-none absolute right-[var(--browser-preview-right,0px)] left-0 z-30 flex max-h-full min-h-0 flex-col",
-        showStarter ? "top-1/2 -translate-y-1/2" : "bottom-0 bg-background pb-4"
+        "@container/chat pointer-events-none z-30 flex max-h-full min-h-0 flex-col",
+        showStarter
+          ? "absolute top-1/2 right-[var(--browser-preview-right,0px)] left-0 -translate-y-1/2"
+          : "relative mr-[var(--browser-preview-right,0px)] shrink-0 bg-background pb-4"
       )}
     >
       <div
@@ -123,7 +90,6 @@ export function ChatComposer({
         ) : null}
         {showStarter ? null : statusRow}
 
-        {activity}
         <div className={cn(styles.shell, "relative w-full shrink-0")}>
           {/* Below the starter's composer the line floats, so the centred greeting never jumps. */}
           {showStarter ? statusRow : null}

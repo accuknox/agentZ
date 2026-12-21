@@ -11,9 +11,9 @@ import { turnPresence } from "./session-activity"
 import { AgentStatusRow } from "./agent-wake"
 import { ApprovalRequests } from "./approval-requests"
 import { AgentPicker, type ChatAgent } from "./agent-picker"
-import { chatActivityRow, ChatComposer, ChatControls } from "./chat-composer"
+import { ChatComposer, ChatControls } from "./chat-composer"
 import { ChatContext } from "./chat-context"
-import { ChatTimeline } from "./chat-timeline"
+import { chatActivityRow, ChatTimeline } from "./chat-timeline"
 import { createReadyGate, createSubmitHandler, followUpDelivery, useReadyGate } from "./delivery"
 import { ChatActivityContext, ChatFollowUpContext, useRegisterVisibleChat } from "./display"
 import { RevertDock } from "./docks"
@@ -161,20 +161,16 @@ export default function Chat(props: ChatProps) {
   const motion = {
     state: presence,
     eventId: chat.activity === "Working" ? activity?.eventId : chat.completedId,
-    replyLength:
-      presence === "working" && (activity?.phase === "drafting" || activity?.phase === "responding")
-        ? activity.replyLength
-        : undefined,
   }
+  const activityNotice =
+    waitingReason && !showHistorySkeleton && pane === "transcript" && !chat.historyFailed
+      ? chat.notice
+      : undefined
   const activityRow =
     live && presence !== "waiting" && (isBusy || steering || waitingReason)
-      ? chatActivityRow({ motion, activity, showWork, waitingReason })
+      ? chatActivityRow({ motion, activity, showWork, waitingReason, notice: activityNotice })
       : null
-  const { scroll, composerDock, followSubmission } = useTimelineScroll(
-    identity,
-    timelineRows,
-    showStarter
-  )
+  const { scroll, followSubmission } = useTimelineScroll(identity, timelineRows)
 
   const lockedOut = !coding && chat.lockedOut
   const inputDisabled =
@@ -235,6 +231,7 @@ export default function Chat(props: ChatProps) {
           showHistorySkeleton={pane === "hold" || showHistorySkeleton}
           rows={rows}
           timelineRows={timelineRows}
+          activity={activityRow}
           actorProfiles={actorProfiles}
           live={live}
           isBusy={isBusy}
@@ -265,7 +262,6 @@ export default function Chat(props: ChatProps) {
           />
         </ChatTimeline>
         <ChatComposer
-          composerDock={composerDock}
           showStarter={showStarter}
           greeting={
             <NewSessionGreeting
@@ -281,7 +277,7 @@ export default function Chat(props: ChatProps) {
             />
           }
           recoveredError={recoveredError}
-          notice={chat.notice ?? modelNotice}
+          notice={activityNotice && activityRow ? undefined : (chat.notice ?? modelNotice)}
           statusRow={
             chat.statusShown ? (
               <AgentStatusRow
@@ -295,7 +291,6 @@ export default function Chat(props: ChatProps) {
               />
             ) : null
           }
-          activity={activityRow}
         >
           <ChatControls
             skills={{
@@ -330,7 +325,7 @@ export default function Chat(props: ChatProps) {
               },
             }}
             lockedOut={lockedOut}
-            reading={!scroll.timelineFollowing && !showStarter}
+            reading={scroll.reading && !showStarter}
             promptMobile={promptMobile}
             contextUsage={contextUsage}
             modelSelector={

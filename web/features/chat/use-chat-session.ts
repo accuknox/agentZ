@@ -26,7 +26,6 @@ export type ChatHistory = {
   messages: SessionMessageInfo[]
   session?: SessionInfo
   undelivered: string[]
-  textByPart: Record<string, string>
 }
 export type HistoryPaging = {
   hasEarlierMessages: boolean
@@ -208,7 +207,6 @@ export function useChatHistory(
     session,
     sessionUnavailable,
     streamError,
-    textByPart,
     transcriptShown,
     waitingForSteps,
   } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, userId, {
@@ -271,7 +269,7 @@ export function useChatHistory(
   }, [activity, agentName, live, loaded, queryClient, resolvedSessionID, session, workspaceId])
 
   return {
-    history: { session, messages, undelivered, textByPart } satisfies ChatHistory,
+    history: { session, messages, undelivered } satisfies ChatHistory,
     paging: { hasEarlierMessages, isLoadingEarlier, loadEarlier } satisfies HistoryPaging,
     requests: { permissionRequest, formRequest },
     lockedOut: Boolean(thread.data?.locked && !thread.data.is_participant),

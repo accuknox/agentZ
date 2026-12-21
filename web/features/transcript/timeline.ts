@@ -235,16 +235,12 @@ export function userMessageContent(message: SessionMessageUser) {
   }
 }
 
-function renderContent(
-  assistant: SessionMessageAssistant,
-  textByPart: Record<string, string>,
-  showWork: boolean
-): MessageEntry[] {
+function renderContent(assistant: SessionMessageAssistant, showWork: boolean): MessageEntry[] {
   const entries: MessageEntry[] = []
   assistant.content.forEach((item, index) => {
     const key = `${assistant.id}:${index}`
     if (item.type === "text") {
-      const content = textByPart[key] ?? item.text
+      const content = item.text
       if (!content.trim()) return
       const previous = entries.at(-1)
       if (previous?.type === "text") previous.content += content
@@ -304,7 +300,6 @@ type ProjectInput = {
   // Messages at or after this id are rolled back. They are hidden from the
   // transcript and shown in the revert dock instead.
   revertMessageID?: string
-  textByPart?: Record<string, string>
 }
 
 type RevertedMessage = { id: string; text: string }
@@ -359,10 +354,9 @@ const running = (message: SessionMessageInfo) =>
 
 export type Activity = {
   text?: string
-  phase: "thinking" | "drafting" | "responding" | "working"
+  phase: "thinking" | "responding" | "working"
   eventId?: string
   workShown?: boolean
-  replyLength?: number
 }
 
 export function projectTimeline(input: ProjectInput): {
@@ -372,7 +366,6 @@ export function projectTimeline(input: ProjectInput): {
   rows: TimelineRow[]
 } {
   const out: TimelineRow[] = []
-  const textByPart = input.textByPart ?? {}
   const pending = new Set(input.pending)
   const backgroundByMessage = new Map(input.background?.map((item) => [item.message_id, item]))
 
@@ -415,11 +408,13 @@ export function projectTimeline(input: ProjectInput): {
         continue
       }
       if (part.type === "text") {
-        if (!active || !part.text.trim()) continue
-        const key = `${message.id}:${index}`
-        activity.phase = (textByPart[key] ?? part.text).trim() ? "responding" : "drafting"
-        activity.eventId = key
-        activity.replyLength = part.text.length
+        // Step completion can arrive before execution goes idle. Never put
+        // the working indicator back under an already visible final reply.
+        if (!active && (message !== activeTurn?.items.at(-1) || part !== message.content.at(-1)))
+          continue
+        if (!part.text.trim()) continue
+        activity.phase = "responding"
+        activity.eventId = `${message.id}:${index}`
         continue
       }
       if (active) {
@@ -481,7 +476,7 @@ export function projectTimeline(input: ProjectInput): {
           // Gateway delivery preserves the submission ID through the event echo.
           key: inputID ? `input:${inputID}` : `user:${root.id}`,
           messageID: root.id,
-          isWaiting: pending.has(root.id),
+          isWaiting: runningIndex >= 0 && index > runningIndex && pending.has(root.id),
           text,
           type: "user",
         })
@@ -546,7 +541,7 @@ export function projectTimeline(input: ProjectInput): {
       }
       if (message.type !== "assistant") continue
       if (entries.length === 0) createdAt = message.time.created
-      const next = renderContent(message, textByPart, input.showWork ?? false)
+      const next = renderContent(message, input.showWork ?? false)
       const previous = entries.at(-1)
       const first = next[0]
       if (

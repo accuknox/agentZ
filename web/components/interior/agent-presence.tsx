@@ -15,8 +15,8 @@ import { mascotMotion, type PresenceState } from "./mascot-motion"
 export const AgentAppearanceContext = createContext<AgentAppearance | null>(defaultAgentAppearance)
 
 type PresenceProps = {
+  loop?: boolean
   eventId?: string
-  replyLength?: number
   state?: PresenceState
   size: number
   mascot?: AgentAppearance["breed"]
@@ -43,8 +43,8 @@ function updateDocumentVisibility() {
 // AgentPresence reserves the mascot's space until its shared appearance arrives.
 export function AgentPresence({
   state = "idle",
+  loop,
   eventId = "",
-  replyLength,
   size,
   mascot: selectedMascot,
   color: selectedColor,
@@ -62,9 +62,9 @@ export function AgentPresence({
   const identity = appearance ?? defaultAgentAppearance
   return (
     <Mascot
+      loop={loop}
       state={state}
       eventId={eventId}
-      replyLength={replyLength}
       size={size}
       mascot={selectedMascot ?? identity.breed}
       color={selectedColor ?? identity.color}
@@ -139,17 +139,16 @@ function greet(target: HTMLElement) {
 // Mascot uses native animation. One observer pauses hidden instances.
 function Mascot({
   state,
+  loop,
   size,
   mascot,
   color,
   eventId,
-  replyLength,
 }: PresenceProps & Required<Pick<PresenceProps, "state" | "mascot" | "color">>) {
   const palette = mascotColors[color]
   const ref = useRef<HTMLSpanElement>(null)
   const motionAllowed = useRef(false)
   const previousState = useRef(state)
-  const strokes = useRef<Animation[]>([])
   const interactive = state === "idle"
 
   // Cancel animations before detachment, when getAnimations still finds them.
@@ -196,16 +195,19 @@ function Mascot({
       for (const animation of target.getAnimations({ subtree: true })) {
         if (!(animation instanceof CSSTransition)) animation.cancel()
       }
-      strokes.current = []
       motionAllowed.current = !media.matches
       if (!motionAllowed.current) return
       const { tracks, duration } = mascotMotion(mascot, state)
       for (const [part, frames] of Object.entries(tracks)) {
         const element = target.querySelector(`[data-part=${part}]`)
         if (!element) continue
-        const stroke = element.animate(frames, { duration, fill: "both" })
-        stroke.pause()
-        strokes.current.push(stroke)
+        element
+          .animate(frames, {
+            duration,
+            fill: "both",
+            iterations: loop ? Infinity : 1,
+          })
+          .pause()
       }
       if (state !== "unwell" && state !== "waking") {
         target
@@ -225,16 +227,7 @@ function Mascot({
     if (acknowledge && motionAllowed.current) greet(target)
     media.addEventListener("change", start)
     return () => media.removeEventListener("change", start)
-  }, [eventId, mascot, state])
-
-  // Continue scanning only while new text arrives. Never restart mid-stroke.
-  useLayoutEffect(() => {
-    const target = ref.current
-    if (!replyLength || !target || document.hidden || !targets.get(target)) return
-    if (strokes.current[0]?.playState === "finished") {
-      for (const stroke of strokes.current) stroke.play()
-    }
-  }, [replyLength])
+  }, [eventId, loop, mascot, state])
 
   return (
     <span

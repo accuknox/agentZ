@@ -1,4 +1,5 @@
 import { getImageProps } from "next/image"
+import { Attachment, AttachmentPreview, Attachments } from "@/components/ai-elements/attachments"
 import { ChatMessage } from "@/components/ai-elements/message"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
@@ -7,7 +8,7 @@ import { useChatContext } from "./chat-context"
 import { useFileWorkspace } from "./file-workspace-store"
 import { type TimelineRow } from "@/features/transcript/timeline"
 import { TranscriptRow } from "@/features/transcript/transcript"
-import { PaperclipIcon, Undo2Icon } from "lucide-react"
+import { Undo2Icon } from "lucide-react"
 import { useCallback } from "react"
 import { type PendingTimelineRow, type MessageActorProfile } from "./use-timeline-rows"
 
@@ -130,12 +131,18 @@ export function TimelineRowView({
         </div>
       }
     >
-      {row.files.map((file, index) => (
-        <div key={index} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          <PaperclipIcon className="size-3.5" />
-          {file.filename}
-        </div>
-      ))}
+      {row.files.length > 0 && (
+        <Attachments className="gap-[6px]" variant="composer">
+          {row.files.map((file, index) => (
+            <Attachment
+              key={index}
+              data={"source" in file ? { ...file, id: String(index) } : { ...file, type: "file" }}
+            >
+              <AttachmentPreview />
+            </Attachment>
+          ))}
+        </Attachments>
+      )}
       {row.text.length > 0 ? (
         <p className="text-base leading-relaxed font-normal wrap-break-word whitespace-pre-wrap text-message-foreground">
           {row.text}

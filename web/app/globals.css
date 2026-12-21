@@ -4,6 +4,7 @@
 @import "driver.js/dist/driver.css" layer(driver);
 
 @import "tw-animate-css";
+@import "streamdown/styles.css" (prefers-reduced-motion: no-preference);
 @import "shadcn/tailwind.css";
 
 @custom-variant dark (&:is(.dark *));

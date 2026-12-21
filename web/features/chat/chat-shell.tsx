@@ -150,9 +150,13 @@ const chatBodySkeleton = (
   </div>
 )
 
+function LoadingChat() {
+  return chatBodySkeleton
+}
+
 const Chat = dynamic(() => import("./chat"), {
   ssr: false,
-  loading: () => chatBodySkeleton,
+  loading: LoadingChat,
 })
 
 export function ChatSkeleton({ draft, coding = false }: { draft: boolean; coding?: boolean }) {
@@ -207,7 +211,7 @@ export function ChatShell({
   const [presenceSlot, setPresenceSlot] = useState<HTMLDivElement | null>(null)
   const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null)
   const [previewerOpen, setPreviewerOpen] = useState(false)
-  const { data: actor } = authClient.useSession()
+  const { data: actor, isPending: actorPending } = authClient.useSession()
   const [promotedSession, setPromotedSession] = useState<{
     chatKey: string
     sessionId: string
@@ -263,14 +267,27 @@ export function ChatShell({
     window.history.replaceState(null, "", `${url.pathname}${url.search}`)
   }, [activeDraftId, agentName, coding, draftKey, draftPath, pathname])
   const userID = actor?.user.id
+  // Only a direct visit to a saved draft can race the initial IndexedDB read.
+  const [restoreId, setRestoreId] = useState(!coding && !activeSessionId ? draftKey : null)
+  const restoring =
+    restoreId === activeDraftId &&
+    !activeSessionId &&
+    (actorPending || (userID && !sessionDrafts.get(`${userID}:${workspaceId}`, activeDraftId)))
+  const ChatBody = restoring ? LoadingChat : Chat
   useEffect(() => {
     if (!userID || coding) return
     const scope = activeSessionId
       ? `${userID}:${workspaceId}:${agentName}:${activeSessionId}`
       : `${userID}:${workspaceId}`
-    void sessionDrafts.load(scope).catch(() => {
-      // The composer handles storage errors and still allows typing.
-    })
+    let current = true
+    const ready = () => {
+      if (current) setRestoreId(null)
+    }
+    // The composer handles storage errors and still allows typing.
+    void sessionDrafts.load(scope).then(ready, ready)
+    return () => {
+      current = false
+    }
   }, [activeSessionId, agentName, coding, userID, workspaceId])
   const deletion = useSessionDeletion(workspaceId, agentName, activeSessionId)
   // The Agent's own copy is current, but only the gateway answers while it sleeps.
@@ -387,7 +404,7 @@ export function ChatShell({
               className="relative min-h-0 min-w-0 flex-1"
             >
               <div className="absolute inset-x-0 top-0 bottom-[var(--browser-preview-bottom,0px)]">
-                <Chat
+                <ChatBody
                   key={chatKey}
                   presenceSlot={presenceSlot}
                   coding={coding}

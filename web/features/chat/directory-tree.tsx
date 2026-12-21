@@ -87,6 +87,14 @@ export function DirectoryTree({
     )
   }
 
+  if (!directoryQuery.data.length) {
+    return (
+      <p role="status" className="px-3 py-2 text-sm text-muted-foreground">
+        This folder is empty.
+      </p>
+    )
+  }
+
   return directoryQuery.data.map((entry) => {
     const directory = entry.type === "directory"
     const moving = moveOperation?.path === entry.path

@@ -11,12 +11,13 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
 import { chatGoneToastId, sessionInfoQueryOptions } from "./use-opencode-chat"
 import { SidebarTrigger } from "@/components/ui/sidebar"
+import { ChatHeaderContext } from "./chat-context"
 import { HistorySkeleton } from "./history-skeleton"
 import styles from "./composer.module.css"
 import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { ArrowLeftIcon, GitBranchIcon } from "lucide-react"
-import { AgentAppearanceContext, AgentPresence } from "@/components/interior/agent-presence"
+import { AgentAppearanceContext } from "@/components/interior/agent-presence"
 import { defaultAgentAppearance } from "@/features/agents/mascots"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
 import { authClient } from "@/lib/auth-client"
@@ -119,11 +120,12 @@ const chatBodySkeleton = (
           <Skeleton className="h-8 w-2/3 @xl/chat:h-9" />
         </div>
         <div className={cn(styles.shell, "relative w-full shrink-0")}>
+          <div className={cn(styles.context, "hidden h-11 in-data-draft:block")} />
           <div
             className={cn(
               styles.host,
               styles.body,
-              "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 rounded-3xl px-4 sm:px-5"
+              "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 rounded-xl px-4 sm:px-5"
             )}
           >
             <Skeleton className="col-span-full mt-1 h-4 w-1/2 self-start bg-border" />
@@ -194,6 +196,8 @@ export function ChatShell({
   workspaceId,
   workspacePath,
 }: ChatShellProps): React.JSX.Element {
+  const [presenceSlot, setPresenceSlot] = useState<HTMLDivElement | null>(null)
+  const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null)
   const [previewerOpen, setPreviewerOpen] = useState(false)
   const { data: actor } = authClient.useSession()
   const [promotedSession, setPromotedSession] = useState<{
@@ -304,143 +308,147 @@ export function ChatShell({
 
   return (
     <AgentAppearanceContext value={appearance ?? null}>
-      <div data-chat-workspace className="relative flex h-full min-h-0 min-w-0 overflow-hidden">
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <ChatTopBar>
-            <AgentPresence size={32} />
-            <div className="max-w-1/3 min-w-0 truncate text-sm font-medium text-muted-foreground">
-              {codingThread ? (
-                <Link
-                  href={
-                    `${workspacePath}/sessions/new?${new URLSearchParams({ project: codingThread.worktree.project_id, agent: agentName })}` as Route
-                  }
-                  className="transition-colors hover:text-foreground"
-                  title={codingThread.repository}
-                >
-                  {codingThread.repository}
-                </Link>
-              ) : workflowRun ? (
-                <Link
-                  href={workflowRunPath(
-                    workspacePath,
-                    agentName,
-                    workflowRun.workflow,
-                    workflowRun.run
-                  )}
-                  className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
-                  data-testid="session-run-link"
-                >
-                  <ArrowLeftIcon className="size-3.5 shrink-0" />
-                  <span className="truncate">Run {workflowRun.run}</span>
-                </Link>
-              ) : (
-                (headerContext ?? agentName)
-              )}
-            </div>
-            <span aria-hidden="true" className="text-sm text-muted-foreground">
-              /
-            </span>
-            <h1 className="min-w-0 truncate text-sm font-semibold">{chatTitle}</h1>
-            <div className="ml-auto flex shrink-0 items-center gap-1">
-              {codingThread ? (
-                <GitActions
-                  key={codingThread.worktree.id}
-                  thread={codingThread}
-                  workspaceId={workspaceId}
-                />
-              ) : null}
-            </div>
-          </ChatTopBar>
-          <div
-            data-chat-canvas
-            data-draft={!activeSessionId || undefined}
-            className="relative min-h-0 min-w-0 flex-1"
-          >
-            <div className="absolute inset-x-0 top-0 bottom-[var(--browser-preview-bottom,0px)]">
-              <Chat
-                key={chatKey}
-                coding={coding}
-                draftId={activeDraftId}
-                draftMode={draftMode}
-                onDraftModeChange={activeSessionId ? undefined : onDraftModeChange}
-                createSession={createSession}
-                initialMessage={activeSessionId ? undefined : initialMessage}
-                draftModel={activeSessionId ? undefined : draftModel}
-                onDraftModelChange={activeSessionId ? undefined : onDraftModelChange}
-                composerContext={
-                  codingThread
-                    ? () => (
-                        <span
-                          className="flex h-7 max-w-60 min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
-                          title={`${branch || "Detached HEAD"}\n${codingThread.worktree.directory}`}
-                        >
-                          <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                          <span className="truncate">
-                            {branch || codingThread.worktree.directory.split("/").at(-1)}
+      <ChatHeaderContext value={headerActions}>
+        <div data-chat-workspace className="relative flex h-full min-h-0 min-w-0 overflow-hidden">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col has-[+aside[data-overlay]]:invisible">
+            <ChatTopBar>
+              <div ref={setPresenceSlot} className="flex size-8 shrink-0 items-center" />
+              <div className="max-w-1/3 min-w-0 truncate text-sm font-medium text-muted-foreground">
+                {codingThread ? (
+                  <Link
+                    href={
+                      `${workspacePath}/sessions/new?${new URLSearchParams({ project: codingThread.worktree.project_id, agent: agentName })}` as Route
+                    }
+                    className="transition-colors hover:text-foreground"
+                    title={codingThread.repository}
+                  >
+                    {codingThread.repository}
+                  </Link>
+                ) : workflowRun ? (
+                  <Link
+                    href={workflowRunPath(
+                      workspacePath,
+                      agentName,
+                      workflowRun.workflow,
+                      workflowRun.run
+                    )}
+                    className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
+                    data-testid="session-run-link"
+                  >
+                    <ArrowLeftIcon className="size-3.5 shrink-0" />
+                    <span className="truncate">Run {workflowRun.run}</span>
+                  </Link>
+                ) : (
+                  (headerContext ?? agentName)
+                )}
+              </div>
+              <span aria-hidden="true" className="text-sm text-muted-foreground">
+                /
+              </span>
+              <h1 className="min-w-0 truncate text-sm font-semibold">{chatTitle}</h1>
+              <div className="ml-auto flex shrink-0 items-center gap-1">
+                <div ref={setHeaderActions} className="flex empty:hidden" />
+                {codingThread ? (
+                  <GitActions
+                    key={codingThread.worktree.id}
+                    thread={codingThread}
+                    workspaceId={workspaceId}
+                  />
+                ) : null}
+              </div>
+            </ChatTopBar>
+            <div
+              data-chat-canvas
+              data-draft={!activeSessionId || undefined}
+              className="relative min-h-0 min-w-0 flex-1"
+            >
+              <div className="absolute inset-x-0 top-0 bottom-[var(--browser-preview-bottom,0px)]">
+                <Chat
+                  key={chatKey}
+                  presenceSlot={presenceSlot}
+                  coding={coding}
+                  draftId={activeDraftId}
+                  draftMode={draftMode}
+                  onDraftModeChange={activeSessionId ? undefined : onDraftModeChange}
+                  createSession={createSession}
+                  initialMessage={activeSessionId ? undefined : initialMessage}
+                  draftModel={activeSessionId ? undefined : draftModel}
+                  onDraftModelChange={activeSessionId ? undefined : onDraftModelChange}
+                  composerContext={
+                    codingThread
+                      ? () => (
+                          <span
+                            className="flex h-7 max-w-60 min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                            title={`${branch || "Detached HEAD"}\n${codingThread.worktree.directory}`}
+                          >
+                            <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                            <span className="truncate">
+                              {branch || codingThread.worktree.directory.split("/").at(-1)}
+                            </span>
                           </span>
-                        </span>
-                      )
-                    : composerContext
-                }
-                revertDisabled={codingThread?.worktree.shared}
-                agentName={agentName}
-                agentStatus={agentName === initialAgentName ? agentStatus : undefined}
-                agentNames={agentNames}
-                chatPreferences={chatPreferences}
-                projectName={projectName}
-                firstName={firstName ?? actor?.user.name.trim().split(/\s+/, 1)[0]}
-                greetingIndex={greetingIndex}
-                onSessionCreated={(id) => {
-                  setPromotedSession({ chatKey: routeChatKey, sessionId: id })
-                  onDraftPromoted?.(id)
-
-                  const url = new URL(window.location.href)
-                  if (
-                    url.pathname !== draftPath ||
-                    url.searchParams.toString() !== search.toString()
-                  ) {
-                    return
+                        )
+                      : composerContext
                   }
+                  revertDisabled={codingThread?.worktree.shared}
+                  agentName={agentName}
+                  agentStatus={agentName === initialAgentName ? agentStatus : undefined}
+                  agentNames={agentNames}
+                  chatPreferences={chatPreferences}
+                  projectName={projectName}
+                  firstName={firstName ?? actor?.user.name.trim().split(/\s+/, 1)[0]}
+                  greetingIndex={greetingIndex}
+                  onSessionCreated={(id) => {
+                    setPromotedSession({ chatKey: routeChatKey, sessionId: id })
+                    onDraftPromoted?.(id)
 
-                  window.history.replaceState(null, "", sessionPath(id))
-                }}
-                promptMobile={previewerOpen}
-                navigationPending={
-                  activePromotion !== undefined && routeSessionId !== activePromotion.sessionId
-                }
-                sessionId={activeSessionId}
-                workspaceId={workspaceId}
-                onAgentChange={(name) => {
-                  if (onDraftAgentChange) {
-                    onDraftAgentChange(name)
-                    return
+                    const url = new URL(window.location.href)
+                    if (
+                      url.pathname !== draftPath ||
+                      url.searchParams.toString() !== search.toString()
+                    ) {
+                      return
+                    }
+
+                    window.history.replaceState(null, "", sessionPath(id))
+                  }}
+                  promptMobile={previewerOpen}
+                  navigationPending={
+                    activePromotion !== undefined && routeSessionId !== activePromotion.sessionId
                   }
-                  const url = new URL(window.location.href)
-                  url.searchParams.set("agent", name)
-                  router.replace(`${url.pathname}${url.search}`, { showProgress: false })
-                }}
-              />
+                  sessionId={activeSessionId}
+                  workspaceId={workspaceId}
+                  onAgentChange={(name) => {
+                    if (onDraftAgentChange) {
+                      onDraftAgentChange(name)
+                      return
+                    }
+                    const url = new URL(window.location.href)
+                    url.searchParams.set("agent", name)
+                    router.replace(`${url.pathname}${url.search}`, { showProgress: false })
+                  }}
+                />
+              </div>
             </div>
           </div>
+          {codingThread ? (
+            <CodingWorkspace
+              thread={codingThread}
+              workspaceId={workspaceId}
+              key={codingThread.id}
+              onPreviewerOpenChange={setPreviewerOpen}
+            />
+          ) : null}
+          {!coding ? (
+            <Workspace
+              key={`${workspaceId}:${agentName}:${activeSessionId ?? "draft"}`}
+              agentName={agentName}
+              onPreviewerOpenChange={setPreviewerOpen}
+              sessionId={activeSessionId}
+              workspaceId={workspaceId}
+            />
+          ) : null}
         </div>
-        {codingThread ? (
-          <CodingWorkspace
-            thread={codingThread}
-            workspaceId={workspaceId}
-            key={codingThread.id}
-            onPreviewerOpenChange={setPreviewerOpen}
-          />
-        ) : null}
-        {!coding ? (
-          <Workspace
-            key={`${workspaceId}:${agentName}:${activeSessionId ?? "draft"}`}
-            agentName={agentName}
-            onPreviewerOpenChange={setPreviewerOpen}
-            sessionId={activeSessionId}
-            workspaceId={workspaceId}
-          />
-        ) : null}
-      </div>
+      </ChatHeaderContext>
     </AgentAppearanceContext>
   )
 }

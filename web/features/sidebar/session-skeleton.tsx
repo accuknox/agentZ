@@ -133,7 +133,7 @@ export function SessionCardSkeleton({
         )}
       >
         <div className="flex h-5 min-w-0 items-center gap-1.5">
-          {showAgent ? <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" /> : null}
+          {showAgent ? <Skeleton className="size-5 shrink-0 rounded-sm bg-sidebar-border" /> : null}
           <div className="min-w-0 flex-1">
             {showAgent ? <Skeleton className="h-3 w-16 bg-sidebar-border" /> : null}
           </div>

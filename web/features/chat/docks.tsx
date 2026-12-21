@@ -12,7 +12,6 @@ import {
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { DisabledReason } from "@/components/ui/tooltip"
-import { FieldSet, FieldLegend } from "@/components/ui/field"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Textarea } from "@/components/ui/textarea"
 import type {
@@ -23,8 +22,36 @@ import type {
   SessionFormReplyInput,
 } from "@opencode/client"
 import { useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import { sessionInfoQueryOptions } from "./use-opencode-chat"
+
+const requestCard =
+  "mx-auto mb-2 flex min-h-0 w-full max-w-3xl flex-col overflow-clip rounded-xl border bg-card shadow-xs"
+const requestBody = "max-h-[min(24rem,40dvh)] min-h-0 overflow-y-auto overscroll-contain px-3 pb-3"
+const requestFooter = "flex shrink-0 items-center justify-between gap-2 border-t px-3 py-2"
+
+function QuestionHeader({
+  title,
+  summary,
+  children,
+}: {
+  title: string
+  summary: ReactNode
+  children?: ReactNode
+}) {
+  return (
+    <CollapsibleTrigger className="group/question flex w-full shrink-0 items-center gap-2 px-3.5 py-2.5 text-left text-xs text-muted-foreground outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+      <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5 shrink-0" />
+      <span className="mr-auto min-w-0 truncate font-medium">{title}</span>
+      {summary && <span className="min-w-0 flex-1 truncate">{summary}</span>}
+      {children}
+      <ChevronDownIcon
+        aria-hidden="true"
+        className="size-3.5 shrink-0 transition-transform group-data-[state=open]/question:rotate-180"
+      />
+    </CollapsibleTrigger>
+  )
+}
 
 const CUSTOM_ANSWER_KEY = "__custom__"
 
@@ -168,11 +195,7 @@ export function QuestionDock({
   if (questions.length === 1) submitLabel = "Submit answer"
 
   return (
-    <Collapsible
-      open={open}
-      onOpenChange={setOpen}
-      className="mx-auto mb-2 flex min-h-0 w-full max-w-3xl flex-col overflow-clip rounded-xl border bg-card shadow-xs"
-    >
+    <Collapsible open={open} onOpenChange={setOpen} className={requestCard}>
       <section
         aria-label="Agent questions"
         aria-busy={pending}
@@ -199,20 +222,13 @@ export function QuestionDock({
           }
         }}
       >
-        <CollapsibleTrigger className="flex w-full shrink-0 items-center gap-2 px-3.5 py-2.5 text-left text-xs text-muted-foreground outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-          <MessageCircleQuestionIcon aria-hidden="true" className="size-3.5 shrink-0" />
-          <span className="mr-auto min-w-0 truncate font-medium">{question.header}</span>
-          {!open ? <span className="min-w-0 flex-1 truncate">{question.question}</span> : null}
-          {questions.length > 1 ? (
+        <QuestionHeader title={question.header || "Question"} summary={!open && question.question}>
+          {questions.length > 1 && (
             <span className="shrink-0 tabular-nums">
               {tab + 1} of {questions.length}
             </span>
-          ) : null}
-          <ChevronDownIcon
-            aria-hidden="true"
-            className={cn("size-3.5 shrink-0 transition-transform", open && "rotate-180")}
-          />
-        </CollapsibleTrigger>
+          )}
+        </QuestionHeader>
         <CollapsibleContent className="flex min-h-0 flex-col">
           {questions.length > 1 ? (
             <nav aria-label="Questions" className="flex gap-1 overflow-x-auto border-t px-3 py-2">
@@ -240,11 +256,8 @@ export function QuestionDock({
               ))}
             </nav>
           ) : null}
-          <div className="max-h-[min(24rem,40dvh)] min-h-0 overflow-y-auto overscroll-contain px-3 pb-3">
-            <p
-              id={`${id}-question`}
-              className="px-0.5 pb-2 text-sm leading-relaxed wrap-break-word"
-            >
+          <div className={requestBody}>
+            <p id={`${id}-question`} className="px-0.5 pb-2 text-sm leading-relaxed wrap-anywhere">
               {question.question}
             </p>
             {question.multiple ? (
@@ -306,7 +319,7 @@ export function QuestionDock({
                           {custom ? "Write your own answer" : option.label}
                         </span>
                         {!custom && option.description && option.description !== option.label ? (
-                          <span className="mt-0.5 block text-xs leading-relaxed wrap-break-word text-muted-foreground">
+                          <span className="mt-0.5 block text-xs leading-relaxed wrap-anywhere text-muted-foreground">
                             {option.description}
                           </span>
                         ) : null}
@@ -347,7 +360,7 @@ export function QuestionDock({
               })}
             </fieldset>
           </div>
-          <div className="flex shrink-0 items-center justify-between gap-2 border-t px-3 py-2">
+          <div className={requestFooter}>
             <Button disabled={pending} onClick={() => void reject()} size="sm" variant="ghost">
               Dismiss
             </Button>
@@ -378,93 +391,159 @@ export function QuestionDock({
   )
 }
 
-const permissions: Record<string, { title: string; description: string }> = {
-  edit: { title: "Edit files", description: "Modify files" },
-  read: { title: "Read files", description: "Read a file" },
-  glob: { title: "Match files", description: "Match files by glob" },
-  grep: { title: "Search file contents", description: "Search file contents" },
-  shell: { title: "Run a command", description: "Run a shell command" },
-  subagent: { title: "Start a sub-agent", description: "Delegate work to a sub-agent" },
-  webfetch: { title: "Fetch web page", description: "Fetch a web page" },
-  websearch: { title: "Search the web", description: "Search the web" },
-  external_directory: {
-    title: "Access external directory",
-    description: "Access a directory outside the workspace",
-  },
+const toolQuestions = new Map([
+  ["edit", "Can I make these edits?"],
+  ["read", "Can I read this file?"],
+  ["glob", "Can I look for matching files?"],
+  ["grep", "Can I search inside these files?"],
+  ["shell", "Can I run this command?"],
+  ["subagent", "Can I delegate this task to another agent?"],
+  ["webfetch", "Can I open this page?"],
+  ["websearch", "Can I search the web?"],
+  ["external_directory", "Can I access files outside the workspace?"],
+])
+
+function permissionQuestion({ action, resources, message }: PermissionRequest) {
+  const multiple = resources.length > 1
+  const name =
+    resources.length === 1 && resources[0] !== "*" ? (
+      <strong className="font-medium">
+        <bdi>{resources[0]}</bdi>
+      </strong>
+    ) : null
+  switch (action) {
+    case "dashboard.delete":
+      return {
+        title: "Dashboard",
+        question: <>Should I delete {name ?? "this dashboard"} and all its data?</>,
+        confirm: "Delete dashboard",
+      }
+    case "delete_workflow_schedule":
+      return {
+        title: "Workflow schedule",
+        question: <>Should I delete {name ?? "this schedule"} and stop future runs?</>,
+        confirm: "Delete schedule",
+      }
+    case "delete_workflows":
+      return {
+        title: multiple ? "Saved workflows" : "Saved workflow",
+        question: multiple ? (
+          `Should I delete these ${resources.length} workflows?`
+        ) : (
+          <>Should I delete {name ?? "this workflow"}?</>
+        ),
+        confirm: multiple ? "Delete workflows" : "Delete workflow",
+      }
+    default: {
+      const label = action.replace(/^gateway_/, "").replaceAll("_", " ")
+      const title = label.charAt(0).toUpperCase() + label.slice(1)
+      if (message?.trim().endsWith("?")) return { title, question: message }
+      const prompt =
+        action === "read" && multiple ? "Can I read these files?" : toolQuestions.get(action)
+      return {
+        title: action.startsWith("gateway_") ? "Connected app" : "Tool access",
+        question: prompt ?? (
+          <>
+            Can I run{" "}
+            <strong className="font-medium" title={action}>
+              {title}
+            </strong>
+            ?
+          </>
+        ),
+      }
+    }
+  }
 }
 
 export function PermissionDock({
   onDecide,
+  failed,
   pending,
   request,
 }: {
+  failed: boolean
   onDecide: (reply: PermissionReply) => void
-  pending: boolean
+  pending?: PermissionReply
   request: PermissionRequest
 }) {
-  const decide = useCallback(
-    (reply: PermissionReply) => {
-      if (pending) return
-      onDecide(reply)
-    },
-    [onDecide, pending]
-  )
+  const [open, setOpen] = useState(true)
+  const { title, question, confirm } = permissionQuestion(request)
+  const canRemember = !confirm && request.save?.length !== 0
+  const showTargets =
+    request.resources.length > 1 || (!confirm && request.resources.some((value) => value !== "*"))
 
+  function decisionButton(value: PermissionReply, label: string) {
+    return (
+      <LoadingButton
+        className={canRemember ? "@max-sm/chat:px-1.5" : undefined}
+        pending={pending === value}
+        disabled={Boolean(pending)}
+        onClick={() => onDecide(value)}
+        type="button"
+        size="sm"
+        variant={value === "once" ? (confirm ? "destructive" : "default") : "ghost"}
+      >
+        {label}
+      </LoadingButton>
+    )
+  }
   return (
-    <div className="mx-auto w-full px-4 @xl/chat:w-4/5 @xl/chat:px-0">
-      <div className="py-3">
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1">
-            <div className="text-sm font-medium text-foreground">
-              {permissions[request.action]?.title ?? `Call tool ${request.action}`}
-            </div>
-            <div className="text-sm text-muted-foreground">
-              {request.message ??
-                permissions[request.action]?.description ??
-                `Permission: ${request.action}`}
-            </div>
-          </div>
-          {request.resources.some((resource) => resource !== "*") ? (
-            <FieldSet>
-              <FieldLegend>Resources</FieldLegend>
-              <div className="flex flex-col gap-1">
-                {request.resources.map((pattern) => (
-                  <code
-                    className="w-fit max-w-full rounded border-border bg-muted/40 px-1.5 py-0.5 font-mono text-xs wrap-break-word"
-                    key={pattern}
-                  >
-                    {pattern}
-                  </code>
-                ))}
-              </div>
-            </FieldSet>
-          ) : null}
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <Button
-              disabled={pending}
-              onClick={() => decide("reject")}
-              type="button"
-              variant="destructive"
-            >
-              Deny
-            </Button>
-            <div className="flex items-center gap-2 self-end">
-              <Button
-                disabled={pending}
-                onClick={() => decide("always")}
-                type="button"
-                variant="secondary"
+    <Collapsible open={open} onOpenChange={setOpen} className={requestCard}>
+      <section aria-label={title} aria-busy={Boolean(pending)} className="flex min-h-0 flex-col">
+        <QuestionHeader title={title} summary={!open && question} />
+        <CollapsibleContent className="flex min-h-0 flex-col">
+          <div
+            className={cn(requestBody, "space-y-2 px-3.5 text-sm leading-relaxed wrap-anywhere")}
+          >
+            <p>{question}</p>
+            {request.message && request.message !== question && (
+              <p className="text-xs whitespace-pre-wrap text-muted-foreground">{request.message}</p>
+            )}
+            {showTargets && (
+              <ul
+                className={cn(
+                  "space-y-1",
+                  confirm && "list-disc pl-5 marker:text-muted-foreground"
+                )}
               >
-                Always allow
-              </Button>
-              <LoadingButton pending={pending} onClick={() => decide("once")} type="button">
-                Allow once
-              </LoadingButton>
+                {request.resources.map((value, index) => (
+                  <li
+                    key={index}
+                    dir="auto"
+                    className={
+                      confirm
+                        ? "font-medium"
+                        : "rounded-md bg-muted/50 px-2 py-1.5 font-mono text-xs whitespace-pre-wrap"
+                    }
+                  >
+                    {value}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+          {failed && (
+            <p role="alert" className="px-3.5 pb-2 text-sm text-destructive">
+              Couldn’t send your decision. Try again.
+            </p>
+          )}
+          <div
+            className={cn(
+              requestFooter,
+              "flex-wrap",
+              canRemember && "@max-sm/chat:gap-1 @max-sm/chat:px-1.5"
+            )}
+          >
+            {decisionButton("reject", confirm ? "Cancel" : "Deny")}
+            <div className="ml-auto flex flex-wrap justify-end gap-1.5">
+              {canRemember && decisionButton("always", "Always allow")}
+              {decisionButton("once", confirm ?? "Allow once")}
             </div>
           </div>
-        </div>
-      </div>
-    </div>
+        </CollapsibleContent>
+      </section>
+    </Collapsible>
   )
 }
 

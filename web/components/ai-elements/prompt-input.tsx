@@ -49,6 +49,7 @@ type PromptInputItem = PromptInputFile & { id: string }
 interface AttachmentsContext {
   files: PromptInputItem[]
   add: (files: File[] | FileList) => void
+  addSkill: (id: string) => void
   remove: (id: string) => void
   openFileDialog: () => void
 }
@@ -74,7 +75,17 @@ export const usePromptInputAttachments = () => {
 export interface PromptInputMessage {
   requestID?: string
   text: string
+  skills?: string[]
   files: PromptInputFile[]
+}
+
+function mentionsSkill(text: string, id: string) {
+  const token = "$" + id
+  for (let at = text.indexOf(token); at >= 0; at = text.indexOf(token, at + token.length)) {
+    if (!/[\w$-]/.test(text.charAt(at - 1)) && !/[\w-]/.test(text.charAt(at + token.length)))
+      return true
+  }
+  return false
 }
 
 // Imperative handle for seeding the uncontrolled composer from outside, e.g.
@@ -143,6 +154,7 @@ export const PromptInput = ({
   )
   const [isDraggingFiles, setIsDraggingFiles] = useState(false)
   const filesRef = useRef(items)
+  const skills = useRef(initialMessage?.skills)
 
   const replaceItems = useCallback((next: PromptInputItem[]) => {
     filesRef.current = next
@@ -204,6 +216,7 @@ export const PromptInput = ({
   const setMessage = useCallback(
     (message: PromptInputMessage) => {
       requestID.current = message.requestID ?? uuidv4()
+      skills.current = message.skills
       const next = message.files.map((file) => ({
         ...file,
         id: nanoid(),
@@ -230,7 +243,7 @@ export const PromptInput = ({
   const reportItems = useEffectEvent((files: PromptInputItem[]) => {
     if (!formRef.current) return
     const text = formRef.current.querySelector("textarea")?.value ?? ""
-    onMessageChange?.({ requestID: requestID.current, text, files })
+    onMessageChange?.({ requestID: requestID.current, text, files, skills: skills.current })
   })
   useEffect(() => {
     reportItems(items)
@@ -243,6 +256,7 @@ export const PromptInput = ({
       getMessage: () => ({
         requestID: requestID.current,
         text: formRef.current?.querySelector("textarea")?.value ?? "",
+        skills: skills.current,
         files: filesRef.current,
       }),
     }
@@ -323,6 +337,9 @@ export const PromptInput = ({
   const attachmentsCtx = useMemo<AttachmentsContext>(
     () => ({
       add,
+      addSkill: (id) => {
+        if (!skills.current?.includes(id)) skills.current = [...(skills.current ?? []), id]
+      },
       files: items,
       openFileDialog,
       remove,
@@ -347,10 +364,12 @@ export const PromptInput = ({
       const message = {
         requestID: submittedID,
         text,
+        skills: skills.current,
         files: submitted.map(({ id: _id, ...file }) => file),
       }
       if (clearOnSubmit) {
         if (textarea) textarea.value = ""
+        skills.current = undefined
         setHasText(false)
         replaceItems([])
         onMessageChange?.({ requestID: requestID.current, text: "", files: [] })
@@ -408,9 +427,14 @@ export const PromptInput = ({
               onInput?.(event)
               const text = event.currentTarget.querySelector("textarea")?.value ?? ""
               setHasText(Boolean(text.trim()))
+              if (skills.current) {
+                const remaining = skills.current.filter((id) => mentionsSkill(text, id))
+                skills.current = remaining.length ? remaining : undefined
+              }
               onMessageChange?.({
                 requestID: requestID.current,
                 text,
+                skills: skills.current,
                 files: filesRef.current,
               })
             }}

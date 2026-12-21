@@ -96,6 +96,11 @@ func TestPermissionRulesets(t *testing.T) {
 	general, coding := agentzv1alpha1.WorkspaceTypeGeneral, agentzv1alpha1.WorkspaceTypeCoding
 	tests := []permissionCase{
 		{general, "build", "shell", "ls", "allow"},
+		{general, "build", "delete_workflows", "daily-report", "ask"},
+		{general, "build", "delete_workflow_schedule", "fridays", "ask"},
+		{general, "build", "dashboard.delete", "sales", "ask"},
+		{coding, "build", "delete_workflows", "daily-report", "deny"},
+		{coding, "build", "delete_workflow_schedule", "fridays", "deny"},
 		{general, "build", "create_workflow", "*", "allow"},
 		{general, "build", "memory", "*", "allow"},
 		{general, "build", "set_workflowrun_status", "*", "deny"},

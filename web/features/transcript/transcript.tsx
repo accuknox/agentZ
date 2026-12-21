@@ -124,7 +124,7 @@ export function TranscriptRow({
               ) : null}
               <div
                 className={cn(
-                  "flex w-full max-w-[80%] items-center justify-end gap-2 text-xs tabular-nums opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100",
+                  "flex w-full max-w-[80%] items-center justify-end gap-2 text-xs tabular-nums opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100",
                   avatar && "pe-11"
                 )}
               >
@@ -182,7 +182,7 @@ export function TranscriptRow({
         <ChatMessage
           from="assistant"
           footer={
-            <div className="mt-1.5 flex min-h-6 items-center gap-1 px-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100">
+            <div className="mt-1.5 flex min-h-6 items-center gap-1 px-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
               {row.isStreaming ? null : (
                 <>
                   <RelativeDateTime className="text-xs" value={row.createdAt} />

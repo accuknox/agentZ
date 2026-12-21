@@ -395,6 +395,16 @@ func TestPromptAttribution(t *testing.T) {
 	}
 }
 
+func TestChatSkillScope(t *testing.T) {
+	input := gatewayapi.ChatInputContent{Text: "Use $workflow-creator", Skills: &[]string{"workflow-creator"}}
+	if err := validateChatInput(input, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateChatInput(input, true); err == nil {
+		t.Fatal("coding chat accepted a general-only skill")
+	}
+}
+
 // TestChatInputRecoveryKeepsMessageID resends a lost admission under the same
 // message id, so the agent holds one message attributed to its author.
 func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
@@ -402,8 +412,25 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 	service := &Service{db: database{queries: queries}}
 	agent := &v2Agent{messages: map[string]string{}, lose: true}
 	row := chatInputRow(t, gatewaydb.ChatInputOriginUser)
+	row.Content = []byte(`{
+		"text":"Use $review then $release",
+		"skills":["review","release"],
+		"attachments":[],
+		"model":{"modelID":"test","providerID":"local"}
+	}`)
+	spec, err := gatewayapi.GetSwagger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var content map[string]any
+	if err := json.Unmarshal(row.Content, &content); err != nil {
+		t.Fatal(err)
+	}
+	if err := spec.Components.Schemas["ChatInputContent"].Value.VisitJSON(content); err != nil {
+		t.Fatalf("gateway rejected input with skills: %v", err)
+	}
 
-	row, err := service.admitChatInput(t.Context(), agent, row, true)
+	row, err = service.admitChatInput(t.Context(), agent, row, true)
 	if err == nil {
 		t.Fatal("a lost response was treated as confirmed admission")
 	}
@@ -419,6 +446,9 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 		t.Fatalf("state = %s, messages = %v", row.State, agent.messages)
 	}
 	for _, prompt := range agent.prompts {
+		if prompt.Skills == nil || !slices.Equal(*prompt.Skills, []gatewayapi.OpencodePromptInputSkillAttachment{{Id: "review"}, {Id: "release"}}) {
+			t.Fatalf("resend lost native skills: %v", prompt.Skills)
+		}
 		metadata := *prompt.Metadata
 		if !slices.Equal(metadata[unprocessedStepsKey].([]string), queries.unprocessed) {
 			t.Fatalf("missing unprocessed attempts: %v", metadata)

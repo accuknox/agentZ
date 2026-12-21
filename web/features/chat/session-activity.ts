@@ -1,9 +1,21 @@
 import type { OpenCodeEvent, SessionInfo } from "@opencode/client"
 import { queryOptions, skipToken } from "@tanstack/react-query"
+import type { Activity } from "@/features/transcript/timeline"
+import type { PresenceState } from "@/components/interior/mascot-motion"
 import type { ChatSessionStatus } from "@/lib/gateway/client"
 
 type SessionActivity =
   "Working" | "Waiting" | "Approval" | "Input" | "Retrying" | "Reconnecting" | "Failed" | "Done"
+
+export function turnPresence(
+  activity: SessionActivity | null,
+  phase?: Activity["phase"]
+): PresenceState {
+  if (activity === "Approval" || activity === "Input") return "waiting"
+  if (activity === "Failed") return "unwell"
+  if (activity !== "Working") return "idle"
+  return phase === "thinking" ? "thinking" : "working"
+}
 
 export function sessionActivityOptions(workspaceId: string, agentName: string, sessionID: string) {
   return queryOptions<SessionActivity | null>({

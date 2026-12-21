@@ -10,35 +10,27 @@ import {
 } from "@/features/agents/mascots"
 import { Skeleton } from "@/components/ui/skeleton"
 import styles from "./agent-presence.module.css"
+import { mascotMotion, type PresenceState } from "./mascot-motion"
 
 export const AgentAppearanceContext = createContext<AgentAppearance | null>(defaultAgentAppearance)
 
 type PresenceProps = {
-  state?: "idle" | "thinking" | "working" | "waiting" | "waking" | "starting" | "unwell"
+  eventId?: string
+  replyLength?: number
+  state?: PresenceState
   size: number
   mascot?: AgentAppearance["breed"]
   color?: AgentAppearance["color"]
 }
 
-// Resting states hold CSS poses, so a static frame and reduced motion read alike.
-const resting = new Set<PresenceProps["state"]>(["waking", "starting", "unwell"])
-
 const targets = new Map<Element, boolean>()
 let observer: IntersectionObserver | undefined
-
-type Pose = readonly [
-  offset: number,
-  x?: number,
-  y?: number,
-  rotation?: number,
-  sx?: number,
-  sy?: number,
-]
 
 function updateVisibility(target: Element, visible: boolean) {
   const running = visible && !document.hidden
   target.setAttribute("data-running", String(running))
   for (const animation of target.getAnimations({ subtree: true })) {
+    if (animation.playState === "finished") continue
     if (running) animation.play()
     else animation.pause()
   }
@@ -51,6 +43,8 @@ function updateDocumentVisibility() {
 // AgentPresence reserves the mascot's space until its shared appearance arrives.
 export function AgentPresence({
   state = "idle",
+  eventId = "",
+  replyLength,
   size,
   mascot: selectedMascot,
   color: selectedColor,
@@ -69,6 +63,8 @@ export function AgentPresence({
   return (
     <Mascot
       state={state}
+      eventId={eventId}
+      replyLength={replyLength}
       size={size}
       mascot={selectedMascot ?? identity.breed}
       color={selectedColor ?? identity.color}
@@ -84,15 +80,18 @@ export function AgentAvatar({
   appearance: AgentAppearance | undefined
   size?: number
 }) {
-  const identity = appearance ?? defaultAgentAppearance
+  const { breed, color } = appearance ?? defaultAgentAppearance
   return (
-    <Mascot
-      state="idle"
-      size={size}
-      mascot={identity.breed}
-      color={identity.color}
-      animated={false}
-    />
+    <span
+      className={styles.bot}
+      data-mascot={breed}
+      aria-hidden="true"
+      style={{ ...mascotColors[color].style, width: size, height: size }}
+    >
+      <svg viewBox="0 0 124 128" focusable="false">
+        <MascotArt mascot={breed} size={size} />
+      </svg>
+    </span>
   )
 }
 
@@ -143,19 +142,18 @@ function Mascot({
   size,
   mascot,
   color,
-  animated = true,
-}: Required<PresenceProps> & { animated?: boolean }) {
-  const character = mascots[mascot]
+  eventId,
+  replyLength,
+}: PresenceProps & Required<Pick<PresenceProps, "state" | "mascot" | "color">>) {
   const palette = mascotColors[color]
-  const [x, y, x2, y2] = character.eyes
   const ref = useRef<HTMLSpanElement>(null)
   const motionAllowed = useRef(false)
   const previousState = useRef(state)
-  const restingPose = useRef<(string | undefined)[]>(undefined)
+  const strokes = useRef<Animation[]>([])
+  const interactive = state === "idle"
 
   // Cancel animations before detachment, when getAnimations still finds them.
   useLayoutEffect(() => {
-    if (!animated) return
     const target = ref.current
     if (!target) return
     if (!observer) {
@@ -179,249 +177,64 @@ function Mascot({
       observer = undefined
       document.removeEventListener("visibilitychange", updateDocumentVisibility)
     }
-  }, [animated])
+  }, [])
 
   useLayoutEffect(() => {
-    if (!animated) return
     const target = ref.current
     if (!target) return
+    target.style.removeProperty("--look-x")
+    target.style.removeProperty("--look-y")
     const media = window.matchMedia("(prefers-reduced-motion: reduce)")
-    const body = target.querySelector("[data-part=body]")
-    const face = target.querySelector("[data-part=face]")
     const seed = mascotNames.indexOf(mascot)
-    const k = size < 48 ? 0.7 : 1
-    const lag = -seed * 110
-    const woke = resting.has(previousState.current) && state === "idle"
+    const acknowledge =
+      state === "idle" &&
+      (previousState.current === "starting" ||
+        previousState.current === "waking" ||
+        (previousState.current !== "idle" && eventId))
     previousState.current = state
-
     const start = () => {
-      const eyelid = target.querySelector("[data-part=eyelid]")
-      const parts = [body, face, eyelid]
-      const previous = target.getAnimations({ subtree: true })
-      // Static poses live in CSS, which already shows the next state here.
-      const from = previous.length
-        ? parts.map((part) => (part ? getComputedStyle(part).transform : undefined))
-        : restingPose.current
-      for (const animation of previous) animation.cancel()
+      for (const animation of target.getAnimations({ subtree: true })) {
+        if (!(animation instanceof CSSTransition)) animation.cancel()
+      }
+      strokes.current = []
       motionAllowed.current = !media.matches
       if (!motionAllowed.current) return
-
-      const animate = (
-        element: Element | null,
-        frames: Keyframe[],
-        duration: number,
-        delay = lag,
-        iterations = Infinity
-      ) => {
-        if (!element) return
-        const animation = element.animate(frames, {
-          duration,
-          delay,
-          iterations,
-          easing: "linear",
-          fill: "both",
-        })
-        animation.pause()
+      const { tracks, duration } = mascotMotion(mascot, state)
+      for (const [part, frames] of Object.entries(tracks)) {
+        const element = target.querySelector(`[data-part=${part}]`)
+        if (!element) continue
+        const stroke = element.animate(frames, { duration, fill: "both" })
+        stroke.pause()
+        strokes.current.push(stroke)
       }
-      const track = (
-        element: Element | null,
-        poses: readonly Pose[],
-        duration = character.period
-      ) => {
-        const frames = poses.map(([offset, dx = 0, dy = 0, rotation = 0, sx = 1, sy = 1]) => ({
-          offset,
-          transform: `translate(${dx * k}px,${dy * k}px) rotate(${rotation * k}deg) scale(${1 + (sx - 1) * k},${1 + (sy - 1) * k})`,
-          easing: "cubic-bezier(.22,.75,.22,1)",
-        }))
-        animate(element, frames, duration)
-      }
-      if (!resting.has(state))
-        animate(
-          eyelid,
-          [
-            { transform: "scaleY(1)", offset: 0 },
-            { transform: "scaleY(1)", offset: 0.55 },
-            { transform: "scaleY(.1)", offset: 0.565 },
-            { transform: "scaleY(1)", offset: 0.585 },
-            { transform: "scaleY(1)", offset: 1 },
-          ],
-          3900 + seed * 270,
-          -seed * 320
-        )
-
-      if (state === "waking") {
-        animate(
-          body,
-          [
-            { transform: "translateY(.35px) scale(1.005,.99)", offset: 0 },
-            { transform: "translateY(-.35px) scale(1.005,1.005)", offset: 0.5 },
-            { transform: "translateY(.35px) scale(1.005,.99)", offset: 1 },
-          ].map((frame) => ({ ...frame, easing: "cubic-bezier(.22,.75,.22,1)" })),
-          2400,
-          160,
-          2
-        )
-      }
-      if (state === "thinking") {
-        const period = 2350 + seed * 90
-        track(
-          face,
-          [
-            [0],
-            [0.055, 1.5, -1.5],
-            [0.26, 1.5, -1.5],
-            [0.32, -0.8, -1],
-            [0.53, -0.8, -1],
-            [0.6],
-            [1],
-          ],
-          period
-        )
-        track(
-          body,
-          [
-            [0],
-            [0.035],
-            [0.12, 0, -0.4, -5, 1.01, 0.99],
-            [0.3, 0, -0.4, -5, 1.01, 0.99],
-            [0.38, 0, 0, 2],
-            [0.55, 0, 0, 2],
-            [0.64],
-            [1],
-          ],
-          period
-        )
-        animate(
-          target.querySelector("[data-part=near]"),
-          [
-            { transform: "scaleY(1)", offset: 0 },
-            { transform: "scaleY(.84)", offset: 0.06 },
-            { transform: "scaleY(.84)", offset: 0.26 },
-            { transform: "scaleY(1)", offset: 0.34 },
-            { transform: "scaleY(1)", offset: 1 },
-          ],
-          period
-        )
-      }
-      if (state === "working") {
-        switch (mascot) {
-          case "mochi":
-            track(body, [
-              [0],
-              [0.07, 0, 1, -1, 1.045, 0.94],
-              [0.2, 0, -1.7, 2, 0.975, 1.04],
-              [0.3, 0, 0.3, -0.6, 1.01, 0.99],
-              [0.38],
-              [1],
-            ])
-            track(face, [[0], [0.08, 0.5, -0.7], [0.2, 0.7, -1.2], [0.36], [1]])
-            break
-          case "ziglet":
-            track(body, [
-              [0],
-              [0.07, -0.4, 0.8, -3, 1.02, 0.97],
-              [0.22, 1.8, -0.8, 5, 0.99, 1.02],
-              [0.33, -0.3, 0, -1],
-              [0.43],
-              [1],
-            ])
-            track(face, [[0], [0.07, 1.5], [0.22, 1.5, -0.5], [0.4], [1]])
-            break
-          case "slinky":
-            track(body, [
-              [0],
-              [0.086, 0, 0, 0, 1.035, 0.9],
-              [0.194, 0, 0, 0, 0.98, 1.045],
-              [0.313, 0, 0, 0, 1.007, 0.987],
-              [0.39],
-              [1],
-            ])
-            track(face, [[0], [0.1, 0, -0.4], [0.21, 0.4, -1], [0.35], [1]])
-            break
-          case "pip":
-            track(face, [
-              [0],
-              [0.06, -1.6, -0.5],
-              [0.18, -1.6, -0.5],
-              [0.29, 0.3, 0.7],
-              [0.39],
-              [1],
-            ])
-            track(body, [
-              [0],
-              [0.07, 0, 0.8, 1.5, 1.025, 0.97],
-              [0.17, -0.8, -0.6, -4, 0.99, 1.02],
-              [0.26, 0, 0.6, 2, 1.015, 0.98],
-              [0.35, 0, -0.2, -0.7],
-              [0.43],
-              [1],
-            ])
-            break
-          case "pi":
-            track(body, [
-              [0],
-              [0.065, 0, 0.9, -1.5, 1.025, 0.97],
-              [0.18, 0.5, -0.9, 3, 0.985, 1.025],
-              [0.29, -0.2, 0.2, -1, 1.01, 0.99],
-              [0.39],
-              [1],
-            ])
-            track(face, [[0], [0.06, 0.8, -0.5], [0.18, 1.3, -0.7], [0.36], [1]])
-            break
-          case "mallow":
-            track(face, [[0], [0.07, 1.6, -0.6], [0.2, 1.6, -0.6], [0.36], [1]])
-            track(body, [[0], [0.05], [0.16, 0.6, -0.3, -3], [0.29, 0, 0, 1], [0.4], [1]])
-            animate(
-              target.querySelector("[data-part=shape]"),
-              [
-                { d: `path("${character.path}")`, offset: 0 },
-                { d: `path("${character.path}")`, offset: 0.05 },
-                {
-                  d: 'path("M27 31C49 17 78 17 99 28C82 43 50 60 29 83C50 83 75 87 96 96")',
-                  offset: 0.16,
-                },
-                {
-                  d: 'path("M27 32C49 19 78 19 99 30C82 45 50 63 29 85C50 82 75 84 96 94")',
-                  offset: 0.29,
-                },
-                { d: `path("${character.path}")`, offset: 0.4 },
-                { d: `path("${character.path}")`, offset: 1 },
-              ],
-              character.period
-            )
-            break
-        }
-        animate(
-          target.querySelector("[data-part=near]"),
-          [
-            { transform: "scaleY(1)", offset: 0 },
-            { transform: "scaleY(.88)", offset: 0.1 },
-            { transform: "scaleY(1.04)", offset: 0.2 },
-            { transform: "scaleY(1)", offset: 0.34 },
-            { transform: "scaleY(1)", offset: 1 },
-          ],
-          character.period
-        )
-      }
-      // Blend from the in-flight pose, preserving the reference's 160ms state
-      // changes instead of snapping a moving character back to its origin.
-      const to = parts.map((part) => (part ? getComputedStyle(part).transform : undefined))
-      restingPose.current = to
-      for (const [index, element] of parts.entries()) {
-        if (!element || !from?.[index] || from[index] === to[index]) continue
-        const animation = element.animate([{ transform: from[index] }, { transform: to[index] }], {
-          duration: 160,
-          easing: "cubic-bezier(.16,1,.3,1)",
-        })
-        animation.pause()
+      if (state !== "unwell" && state !== "waking") {
+        target
+          .querySelector("[data-part=eyelid]")
+          ?.animate(
+            [1, 1, 0.1, 1, 1].map((scale, index) => ({
+              transform: `scaleY(${scale})`,
+              offset: [0, 0.55, 0.565, 0.585, 1][index],
+            })),
+            { duration: 4200 + seed * 270, iterations: Infinity }
+          )
+          .pause()
       }
       updateVisibility(target, targets.get(target) ?? false)
     }
     start()
-    if (woke && motionAllowed.current) greet(target)
+    if (acknowledge && motionAllowed.current) greet(target)
     media.addEventListener("change", start)
     return () => media.removeEventListener("change", start)
-  }, [animated, character, mascot, size, state])
+  }, [eventId, mascot, state])
+
+  // Continue scanning only while new text arrives. Never restart mid-stroke.
+  useLayoutEffect(() => {
+    const target = ref.current
+    if (!replyLength || !target || document.hidden || !targets.get(target)) return
+    if (strokes.current[0]?.playState === "finished") {
+      for (const stroke of strokes.current) stroke.play()
+    }
+  }, [replyLength])
 
   return (
     <span
@@ -432,79 +245,44 @@ function Mascot({
       data-state={state}
       data-running="false"
       aria-hidden="true"
-      onPointerEnter={() => {
-        const target = ref.current
-        if (target && motionAllowed.current && !resting.has(state)) greet(target)
-      }}
+      data-interactive={interactive || undefined}
+      onPointerMove={
+        interactive
+          ? (event) => {
+              if (!motionAllowed.current) return
+              const target = event.currentTarget
+              const box = target.getBoundingClientRect()
+              target.style.setProperty(
+                "--look-x",
+                String((event.clientX - box.left) / box.width - 0.5)
+              )
+              target.style.setProperty(
+                "--look-y",
+                String((event.clientY - box.top) / box.height - 0.5)
+              )
+            }
+          : undefined
+      }
+      onPointerLeave={
+        interactive
+          ? (event) => {
+              event.currentTarget.style.removeProperty("--look-x")
+              event.currentTarget.style.removeProperty("--look-y")
+            }
+          : undefined
+      }
+      onPointerEnter={
+        interactive
+          ? (event) => {
+              if (motionAllowed.current) greet(event.currentTarget)
+            }
+          : undefined
+      }
     >
-      <svg viewBox="0 0 124 128" focusable="false">
+      <svg viewBox="-5 -6 134 140" focusable="false">
         <g data-part="gesture">
           <g data-part="body">
-            <path
-              data-part="shape"
-              d={character.path}
-              fill={character.stroke ? "none" : "currentColor"}
-              stroke={character.stroke ? "currentColor" : "none"}
-              strokeWidth={28}
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <g data-part="face" fill="#26242b">
-              {mascot === "pi" && state !== "unwell" && (
-                <path
-                  d="M45 37Q56 47 67 37"
-                  fill="none"
-                  stroke="#26242b"
-                  strokeWidth="4.5"
-                  strokeLinecap="round"
-                />
-              )}
-              {state === "unwell" ? (
-                <Dazed mascot={mascot} eyes={character.eyes} />
-              ) : (
-                /* Fixed SVG pivots keep nested eye scaling independent of animated bounds. */
-                <g
-                  data-part="eyelid"
-                  style={{
-                    transformBox: "view-box",
-                    transformOrigin: `${(x + x2) / 2}px ${(y + y2) / 2}px`,
-                  }}
-                >
-                  {mascot === "pi" && (
-                    <g fill="#fff">
-                      <ellipse cx={x} cy={y} rx="11.5" ry="12" />
-                      <ellipse cx={x2} cy={y2} rx="11.5" ry="12" />
-                    </g>
-                  )}
-                  <ellipse
-                    data-part="near"
-                    cx={x}
-                    cy={y}
-                    rx="6.6"
-                    ry="9.4"
-                    style={{ transformBox: "view-box", transformOrigin: `${x}px ${y}px` }}
-                  />
-                  <ellipse cx={x2} cy={y2} rx="5.7" ry="8.8" />
-                  {mascot === "pi" && (
-                    <g fill="#fff">
-                      <circle cx={x - 2} cy={y - 4} r="1.8" />
-                      <circle cx={x2 - 2} cy={y2 - 4} r="1.8" />
-                    </g>
-                  )}
-                </g>
-              )}
-              <g
-                data-part="happy"
-                opacity="0"
-                fill="none"
-                stroke="#26242b"
-                strokeWidth="4.5"
-                strokeLinecap="round"
-              >
-                <path d={`M${x - 4} ${y + 1}Q${x} ${y - 3} ${x + 4} ${y + 1}`} />
-                <path d={`M${x2 - 3.5} ${y2 + 1}Q${x2} ${y2 - 3} ${x2 + 3.5} ${y2 + 1}`} />
-              </g>
-            </g>
+            <MascotArt mascot={mascot} state={state} size={size} />
           </g>
         </g>
       </svg>
@@ -512,31 +290,82 @@ function Mascot({
   )
 }
 
-function Dazed({
+function MascotArt({
   mascot,
-  eyes: [x, y, x2, y2],
+  size,
+  state,
 }: {
   mascot: AgentAppearance["breed"]
-  eyes: readonly [number, number, number, number]
+  size: number
+  state?: PresenceState
 }) {
-  const mouth: [number, number] = mascot === "pi" ? [56, 39] : [(x + x2) / 2, Math.max(y, y2) + 15]
-  return (
-    <>
-      {mascot === "pi" && (
-        <g fill="#fff">
-          <ellipse cx={x} cy={y} rx="11.5" ry="12" />
-          <ellipse cx={x2} cy={y2} rx="11.5" ry="12" />
+  const character = mascots[mascot]
+  const [x, y, x2, y2] = character.eyes
+  const origin = `${(x + x2) / 2}px ${(y + y2) / 2}px`
+  // Fixed SVG pivots keep the eyes independent of the animated bounds.
+  const eyes = (
+    <g data-part="eyelid" style={{ transformBox: "view-box", transformOrigin: origin }}>
+      <ellipse
+        data-part="near"
+        cx={x}
+        cy={y}
+        rx={size <= 20 ? 7.5 : 6.5}
+        ry={size <= 20 ? 11.8 : 10.5}
+        style={{ transformBox: "view-box", transformOrigin: `${x}px ${y}px` }}
+      />
+      <ellipse cx={x2} cy={y2} rx={size <= 20 ? 7 : 6} ry={size <= 20 ? 11.5 : 10} />
+    </g>
+  )
+  const gaze = (
+    <g
+      data-part="gaze"
+      fill="#14142b"
+      style={{
+        transformBox: "view-box",
+        transformOrigin: origin,
+        transform: `rotate(${character.tilt}deg)`,
+      }}
+    >
+      {state === "unwell" ? (
+        <path
+          d={`M${x - 6} ${y + 3}q5 -9 12 -5M${x2 - 6} ${y2 - 2}q7 -4 12 5`}
+          fill="none"
+          stroke="#14142b"
+          strokeWidth="6"
+          strokeLinecap="round"
+        />
+      ) : (
+        eyes
+      )}
+      {state === "idle" && (
+        <g
+          data-part="happy"
+          opacity="0"
+          fill="none"
+          stroke="#14142b"
+          strokeWidth="6"
+          strokeLinecap="round"
+        >
+          <path d={`M${x - 6} ${y + 1}Q${x} ${y - 3} ${x + 6} ${y + 1}`} />
+          <path d={`M${x2 - 6} ${y2 + 1}Q${x2} ${y2 - 3} ${x2 + 6} ${y2 + 1}`} />
         </g>
       )}
-      <path d={`M${x - 6} ${y - 1}a6 7.5 0 0 0 12 0zM${x2 - 5.2} ${y2 - 1}a5.2 7 0 0 0 10.4 0z`} />
-      <path
-        d={`M${x - 6} ${y - 11}q5 -4.5 10 -4.5M${x2 + 5} ${y2 - 11}q-5 -4.5 -10 -4.5`}
-        fill="none"
-        stroke="#26242b"
-        strokeWidth="3"
-        strokeLinecap="round"
-      />
-      <ellipse cx={mouth[0]} cy={mouth[1]} rx="2.6" ry="3.2" />
+    </g>
+  )
+  return (
+    <>
+      <path data-part="shape" d={character.path} fill="currentColor" />
+      <path data-part="fold" d={character.fold} fill="#171035" fillOpacity=".2" />
+      {state ? (
+        <g
+          data-part="face"
+          style={{ "--center-gaze": `${62 - (x + x2) / 2}px` } as React.CSSProperties}
+        >
+          {gaze}
+        </g>
+      ) : (
+        gaze
+      )}
     </>
   )
 }

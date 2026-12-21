@@ -7,7 +7,6 @@ import {
   CircleHelp,
   Clock3,
   LoaderCircle,
-  Moon,
   RotateCw,
   ShieldCheck,
   Unplug,
@@ -25,8 +24,7 @@ import { type ChatSession, type Agent } from "@/lib/gateway/client"
 
 export function SessionAgentIcon({ agent }: { agent?: Agent }) {
   if (!agent) return <Bot aria-hidden="true" className="size-4 shrink-0" />
-  if (agent.status === "SLEEPING") return <Moon aria-label="Sleeping" className="size-4 shrink-0" />
-  return <AgentAvatar appearance={agent.appearance} />
+  return <AgentAvatar appearance={agent.appearance} size={20} />
 }
 
 export function AgentBadge({ agent }: { agent?: Agent }) {

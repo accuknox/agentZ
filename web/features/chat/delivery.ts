@@ -125,15 +125,13 @@ export function createSubmitHandler(
         ? sessionDrafts.get(`${userID}:${workspaceId}`, draftId)
         : undefined
     await sendMessage({
+      ...message,
       draft: localDraft,
-      requestID: message.requestID,
       delivery,
       agent: coding ? mode : undefined,
-      files: message.files,
       model: selectedModel,
       sessionID:
         sessionId ?? (localDraft?.agentName === agentName ? localDraft.sessionID : undefined),
-      text: message.text,
       variant: selectedReasoningVariant,
     })
 

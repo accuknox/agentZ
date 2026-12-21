@@ -174,6 +174,7 @@ export const zChatAttachment = z.object({
 export const zChatInputContent = z.object({
   text: z.string().max(1000000),
   attachments: z.array(zChatAttachment).max(3),
+  skills: z.array(z.string().min(1)).optional(),
   model: z.object({
     modelID: z.string().min(1),
     providerID: z.string().min(1),

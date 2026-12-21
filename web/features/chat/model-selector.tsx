@@ -74,7 +74,7 @@ export function ModelSelector({
       >
         <DialogTrigger asChild>
           <PromptInputButton
-            className="h-8 max-w-56 justify-start px-1.5 text-muted-foreground"
+            className="h-8 max-w-56 min-w-0 shrink justify-start px-1.5 text-muted-foreground"
             disabled={inputDisabled || !live}
           >
             <ProviderIcons providers={modelBrands.get(selectedModelID) ?? []} />
@@ -110,15 +110,16 @@ export function ModelSelector({
           </Select>
         ) : null}
       </div>
-      <div className={cn("justify-start", promptMobile ? "flex" : "flex @xl/chat:hidden")}>
+      <div className={cn("min-w-0 justify-start", promptMobile ? "flex" : "flex @xl/chat:hidden")}>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <PromptInputButton
               aria-label="Chat options"
-              className="size-8"
-              disabled={inputDisabled}
+              className="h-8 max-w-full min-w-0 justify-start gap-1.5 px-1 text-muted-foreground"
+              disabled={inputDisabled || !live}
             >
               <Settings2Icon />
+              <span className="max-w-40 truncate">{selectedModel?.name ?? "Model"}</span>
             </PromptInputButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent

@@ -13,6 +13,11 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// GeneralOnly lists built-in skills that rely on tools unavailable in Coding workspaces.
+func GeneralOnly() []string {
+	return []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"}
+}
+
 // ReferencingConsumers finds direct references before deletion or finalization.
 // Namespace identity, rather than current sharing permissions, determines whether
 // a reference still protects the skill's stored versions.

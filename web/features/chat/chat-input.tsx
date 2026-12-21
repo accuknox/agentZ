@@ -29,7 +29,7 @@ import {
   useState,
 } from "react"
 import { toast } from "sonner"
-import { sessionDrafts, useSessionDraft, type SessionDraft } from "./drafts"
+import { recoverMessage, sessionDrafts, useSessionDraft, type SessionDraft } from "./drafts"
 import dynamic from "next/dynamic"
 import type { SelectedPromptAttachment } from "./prompt-attachment-dialog"
 
@@ -150,11 +150,8 @@ export function ChatPromptInput({
           // Logout and deletion remove the draft. A late failure must not
           // recreate private state after either boundary.
           if (!current) return
-          const untouched = !current.text && !current.files.length
           const restored: ChatDraft = {
-            requestID: untouched ? message.requestID : current.requestID,
-            text: [message.text, current.text].filter(Boolean).join("\n\n"),
-            files: [...message.files, ...current.files],
+            ...recoverMessage(message, current),
             restore: true,
           }
           if (savedDraft)

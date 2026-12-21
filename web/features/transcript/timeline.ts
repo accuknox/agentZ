@@ -357,7 +357,13 @@ const turnID = (turn: Turn) => turn.root?.id ?? turn.items[0]?.id ?? ""
 const running = (message: SessionMessageInfo) =>
   message.type === "assistant" && !message.time.completed && !message.error
 
-type Activity = { text?: string; thinking: boolean; responding: boolean }
+export type Activity = {
+  text?: string
+  phase: "thinking" | "drafting" | "responding" | "working"
+  eventId?: string
+  workShown?: boolean
+  replyLength?: number
+}
 
 export function projectTimeline(input: ProjectInput): {
   activity?: Activity
@@ -397,21 +403,29 @@ export function projectTimeline(input: ProjectInput): {
   let activeIndex = -1
   if (input.isBusy) activeIndex = runningIndex < 0 ? visible.length - 1 : runningIndex
   const activeTurn = visible[activeIndex]
-  const activity: Activity | undefined = activeTurn && { thinking: false, responding: false }
+  const activity: Activity | undefined = activeTurn && { phase: "working" }
   for (const message of activeTurn?.items ?? []) {
     if (message.type !== "assistant" || !activity) continue
+    const active = running(message)
     for (const [index, part] of message.content.entries()) {
       if (part.type === "reasoning") {
-        activity.thinking = true
-        activity.responding = false
+        if (!active) continue
+        activity.phase = "thinking"
+        activity.eventId = `${message.id}:${index}`
         continue
       }
       if (part.type === "text") {
-        if ((textByPart[`${message.id}:${index}`] ?? part.text).trim()) activity.responding = true
+        if (!active || !part.text.trim()) continue
+        const key = `${message.id}:${index}`
+        activity.phase = (textByPart[key] ?? part.text).trim() ? "responding" : "drafting"
+        activity.eventId = key
+        activity.replyLength = part.text.length
         continue
       }
-      activity.responding = false
-      activity.thinking = false
+      if (active) {
+        activity.phase = "working"
+        activity.eventId = part.id
+      }
       if (part.name !== "report_progress" || part.state.status === "streaming") continue
       const title = toolText.safeParse(part.state.metadata?.title)
       if (title.success && title.data) activity.text = title.data
@@ -554,6 +568,9 @@ export function projectTimeline(input: ProjectInput): {
     const response = out.at(-1)
     if (lastSegment && response?.type === "assistant") {
       response.isStreaming = isActive && !error && !retrying
+      if (response.isStreaming && activity && input.showWork && activity.phase !== "responding") {
+        activity.workShown = response.entries.some((entry) => entry.type === "work")
+      }
       if (background?.workflow_run && background.outcome !== "failed")
         response.run = background.workflow_run
     }

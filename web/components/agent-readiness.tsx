@@ -156,7 +156,7 @@ export function useAgentReadiness(
       : observed
   // Whether it opened asleep is read from the live status, never a stale initial one.
   useWakeWhenOpened(readiness, wake, wakeOnOpen && agent !== undefined)
-  return { readiness, wake, wakePending }
+  return { agent, readiness, wake, wakePending }
 }
 
 /**

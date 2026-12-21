@@ -178,6 +178,19 @@ async function openDrafts(): ReturnType<typeof openDB<DraftDatabase>> {
   return database
 }
 
+export function recoverMessage(
+  submitted: PromptInputMessage,
+  current: PromptInputMessage
+): PromptInputMessage {
+  const skills = new Set([...(submitted.skills ?? []), ...(current.skills ?? [])])
+  return {
+    requestID: current.text || current.files.length ? current.requestID : submitted.requestID,
+    text: [submitted.text, current.text].filter(Boolean).join("\n\n"),
+    files: [...submitted.files, ...current.files],
+    skills: skills.size ? [...skills] : undefined,
+  }
+}
+
 export const sessionDrafts = {
   get(scope: string, id: string): SessionDraft | undefined {
     return records.get(JSON.stringify([scope, id]))
@@ -204,15 +217,7 @@ export const sessionDrafts = {
           ? {
               ...row,
               submission: undefined,
-              message: {
-                ...row.submission,
-                requestID:
-                  row.message.text || row.message.files.length
-                    ? row.message.requestID
-                    : row.submission.requestID,
-                text: [row.submission.text, row.message.text].filter(Boolean).join("\n\n"),
-                files: [...row.submission.files, ...row.message.files],
-              },
+              message: recoverMessage(row.submission, row.message),
             }
           : row
         const key = JSON.stringify([scope, row.id])

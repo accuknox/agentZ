@@ -1,29 +1,20 @@
-import { agentReadiness, AgentStatusGlyph, useAgentSnapshot } from "@/components/agent-readiness"
 import { Context } from "@/components/ai-elements/context"
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import {
   PromptInputAction,
   PromptInputBody,
   PromptInputButton,
-  PromptInputTextarea,
 } from "@/components/ai-elements/prompt-input"
-import { AgentAvatar, AgentPresence } from "@/components/interior/agent-presence"
+import { Shimmer } from "@/components/ai-elements/shimmer"
+import { AgentPresence } from "@/components/interior/agent-presence"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select"
-import type { TimelineRow } from "@/features/transcript/timeline"
+import type { Activity } from "@/features/transcript/timeline"
 import type { ChatInput } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
 import type { QueryKey } from "@tanstack/react-query"
 import { CircleAlert, HammerIcon, LockKeyhole, PencilRulerIcon } from "lucide-react"
-import type { ReactNode, RefObject } from "react"
+import type { ComponentProps, ReactNode, RefObject } from "react"
 import { toast } from "sonner"
 import { chatAttachmentConfig, chatAttachmentErrorMessage } from "./attachments"
 import { useChatContext } from "./chat-context"
@@ -36,90 +27,38 @@ import { chatColumn } from "./chat-timeline"
 import styles from "./composer.module.css"
 import type { SessionDraft } from "./drafts"
 import { sessionDrafts } from "./drafts"
-import { WorkingShimmer } from "./timeline-row"
+import { SkillTextarea, type SkillSource } from "./skill-textarea"
 import type { ComposerRef } from "./use-chat-edits"
 import type { AssistantUsage } from "./use-chat-models"
 
-function AgentOption({ name, workspaceId }: { name: string; workspaceId: string }) {
-  const agent = useAgentSnapshot(name, workspaceId)
-  return (
-    <SelectItem value={name}>
-      <AgentAvatar appearance={agent?.appearance} />
-      {name}
-      <AgentStatusGlyph readiness={agentReadiness(agent)} className="ml-auto" />
-    </SelectItem>
-  )
-}
+export type ChatNotice = { message: string; action?: string; onClick?: () => void }
 
-export function AgentPicker({
-  agentNames,
-  disabled,
-  onAgentChange,
-}: {
-  agentNames: string[]
-  disabled: boolean
-  onAgentChange: (agent: string) => void
-}) {
-  const { agentName, sessionId, workspaceId } = useChatContext()
-  return (
-    <Select
-      disabled={disabled || agentNames.length < 2}
-      onValueChange={onAgentChange}
-      value={agentName}
-    >
-      <SelectTrigger
-        aria-label={sessionId ? "Agent locked for this chat" : "Choose agent"}
-        className="h-7 max-w-64 min-w-0 border-0 bg-transparent px-1.5 text-xs shadow-none hover:bg-foreground/5"
-        size="sm"
-      >
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent align="start" position="popper" side="top" sideOffset={6}>
-        <SelectGroup>
-          {agentNames.map((name) => (
-            <AgentOption key={name} name={name} workspaceId={workspaceId} />
-          ))}
-        </SelectGroup>
-      </SelectContent>
-    </Select>
-  )
-}
-
-export function ChatActivity({
+export function chatActivityRow({
+  motion,
   activity,
   showWork,
   waitingReason,
-  rows,
 }: {
-  activity?: { thinking: boolean; responding: boolean; text?: string }
+  motion: Omit<ComponentProps<typeof AgentPresence>, "size">
+  activity?: Activity
   showWork: boolean
   waitingReason?: string
-  rows: TimelineRow[]
 }) {
-  const waiting = Boolean(waitingReason)
-  if (activity?.responding) return null
-  const workShown =
-    showWork &&
-    !waiting &&
-    rows.some(
-      (row) =>
-        row.type === "assistant" &&
-        row.isStreaming &&
-        row.entries.some((entry) => entry.type === "work")
-    )
-  if (workShown) return null
-  const presence = waiting ? "waiting" : activity?.thinking ? "thinking" : "working"
+  if (!waitingReason && (activity?.phase === "responding" || activity?.workShown)) return null
+  let label = activity?.text ?? "Working"
+  if (activity?.phase === "drafting") label = "Writing"
+  if (showWork && activity?.phase === "thinking") label = "Thinking"
   return (
     <div
       className={cn(styles.historyReady, "mb-3 flex min-h-12 items-center gap-2")}
       role="status"
       aria-live="polite"
     >
-      <AgentPresence state={presence} size={44} />
-      {waiting ? (
+      <AgentPresence {...motion} size={44} />
+      {waitingReason ? (
         <span className="text-sm text-muted-foreground">{waitingReason}</span>
       ) : (
-        <WorkingShimmer text={showWork && activity?.thinking ? "Thinking" : activity?.text} />
+        <Shimmer className="min-w-0 truncate text-sm">{label}</Shimmer>
       )}
     </div>
   )
@@ -129,6 +68,7 @@ export function ChatComposer({
   composerDock,
   showStarter,
   greeting,
+  notice,
   requests,
   recoveredError,
   statusRow,
@@ -138,6 +78,7 @@ export function ChatComposer({
   composerDock: RefObject<HTMLDivElement | null>
   showStarter: boolean
   greeting: ReactNode
+  notice?: ChatNotice
   requests: ReactNode
   recoveredError?: { label: string; body?: string }
   statusRow: ReactNode
@@ -156,11 +97,25 @@ export function ChatComposer({
         className={cn(
           chatColumn,
           "pointer-events-auto flex min-h-0 w-[calc(100%-1.5rem)] flex-col in-data-browser-beside:mr-3 sm:w-[calc(100%-2.5rem)] sm:in-data-browser-beside:mr-5",
-          showStarter ? "gap-8" : "min-w-0 bg-background"
+          showStarter ? "gap-6 @xl/chat:gap-8" : "min-w-0 bg-background"
         )}
       >
-        {showStarter ? greeting : null}
+        {showStarter ? <div className="[@media(max-height:30rem)]:hidden">{greeting}</div> : null}
         {requests}
+        {notice && (
+          <div
+            role="status"
+            className="mb-2 flex items-center gap-2 rounded-md border bg-muted/50 px-3 py-2 text-sm"
+          >
+            <CircleAlert className="size-4 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 wrap-anywhere">{notice.message}</span>
+            {notice.action && (
+              <Button type="button" variant="outline" size="sm" onClick={notice.onClick}>
+                {notice.action}
+              </Button>
+            )}
+          </div>
+        )}
         {recoveredError ? (
           <Alert className="mb-3" variant="destructive">
             <CircleAlert aria-hidden="true" />
@@ -211,6 +166,7 @@ type PromptActions = {
 }
 
 export function ChatControls({
+  skills,
   draft,
   edit,
   actions,
@@ -223,6 +179,7 @@ export function ChatControls({
   children,
   wakeup,
 }: {
+  skills: SkillSource
   draft: ComposerDraft
   edit: QueueEdit
   actions: PromptActions
@@ -313,6 +270,11 @@ export function ChatControls({
           </AlertDescription>
         </Alert>
       ) : null}
+      {!sessionId && (
+        <div className={cn(styles.context, "flex min-h-11 items-center gap-1 px-2 sm:px-3")}>
+          {children}
+        </div>
+      )}
       <ChatPromptInput
         key={queueEdit?.id ?? "composer"}
         draftKey={queueEdit ? ["queueEdit", queueEdit.scope, queueEdit.id] : draftKey}
@@ -330,7 +292,7 @@ export function ChatControls({
             : undefined)
         }
         initialMessage={queueEdit?.message ?? initialMessage}
-        className={cn(styles.host, "relative z-10 rounded-3xl")}
+        className={cn(styles.host, "relative z-10 rounded-xl")}
         controllerRef={composerRef}
         disabled={inputDisabled || editSaving}
         submitDisabled={submitDisabled || editSaving || Boolean(editStale)}
@@ -353,7 +315,7 @@ export function ChatControls({
         <PromptInputBody
           className={cn(
             styles.body,
-            "grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 px-4 sm:px-5"
+            "grid grid-cols-[minmax(0,max-content)_minmax(max-content,1fr)_auto] items-center gap-x-2 px-4 sm:px-5"
           )}
           data-reading={reading ? true : undefined}
         >
@@ -386,12 +348,15 @@ export function ChatControls({
               </PromptInputButton>
             ) : null}
           </div>
-          <PromptInputTextarea
+          <SkillTextarea
+            skills={skills}
             defaultValue={draftMessage?.text}
             className="col-span-full col-start-1 row-start-1 self-stretch px-0 py-0 text-base leading-6 placeholder:text-muted-foreground lg:text-base"
-            disabled={inputDisabled}
+            disabled={inputDisabled || editSaving}
             placeholder={
-              showWakeButton ? `You can message ${agentName} once it's awake` : undefined
+              showWakeButton
+                ? `You can message ${agentName} once it's awake`
+                : `Message ${agentName}…`
             }
             // Autosize replays input after programmatic edits; only typing wakes.
             onInput={(event) => {
@@ -445,14 +410,6 @@ export function ChatControls({
           </div>
         </PromptInputBody>
       </ChatPromptInput>
-      <div
-        className={cn(
-          styles.context,
-          "absolute inset-x-5.5 bottom-0 z-0 flex h-10 items-end gap-2 px-3 pb-1"
-        )}
-      >
-        {children}
-      </div>
     </>
   )
 }

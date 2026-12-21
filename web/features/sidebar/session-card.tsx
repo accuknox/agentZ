@@ -43,6 +43,7 @@ import { useSidebar } from "@/components/ui/sidebar"
 import { cn } from "@/lib/utils"
 import { type Agent, type ChatSession } from "@/lib/gateway/client"
 import { SessionContext } from "./session-queries"
+import { AgentStatusGlyph, agentReadiness } from "@/components/agent-readiness"
 import { SessionAgentIcon, SessionCheckout, SessionStatus } from "./session-indicators"
 import { useSessionActions } from "./use-session-actions"
 
@@ -421,6 +422,12 @@ function SessionCardView({
                 {showAgent ? <SessionAgentIcon agent={agent} /> : null}
                 <span className="min-w-0 flex-1 truncate font-semibold">
                   {showAgent ? session.agent_name : null}
+                  {showAgent && agent?.status === "SLEEPING" && (
+                    <AgentStatusGlyph
+                      className="ml-1 align-middle"
+                      readiness={agentReadiness(agent)}
+                    />
+                  )}
                 </span>
                 {session.archived && pinned ? (
                   <Archive aria-label="Archived chat" className="size-3 shrink-0" />

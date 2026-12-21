@@ -12,6 +12,7 @@ import type { SessionMessageInfo } from "@opencode/client"
 import { queryOptions, useMutation, useQuery } from "@tanstack/react-query"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { type ChatProps } from "./chat"
+import type { ChatNotice } from "./chat-composer"
 import type { ChatScope } from "./chat-context"
 import { useChatModelStorage } from "./use-chat-model-storage"
 import type { ChatHistory } from "./use-chat-session"
@@ -161,7 +162,7 @@ export function useChatModels(
   const catalog = modelCatalog.data
   const catalogAgent = catalog?.agents.find((item) => item.id === agentName)
   const modes = catalog?.agents.filter((agent) => agent.mode !== "subagent" && !agent.hidden)
-  const modeAvailable = modes?.some((agent) => agent.id === mode)
+  const activeMode = modes?.find((agent) => agent.id === mode)
   const nextMode = mode === "plan" ? "build" : "plan"
 
   const models = useMemo(() => catalog?.models ?? [], [catalog?.models])
@@ -296,7 +297,20 @@ export function useChatModels(
     if (coding && item.content.agent)
       setModeSelection({ mode: item.content.agent, agent: session?.agent })
   }
+  let modelNotice: ChatNotice | undefined
+  if (live && !selectedModel && !modelCatalog.isPending) {
+    modelNotice = modelCatalog.isFetching
+      ? { message: "Checking models…" }
+      : {
+          message: modelCatalog.isError
+            ? "Couldn’t load models"
+            : "No chat models are available for this agent.",
+          action: "Retry",
+          onClick: () => void modelCatalog.refetch(),
+        }
+  }
   return {
+    modelNotice,
     selector: {
       modelSelectorOpen,
       setModelSelectorOpen,
@@ -311,7 +325,8 @@ export function useChatModels(
     },
     modeControl: {
       mode,
-      available: Boolean(modeAvailable),
+      available: Boolean(activeMode),
+      permissions: activeMode?.permissions,
       canToggle: Boolean(modes?.some((agent) => agent.id === nextMode)),
       tooltip: modes?.some((agent) => agent.name === nextMode)
         ? `Switch to ${nextMode === "plan" ? "Plan" : "Build"}`

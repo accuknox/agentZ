@@ -59,6 +59,12 @@ export function ChatTimeline({
     events,
   } = scroll
   const timelineExtra = useMemo(() => [actorProfiles, live] as const, [actorProfiles, live])
+  function jump(index: number) {
+    const viewport = timelineRef.current?.getScrollableNode()
+    if (!viewport || viewport.scrollHeight <= viewport.clientHeight + 1) return
+    releaseFollow()
+    void timelineRef.current?.scrollToIndex({ animated: !reducedMotion, index, viewOffset: 24 })
+  }
   return (
     <div className={cn("relative min-h-0 flex-1", showStarter && "pointer-events-none opacity-0")}>
       {visible && !showStarter ? (
@@ -139,7 +145,7 @@ export function ChatTimeline({
               ref={timelineRef}
               renderItem={({ item }) => (
                 <div
-                  className={cn(transcriptColumn, item.type === "checkpoint" ? "pb-1.5" : "pb-4")}
+                  className={cn(transcriptColumn, item.type === "checkpoint" ? "pb-1.5" : "pb-2")}
                 >
                   <TimelineRowView
                     workActive={isBusy && !waiting}
@@ -168,9 +174,7 @@ export function ChatTimeline({
           size="icon"
           variant="outline"
         />
-        {!showStarter ? (
-          <QuickTurnNav listRef={timelineRef} rows={rows} onNavigate={releaseFollow} />
-        ) : null}
+        {!showStarter && <QuickTurnNav rows={rows} jump={jump} />}
       </div>
     </div>
   )

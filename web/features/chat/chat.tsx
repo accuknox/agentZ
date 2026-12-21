@@ -9,9 +9,13 @@ import {
 } from "@/lib/gateway/client"
 import type { SessionInfo } from "@opencode/client"
 import { useContext, useState, type ReactNode } from "react"
+import { createPortal } from "react-dom"
+import { AgentPresence } from "@/components/interior/agent-presence"
+import { turnPresence } from "./session-activity"
 import { AgentStatusRow } from "./agent-wake"
 import { ApprovalRequests } from "./approval-requests"
-import { AgentPicker, ChatActivity, ChatComposer, ChatControls } from "./chat-composer"
+import { AgentPicker } from "./agent-picker"
+import { chatActivityRow, ChatComposer, ChatControls } from "./chat-composer"
 import { ChatContext } from "./chat-context"
 import { ChatTimeline } from "./chat-timeline"
 import { createReadyGate, createSubmitHandler, followUpDelivery, useReadyGate } from "./delivery"
@@ -33,6 +37,7 @@ import { useTimelineRows } from "./use-timeline-rows"
 import { useTimelineScroll } from "./use-timeline-scroll"
 
 export type ChatProps = {
+  presenceSlot?: HTMLDivElement | null
   coding?: boolean
   draftId?: string
   draftMode?: SessionInfo["agent"]
@@ -71,7 +76,7 @@ export default function Chat(props: ChatProps) {
   const showWork = useContext(ChatActivityContext)
   useRegisterVisibleChat()
   const followUpBehavior = useContext(ChatFollowUpContext)
-  const { readiness, wake, wakePending } = useAgentReadiness(agentName, workspaceId, {
+  const { agent, readiness, wake, wakePending } = useAgentReadiness(agentName, workspaceId, {
     initial: props.agentStatus,
     wakeOnOpen: Boolean(sessionId),
   })
@@ -110,6 +115,7 @@ export default function Chat(props: ChatProps) {
   )
   const {
     selector,
+    modelNotice,
     selection,
     modeControl,
     restoreModel,
@@ -161,6 +167,19 @@ export default function Chat(props: ChatProps) {
     },
     { user, queue, pendingMessages, hasSession, isStopping, isPending }
   )
+  const presence = turnPresence(live ? chat.activity : null, activity?.phase)
+  const motion = {
+    state: presence,
+    eventId: chat.activity === "Working" ? activity?.eventId : chat.completedId,
+    replyLength:
+      presence === "working" && (activity?.phase === "drafting" || activity?.phase === "responding")
+        ? activity.replyLength
+        : undefined,
+  }
+  const activityRow =
+    live && presence !== "waiting" && (isBusy || waitingReason)
+      ? chatActivityRow({ motion, activity, showWork, waitingReason })
+      : null
   const { scroll, composerDock, followSubmission } = useTimelineScroll(
     identity,
     timelineRows,
@@ -214,6 +233,11 @@ export default function Chat(props: ChatProps) {
 
   return (
     <ChatContext value={identity}>
+      {props.presenceSlot &&
+        createPortal(
+          <AgentPresence {...(activityRow ? {} : motion)} size={32} />,
+          props.presenceSlot
+        )}
       <div className="absolute inset-0 flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
         <ChatTimeline
           showStarter={showStarter}
@@ -260,8 +284,14 @@ export default function Chat(props: ChatProps) {
               greetingIndex={props.greetingIndex}
             />
           }
-          requests={<ApprovalRequests {...chat.requests} />}
+          requests={
+            <ApprovalRequests
+              key={chat.requests.permissionRequest?.id ?? chat.requests.formRequest?.id}
+              {...chat.requests}
+            />
+          }
           recoveredError={recoveredError}
+          notice={chat.notice ?? modelNotice}
           statusRow={
             chat.statusShown ? (
               <AgentStatusRow
@@ -275,18 +305,15 @@ export default function Chat(props: ChatProps) {
               />
             ) : null
           }
-          activity={
-            live && (isBusy || waitingReason) ? (
-              <ChatActivity
-                activity={activity}
-                showWork={showWork}
-                waitingReason={waitingReason}
-                rows={rows}
-              />
-            ) : null
-          }
+          activity={activityRow}
         >
           <ChatControls
+            skills={{
+              attached: agent?.skills,
+              live,
+              directory: history.session?.location.directory,
+              permissions: modeControl.permissions,
+            }}
             draft={{ draftId, draftKey, draftMessage, initialMessage, composerRef }}
             edit={edit}
             actions={{
@@ -331,16 +358,21 @@ export default function Chat(props: ChatProps) {
             }}
           >
             <AgentPicker
+              agent={agent}
               agentNames={props.agentNames}
               disabled={hasSession || send.creationStarted || sendState === "submitted"}
               onAgentChange={pickAgent}
             />
-            <span className="sr-only" role="status" aria-live="polite">
-              {nudge && selection.sendWaiting ? "Still waking. Your message is a draft." : ""}
-            </span>
             {props.composerContext?.(inputDisabled || hasSession || sendState === "submitted")}
           </ChatControls>
         </ChatComposer>
+        <span className="sr-only" role="status" aria-live="polite">
+          {presence === "waiting"
+            ? waitingReason
+            : nudge && selection.sendWaiting
+              ? "Still waking. Your message is a draft."
+              : ""}
+        </span>
       </div>
     </ChatContext>
   )

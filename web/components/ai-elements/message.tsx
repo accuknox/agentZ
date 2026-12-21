@@ -56,7 +56,7 @@ export function ChatMessage({
     >
       {from === "user" ? (
         <div className="flex w-full items-end justify-end gap-2">
-          <div className="relative max-w-[80%] rounded-2xl bg-message p-3 text-sm text-message-foreground">
+          <div className="relative max-w-[80%] min-w-0 rounded-xl bg-message px-3 py-2.5 text-sm text-message-foreground">
             {children}
           </div>
           {avatar}

@@ -1,35 +1,39 @@
 .shell {
   --chat-composer-outline: color-mix(in oklab, var(--primary) 12%, var(--border));
   isolation: isolate;
-  padding-bottom: 0;
+  border-radius: 12px;
+  box-shadow:
+    0 6px 20px -8px rgb(0 0 0 / 14%),
+    0 1px 3px rgb(0 0 0 / 5%);
 }
-/* Composed pickers own their disabled state, including pending operations. */
-.shell:has(.context :enabled) {
-  padding-bottom: 2.25rem;
+.shell:has(textarea:focus-visible) {
+  --chat-composer-outline: color-mix(in oklab, var(--primary) 34%, var(--border));
+}
+.context {
+  border: 1px solid var(--chat-composer-outline);
+  border-bottom: 0;
+  border-radius: 12px 12px 0 0;
+  background: color-mix(in oklab, var(--primary) 3%, var(--sidebar));
 }
 .host {
-  background: color-mix(in oklab, var(--muted) 80%, var(--background));
+  background: var(--background);
   border: 1px solid var(--chat-composer-outline);
-  box-shadow:
-    0 14px 28px -12px rgb(0 0 0 / 22%),
-    0 2px 6px -3px rgb(0 0 0 / 8%);
+}
+.context ~ .host {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-top-color: var(--border);
 }
 .body {
   min-height: 0;
   grid-template-rows: minmax(3rem, auto) 2.5rem;
-  row-gap: 0.75rem;
+  row-gap: 0.5rem;
   padding-top: 1rem;
   padding-bottom: 0.75rem;
 }
 .body textarea {
   min-height: 3rem;
-  max-height: 12rem;
-}
-@media (min-width: 40rem) {
-  .body {
-    padding-top: 1.25rem;
-    padding-bottom: 1rem;
-  }
+  max-height: clamp(4rem, 26dvh, 12rem);
 }
 /* Attachments precede the body, so only an empty text-only draft collapses. */
 .body[data-reading]:first-child:has(textarea:placeholder-shown) {
@@ -49,27 +53,12 @@
     transform: translateY(-2.75rem);
   }
 }
-.context {
-  border: 1px solid var(--chat-composer-outline);
-  border-top: 0;
-  border-radius: 0 0 18px 18px;
-  background: var(--muted);
-  opacity: 0;
-  visibility: hidden;
-}
-.context:has(:enabled) {
-  opacity: 1;
-  visibility: visible;
-}
 @media (prefers-reduced-motion: no-preference) {
   .historyLoading {
     animation: history-reveal 150ms ease-out 150ms both;
   }
   .historyReady {
     animation: history-reveal 150ms ease-out both;
-  }
-  .shell {
-    transition: padding-bottom 80ms ease-out;
   }
   .body {
     transition:
@@ -87,14 +76,6 @@
   .actions {
     transition: transform 80ms ease-out;
   }
-  .context {
-    transition:
-      opacity 80ms ease-out,
-      visibility 0s linear 80ms;
-  }
-  .context:has(:enabled) {
-    transition-delay: 0s;
-  }
 }
 @keyframes history-reveal {
   from {
@@ -102,5 +83,11 @@
   }
   to {
     opacity: 1;
+  }
+}
+
+@media (max-height: 26rem) {
+  [data-chat-request] ~ .shell {
+    display: none;
   }
 }

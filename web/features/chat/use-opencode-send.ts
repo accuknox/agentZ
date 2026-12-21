@@ -200,6 +200,7 @@ export function useOpencodeSend(
               delivery: input.delivery,
               content: {
                 text: input.text.trim(),
+                skills: input.skills,
                 attachments,
                 agent: input.agent,
                 variant,

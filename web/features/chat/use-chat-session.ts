@@ -14,6 +14,7 @@ import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/r
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { type ChatProps } from "./chat"
+import type { ChatNotice } from "./chat-composer"
 import type { ChatScope } from "./chat-context"
 import { type ChatDraft } from "./chat-input"
 import { sessionActivityOptions, turnActivity } from "./session-activity"
@@ -225,47 +226,15 @@ export function useChatHistory(
   const statusShown =
     pane === "wake" || (!live && (sessionId ? transcriptShown : readiness.kind !== "unknown"))
 
-  useEffect(() => {
-    const id = `chat:${agentName}:${sessionId ?? "new"}:history-error`
-    if (!loadError || !live) return
-
-    toast.error("Couldn't load this chat", {
-      action: { label: "Retry", onClick: reload },
-      duration: Infinity,
-      id,
-    })
-    return () => {
-      toast.dismiss(id)
+  let notice: ChatNotice | undefined
+  if (live && loadError)
+    notice = { message: "Couldn’t load this chat", action: "Retry", onClick: reload }
+  else if (live && streamError)
+    notice = { message: "Live updates paused", action: "Reconnect", onClick: reconnectStream }
+  else if (retry)
+    notice = {
+      message: `Retrying turn (attempt ${retry.attempt}) · ${describeMessageError(retry.error).label}`,
     }
-  }, [agentName, live, loadError, reload, sessionId])
-
-  useEffect(() => {
-    const id = `chat:${agentName}:${sessionId ?? "new"}:stream-error`
-    if (!streamError || !live) return
-
-    toast.error("Live updates paused", {
-      action: { label: "Reconnect", onClick: reconnectStream },
-      duration: Infinity,
-      id,
-    })
-    return () => {
-      toast.dismiss(id)
-    }
-  }, [agentName, live, reconnectStream, sessionId, streamError])
-
-  useEffect(() => {
-    const id = `chat:${agentName}:${sessionId ?? "new"}:retry`
-    if (!retry) return
-
-    toast.warning(`Retrying turn (attempt ${retry.attempt})`, {
-      description: describeMessageError(retry.error).label,
-      duration: Infinity,
-      id,
-    })
-    return () => {
-      toast.dismiss(id)
-    }
-  }, [agentName, sessionId, retry])
 
   useQuery({
     ...chatSessionWatchOptions(workspaceId, threadUserId),
@@ -300,6 +269,10 @@ export function useChatHistory(
     lockedOut: Boolean(thread.data?.locked && !thread.data.is_participant),
     pane,
     statusShown,
+    notice,
+    activity,
+    completedId:
+      !activity && last?.type === "idle" && last.outcome === "succeeded" ? last.id : undefined,
     waitingReason,
     blocked,
     isBusy,

@@ -82,10 +82,10 @@ async function NewSessionContent({ params, searchParams }: Props) {
         <div className="my-auto">
           <AdministrationState
             kind="empty"
-            title="No agent is ready for chat"
+            title={author ? "Set up your first chat" : "No agent is available for chat"}
             description={
               author
-                ? "Create an agent to start chatting."
+                ? "Create an agent and choose its sandbox, then start a conversation from the agent list."
                 : "Ask a workspace administrator for access to an agent."
             }
             actions={

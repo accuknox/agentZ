@@ -885,23 +885,10 @@ export function useOpencodeChat(
         if (target === sessionID) refreshSession = true
         changedDiffs.add(target)
       }
-      if (
-        target === sessionID &&
-        event.type === "session.tool.success" &&
-        store.messages.some(
-          (message) =>
-            message.type === "assistant" &&
-            message.content.some(
-              (item) =>
-                item.type === "tool" &&
-                item.id === event.data.id &&
-                (item.name === "preview_open" || item.name === "preview_close")
-            )
-        )
-      )
-        // The tool result arrives before the next status poll and can reveal
-        // the tab immediately. Polling still discovers popups and missed events.
-        refreshBrowser = true
+      if (target === sessionID && event.type === "session.tool.success") {
+        const tool = event.data.metadata?.title
+        if (tool === "preview_open" || tool === "preview_close") refreshBrowser = true
+      }
       if (event.type === "session.deleted") {
         void removeSessionState(queryClient, agentName, workspaceId, target)
         void chatCache.clear([workspaceId, agentName, target])

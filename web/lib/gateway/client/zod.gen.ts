@@ -949,7 +949,7 @@ export const zBrowserInput = z.object({
     "takeControl",
     "releaseControl",
     "resetInput",
-    "captureSize",
+    "copy",
   ]),
   x: z.number().optional(),
   y: z.number().optional(),
@@ -959,8 +959,6 @@ export const zBrowserInput = z.object({
   text: z.string().max(64000).optional(),
   deltaX: z.number().optional(),
   deltaY: z.number().optional(),
-  captureWidth: z.int().gte(1).lte(1440).optional(),
-  captureHeight: z.int().gte(1).lte(1440).optional(),
 })
 
 export const zBrowserStreamError = z.object({
@@ -973,11 +971,9 @@ export const zBrowserCursorHint = z.object({
   pointer: z.boolean(),
 })
 
-export const zBrowserPreset = z.object({
-  id: z.string(),
-  label: z.string(),
-  width: z.int(),
-  height: z.int(),
+export const zBrowserClipboard = z.object({
+  type: z.enum(["clipboard"]),
+  text: z.string(),
 })
 
 export const zBrowserRequest = z.object({
@@ -991,6 +987,8 @@ export const zBrowserRequest = z.object({
     "type",
     "hover",
     "select",
+    "check",
+    "uncheck",
     "drag",
     "upload",
     "press",
@@ -998,8 +996,6 @@ export const zBrowserRequest = z.object({
     "evaluate",
     "waitFor",
     "dialog",
-    "resize",
-    "setColorScheme",
     "recordingStart",
     "recordingStop",
     "takeControl",
@@ -1007,22 +1003,16 @@ export const zBrowserRequest = z.object({
     "history",
     "reload",
     "stopLoading",
-    "profiles",
-    "createProfile",
-    "renameProfile",
-    "setDefaultProfile",
-    "deleteProfile",
-    "clearProfile",
-    "clearCookies",
     "closeSession",
-    "clearCache",
   ]),
   tabId: z.string().max(128).optional(),
   url: z.string().max(2048).optional(),
-  profileId: z.string().max(128).optional(),
-  name: z.string().max(48).optional(),
+  viewerWidth: z.int().gte(240).lte(1280).optional(),
+  viewerHeight: z.int().gte(240).lte(1000).optional(),
   reuseExistingTab: z.boolean().optional(),
   open: z.boolean().optional(),
+  observe: z.boolean().optional(),
+  offset: z.int().gte(0).optional(),
   locator: z.string().optional(),
   x: z.number().optional(),
   y: z.number().optional(),
@@ -1039,32 +1029,16 @@ export const zBrowserRequest = z.object({
   target: z.string().optional(),
   paths: z.array(z.string()).max(20).optional(),
   expression: z.string().max(64000).optional(),
-  awaitPromise: z.boolean().optional(),
   urlIncludes: z.string().optional(),
   timeoutMs: z.int().gte(1).lte(60000).optional(),
   accept: z.boolean().optional(),
   promptText: z.string().optional(),
-  mode: z.enum(["fill", "freeform", "preset"]).optional(),
-  preset: z.string().optional(),
-  orientation: z.enum(["portrait", "landscape"]).optional(),
-  width: z.int().gte(240).lte(3840).optional(),
-  height: z.int().gte(240).lte(3840).optional(),
-  colorScheme: z.enum(["light", "dark", "system"]).optional(),
-  zoom: z.number().gte(0.25).lte(5).optional(),
   includeImage: z.boolean().optional(),
   save: z.boolean().optional(),
   delta: z.union([z.literal(-1), z.literal(1)]).optional(),
   port: z.int().gte(1).lte(65535).optional(),
   protocol: z.enum(["http", "https"]).optional(),
   path: z.string().optional(),
-  returnByValue: z.boolean().optional(),
-  ignoreCache: z.boolean().optional(),
-})
-
-export const zBrowserProfile = z.object({
-  id: z.string(),
-  name: z.string(),
-  incognito: z.boolean(),
 })
 
 export const zBrowserDialog = z.object({
@@ -1088,39 +1062,15 @@ export const zBrowserTab = z.object({
   title: z.string(),
   canGoBack: z.boolean().optional(),
   canGoForward: z.boolean().optional(),
-  sessionId: z.string(),
-  profileId: z.string(),
-  owner: z.enum(["agent", "human", "unclaimed"]),
-  generation: z.int(),
+  owner: z.enum(["agent", "human"]),
   loading: z.boolean(),
-  visible: z.boolean(),
   openerTabId: z.string().optional(),
   width: z.int(),
   height: z.int(),
-  zoom: z.number(),
-  colorScheme: z.enum(["system", "light", "dark"]),
-  recording: z.boolean(),
   dialog: zBrowserDialog.optional(),
   fileChooser: z.boolean(),
+  recording: z.boolean().optional(),
   error: z.string().optional(),
-})
-
-export const zBrowserViewerState = z.object({
-  type: z.enum(["state"]),
-  state: zBrowserTab,
-  canOperate: z.boolean(),
-})
-
-export const zBrowserStreamEvent = z.union([
-  zBrowserViewerState,
-  zBrowserStreamError,
-  zBrowserCursorHint,
-])
-
-export const zBrowserDiagnostic = z.object({
-  kind: z.enum(["console", "network", "action"]),
-  text: z.string(),
-  timestamp: z.string(),
 })
 
 export const zBrowserArtifact = z.object({
@@ -1131,17 +1081,29 @@ export const zBrowserArtifact = z.object({
   url: z.string(),
 })
 
-export const zBrowserResult = z.object({
-  defaultProfileId: z.string().optional(),
-  presets: z.array(zBrowserPreset).optional(),
-  available: z.boolean(),
-  epoch: z.string(),
+export const zBrowserViewerState = z.object({
+  type: z.enum(["state"]),
+  state: zBrowserTab,
   tabs: z.array(zBrowserTab),
-  profiles: z.array(zBrowserProfile),
+  downloads: z.array(zBrowserArtifact),
+  canOperate: z.boolean(),
+})
+
+export const zBrowserStreamEvent = z.union([
+  zBrowserViewerState,
+  zBrowserStreamError,
+  zBrowserCursorHint,
+  zBrowserClipboard,
+])
+
+export const zBrowserResult = z.object({
+  available: z.boolean(),
+  tabs: z.array(zBrowserTab),
   tabId: z.string().optional(),
+  httpStatus: z.int().optional(),
+  nextOffset: z.int().optional(),
+  observationError: z.string().optional(),
   accessibilityTree: z.string().optional(),
-  visibleText: z.string().optional(),
-  diagnostics: z.array(zBrowserDiagnostic).optional(),
   screenshot: z.string().optional(),
   width: z.int().optional(),
   height: z.int().optional(),
@@ -1149,7 +1111,6 @@ export const zBrowserResult = z.object({
   selected: z.array(z.string()).optional(),
   artifact: zBrowserArtifact.optional(),
   downloads: z.array(zBrowserArtifact).optional(),
-  generation: z.int().optional(),
 })
 
 export const zAgentMemoryConfig = z.object({

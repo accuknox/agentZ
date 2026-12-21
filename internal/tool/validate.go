@@ -16,15 +16,38 @@ import (
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// BrowserNames returns the names registered by the built-in browser plugin.
-func BrowserNames() []string {
+// BrowserMutations lists browser actions that require execution mode.
+func BrowserMutations() []string {
 	return []string{
-		"preview_status", "preview_open", "preview_navigate", "preview_snapshot",
-		"preview_act", "preview_evaluate", "preview_wait_for", "preview_dialog",
-		"preview_resize", "preview_set_appearance", "preview_recording_start",
-		"preview_recording_stop", "preview_close",
+		"preview_act", "preview_evaluate", "preview_dialog",
+		"preview_recording_start", "preview_recording_stop",
 	}
 }
+
+// BrowserNames returns every name reserved by the built-in browser plugin.
+func BrowserNames() []string {
+	return append(BrowserMutations(),
+		"preview_status", "preview_open", "preview_navigate", "preview_snapshot",
+		"preview_wait_for", "preview_close", "preview_back", "preview_forward", "preview_reload",
+	)
+}
+
+// OpenCode permits overriding built-ins. Uploaded tools must not change
+// platform behavior or impersonate gateway MCP tools, including future ones.
+var reserved = append(BrowserNames(),
+	"report_progress",
+	"shell", "read", "write", "edit", "patch", "glob", "grep", "subagent",
+	"webfetch", "websearch", "todowrite", "question", "cd", "execute", "skill",
+	"generate_image", "generate_video", "list_mcp_events", "analyze_file",
+	"memory", "journal", "create_workflow", "get_workflow",
+	"list_workflows", "delete_workflows", "create_workflow_schedule",
+	"update_workflow_schedule", "delete_workflow_schedule",
+	"list_workflow_schedules", "list_workflow_runs", "get_workflow_run", "start_workflow_run",
+	"cancel_workflow_run", "set_workflowrun_status", "run_steps", "get_steps", "wait_steps",
+	"cancel_steps", "artifact_get", "artifact_put", "create_dashboard",
+	"get_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
+	"list_mcp_resources", "read_mcp_resource",
+)
 
 // Validate rejects definitions that cannot safely register alongside runtime tools.
 // Both the gateway and webhook use it so direct Kubernetes writes have the same contract.
@@ -41,22 +64,6 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 	if len(raw) > 256*1024 {
 		errs = append(errs, field.Forbidden(p, "combined tool definitions must not exceed 256 KiB"))
 	}
-	// OpenCode permits overriding built-ins. Uploaded tools must not change
-	// platform behavior or impersonate gateway MCP tools, including future ones.
-	reserved := slices.Concat([]string{
-		"report_progress",
-		"shell", "read", "write", "edit", "patch", "glob", "grep", "subagent",
-		"webfetch", "websearch", "todowrite", "question", "cd", "execute", "skill",
-		"generate_image", "generate_video", "list_mcp_events", "analyze_file",
-		"memory", "journal", "create_workflow", "get_workflow",
-		"list_workflows", "delete_workflows", "create_workflow_schedule",
-		"update_workflow_schedule", "delete_workflow_schedule",
-		"list_workflow_schedules", "list_workflow_runs", "get_workflow_run", "start_workflow_run",
-		"cancel_workflow_run", "set_workflowrun_status", "run_steps", "get_steps", "wait_steps",
-		"cancel_steps", "artifact_get", "artifact_put", "create_dashboard",
-		"get_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
-		"list_mcp_resources", "read_mcp_resource",
-	}, BrowserNames())
 	types := []agentzv1alpha1.ToolInputType{
 		agentzv1alpha1.ToolInputString,
 		agentzv1alpha1.ToolInputNumber,

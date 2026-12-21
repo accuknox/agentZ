@@ -1,44 +1,67 @@
-// Reservations fence queued input before a new controller begins operating.
 export class Control {
-  generation = 0
   viewer: string | null = null
-  private tail: Promise<unknown> = Promise.resolve()
-  private closed = false
+  private readonly queues = new Map<string, { tail: Promise<void>; revision: number }>()
+  private switching = false
 
-  run<T>(viewer: string | null, action: () => Promise<T>, deadline = Infinity): Promise<T> {
-    const generation = this.generation
-    const result = this.tail.then(() => {
-      if (this.closed || generation !== this.generation || viewer !== this.viewer) {
-        throw new Error(
-          "Browser control changed. Inspect browser status and wait for human control to be returned. Take a fresh snapshot before retrying, because the previous action may have completed."
-        )
-      }
+  ready(viewer: string) {
+    return !this.switching && (this.viewer === viewer || (!this.viewer && !this.queues.size))
+  }
+
+  interrupt(tab: string) {
+    const queue = this.queues.get(tab)
+    if (queue) queue.revision++
+  }
+
+  async run<T>(
+    viewer: string | null,
+    action: () => Promise<T>,
+    deadline = Infinity,
+    tab = ""
+  ): Promise<T> {
+    if (viewer !== this.viewer || this.switching)
+      throw new Error(
+        "Browser paused for human input. Wait for the user to return control, then inspect the page."
+      )
+    const queue = this.queues.get(tab) ?? { tail: Promise.resolve(), revision: 0 }
+    const { tail, revision } = queue
+    const done = Promise.withResolvers<void>()
+    queue.tail = done.promise
+    this.queues.set(tab, queue)
+    try {
+      await tail
+      if (revision !== queue.revision)
+        throw new Error("Previous action interrupted. Inspect the page before retrying.")
       if (Date.now() >= deadline) throw new Error("Browser action expired before it could start")
-      return action()
-    })
-    this.tail = result.catch(() => {})
-    return result
+      return await action()
+    } finally {
+      done.resolve()
+      if (queue.tail === done.promise) this.queues.delete(tab)
+    }
   }
 
-  async take(viewer: string, reset?: () => Promise<void>) {
-    if (this.viewer && this.viewer !== viewer) throw new Error("Another viewer controls this tab")
-    this.viewer = viewer
-    this.generation++
-    if (reset) this.tail = this.tail.then(reset)
-    await this.tail
+  async begin(viewer: string, prepare?: () => Promise<void>) {
+    if (!this.ready(viewer)) throw new Error("Browser is busy. Check the page before trying again.")
+    if (this.viewer === viewer) return false
+    this.switching = true
+    try {
+      await prepare?.()
+      this.viewer = viewer
+      return true
+    } finally {
+      this.switching = false
+    }
   }
 
-  async release(viewer: string, reset?: () => Promise<void>) {
-    if (this.viewer !== viewer) throw new Error("Only the controlling viewer can release this tab")
-    this.viewer = null
-    this.generation++
-    if (reset) this.tail = this.tail.then(reset)
-    await this.tail
-  }
-
-  async close() {
-    this.closed = true
-    this.generation++
-    await this.tail
+  async release(viewer: string, reset: () => Promise<void>) {
+    if (!this.viewer) return
+    if (this.viewer !== viewer || this.switching) throw new Error("Browser is busy")
+    this.switching = true
+    try {
+      await Promise.all(this.queues.values().map((queue) => queue.tail))
+      await reset()
+      this.viewer = null
+    } finally {
+      this.switching = false
+    }
   }
 }

@@ -934,7 +934,7 @@ export type BrowserInput = {
     | "takeControl"
     | "releaseControl"
     | "resetInput"
-    | "captureSize"
+    | "copy"
   x?: number
   y?: number
   action?: "move" | "down" | "up"
@@ -943,13 +943,13 @@ export type BrowserInput = {
   text?: string
   deltaX?: number
   deltaY?: number
-  captureWidth?: number
-  captureHeight?: number
 }
 
 export type BrowserViewerState = {
   type: "state"
   state: BrowserTab
+  tabs: Array<BrowserTab>
+  downloads: Array<BrowserArtifact>
   canOperate: boolean
 }
 
@@ -963,14 +963,13 @@ export type BrowserCursorHint = {
   pointer: boolean
 }
 
-export type BrowserStreamEvent = BrowserViewerState | BrowserStreamError | BrowserCursorHint
-
-export type BrowserPreset = {
-  id: string
-  label: string
-  width: number
-  height: number
+export type BrowserClipboard = {
+  type: "clipboard"
+  text: string
 }
+
+export type BrowserStreamEvent =
+  BrowserViewerState | BrowserStreamError | BrowserCursorHint | BrowserClipboard
 
 export type BrowserRequest = {
   operation:
@@ -983,6 +982,8 @@ export type BrowserRequest = {
     | "type"
     | "hover"
     | "select"
+    | "check"
+    | "uncheck"
     | "drag"
     | "upload"
     | "press"
@@ -990,8 +991,6 @@ export type BrowserRequest = {
     | "evaluate"
     | "waitFor"
     | "dialog"
-    | "resize"
-    | "setColorScheme"
     | "recordingStart"
     | "recordingStop"
     | "takeControl"
@@ -999,21 +998,15 @@ export type BrowserRequest = {
     | "history"
     | "reload"
     | "stopLoading"
-    | "profiles"
-    | "createProfile"
-    | "renameProfile"
-    | "setDefaultProfile"
-    | "deleteProfile"
-    | "clearProfile"
-    | "clearCookies"
     | "closeSession"
-    | "clearCache"
   tabId?: string
   url?: string
-  profileId?: string
-  name?: string
+  viewerWidth?: number
+  viewerHeight?: number
   reuseExistingTab?: boolean
   open?: boolean
+  observe?: boolean
+  offset?: number
   locator?: string
   x?: number
   y?: number
@@ -1030,32 +1023,16 @@ export type BrowserRequest = {
   target?: string
   paths?: Array<string>
   expression?: string
-  awaitPromise?: boolean
   urlIncludes?: string
   timeoutMs?: number
   accept?: boolean
   promptText?: string
-  mode?: "fill" | "freeform" | "preset"
-  preset?: string
-  orientation?: "portrait" | "landscape"
-  width?: number
-  height?: number
-  colorScheme?: "light" | "dark" | "system"
-  zoom?: number
   includeImage?: boolean
   save?: boolean
   delta?: -1 | 1
   port?: number
   protocol?: "http" | "https"
   path?: string
-  returnByValue?: boolean
-  ignoreCache?: boolean
-}
-
-export type BrowserProfile = {
-  id: string
-  name: string
-  incognito: boolean
 }
 
 export type BrowserDialog = {
@@ -1077,27 +1054,15 @@ export type BrowserTab = {
   title: string
   canGoBack?: boolean
   canGoForward?: boolean
-  sessionId: string
-  profileId: string
-  owner: "agent" | "human" | "unclaimed"
-  generation: number
+  owner: "agent" | "human"
   loading: boolean
-  visible: boolean
   openerTabId?: string
   width: number
   height: number
-  zoom: number
-  colorScheme: "system" | "light" | "dark"
-  recording: boolean
   dialog?: BrowserDialog
   fileChooser: boolean
+  recording?: boolean
   error?: string
-}
-
-export type BrowserDiagnostic = {
-  kind: "console" | "network" | "action"
-  text: string
-  timestamp: string
 }
 
 export type BrowserArtifact = {
@@ -1109,16 +1074,13 @@ export type BrowserArtifact = {
 }
 
 export type BrowserResult = {
-  defaultProfileId?: string
-  presets?: Array<BrowserPreset>
   available: boolean
-  epoch: string
   tabs: Array<BrowserTab>
-  profiles: Array<BrowserProfile>
   tabId?: string
+  httpStatus?: number
+  nextOffset?: number
+  observationError?: string
   accessibilityTree?: string
-  visibleText?: string
-  diagnostics?: Array<BrowserDiagnostic>
   screenshot?: string
   width?: number
   height?: number
@@ -1126,7 +1088,6 @@ export type BrowserResult = {
   selected?: Array<string>
   artifact?: BrowserArtifact
   downloads?: Array<BrowserArtifact>
-  generation?: number
 }
 
 export type AgentMemoryConfig = {
@@ -7185,14 +7146,6 @@ export type StreamBrowserData = {
   query?: {
     viewer?: string
     tabId?: string
-    /**
-     * Initial preview width in display pixels.
-     */
-    captureWidth?: number
-    /**
-     * Initial preview height in display pixels.
-     */
-    captureHeight?: number
     artifact?: string
   }
   url: "/api/agent/{agentName}/browser/{sessionId}"

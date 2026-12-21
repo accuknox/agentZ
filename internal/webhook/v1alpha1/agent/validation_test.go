@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/json"
 	"errors"
+	"strconv"
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
@@ -44,7 +45,7 @@ func TestValidatorNixStoreResize(t *testing.T) {
 			newAgt := oldAgt.DeepCopy()
 			newAgt.Spec.NixStoreSize = resource.MustParse(tt.size)
 
-			validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+			validator := quotaValidator(t, agentzv1alpha1.TenantSpec{}, 0)
 			_, err := validator.ValidateUpdate(t.Context(), oldAgt, newAgt)
 			if !tt.reject {
 				if err != nil {
@@ -64,6 +65,7 @@ func TestValidatorNixStoreResize(t *testing.T) {
 	}
 }
 
+// TestMetadataUpdatePreservesStoredDefaults allows finalizer removal on older Agent specs.
 func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	t.Parallel()
 	old := &agentzv1alpha1.Agent{}
@@ -87,7 +89,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	if !apiequality.Semantic.DeepEqual(old.Spec, updated.Spec) {
 		t.Fatal("metadata update changed the stored spec")
 	}
-	validator := NewValidator(nil, resources.Tiers{}, resources.TenantPods{})
+	validator := NewValidator(nil, resources.Tiers{})
 	if _, err := validator.ValidateUpdate(ctx, old, updated); err != nil {
 		t.Fatalf("finalizer removal: %v", err)
 	}
@@ -110,7 +112,7 @@ func TestValidatorRejectsEnvReferences(t *testing.T) {
 			},
 		},
 	}
-	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	validator := quotaValidator(t, agentzv1alpha1.TenantSpec{}, 0)
 	_, err := validator.ValidateCreate(t.Context(), agt)
 	var status *apierrors.StatusError
 	if !errors.As(err, &status) {
@@ -126,11 +128,15 @@ func TestValidatorRejectsEnvReferences(t *testing.T) {
 	}
 }
 
+// TestValidatorRejectsPlatformEnv keeps the runtime search path under platform control.
 func TestValidatorRejectsPlatformEnv(t *testing.T) {
 	t.Parallel()
 	agt := quotaAgent(workspaceNS, "agent")
-	agt.Spec.Env = []corev1.EnvVar{{Name: "GITHUB_TOKEN", Value: "agentz:resolve:env:GITHUB_TOKEN"}, {Name: "PATH", Value: "x"}}
-	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	agt.Spec.Env = []corev1.EnvVar{
+		{Name: "GITHUB_TOKEN", Value: "agentz:resolve:env:GITHUB_TOKEN"},
+		{Name: "PATH", Value: "x"},
+	}
+	validator := quotaValidator(t, agentzv1alpha1.TenantSpec{}, 0)
 	_, err := validator.ValidateCreate(t.Context(), agt)
 	var status *apierrors.StatusError
 	if !errors.As(err, &status) {
@@ -146,8 +152,9 @@ func TestValidatorRejectsPlatformEnv(t *testing.T) {
 // can take a step worker's ServiceAccount name and its token.
 func TestValidatorRequiresLabelName(t *testing.T) {
 	t.Parallel()
-	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
-	for _, name := range []string{"x" + agentzv1alpha1.StepWorkerSuffix, "x" + agentzv1alpha1.ChatWorkerSuffix} {
+	validator := quotaValidator(t, agentzv1alpha1.TenantSpec{}, 0)
+	names := []string{"x" + agentzv1alpha1.StepWorkerSuffix, "x" + agentzv1alpha1.ChatWorkerSuffix}
+	for _, name := range names {
 		_, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, name))
 		var status *apierrors.StatusError
 		if !errors.As(err, &status) || status.ErrStatus.Details.Causes[0].Field != "metadata.name" {
@@ -177,14 +184,6 @@ type agentCountCase struct {
 	allow  bool
 }
 
-// resourceOverrideCase creates an Agent with resources; field names the
-// first rejected field, or is empty when the Agent is allowed.
-type resourceOverrideCase struct {
-	resources corev1.ResourceRequirements
-	browser   bool
-	field     string
-}
-
 func quotaAgent(namespace, name string) *agentzv1alpha1.Agent {
 	return &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
@@ -197,9 +196,9 @@ func quotaAgent(namespace, name string) *agentzv1alpha1.Agent {
 	}
 }
 
-// quotaClient holds a Tenant with Agents spread over its Organisation and
+// quotaValidator uses a Tenant with Agents spread over its Organisation and
 // Workspace namespaces, and an Agent of another Tenant.
-func quotaClient(t *testing.T, tenant agentzv1alpha1.TenantSpec, agents int) client.Client {
+func quotaValidator(t *testing.T, tenant agentzv1alpha1.TenantSpec, agents int) *Validator {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))
@@ -219,13 +218,19 @@ func quotaClient(t *testing.T, tenant agentzv1alpha1.TenantSpec, agents int) cli
 	objects := []client.Object{
 		&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: orgNS}, Spec: tenant},
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: orgNS, Labels: orgLabels}},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: workspaceNS, Labels: workspaceLabels}},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ws-other", Labels: otherLabels}},
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: workspaceNS, Labels: workspaceLabels},
+		},
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: "ws-other", Labels: otherLabels},
+		},
 		&agentzv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: workspaceNS},
 			Spec:       agentzv1alpha1.WorkspaceSpec{OrganizationID: "acme"},
 		},
-		&agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: workspaceNS}},
+		&agentzv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: workspaceNS},
+		},
 		quotaAgent("ws-other", "elsewhere"),
 	}
 	for i := range agents {
@@ -233,11 +238,14 @@ func quotaClient(t *testing.T, tenant agentzv1alpha1.TenantSpec, agents int) cli
 		if i == 0 {
 			namespace = orgNS
 		}
-		objects = append(objects, quotaAgent(namespace, "agent-"+string(rune('a'+i))))
+		name := "agent-" + strconv.Itoa(i)
+		objects = append(objects, quotaAgent(namespace, name))
 	}
-	return fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).Build()
+	return NewValidator(reader, tiers)
 }
 
+// TestValidatorEnforcesTierAgentCount counts Agents across the Organisation's workspaces.
 func TestValidatorEnforcesTierAgentCount(t *testing.T) {
 	t.Parallel()
 	custom := &agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{Count: 4}}
@@ -257,7 +265,7 @@ func TestValidatorEnforcesTierAgentCount(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			validator := NewValidator(quotaClient(t, tc.tenant, tc.agents), tiers, resources.TenantPods{})
+			validator := quotaValidator(t, tc.tenant, tc.agents)
 			_, err := validator.ValidateCreate(t.Context(), quotaAgent(workspaceNS, "new"))
 			if tc.allow {
 				if err != nil {
@@ -273,56 +281,30 @@ func TestValidatorEnforcesTierAgentCount(t *testing.T) {
 	}
 }
 
+// TestValidatorRequiresBoundedResourceOverride requires a memory limit for the shared pod.
 func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 	t.Parallel()
-	request := func(memory string) corev1.ResourceList {
-		return corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}
+	validator := quotaValidator(t, agentzv1alpha1.TenantSpec{}, 0)
+	agt := quotaAgent(workspaceNS, "new")
+	agt.Spec.Browser.Enabled = true
+	agt.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}
+	_, err := validator.ValidateCreate(t.Context(), agt)
+	var status *apierrors.StatusError
+	if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
+		t.Fatalf("ValidateCreate() = %v, want Invalid", err)
 	}
-	pods := resources.TenantPods{
-		Filesystem: corev1.ResourceRequirements{Requests: request("16Mi")},
-		Browser:    corev1.ResourceRequirements{Requests: request("128Mi")},
+	causes := status.ErrStatus.Details.Causes
+	if len(causes) != 1 || causes[0].Field != "spec.resources.limits[memory]" {
+		t.Fatalf("unexpected validation causes: %v", causes)
 	}
-	cases := map[string]resourceOverrideCase{
-		"request only": {
-			resources: corev1.ResourceRequirements{Requests: request("1Gi")},
-			field:     "spec.resources.limits[memory]",
-		},
-		"no room for the browser": {
-			resources: corev1.ResourceRequirements{Requests: request("128Mi"), Limits: request("1Gi")},
-			browser:   true,
-			field:     "spec.resources.requests[memory]",
-		},
-		"room for the browser": {
-			resources: corev1.ResourceRequirements{Requests: request("144Mi"), Limits: request("1Gi")},
-			browser:   true,
-		},
-	}
-	for name, tc := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			agt := quotaAgent(workspaceNS, "new")
-			agt.Spec.Resources = tc.resources
-			agt.Spec.Browser.Enabled = tc.browser
-			validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, pods)
-			_, err := validator.ValidateCreate(t.Context(), agt)
-			if tc.field == "" {
-				if err != nil {
-					t.Fatalf("ValidateCreate(): %v", err)
-				}
-				return
-			}
-			var status *apierrors.StatusError
-			if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
-				t.Fatalf("ValidateCreate() = %v, want Invalid", err)
-			}
-			causes := status.ErrStatus.Details.Causes
-			if len(causes) == 0 || causes[0].Field != tc.field {
-				t.Fatalf("causes = %v, want first on %s", causes, tc.field)
-			}
-		})
+
+	agt.Spec.Resources.Limits = corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}
+	if _, err := validator.ValidateCreate(t.Context(), agt); err != nil {
+		t.Fatalf("bounded resources shared with browser: %v", err)
 	}
 }
 
+// TestValidatorRejectsStoredCPULimitOnSpecUpdate applies current policy even to inherited limits.
 func TestValidatorRejectsStoredCPULimitOnSpecUpdate(t *testing.T) {
 	t.Parallel()
 	stored := quotaAgent(workspaceNS, "agent")
@@ -333,7 +315,7 @@ func TestValidatorRejectsStoredCPULimitOnSpecUpdate(t *testing.T) {
 			corev1.ResourceCPU:    resource.MustParse("500m"),
 		},
 	}
-	validator := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, resources.TenantPods{})
+	validator := quotaValidator(t, agentzv1alpha1.TenantSpec{}, 0)
 	edited := stored.DeepCopy()
 	edited.Spec.Instruction = "updated"
 	_, err := validator.ValidateUpdate(t.Context(), stored, edited)

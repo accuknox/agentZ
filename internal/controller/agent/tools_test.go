@@ -68,7 +68,11 @@ func TestToolPermissions(t *testing.T) {
 		t.Run(string(kind), func(t *testing.T) {
 			cfg := render(t, agt, sandboxConfig{WorkspaceType: kind})
 			plan := slices.Concat(cfg.Permissions, cfg.Agents["plan"].Permissions)
-			for _, tool := range []string{"trusted_script", "preview_act", "preview_evaluate", "preview_dialog"} {
+			mutations := []string{
+				"trusted_script", "preview_act", "preview_evaluate", "preview_dialog",
+				"preview_recording_start", "preview_recording_stop",
+			}
+			for _, tool := range mutations {
 				if effect(plan, tool, "*") != "deny" {
 					t.Fatalf("Plan allows mutation tool %s", tool)
 				}

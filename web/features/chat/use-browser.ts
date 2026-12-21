@@ -10,7 +10,6 @@ import { useQueryClient, type UseQueryResult } from "@tanstack/react-query"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { toast } from "sonner"
 import { browserQueryOptions } from "./browser-query"
-import { useFileWorkspace } from "./file-workspace-store"
 import { useBrowserStream } from "./use-browser-stream"
 
 export type BrowserProps = {
@@ -19,131 +18,49 @@ export type BrowserProps = {
   workspaceId: string
   visible: boolean
   query: UseQueryResult<BrowserResult>
-  floating: boolean
-  reveal?: Pick<BrowserTab, "id" | "reveal">
-  onFloat: (tabId: string) => void
-  onDock: () => void
-  onClosePreview: () => void
 }
 
-export type TabActions = {
-  floating: boolean
-  control: boolean
-  busy: boolean
-  tab?: BrowserTab
-  action: (request: BrowserRequest) => Promise<BrowserResult | undefined>
-}
-export type ProfileDialog = "create" | "rename" | null
-export type ProfileActions = {
-  profile: string
-  setProfileDialog: (dialog: ProfileDialog) => void
-  setProfileName: (name: string) => void
-}
-
-function panelSize(bounds: DOMRect) {
-  return {
-    width: Math.max(240, Math.min(3840, Math.floor(bounds.width - 16))),
-    height: Math.max(240, Math.min(2160, Math.floor(bounds.height - 16))),
-  }
-}
-
-export function useBrowser({
-  agentName,
-  sessionId,
-  workspaceId,
-  visible,
-  query,
-  floating,
-  reveal,
-  onFloat,
-  onDock,
-  onClosePreview,
-}: BrowserProps) {
+export function useBrowser(
+  { agentName, sessionId, workspaceId, visible, query }: BrowserProps,
+  fullscreen: boolean
+) {
   const queryClient = useQueryClient()
-  const { addBrowserContext } = useFileWorkspace()
   const { queryKey: key } = browserQueryOptions(workspaceId, agentName, sessionId)
-  const [viewer] = useState(() => crypto.randomUUID())
-  const [selected, setSelected] = useState<string | undefined>(reveal?.id)
-  const [lastReveal, setLastReveal] = useState(reveal)
-  if (reveal && reveal !== lastReveal) {
-    setLastReveal(reveal)
-    setSelected(reveal.id)
-  }
-  const [viewportDialog, setViewportDialog] = useState(false)
-  const viewportWidth = useRef<HTMLInputElement>(null)
-  const viewportHeight = useRef<HTMLInputElement>(null)
-  const viewport = useRef<HTMLDivElement>(null)
+  const [viewer] = useState(() => {
+    const storageKey = "agentz.browser.viewer"
+    try {
+      const id = sessionStorage.getItem(storageKey) ?? crypto.randomUUID()
+      sessionStorage.setItem(storageKey, id)
+      return id
+    } catch {
+      return crypto.randomUUID()
+    }
+  })
+  const [choice, setChoice] = useState<{ id: string; revealed: number }>()
   const textInput = useRef<HTMLTextAreaElement>(null)
-  const composingRef = useRef(false)
-  const clicksRef = useRef(1)
-  const [address, setAddress] = useState("")
-  const [editingAddress, setEditingAddress] = useState(false)
-  const touchRef = useRef<{ x: number; y: number; moved: boolean }>(null)
+  const [pending, setPending] = useState(0)
+  const [uploading, setUploading] = useState(false)
 
-  const [deviceToolbar, setDeviceToolbar] = useState(false)
-  const [aspectLocked, setAspectLocked] = useState(false)
-  const [fitPanel, setFitPanel] = useState(false)
-  const [picking, setPicking] = useState(false)
-  const pickingGestureRef = useRef(false)
-  const forwardedKeys = useRef(new Set<string>())
-
-  const [profileDialog, setProfileDialog] = useState<ProfileDialog>(null)
-  const [profileName, setProfileName] = useState("")
-  const [busy, setBusy] = useState(false)
-  const pendingActions = useRef(0)
-
-  const addressInput = useRef<HTMLInputElement>(null)
-  const input = useRef<HTMLInputElement>(null)
-  const profile = query.data?.defaultProfileId ?? "default"
-  const tab = query.data?.tabs.find((tab) => tab.id === selected) ?? query.data?.tabs[0]
+  const tabs = query.data?.tabs ?? []
+  const newest = tabs.reduce<BrowserTab | undefined>(
+    (current, item) => (!current || (item.reveal ?? 0) > (current.reveal ?? 0) ? item : current),
+    undefined
+  )
+  const revealed = newest?.reveal ?? 0
+  // A tab revealed after the viewer's choice, such as a popup, takes the view.
+  const tab =
+    (choice && revealed <= choice.revealed && tabs.find((item) => item.id === choice.id)) || newest
   const tabId = tab?.id
 
   const endpoint = `/api/agent/${encodeURIComponent(agentName)}/browser/${encodeURIComponent(sessionId)}`
-  const {
-    connected,
-    hasFrame,
-    streamError,
-    viewChanged,
-    tabChanged,
-    setReconnect,
-    control,
-    canvas,
-    send,
-  } = useBrowserStream({ workspaceId, key, viewer, visible, tabId, endpoint })
-  let url = address
-  if (tab && !editingAddress) url = tab.url === "about:blank" ? "" : tab.url
-  const canNavigate = !!url.trim() && !busy && (!tabId || control)
-  const [downloadShelf, setDownloadShelf] = useState<{
-    source: BrowserArtifact[] | undefined
-    files: BrowserArtifact[]
-  }>({ source: query.data?.downloads, files: [] })
-  if (downloadShelf.source !== query.data?.downloads || (!visible && downloadShelf.files.length)) {
-    const previous = new Set(downloadShelf.source?.map((file) => file.id))
-    const available = new Set(query.data?.downloads?.map((file) => file.id))
-    // Status includes old artifacts. Only new arrivals belong in this
-    // temporary shelf. Reopening the panel starts with no download history.
-    const added = downloadShelf.source
-      ? (query.data?.downloads?.filter((file) => !previous.has(file.id)) ?? [])
-      : []
-    setDownloadShelf({
-      source: query.data?.downloads,
-      files: visible
-        ? [...downloadShelf.files.filter((file) => available.has(file.id)), ...added]
-        : [],
-    })
-  }
-  const downloads = downloadShelf.files
-  if (viewChanged) {
-    setPicking(false)
-    if (tabChanged) {
-      setAddress("")
-      setEditingAddress(false)
-    }
-  }
-  useEffect(() => {
-    if (visible && !floating && (!tabId || (control && tab?.url === "about:blank")))
-      addressInput.current?.focus({ preventScroll: true })
-  }, [visible, floating, tabId, control, tab?.url])
+  const stream = useBrowserStream({ workspaceId, agentName, key, viewer, visible, tabId, endpoint })
+  const { canvas, send } = stream
+  const canOperate = stream.ready && (stream.hasFrame || !!tab?.dialog)
+  const inControl = canOperate && tab?.owner === "human"
+  const control = fullscreen && inControl
+  const [dismissed, setDismissed] = useState<string>()
+  const files = query.data?.downloads ?? []
+  const downloads = files.slice(files.findIndex((file) => file.id === dismissed) + 1)
   async function download(file: BrowserArtifact) {
     const base = await getGatewayBaseURL()
     const response = await gatewayAuthenticatedFetch(`${base}${endpoint}?artifact=${file.id}`, {
@@ -158,19 +75,35 @@ export function useBrowser({
     setTimeout(() => URL.revokeObjectURL(url), 60000)
   }
 
-  async function action(body: BrowserRequest) {
-    pendingActions.current++
-    setBusy(true)
-    if (body.operation === "resize" && body.mode) setFitPanel(body.mode === "fill")
+  async function upload(files: File[]) {
+    if (!files.length || !tab) return
+    const bytes = files.reduce((total, file) => total + file.size, 0)
+    if (files.length > 20 || bytes > 90 * 1024 * 1024) {
+      toast.error("Choose at most 20 files totalling 90 MiB")
+      return
+    }
+    const form = new FormData()
+    for (const file of files) form.append("files", file, file.name)
+    setUploading(true)
     try {
-      if (body.operation === "open") {
-        const bounds = viewport.current?.getBoundingClientRect()
-        if (bounds)
-          body = {
-            ...panelSize(bounds),
-            ...body,
-          }
-      }
+      const base = await getGatewayBaseURL()
+      const params = new URLSearchParams({ viewer, tabId: tab.id })
+      const response = await gatewayAuthenticatedFetch(`${base}${endpoint}?${params}`, {
+        method: "PUT",
+        headers: { "X-AgentZ-Workspace-ID": workspaceId },
+        body: form,
+      })
+      if (!response.ok) toast.error("Upload failed")
+    } catch {
+      toast.error("Upload failed")
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function action(body: BrowserRequest) {
+    setPending((count) => count + 1)
+    try {
       const { data, error } = await runBrowser({
         path: { agentName, sessionId },
         query: { viewer },
@@ -179,46 +112,12 @@ export function useBrowser({
       })
       if (error) throw new Error(error.message)
       queryClient.setQueryData(key, data)
-      const updated = data.tabs.find((item) => item.id === data.tabId)
-      if (updated) setSelected(updated.id)
-      if (body.operation === "close") {
-        const index = query.data?.tabs.findIndex((item) => item.id === body.tabId) ?? 0
-        setSelected(data.tabs[Math.min(Math.max(0, index), data.tabs.length - 1)]?.id)
-      }
-      if (data.artifact) await download(data.artifact)
-
-      return data
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Browser action failed")
-      return undefined
     } finally {
-      pendingActions.current--
-      setBusy(pendingActions.current > 0)
+      setPending((count) => count - 1)
     }
   }
-
-  const resizeToPanel = useEffectEvent(() => {
-    const rect = viewport.current?.getBoundingClientRect()
-    if (rect && control && !busy)
-      void action({
-        operation: "resize",
-        mode: "fill",
-        ...panelSize(rect),
-      })
-  })
-  useEffect(() => {
-    if (!fitPanel || !visible || floating || !control || !tabId || !viewport.current) return
-    let timer: ReturnType<typeof setTimeout>
-    const observer = new ResizeObserver(() => {
-      clearTimeout(timer)
-      timer = setTimeout(() => resizeToPanel(), 200)
-    })
-    observer.observe(viewport.current)
-    return () => {
-      observer.disconnect()
-      clearTimeout(timer)
-    }
-  }, [fitPanel, visible, floating, control, tabId])
 
   const wheel = useEffectEvent((event: WheelEvent) => {
     if (!control || !tab || !canvas.current) return
@@ -250,161 +149,37 @@ export function useBrowser({
     return () => node.removeEventListener("wheel", listener)
   }, [canvas, tabId])
 
-  async function addContext(text: string, message: string) {
-    const page = hasFrame ? canvas.current : null
-    const blob = page && (await new Promise<Blob | null>((resolve) => page.toBlob(resolve)))
-    const image = blob ? new File([blob], "browser.png", { type: blob.type }) : undefined
-    addBrowserContext({ sessionId, text, image })
-    toast.success(message)
-  }
-
-  async function inspectElement(x: number, y: number) {
-    const result = await action({
-      operation: "evaluate",
-      expression: `(() => {
-      const element = document.elementFromPoint(${x}, ${y});
-      if (!element) return null;
-      const parts = []; let node = element;
-      for (let depth = 0; node && depth < 6; depth++, node = node.parentElement) {
-        if (node.id) { parts.unshift('#' + CSS.escape(node.id)); break; }
-        const siblings = node.parentElement ? Array.from(node.parentElement.children).filter(item => item.tagName === node.tagName) : [];
-        parts.unshift(node.tagName.toLowerCase() + (siblings.length > 1 ? ':nth-of-type(' + (siblings.indexOf(node) + 1) + ')' : ''));
-      }
-      return { tag: element.tagName.toLowerCase(), selector: parts.join(' > '),
-        role: element.getAttribute('role'), label: element.getAttribute('aria-label'),
-        text: (element.innerText ?? element.textContent ?? '').slice(0, 2000) };
-    })()`,
+  async function takeOver() {
+    const narrow = window.innerWidth < 768
+    await action({
+      operation: "takeControl",
+      ...(narrow && {
+        viewerWidth: Math.max(240, window.innerWidth - 16),
+        viewerHeight: Math.max(240, Math.min(1000, window.innerHeight - 104)),
+      }),
     })
-    if (!result?.value) return
-    await addContext(
-      `Browser element on ${tab?.url}\n${JSON.stringify(result.value, null, 2)}`,
-      "Element added to chat"
-    )
-    setPicking(false)
   }
-
-  async function clipboard(cut: boolean) {
-    const data = await action({
-      operation: "evaluate",
-      expression: `(() => {
-        const element = document.activeElement;
-        if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-          const start = element.selectionStart ?? 0, end = element.selectionEnd ?? 0;
-          return element.value.slice(start, end);
-        }
-        return window.getSelection()?.toString() ?? "";
-      })()`,
-    })
-    if (typeof data?.value !== "string") return
-    try {
-      await navigator.clipboard.writeText(data.value)
-      if (cut && data.value) await action({ operation: "press", key: "ControlOrMeta+X" })
-    } catch {
-      toast.error("Clipboard access was denied")
-    }
-  }
-
-  const activeProfile = query.data?.profiles.find((item) => item.id === tab?.profileId)
-  let status = "Agent in control"
-  if (tab?.owner === "human") status = "Another viewer is in control"
-  if (control) status = "You are in control"
 
   return {
-    query,
-    floating,
-    onDock,
-    onClosePreview,
-    viewport,
+    ...stream,
+    fullscreen,
     textInput,
-    composingRef,
-    clicksRef,
-    touchRef,
-    connected,
-    hasFrame,
-    streamError,
-    setReconnect,
-    picking,
-    pickingGestureRef,
-    forwardedKeys,
+    inControl,
     control,
-    busy,
-    canvas,
-    addressInput,
-    input,
+    busy: pending > 0 || uploading,
+    uploading,
     tab,
-    send,
+    tabs,
+    select: (id: string) => setChoice({ id, revealed }),
     action,
-    inspectElement,
-    clipboard,
-    navigation: {
-      tabs: query.data?.tabs,
-      profiles: query.data?.profiles,
-      floating,
-      onFloat,
-      setSelected,
-      composingRef,
-      setAddress,
-      editingAddress,
-      setEditingAddress,
-      deviceToolbar,
-      setDeviceToolbar,
-      control,
-      setProfileDialog,
-      setProfileName,
-      busy,
-      addressInput,
-      profile,
-      tab,
-      url,
-      canNavigate,
-      action,
-    },
-    devices: {
-      presets: query.data?.presets,
-      floating,
-      setViewportDialog,
-      deviceToolbar,
-      aspectLocked,
-      setAspectLocked,
-      fitPanel,
-      setFitPanel,
-      control,
-      busy,
-      tab,
-      action,
-    },
-    controls: {
-      workspaceId,
-      floating,
-      viewer,
-      viewportDialog,
-      setViewportDialog,
-      viewportWidth,
-      viewportHeight,
-      connected,
-      hasFrame,
-      aspectLocked,
-      picking,
-      setPicking,
-      control,
-      profileDialog,
-      setProfileDialog,
-      profileName,
-      setProfileName,
-      busy,
-      canvas,
-      profile,
-      tab,
-      clearDownloads: () => setDownloadShelf((current) => ({ ...current, files: [] })),
-      downloads,
-      endpoint,
-      download,
-      send,
-      action,
-      addContext,
-      activeProfile,
-      status,
-    },
+    keyboard: () => textInput.current?.focus({ preventScroll: true }),
+    release: () => send({ type: "releaseControl" }),
+    clearDownloads: () => setDismissed(files.at(-1)?.id),
+    downloads,
+    download,
+    upload,
+    takeOver,
+    canOperate,
   }
 }
 

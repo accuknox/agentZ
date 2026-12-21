@@ -283,9 +283,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 		}
 		plan.Permissions = append(plan.Permissions, deny(t.Name, "*"))
 	}
-	// Plan can observe and navigate. Editing pages, evaluating scripts and
-	// answering dialogs require execution mode, as other mutation tools do.
-	for _, name := range []string{"preview_act", "preview_evaluate", "preview_dialog"} {
+	for _, name := range tool.BrowserMutations() {
 		plan.Permissions = append(plan.Permissions, deny(name, "*"))
 	}
 	if !general {

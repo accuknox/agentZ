@@ -9,7 +9,7 @@ import { useFileWorkspace } from "./file-workspace-store"
 import { type TimelineRow } from "@/features/transcript/timeline"
 import { TranscriptRow } from "@/features/transcript/transcript"
 import { PaperclipIcon, Undo2Icon } from "lucide-react"
-import { useId } from "react"
+import { useCallback, useId } from "react"
 import { type PendingTimelineRow, type MessageActorProfile } from "./use-timeline-rows"
 
 const workingPhrases = [
@@ -129,12 +129,11 @@ export function TimelineRowView({
 }) {
   const { previewFile } = useFileWorkspace()
   const { sessionId } = useChatContext()
-  const agent = {
-    name: agentName,
-    workspaceId,
-    openFile: (path: string, name: string) => previewFile(agentName, { name, path }),
-    chat: sessionId,
-  }
+  const openFile = useCallback(
+    (path: string, name: string) => previewFile(agentName, { name, path }),
+    [agentName, previewFile]
+  )
+  const agent = { name: agentName, workspaceId, openFile, chat: sessionId }
   if (row.type !== "pending" && row.type !== "user")
     return (
       <TranscriptRow

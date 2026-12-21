@@ -9,6 +9,7 @@ import { Link2, Terminal, TriangleAlert, CircleAlert, Info, CirclePause } from "
 import { toast } from "sonner"
 import type { CopilotStudioIntegration, CopilotStudioIntegrationInput } from "@/lib/gateway/client"
 import { saveCopilotStudioAction } from "./actions"
+import { InlineArrow } from "@/components/inline-arrow"
 import { RequestError } from "@/components/request-error"
 import { SubjectGuardrails } from "@/features/guardrails/subject-guardrails"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -342,7 +343,12 @@ function CopilotStudioConnection({
                       label: "Sign in",
                       command:
                         "az login --tenant YOUR_TENANT_ID --allow-no-subscriptions\naz account show --query tenantId -o tsv",
-                      description: "Use your tenant ID from Azure → Microsoft Entra ID → Overview.",
+                      description: (
+                        <>
+                          Use your tenant ID from Azure <InlineArrow /> Microsoft Entra ID{" "}
+                          <InlineArrow /> Overview.
+                        </>
+                      ),
                     },
                     {
                       label: "Create an app",
@@ -385,8 +391,9 @@ function CopilotStudioConnection({
                       rel="noreferrer"
                     >
                       Power Platform admin center
-                    </a>
-                    → Manage → Environments → your environment → Details. Fill in the form and save.
+                    </a>{" "}
+                    <InlineArrow /> Manage <InlineArrow /> Environments <InlineArrow /> your
+                    environment <InlineArrow /> Details. Fill in the form and save.
                   </FieldDescription>
                 </AccordionContent>
               </AccordionItem>
@@ -450,8 +457,8 @@ function CopilotStudioConnection({
                   <FieldError errors={[form.formState.errors.environment_id]} />
                 </Field>
                 <FieldDescription>
-                  Enable Settings → Generative AI → Generative orchestration in Microsoft Copilot
-                  Studio.
+                  Enable Settings <InlineArrow /> Generative AI <InlineArrow /> Generative
+                  orchestration in Microsoft Copilot Studio.
                 </FieldDescription>
                 <Controller
                   name="failure_mode"
@@ -549,8 +556,13 @@ function CopilotStudioConnection({
                     , open:
                   </FieldDescription>
                   <ol className="flex list-decimal flex-col gap-2 pl-5 text-sm text-muted-foreground marker:text-primary">
-                    <li>Security → Threat detection → Additional threat detection.</li>
-                    <li>Your environment → Set up.</li>
+                    <li>
+                      Security <InlineArrow /> Threat detection <InlineArrow /> Additional threat
+                      detection.
+                    </li>
+                    <li>
+                      Your environment <InlineArrow /> Set up.
+                    </li>
                     <li>Turn on data sharing and paste these values.</li>
                   </ol>
                 </Field>
@@ -598,8 +610,8 @@ function CopilotStudioConnection({
                     Try it
                   </FieldLabel>
                   <FieldDescription>
-                    Run a tool in Microsoft Copilot Studio. See it in Lens → Traces and MCP
-                    activity.
+                    Run a tool in Microsoft Copilot Studio. See it in Lens <InlineArrow /> Traces
+                    and MCP activity.
                   </FieldDescription>
                 </Field>
                 <div className="flex items-start gap-3">

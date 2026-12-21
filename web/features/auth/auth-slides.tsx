@@ -15,6 +15,7 @@ import {
   Terminal,
   Users,
 } from "lucide-react"
+import { InlineArrow } from "@/components/inline-arrow"
 import { Anthropic } from "@/components/brand-logos/anthropic"
 import { Gemini } from "@/components/brand-logos/gemini"
 import { OpenAI } from "@/components/brand-logos/openai"
@@ -278,7 +279,9 @@ export const authSlides: AuthSlide[] = [
         <div className="flex items-center justify-between">
           <div className="flex flex-col gap-1">
             <p className="text-base font-medium">Execution timeline</p>
-            <p className="text-xs text-muted-foreground">Agent → model → tool</p>
+            <p className="text-xs text-muted-foreground">
+              Agent <InlineArrow /> model <InlineArrow /> tool
+            </p>
           </div>
         </div>
         <div className="grid grid-cols-[5rem_1fr] gap-x-3 gap-y-5">

@@ -3492,6 +3492,7 @@ const (
 
 // Defines values for GetAgentComputeParamsRange.
 const (
+	N12h GetAgentComputeParamsRange = "12h"
 	N1h  GetAgentComputeParamsRange = "1h"
 	N24h GetAgentComputeParamsRange = "24h"
 	N6h  GetAgentComputeParamsRange = "6h"

@@ -287,7 +287,7 @@ function result(step: RunStep, room: Budget | undefined) {
   const more = `use get_steps with step_ids ["${step.id}"] and detail`
   if (room.left <= 0) return `(not shown: ${more})`
   const shown =
-    text.length > resultPreview ? `${text.slice(0, resultPreview)}… (truncated: ${more})` : text
+    text.length > resultPreview ? `${text.slice(0, resultPreview)}... (truncated: ${more})` : text
   room.left -= shown.length
   return shown
 }

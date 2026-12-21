@@ -11,6 +11,7 @@ import {
   ShieldQuestion,
   type LucideIcon,
 } from "lucide-react"
+import { InlineArrow } from "@/components/inline-arrow"
 import { StateIllustration } from "@/components/state-illustration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
@@ -220,6 +221,20 @@ type AccessSource = "Direct Role" | "Team Role" | "Ownership" | "Direct Share" |
 
 export function AccessSourceChip({ source }: { source: AccessSource }) {
   return <span className="text-muted-foreground">{source}</span>
+}
+
+export function AccessPath({ via, target }: { via?: string; target: string }) {
+  return (
+    <>
+      User{" "}
+      {via !== undefined && (
+        <>
+          <InlineArrow /> {via}{" "}
+        </>
+      )}
+      <InlineArrow /> {target}
+    </>
+  )
 }
 
 type AdministrationStateKind =

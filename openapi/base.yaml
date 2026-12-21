@@ -1638,7 +1638,7 @@ paths:
         required: true
         schema:
           type: string
-          enum: [1h, 6h, 24h]
+          enum: [1h, 6h, 12h, 24h]
       responses:
         '200':
           description: Rolling intervals ending at each timestamp. Missing fields mean no sample.

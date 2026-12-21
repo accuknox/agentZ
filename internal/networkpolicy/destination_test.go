@@ -43,7 +43,10 @@ func TestCheckHost(t *testing.T) {
 		"169.254.169.254", "[fe80::1%eth0]", "fd00:ec2::254", "127.0.0.1", "0.0.0.0", "::", "localhost",
 		"api.localhost", "kubernetes", "openbao", "openbao.openbao.svc", "openbao.openbao.svc.cluster.local",
 		"OpenBao.OpenBao.SVC.Cluster.Local.", "cluster.local", "a.b.svc.corp.example", "127.1", "0x7f.0x1",
-		"10-42-0-5.default.pod", "openbao.openbao.ｓｖｃ", "１６９.２５４.１６９.２５４", "bücher.example", "a..example.com",
+		"10-42-0-5.default.pod",
+		"openbao.openbao.\uff53\uff56\uff43",
+		"\uff11\uff16\uff19.\uff12\uff15\uff14.\uff11\uff16\uff19.\uff12\uff15\uff14",
+		"b\u00fccher.example", "a..example.com",
 		"168.63.129.16", "::a9fe:a9fe", "64:ff9b::a9fe:a9fe", "",
 	}
 	for _, host := range refused {

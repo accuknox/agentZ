@@ -4,7 +4,7 @@ import { link, lstat, mkdir, open, readFile, readdir, rename, unlink } from "nod
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
-const delimiter = "\n§\n"
+const delimiter = "\n\u00a7\n" // §
 const journalHeading = /^## (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/
 const journalSplit = /(?=^## \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$)/m
 const stores = {

@@ -1,7 +1,8 @@
 "use client"
 
-import { useState, useSyncExternalStore } from "react"
+import { useSyncExternalStore } from "react"
 import dynamic from "next/dynamic"
+import { useSearchParams } from "next/navigation"
 import { focusManager, partialMatchKey, queryOptions, useQuery } from "@tanstack/react-query"
 import { Moon, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -12,7 +13,7 @@ import { cn } from "@/lib/utils"
 
 const Charts = dynamic(() => import("./compute-charts"), { ssr: false, loading: ChartSkeletons })
 type Range = GetAgentComputeData["query"]["range"]
-const ranges: Range[] = ["1h", "6h", "24h"]
+const ranges: Range[] = ["1h", "6h", "12h", "24h"]
 
 export function AgentComputeView({
   workspaceId,
@@ -23,8 +24,16 @@ export function AgentComputeView({
   agentName: string
   createdAt: string
 }) {
-  const [range, setRange] = useState<Range>("1h")
-  const interval = range === "24h" ? 60_000 : 30_000
+  const requested = useSearchParams().get("range")
+  const range = ranges.find((option) => option === requested) ?? "1h"
+  const interval = range === "12h" || range === "24h" ? 60_000 : 30_000
+  function setRange(option: Range) {
+    if (option === range) return
+    const url = new URL(window.location.href)
+    url.searchParams.set("range", option)
+    window.history.pushState(null, "", url)
+  }
+
   const visible = useSyncExternalStore(
     focusManager.subscribe,
     () => focusManager.isFocused(),
@@ -139,7 +148,7 @@ export function ComputeSkeleton() {
     <div className="@container space-y-4 px-4 pb-6 md:px-6">
       <div className="flex items-center justify-between gap-2">
         <Skeleton className="h-5 w-28" />
-        <Skeleton className="h-8 w-44 shrink-0" />
+        <Skeleton className="h-8 w-55 shrink-0" />
       </div>
       <ChartSkeletons />
     </div>

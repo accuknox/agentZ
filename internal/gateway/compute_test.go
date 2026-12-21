@@ -75,7 +75,7 @@ func TestAgentCompute(t *testing.T) {
 	if w := call("1h"); w.Code != 503 {
 		t.Fatalf("unavailable: %d %s", w.Code, w.Body)
 	}
-	for window, count := range map[string]int{"1h": 120, "6h": 180, "24h": 144} {
+	for window, count := range map[string]int{"1h": 120, "6h": 180, "12h": 144, "24h": 144} {
 		w := call(window)
 		var body gatewayapi.AgentCompute
 		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
@@ -89,6 +89,10 @@ func TestAgentCompute(t *testing.T) {
 			t.Fatalf("%s: unexpected latest sample %+v", window, last)
 		}
 		previous := body.Points[count-2]
+		duration, err := time.ParseDuration(window)
+		if err != nil || (last.At-previous.At)*int64(count) != int64(duration.Seconds()) {
+			t.Fatalf("%s: unexpected compute interval", window)
+		}
 		if previous.Oom == nil || !*previous.Oom || previous.Cpu != nil {
 			t.Fatalf("%s: expected delayed OOM and missing CPU, got %+v", window, previous)
 		}
@@ -106,7 +110,7 @@ func TestAgentCompute(t *testing.T) {
 	if w := call("1h"); w.Code != 403 {
 		t.Fatalf("revoked permission: %d %s", w.Code, w.Body)
 	}
-	if hits.Load() != 4 || upstream.hits.Load() != 0 {
+	if hits.Load() != 5 || upstream.hits.Load() != 0 {
 		t.Fatalf("prometheus calls %d, agent calls %d", hits.Load(), upstream.hits.Load())
 	}
 }

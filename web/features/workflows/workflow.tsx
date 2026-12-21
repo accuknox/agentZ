@@ -19,6 +19,7 @@ import {
   type NodeProps as FlowNodeProps,
   type NodeTypes,
 } from "@xyflow/react"
+import { InlineArrow } from "@/components/inline-arrow"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Canvas } from "@/components/ai-elements/canvas"
@@ -297,7 +298,10 @@ function StepPanel({
                 <li key={edge.target} className="flex flex-col gap-0.5">
                   <span className="font-medium">
                     {edge.branch_label || edge.target}
-                    <span className="font-normal text-muted-foreground"> → {edge.target}</span>
+                    <span className="font-normal text-muted-foreground">
+                      {" "}
+                      <InlineArrow /> {edge.target}
+                    </span>
                   </span>
                   {edge.condition_summary ? (
                     <span className="text-muted-foreground">{edge.condition_summary}</span>

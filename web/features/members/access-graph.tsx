@@ -1,7 +1,8 @@
 "use client"
 
+import type { ReactNode } from "react"
 import type { NodeTypes, Edge as FlowEdge, Node as FlowNode } from "@xyflow/react"
-import { AccessSourceChip, AdministrationState } from "@/components/administration"
+import { AccessPath, AccessSourceChip, AdministrationState } from "@/components/administration"
 import {
   EffectiveAccessGraph,
   EffectiveAccessNode,
@@ -191,22 +192,22 @@ function AccessSourceTable({ sources }: { sources: EffectiveAccessSource[] }) {
         </TableHeader>
         <TableBody>
           {sources.map((source) => {
-            let path: string
+            let path: ReactNode
             let grant: string
             if (source.source === "Direct Role") {
-              path = `User → ${source.role}`
+              path = <AccessPath target={source.role} />
               grant = `${source.resource}.${source.action}`
             } else if (source.source === "Team Role") {
-              path = `User → ${source.team} → ${source.role}`
+              path = <AccessPath via={source.team} target={source.role} />
               grant = `${source.resource}.${source.action}`
             } else if (source.source === "Ownership") {
-              path = `User → Owner → ${source.agent}`
+              path = <AccessPath via="Owner" target={source.agent} />
               grant = "Agent ownership"
             } else if (source.source === "Team Share") {
-              path = `User → ${source.team} → ${source.agent}`
+              path = <AccessPath via={source.team} target={source.agent} />
               grant = source.capability
             } else {
-              path = `User → Direct share → ${source.agent}`
+              path = <AccessPath via="Direct share" target={source.agent} />
               grant = source.capability
             }
             return (

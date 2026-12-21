@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic"
 import { useQuery } from "@tanstack/react-query"
-import { RotateCcwIcon } from "lucide-react"
+import { ArrowLeftIcon, RotateCcwIcon } from "lucide-react"
 import { CodeBlock } from "@/components/ai-elements/code-block"
 import { isBundledLanguage } from "@/components/ai-elements/message"
 import { CopyButton } from "@/components/interior/copy-button"
@@ -264,9 +264,11 @@ function InputLine({
   return (
     <span className="flex max-w-full min-w-0 items-center gap-1.5">
       <span className="shrink-0 font-mono">{name}</span>
-      <span aria-hidden className="text-muted-foreground">
-        ←
-      </span>
+      <ArrowLeftIcon
+        role="img"
+        aria-label="from"
+        className="size-[1em] shrink-0 text-muted-foreground"
+      />
       {origin}
     </span>
   )

@@ -34,6 +34,7 @@ type computeRange struct {
 var computeRanges = map[gatewayapi.GetAgentComputeParamsRange]computeRange{
 	gatewayapi.N1h:  {intervals: 120, step: 30, refresh: 30},
 	gatewayapi.N6h:  {intervals: 180, step: 120, refresh: 30},
+	gatewayapi.N12h: {intervals: 144, step: 300, refresh: 60},
 	gatewayapi.N24h: {intervals: 144, step: 600, refresh: 60},
 }
 

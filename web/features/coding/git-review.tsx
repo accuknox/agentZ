@@ -17,11 +17,13 @@ import {
 } from "lucide-react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
+import { InlineArrow } from "@/components/inline-arrow"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Input } from "@/components/ui/input"
 import { Alert, AlertTitle, AlertDescription } from "@/components/ui/alert"
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
 import { type GitState } from "./use-git-changes"
@@ -142,6 +144,36 @@ export function GitReview({
                   marker = "!"
                   markerColor = "text-warning-foreground"
                 }
+                const fileButton = (
+                  <button
+                    className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left text-sm focus-visible:outline-ring"
+                    title={file.previous_path ? undefined : file.path}
+                    onClick={() => {
+                      if (file.conflict)
+                        previewFile(thread.worktree.agent_name, {
+                          name: file.path.split("/").at(-1) ?? file.path,
+                          path: `${thread.worktree.directory.slice("/home/agentz/".length)}/${file.path}`,
+                        })
+                      else {
+                        setStash(undefined)
+                        reveal(file.path)
+                      }
+                    }}
+                  >
+                    {pending ? (
+                      <Spinner
+                        className="size-3.5 shrink-0"
+                        aria-label={`${pending.operation === "stage" ? "Staging" : "Unstaging"} ${file.path}`}
+                      />
+                    ) : file.conflict ? (
+                      <GitMerge className="size-3.5 shrink-0 text-warning-foreground" />
+                    ) : (
+                      <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
+                    )}
+                    <span className="truncate">{file.path}</span>
+                    <span className={cn("ml-auto font-mono text-xs", markerColor)}>{marker}</span>
+                  </button>
+                )
                 return (
                   <div
                     aria-busy={!!pending}
@@ -165,36 +197,18 @@ export function GitReview({
                         )
                       }}
                     />
-                    <button
-                      className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left text-sm focus-visible:outline-ring"
-                      title={
-                        file.previous_path ? `${file.previous_path} → ${file.path}` : file.path
-                      }
-                      onClick={() => {
-                        if (file.conflict)
-                          previewFile(thread.worktree.agent_name, {
-                            name: file.path.split("/").at(-1) ?? file.path,
-                            path: `${thread.worktree.directory.slice("/home/agentz/".length)}/${file.path}`,
-                          })
-                        else {
-                          setStash(undefined)
-                          reveal(file.path)
-                        }
-                      }}
-                    >
-                      {pending ? (
-                        <Spinner
-                          className="size-3.5 shrink-0"
-                          aria-label={`${pending.operation === "stage" ? "Staging" : "Unstaging"} ${file.path}`}
-                        />
-                      ) : file.conflict ? (
-                        <GitMerge className="size-3.5 shrink-0 text-warning-foreground" />
-                      ) : (
-                        <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
-                      )}
-                      <span className="truncate">{file.path}</span>
-                      <span className={cn("ml-auto font-mono text-xs", markerColor)}>{marker}</span>
-                    </button>
+                    {file.previous_path ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>{fileButton}</TooltipTrigger>
+                        <TooltipContent aria-label={`${file.previous_path} to ${file.path}`}>
+                          <span className="min-w-0 wrap-anywhere">
+                            {file.previous_path} <InlineArrow /> {file.path}
+                          </span>
+                        </TooltipContent>
+                      </Tooltip>
+                    ) : (
+                      fileButton
+                    )}
                   </div>
                 )
               }}
@@ -320,9 +334,13 @@ export function GitReview({
                     )
                   }
                   if (item.type === "diff" && item.fileDiff.hunks.length === 0) {
-                    let change = "Empty file"
+                    let change: ReactNode = "Empty file"
                     if (item.fileDiff.prevMode) {
-                      change = `${item.fileDiff.prevMode} → ${item.fileDiff.mode}`
+                      change = (
+                        <>
+                          {item.fileDiff.prevMode} <InlineArrow /> {item.fileDiff.mode}
+                        </>
+                      )
                     }
                     if (item.fileDiff.type === "rename-pure") change = "Renamed"
                     if (parsed.find((file) => file.path === item.id)?.binary) change = "Binary file"

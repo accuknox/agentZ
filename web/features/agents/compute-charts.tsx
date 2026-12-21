@@ -55,6 +55,7 @@ const metrics = [
   },
 ] as const
 type Metric = (typeof metrics)[number]
+type MetricKey = Metric["key"]
 
 const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
 const reading = new Intl.NumberFormat("en", { maximumSignificantDigits: 4, useGrouping: false })
@@ -77,10 +78,21 @@ function timestamp(point: Point) {
   return dayjs.unix(point.at).format("MMM D, HH:mm:ss")
 }
 
+function sleepBaseline(point: Point | undefined, key: MetricKey) {
+  return (
+    point?.sleeping && key !== "disk" && !point.restart && !point.oom && point[key] === undefined
+  )
+}
+
+function chartValue(point: Point | undefined, key: MetricKey) {
+  return sleepBaseline(point, key) ? 0 : point?.[key]
+}
+
 function timeline(points: Point[]) {
   const events: { at: number; index: number; label: string }[] = []
   let latest = points.length - 1
   let sleep = ""
+  let sleepStart: number | undefined
   let lines = ""
   let after: string | undefined
   const reasons = points.map((point, index) => {
@@ -89,8 +101,14 @@ function timeline(points: Point[]) {
       point.memory !== undefined ||
       point.received !== undefined ||
       point.sent !== undefined
-    if (running || point.disk !== undefined) latest = index
-    if (point.sleeping) sleep += `M${index - 0.5} 0h1v1h-1Z`
+    if (running || point.disk !== undefined || point.sleeping) latest = index
+    const asleep = point.sleeping && !running && !point.oom && !point.restart
+    if (asleep) sleepStart ??= index - 0.5
+    if (sleepStart !== undefined && (!asleep || index === points.length - 1)) {
+      const end = asleep ? index + 0.5 : index - 0.5
+      sleep += `M${sleepStart} 0H${end}V1H${sleepStart}Z`
+      sleepStart = undefined
+    }
     if (point.oom || point.restart) {
       const label = point.oom ? "OOM killed" : "Restarted"
       events.push({ at: point.at, index, label: `${label} at ${timestamp(point)}` })
@@ -99,7 +117,8 @@ function timeline(points: Point[]) {
       return label
     }
     if (point.sleeping || running) after = undefined
-    return point.sleeping ? "Sleeping" : after
+    if (asleep) return "Sleeping"
+    return point.sleeping ? "Sleep transition" : after
   })
   const times = Array.from({ length: 7 }, (_, i) => {
     const point = points[Math.round(((points.length - 1) * i) / 6)]
@@ -129,62 +148,146 @@ function series(points: Point[], metric: Metric) {
   let peak: number | undefined
   let ceiling = 0
   for (const point of points) {
-    const value = point[key]
+    const value = chartValue(point, key)
     if (value !== undefined) peak = Math.max(peak ?? 0, value)
     if (limit) ceiling = Math.max(ceiling, point[limit] ?? 0)
   }
   const maximum = Math.max(ceiling, peak ?? 0) || 1
   const top = limit ? maximum : 2 ** Math.ceil(Math.log2(maximum))
   const ticks = [top, top / 2, 0].map((value) => {
+    if (value && !ceiling && !peak) return ""
     const { number, unit } = format(value, metric, axis)
     return value ? `${number} ${unit}` : "0"
   })
-  return { metric, peak, top, ticks }
+  const trace = peak === undefined ? undefined : tracePaths(points, key, top)
+  return { metric, peak, top, ticks, trace }
 }
 
-// The API returns evenly spaced buckets. Start a new path after each missing interval.
-const Trace = memo(function Trace({
-  points,
-  metric,
-  top,
-}: {
-  points: Point[]
-  metric: Metric
-  top: number
-}) {
-  const gradient = useId()
+function measuredY(point: Point | undefined, key: MetricKey, top: number) {
+  if (!point || point.sleeping || point.restart || point.oom) return
+  const value = point[key]
+  return value === undefined ? undefined : 100 * (1 - value / top)
+}
+
+// Equally spaced buckets give PCHIP a harmonic mean inside a run and a one-sided slope at its ends.
+function pchipSlope(delta: number, adjacent: number | undefined, opposite: number | undefined) {
+  if (adjacent !== undefined) {
+    return delta * adjacent <= 0 ? 0 : (2 * delta * adjacent) / (delta + adjacent)
+  }
+  if (opposite === undefined) return delta
+  const slope = (3 * delta - opposite) / 2
+  if (slope * delta <= 0) return 0
+  return Math.sign(delta) * Math.min(Math.abs(slope), 3 * Math.abs(delta))
+}
+
+function pchipTo(points: Point[], key: MetricKey, i: number, y: number, top: number) {
+  const x = i - 1
+  const from = measuredY(points[x], key, top)
+  if (from === undefined || from === y) return `L${i} ${y}`
+  const before = measuredY(points[x - 1], key, top)
+  const after = measuredY(points[i + 1], key, top)
+  const left = before === undefined ? undefined : from - before
+  const right = after === undefined ? undefined : after - y
+  const delta = y - from
+  const start = pchipSlope(delta, left, right)
+  const end = pchipSlope(delta, right, left)
+  if (start === delta && end === delta) return `L${i} ${y}`
+
+  // Keep compact SVG controls inside the measured range even after rounding.
+  const low = Math.min(from, y)
+  const high = Math.max(from, y)
+  const first = Math.max(low, Math.min(high, Math.round((from + start / 3) * 1000) / 1000))
+  const second = Math.max(low, Math.min(high, Math.round((y - end / 3) * 1000) / 1000))
+  return `C${x}.333 ${first} ${x}.667 ${second} ${i} ${y}`
+}
+
+function tracePaths(points: Point[], key: MetricKey, top: number) {
+  const rate = key === "cpu" || key === "received" || key === "sent"
+  // Memory needs one scrape, while a rate needs two. Never bridge a missing scrape interval.
+  const scraped = (point: Point) => point.memory !== undefined || sleepBaseline(point, key)
+  const hints: (number | "Sleep time unknown" | "Wake time unknown")[] = []
   let line = ""
   let fill = ""
   let dots = ""
   let segment = ""
   let start = 0
-  points.forEach((point, i) => {
-    const value = point[metric.key]
-    if (value === undefined) return
-    const y = 100 * (1 - value / top)
-    const end = points[i + 1]?.[metric.key] === undefined
-    if (!segment) {
-      // A round cap on a zero-length stroke marks a lone sample without stretching it.
-      if (end) {
-        dots += `M${i} ${y}h0`
-        return
-      }
-      start = i
-      segment = `M${i} ${y}`
-    } else {
-      segment += metric.key === "disk" ? `H${i}V${y}` : `L${i} ${y}`
+  let previous = -1
+  for (let i = 0; i < points.length; i++) {
+    const point = points[i]!
+    const interrupted = point.restart || point.oom
+    const asleep = sleepBaseline(point, key)
+    const value = chartValue(point, key)
+    if (value === undefined) {
+      if (interrupted) previous = -1
+      continue
     }
+    const y = 100 * (1 - value / top)
+    const x = asleep ? Math.max(0, i - 0.5) : i
+    if (!segment && previous >= 0 && !interrupted) {
+      const previousValue = chartValue(points[previous], key)!
+      const wasAsleep = sleepBaseline(points[previous], key)
+      const previousY = 100 * (1 - previousValue / top)
+      const bridge =
+        rate &&
+        !(wasAsleep && asleep) &&
+        point.at - points[previous + 1]!.at <= 60 &&
+        points.slice(previous, i + 1).every(scraped)
+      if (bridge) {
+        // Interpolate to the edge of the shaded sleep interval, keeping its full width at zero.
+        const fromX = wasAsleep ? previous + 0.5 : previous
+        const span = `M${fromX} ${previousY}L${x} ${y}`
+        line += span
+        fill += `${span}V100H${fromX}Z`
+        for (let j = previous + 1; j < i; j++) {
+          hints[j] = previousValue + (value - previousValue) * ((j - fromX) / (x - fromX))
+        }
+      } else if (asleep && previousY < 100) {
+        line += `M${previous} ${previousY}V100`
+        hints[previous] = "Sleep time unknown"
+      } else if (wasAsleep && value > 0) {
+        line += `M${i} ${y}V100`
+        hints[i] = "Wake time unknown"
+      }
+    }
+
+    // Draw the full width of a sleeping run, even when it spans a single bucket.
+    if (asleep) {
+      while (sleepBaseline(points[i + 1], key)) i++
+    }
+    const end = chartValue(points[i + 1], key) === undefined
+    if (end) previous = interrupted ? -1 : i
+    if (!segment) {
+      if (end && !asleep) {
+        dots += `M${i} ${y}h0`
+        continue
+      }
+      start = x
+      segment = `M${x} ${y}`
+    } else if (key === "disk") {
+      segment += `H${x}V${y}`
+    } else if (point.sleeping || interrupted) {
+      segment += `L${x} ${y}`
+    } else {
+      segment += pchipTo(points, key, i, y, top)
+    }
+    if (asleep) segment += `H${Math.min(points.length - 1, i + 0.5)}`
     if (end) {
       line += segment
       fill += `${segment}V100H${start}Z`
       segment = ""
     }
-  })
+  }
+  return { last: points.length - 1, line, fill, dots, hints }
+}
+
+const Trace = memo(function Trace({ trace }: { trace: ReturnType<typeof tracePaths> }) {
+  const gradient = useId()
+  const { last, line, fill, dots } = trace
   return (
     <svg
       aria-hidden
       className="absolute inset-0 size-full overflow-visible bg-[linear-gradient(to_right,var(--border)_1px,transparent_1px)] bg-size-[16.6667%_100%]"
-      viewBox={`0 0 ${points.length - 1} 100`}
+      viewBox={`0 0 ${last} 100`}
       preserveAspectRatio="none"
     >
       <defs>
@@ -194,7 +297,7 @@ const Trace = memo(function Trace({
         </linearGradient>
       </defs>
       <path
-        d={`M0 0H${points.length - 1}M0 50H${points.length - 1}M0 100H${points.length - 1}`}
+        d={`M0 0H${last}M0 50H${last}M0 100H${last}`}
         stroke="var(--border)"
         vectorEffect="non-scaling-stroke"
       />
@@ -222,34 +325,36 @@ const Trace = memo(function Trace({
 })
 
 function MetricRow({
-  points,
   cursor,
   row,
   markers,
 }: {
-  points: Point[]
   cursor: {
     point: Point
+    index: number
     x: string
     date: string
     inspecting: boolean
     flip: boolean
     reason?: string
-    lane: Metric["key"]
+    lane: MetricKey
   }
   row: ReturnType<typeof series>
   markers: React.ReactNode
 }) {
-  const { metric, peak, top, ticks } = row
+  const { metric, peak, top, ticks, trace } = row
   const { point, x, date, inspecting, flip, lane, reason } = cursor
   const { key, title, icon: Icon, color, limit } = metric
-  const value = point[key]
+  const hint = trace?.hints[cursor.index]
+  const estimated = typeof hint === "number"
+  const value = estimated ? hint : chartValue(point, key)
   const ceiling = limit ? point[limit] : peak
   const { number, unit } = format(value, metric)
   const reference = format(ceiling, metric)
   const ratio =
     limit && ceiling && value !== undefined ? percent.format(value / ceiling) : undefined
-  const note = lane === key && (reason ?? (value === undefined && "No sample"))
+  let note: string | undefined = estimated ? "Estimated" : hint
+  if (!note && lane === key) note = reason ?? (value === undefined ? "No sample" : undefined)
   return (
     <section
       aria-label={title}
@@ -261,6 +366,7 @@ function MetricRow({
           {title}
         </h3>
         <div className="text-right text-lg leading-tight font-semibold tracking-tight @lg:mt-1 @lg:text-left @lg:text-2xl">
+          {estimated && number !== "~0" && "≈"}
           {number}{" "}
           <span className="text-xs font-normal tracking-normal text-muted-foreground">
             {unit}
@@ -278,15 +384,15 @@ function MetricRow({
         aria-hidden
         className="col-start-2 flex h-[70px] flex-col justify-between pr-2 text-right text-[10px] leading-none whitespace-nowrap text-muted-foreground @lg:pr-3 @lg:text-[11px]"
       >
-        {peak !== undefined &&
-          ticks.map((tick) => (
-            <span key={tick} className="h-0 -translate-y-[0.5em]">
+        {trace &&
+          ticks.map((tick, i) => (
+            <span key={i} className="h-0 -translate-y-[0.5em]">
               {tick}
             </span>
           ))}
       </div>
       <div className="[container-type:size] relative h-[70px]" style={{ color }}>
-        {peak === undefined ? (
+        {!trace ? (
           <p className="grid h-full place-items-center text-center text-xs text-muted-foreground">
             {key === "disk"
               ? "No volume statistics available for this period."
@@ -294,7 +400,7 @@ function MetricRow({
           </p>
         ) : (
           <>
-            <Trace points={points} metric={metric} top={top} />
+            <Trace trace={trace} />
             {value !== undefined && (
               <span
                 className="absolute top-0 left-0 size-2.5 -translate-1/2 rounded-full border-2 border-background bg-current shadow-xs"
@@ -313,7 +419,7 @@ function MetricRow({
             role="tooltip"
             className={cn(
               "absolute top-1/2 z-10 -translate-y-1/2 rounded-md border bg-popover px-2 py-1 text-xs whitespace-nowrap text-popover-foreground shadow-sm",
-              note
+              note && lane === key
                 ? "@max-[18rem]:left-1/2 @max-[18rem]:-translate-x-1/2 @max-[18rem]:transform-none!"
                 : "hidden @min-[18rem]:block",
               flip ? "@min-[18rem]:-translate-x-[calc(100%+0.75rem)]" : "@min-[18rem]:translate-x-3"
@@ -356,7 +462,7 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
   const [pinnedAt, pin] = useState<number>()
   const rows = useMemo(() => metrics.map((metric) => series(points, metric)), [points])
   const { reasons, events, markers, latest, times } = useMemo(() => timeline(points), [points])
-  const [lane, setLane] = useState<Metric["key"]>("memory")
+  const [lane, setLane] = useState<MetricKey>("memory")
   const last = points.length - 1
   const first = points[0]
   if (!first) return <p>No samples for this period</p>
@@ -371,6 +477,7 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
   const reason = reasons[index]
   const cursor = {
     point,
+    index,
     x,
     date,
     reason,
@@ -387,13 +494,7 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
     <div className="metrics-palette tabular-nums">
       <div className="relative grid grid-cols-[0_4.5rem_minmax(0,1fr)] border-t pr-4 @lg:grid-cols-[clamp(186px,24%,236px)_5.5rem_minmax(0,1fr)]">
         {rows.map((row) => (
-          <MetricRow
-            key={row.metric.key}
-            row={row}
-            points={points}
-            cursor={cursor}
-            markers={markers}
-          />
+          <MetricRow key={row.metric.key} row={row} cursor={cursor} markers={markers} />
         ))}
         <div
           role="slider"

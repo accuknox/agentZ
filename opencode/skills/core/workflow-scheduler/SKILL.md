@@ -41,10 +41,10 @@ run.
 
 Examples:
 
-- "Give me a daily news digest." → `subscribe=true`.
-- "Check hourly and tell me when the build passes." → `subscribe=true`. Report only when it passes.
-- "Refresh the dashboard hourly." → `subscribe=false`.
-- "Email the weekly report to finance." → `subscribe=false`.
+- "Give me a daily news digest." -> `subscribe=true`.
+- "Check hourly and tell me when the build passes." -> `subscribe=true`. Report only when it passes.
+- "Refresh the dashboard hourly." -> `subscribe=false`.
+- "Email the weekly report to finance." -> `subscribe=false`.
 
 ## Schedule changes
 

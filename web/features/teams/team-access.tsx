@@ -1,7 +1,7 @@
 "use client"
 
 import type { NodeTypes, Edge as FlowEdge, Node as FlowNode } from "@xyflow/react"
-import { AccessSourceChip, AdministrationState } from "@/components/administration"
+import { AccessPath, AccessSourceChip, AdministrationState } from "@/components/administration"
 import {
   EffectiveAccessGraph,
   EffectiveAccessNode,
@@ -140,7 +140,7 @@ function TeamAccessTable({
         </TableHeader>
         <TableBody>
           {sources.map((source) => {
-            const path = `User → ${detail.team.name} → ${source.role}`
+            const path = <AccessPath via={detail.team.name} target={source.role} />
             return (
               <TableRow key={source.id}>
                 <TableCell>

@@ -7382,7 +7382,7 @@ export type GetAgentComputeData = {
     agentName: AgentName
   }
   query: {
-    range: "1h" | "6h" | "24h"
+    range: "1h" | "6h" | "12h" | "24h"
   }
   url: "/api/agent/{agentName}/compute"
 }

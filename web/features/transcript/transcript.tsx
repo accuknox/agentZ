@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useParams } from "next/navigation"
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query"
 import {
+  ArrowRightIcon,
   BookmarkIcon,
   BotIcon,
   CheckIcon,
@@ -609,9 +610,9 @@ function RunSummary({
       ) : null}
       <Link
         href={{ pathname: href, search: selection.toString() }}
-        className="ms-1 font-medium text-foreground underline-offset-4 hover:underline"
+        className="ms-1 inline-flex items-center gap-1 font-medium text-foreground underline-offset-4 hover:underline"
       >
-        Open run →
+        Open run <ArrowRightIcon aria-hidden className="size-3" />
       </Link>
     </p>
   )

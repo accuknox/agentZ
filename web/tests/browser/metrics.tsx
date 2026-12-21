@@ -1,4 +1,5 @@
 import { createRoot } from "react-dom/client"
+import { SearchParamsContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { AgentComputeView } from "@/features/agents/agent-compute"
 import { dashboardGridClass } from "@/features/dashboards/dashboard-skeleton"
@@ -114,10 +115,13 @@ function render(widgetsVisible: boolean) {
           ))}
         </div>
       ) : (
-        <AgentComputeView workspaceId="workspace" agentName="agent" createdAt={from} />
+        <SearchParamsContext value={new URLSearchParams(window.location.search)}>
+          <AgentComputeView workspaceId="workspace" agentName="agent" createdAt={from} />
+        </SearchParamsContext>
       )}
     </QueryClientProvider>
   )
 }
+window.navigation.addEventListener("currententrychange", () => render(false))
 window.addEventListener("widgets", () => render(true))
 render(false)

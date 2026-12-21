@@ -3852,6 +3852,9 @@ type AgentName = string
 type AgentOpencodeConfig struct {
 	// Instruction Additional Markdown instructions. Omit to preserve saved instructions, or send an empty string to clear them. Limited to 32000 Unicode characters.
 	Instruction *string `json:"instruction,omitempty"`
+
+	// OverrideBaseInstructions Replace AgentZ's default behavioral instructions with the custom instructions, keeping only what the agent needs to work on the platform. Requires custom instructions. Omit to preserve the saved setting.
+	OverrideBaseInstructions *bool `json:"override_base_instructions,omitempty"`
 }
 
 // AgentOwner defines model for AgentOwner.

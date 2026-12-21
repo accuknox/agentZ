@@ -166,6 +166,12 @@ type AgentSpec struct {
 	// +optional
 	Instruction string `json:"instruction,omitempty"`
 
+	// OverrideBaseInstructions replaces AgentZ's default behavioral
+	// instructions with Instruction. Instructions the agent needs to work on
+	// the platform remain.
+	// +optional
+	OverrideBaseInstructions bool `json:"overrideBaseInstructions,omitempty"`
+
 	// Telemetry configures agent observability export.
 	// +optional
 	Telemetry TelemetryConfig `json:"telemetry,omitempty"`

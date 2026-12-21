@@ -27,19 +27,11 @@ const request = z.discriminatedUnion("action", [
 ])
 
 const description = `
-Save compact, high-signal facts that persist across sessions. The best memory prevents the user from having to repeat or correct themselves.
+Save short facts that should carry into future conversations, so nobody has to repeat or correct themselves. Use "profile" for who the person is: preferences, role, style and how they work. Use "memory" for lasting facts about their projects and environment, such as conventions, tool quirks and lessons learned.
 
-WHEN: save preferences, corrections, expectations, personal details, and stable environment or project facts. Prioritize user preferences and recurring corrections over procedural details.
+Write each entry as a compact fact, not an instruction. Leave out secrets, anything easy to look up again, task progress, work logs, short-lived IDs and step-by-step procedures, which belong in skills.
 
-TARGETS: "profile" is who the user is: preferences, role, style, and workflow. "memory" is durable project or environment facts, conventions, tool quirks, and lessons.
-
-WRITE declarative facts, not instructions. Keep each entry compact and information-dense.
-
-SKIP secrets, easily rediscovered facts, raw dumps, task progress, completed-work logs, temporary TODOs, short-lived identifiers, and project instructions. Reusable procedures belong in skills.
-
-HOW: exact duplicate adds are no-ops. Replace and remove require a substring matching one entry. If full, list the store, remove or consolidate entries, and retry.
-
-Memory is frozen when a session starts. Writes are durable immediately and appear in new sessions only.
+Adding an exact duplicate does nothing. Replace and remove match one entry by a unique substring. When a store is full, list it, merge or remove entries, then retry. Saved facts appear from the next conversation.
 `.trim()
 
 const input = z.object({

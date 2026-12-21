@@ -945,6 +945,9 @@ components:
           format: markdown
           maxLength: 32000
           type: string
+        override_base_instructions:
+          description: Replace AgentZ's default behavioral instructions with the custom instructions, keeping only what the agent needs to work on the platform. Requires custom instructions. Omit to preserve the saved setting.
+          type: boolean
       type: object
     AgentOwner:
       additionalProperties: false

@@ -186,5 +186,8 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 		message := "instruction must be at most 32000 characters"
 		allErrs = append(allErrs, field.Invalid(specPath.Child("instruction"), agt.Spec.Instruction, message))
 	}
+	if agt.Spec.OverrideBaseInstructions && strings.TrimSpace(agt.Spec.Instruction) == "" {
+		allErrs = append(allErrs, field.Required(specPath.Child("instruction"), "add custom instructions to override the base instructions"))
+	}
 	return append(allErrs, skill.ValidateReferences(ctx, v.reader, agt.Namespace, agt.Spec.Skills)...)
 }

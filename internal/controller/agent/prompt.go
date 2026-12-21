@@ -5,17 +5,16 @@ import (
 	"text/template"
 )
 
-//go:embed prompts/philosophy.md
-var agentPhilosophy string
+//go:embed prompts/system.md
+var systemPrompt string
 
-// Credits: https://github.com/cursor/plugins/blob/main/pstack/skills/unslop/SKILL.md
-//
-//go:embed prompts/unslop.md
-var agentUnslop string
+var systemTemplate = template.Must(template.New("system").Parse(systemPrompt))
 
-var philosophyTemplate = template.Must(template.New("philosophy").Parse(agentPhilosophy))
-
-type philosophyData struct {
-	AgentName string
-	Coding    bool
+type systemData struct {
+	AgentName    string
+	Base         bool
+	General      bool
+	Memory       bool
+	Browser      bool
+	Instructions bool
 }

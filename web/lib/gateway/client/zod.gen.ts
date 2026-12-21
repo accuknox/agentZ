@@ -2036,6 +2036,7 @@ export const zAgentOpencodeConfig = z.object({
       error: "Custom instructions must be at most 32000 characters",
     })
     .optional(),
+  override_base_instructions: z.boolean().optional(),
 })
 
 export const zAgent = z.object({

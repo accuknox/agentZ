@@ -33,6 +33,7 @@ export const createAgentSimpleFormSchema = z.object({
   browserEnabled: z.boolean(),
   memoryEnabled: z.boolean(),
   instruction: zAgentOpencodeConfig.shape.instruction.unwrap(),
+  overrideBaseInstructions: z.boolean(),
 })
 
 export type AgentFormValues = z.infer<typeof createAgentSimpleFormSchema>

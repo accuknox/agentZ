@@ -2295,6 +2295,10 @@ export type AgentOpencodeConfig = {
    * Additional Markdown instructions. Omit to preserve saved instructions, or send an empty string to clear them. Limited to 32000 Unicode characters.
    */
   instruction?: string
+  /**
+   * Replace AgentZ's default behavioral instructions with the custom instructions, keeping only what the agent needs to work on the platform. Requires custom instructions. Omit to preserve the saved setting.
+   */
+  override_base_instructions?: boolean
 }
 
 export type ListTraceSessionsResponse = {

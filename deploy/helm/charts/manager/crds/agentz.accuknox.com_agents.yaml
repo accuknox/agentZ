@@ -287,6 +287,12 @@ spec:
                   immutable skills and browser state.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
+              overrideBaseInstructions:
+                description: |-
+                  OverrideBaseInstructions replaces AgentZ's default behavioral
+                  instructions with Instruction. Instructions the agent needs to work on
+                  the platform remain.
+                type: boolean
               resources:
                 description: Resources defines compute resources allocated to the Agent pod.
                 properties:

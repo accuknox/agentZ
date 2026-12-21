@@ -328,3 +328,26 @@ func TestValidatorRejectsStoredCPULimitOnSpecUpdate(t *testing.T) {
 		t.Fatalf("causes = %v, want spec.resources.limits[cpu]", causes)
 	}
 }
+
+// TestValidatorRequiresInstructionToOverrideBase keeps an override from
+// leaving the agent with no behavioral instructions at all.
+func TestValidatorRequiresInstructionToOverrideBase(t *testing.T) {
+	t.Parallel()
+	validator := quotaValidator(t, agentzv1alpha1.TenantSpec{}, 0)
+	agt := quotaAgent(workspaceNS, "new")
+	agt.Spec.OverrideBaseInstructions = true
+	agt.Spec.Instruction = " \n"
+	_, err := validator.ValidateCreate(t.Context(), agt)
+	var status *apierrors.StatusError
+	if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
+		t.Fatalf("ValidateCreate() = %v, want Invalid", err)
+	}
+	causes := status.ErrStatus.Details.Causes
+	if len(causes) != 1 || causes[0].Field != "spec.instruction" {
+		t.Fatalf("causes = %v, want spec.instruction", causes)
+	}
+	agt.Spec.Instruction = "Answer in French."
+	if _, err := validator.ValidateCreate(t.Context(), agt); err != nil {
+		t.Fatalf("ValidateCreate() with instructions = %v", err)
+	}
+}

@@ -419,12 +419,14 @@ export default {
 
     async function execute(input: BrowserRequest, context: ToolContext, name: string) {
       context.signal.throwIfAborted()
-      const metadata = input.tabId ? { tabId: input.tabId } : undefined
       await ask(ctx, context, {
         action: name,
         resources: ["*"],
         save: ["*"],
-        metadata: name === "preview_act" ? { ...metadata, action: input.operation } : metadata,
+        metadata: {
+          ...(input.tabId && { tabId: input.tabId }),
+          ...(name === "preview_act" && { action: input.operation }),
+        },
       })
       const session = await resolveSession(context.sessionID)
       if (input.operation === "upload" && input.paths?.length)

@@ -199,7 +199,7 @@ export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, e
 }
 
 // Observe existing watches. Organization views must not open a stream per workspace.
-export function useAgentSnapshot(name: string, workspaceId: string) {
+function useAgentSnapshot(name: string, workspaceId: string) {
   const watch = useQuery({
     ...watchAgentsQueryOptions(workspaceId),
     enabled: false,

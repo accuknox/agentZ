@@ -240,11 +240,10 @@ function renderContent(assistant: SessionMessageAssistant, showWork: boolean): M
   assistant.content.forEach((item, index) => {
     const key = `${assistant.id}:${index}`
     if (item.type === "text") {
-      const content = item.text
-      if (!content.trim()) return
+      if (!item.text.trim()) return
       const previous = entries.at(-1)
-      if (previous?.type === "text") previous.content += content
-      else entries.push({ content, key, type: "text" })
+      if (previous?.type === "text") previous.content += item.text
+      else entries.push({ content: item.text, key, type: "text" })
       return
     }
     if (showWork && (item.type === "tool" ? !hiddenTools.has(item.name) : item.text.trim())) {

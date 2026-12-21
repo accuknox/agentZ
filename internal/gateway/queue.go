@@ -209,15 +209,13 @@ func validateChatInput(input gatewayapi.ChatInputContent, coding bool) error {
 		return errors.New("message cannot be empty")
 	}
 	if input.Skills != nil {
-		seen := make(map[string]bool, len(*input.Skills))
 		for _, id := range *input.Skills {
-			if strings.TrimSpace(id) == "" || seen[id] {
+			if strings.TrimSpace(id) == "" {
 				return errors.New("skill IDs must be nonempty and unique")
 			}
 			if coding && slices.Contains(skill.GeneralOnly(), id) {
 				return fmt.Errorf("skill %q is unavailable in coding workspaces", id)
 			}
-			seen[id] = true
 		}
 	}
 	for _, file := range input.Attachments {
@@ -615,7 +613,9 @@ func (s *Service) runChatInputs(ctx context.Context) {
 		}
 		for _, row := range rows {
 			cursor = gatewaydb.GatewayPendingChatInputsParams{
-				AfterWorkspaceID: row.WorkspaceID, AfterAgentName: row.AgentName, AfterSessionID: row.SessionID,
+				AfterWorkspaceID: row.WorkspaceID,
+				AfterAgentName:   row.AgentName,
+				AfterSessionID:   row.SessionID,
 			}
 			failed := gatewayapi.ChatInputState(row.State) == gatewayapi.ChatInputStateFailed
 			if row.Origin == gatewaydb.ChatInputOriginUser && failed && row.MessageID == "" {

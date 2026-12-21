@@ -90,20 +90,18 @@ export function useTimelineRows(
   useEffect(() => {
     if (guardrailHistoryPending && !isLoadingEarlier && !loadError) void loadEarlier()
   }, [guardrailHistoryPending, isLoadingEarlier, loadError, loadEarlier])
-  const revertedTurn = messages.slice(
-    messages.findIndex((message) => message.id === session?.revert?.messageID) + 1
-  )
-  const revertedEnd = revertedTurn.findIndex((message) => message.type === "user")
-  const revertedAssistant = session?.revert
-    ? revertedTurn
-        .slice(0, revertedEnd < 0 ? undefined : revertedEnd)
-        .find((message) => message.type === "assistant" && message.error)
-    : undefined
-  const revertedError =
-    revertedAssistant?.type === "assistant" && revertedAssistant.error
-      ? describeMessageError(revertedAssistant.error)
-      : undefined
-  const recoveredError = revertedError?.guardrail ? revertedError : undefined
+  let recoveredError
+  if (session?.revert) {
+    const { messageID } = session.revert
+    const start = messages.findIndex((message) => message.id === messageID) + 1
+    for (const message of messages.slice(start)) {
+      if (message.type === "user") break
+      if (message.type !== "assistant" || !message.error) continue
+      const error = describeMessageError(message.error)
+      if (error.guardrail) recoveredError = error
+      break
+    }
+  }
   const handledGuardrail = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (

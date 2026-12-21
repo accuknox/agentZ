@@ -38,28 +38,24 @@ export function useChatDraft({
   agentName,
   sessionId,
   draftId,
+  coding,
   initialMessage,
   createSession,
   onSessionCreated,
 }: ChatScope &
-  Pick<ChatProps, "draftId" | "initialMessage" | "createSession" | "onSessionCreated">) {
+  Pick<ChatProps, "draftId" | "coding" | "initialMessage" | "createSession" | "onSessionCreated">) {
   const queryClient = useQueryClient()
   const composerRef = useRef<PromptInputController | null>(null)
 
   const { data: authSession } = authClient.useSession()
-
-  const draftKey = [
-    "chatDraft",
-    workspaceId,
-    agentName,
-    authSession?.user.id,
-    sessionId ?? draftId ?? "new",
-  ]
   const userID = authSession?.user.id
+  const draftID = sessionId ?? draftId
+  const draftKey = ["chatDraft", workspaceId, agentName, userID, draftID ?? "new"]
   const scope = sessionId
     ? `${userID}:${workspaceId}:${agentName}:${sessionId}`
     : `${userID}:${workspaceId}`
-  const draftID = sessionId ?? draftId
+  const savedDraft =
+    userID && draftID && (!coding || !sessionId) ? { id: draftID, scope, agentName } : undefined
   const draftMessage =
     queryClient.getQueryData<ChatDraft>(draftKey) ??
     initialMessage ??
@@ -74,7 +70,11 @@ export function useChatDraft({
     }
     onSessionCreated?.(id)
   }
-  return { composerRef, user: authSession?.user, draftKey, draftMessage, promoteDraft }
+  return {
+    user: authSession?.user,
+    promoteDraft,
+    draft: { composerRef, draftKey, draftMessage, savedDraft },
+  }
 }
 
 export function useBackgroundTasks(

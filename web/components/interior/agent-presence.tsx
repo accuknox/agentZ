@@ -239,38 +239,20 @@ function Mascot({
       data-running="false"
       aria-hidden="true"
       data-interactive={interactive || undefined}
-      onPointerMove={
-        interactive
-          ? (event) => {
-              if (!motionAllowed.current) return
-              const target = event.currentTarget
-              const box = target.getBoundingClientRect()
-              target.style.setProperty(
-                "--look-x",
-                String((event.clientX - box.left) / box.width - 0.5)
-              )
-              target.style.setProperty(
-                "--look-y",
-                String((event.clientY - box.top) / box.height - 0.5)
-              )
-            }
-          : undefined
-      }
-      onPointerLeave={
-        interactive
-          ? (event) => {
-              event.currentTarget.style.removeProperty("--look-x")
-              event.currentTarget.style.removeProperty("--look-y")
-            }
-          : undefined
-      }
-      onPointerEnter={
-        interactive
-          ? (event) => {
-              if (motionAllowed.current) greet(event.currentTarget)
-            }
-          : undefined
-      }
+      onPointerMove={(event) => {
+        if (!interactive || !motionAllowed.current) return
+        const target = event.currentTarget
+        const box = target.getBoundingClientRect()
+        target.style.setProperty("--look-x", String((event.clientX - box.left) / box.width - 0.5))
+        target.style.setProperty("--look-y", String((event.clientY - box.top) / box.height - 0.5))
+      }}
+      onPointerLeave={(event) => {
+        event.currentTarget.style.removeProperty("--look-x")
+        event.currentTarget.style.removeProperty("--look-y")
+      }}
+      onPointerEnter={(event) => {
+        if (interactive && motionAllowed.current) greet(event.currentTarget)
+      }}
     >
       <svg viewBox="-5 -6 134 140" focusable="false">
         <g data-part="gesture">

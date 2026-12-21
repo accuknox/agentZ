@@ -116,16 +116,14 @@ export const CodeBlock = ({
   streaming = false,
   className,
   children,
-  style,
   ...props
 }: CodeBlockProps) => (
   <div
     className={cn(
-      "group relative w-full overflow-hidden rounded-md border bg-background text-foreground",
+      "group relative w-full overflow-hidden rounded-md border bg-background text-foreground contain-content",
       className
     )}
     data-language={language}
-    style={{ containIntrinsicSize: "auto 200px", contentVisibility: "auto", ...style }}
     {...props}
   >
     {children}

@@ -16,7 +16,7 @@ import type { ChatHistory } from "./use-chat-session"
 import { updateSessionInfo } from "./use-opencode-chat"
 import type { UpdateInput } from "./use-opencode-send"
 
-export type ComposerRef = RefObject<PromptInputController | null>
+type ComposerRef = RefObject<PromptInputController | null>
 
 function composerMessage({
   text,

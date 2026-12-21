@@ -9,7 +9,6 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import type { ChatInput } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
-import type { QueryKey } from "@tanstack/react-query"
 import { CircleAlert, HammerIcon, LockKeyhole, PencilRulerIcon } from "lucide-react"
 import type { ReactNode } from "react"
 import { toast } from "sonner"
@@ -22,11 +21,10 @@ import {
 } from "./chat-input"
 import { chatColumn } from "./chat-timeline"
 import styles from "./composer.module.css"
-import type { SessionDraft } from "./drafts"
-import { sessionDrafts } from "./drafts"
+import { sessionDrafts, type SessionDraft } from "./drafts"
 import { SkillTextarea, type SkillSource } from "./skill-textarea"
-import type { ComposerRef } from "./use-chat-edits"
 import type { AssistantUsage } from "./use-chat-models"
+import type { useChatDraft } from "./use-chat-session"
 
 export type ChatNotice = { message: string; action?: string; onClick?: () => void }
 
@@ -108,12 +106,6 @@ type QueueEdit = {
   editStale?: boolean
   saveQueueEdit: (message: PromptInputMessage) => Promise<void>
 }
-type ComposerDraft = {
-  draftId?: string
-  draftKey: QueryKey
-  draftMessage?: PromptInputMessage
-  composerRef: ComposerRef
-}
 type PromptActions = {
   inputDisabled: boolean
   submitDisabled: boolean
@@ -142,7 +134,7 @@ export function ChatControls({
   wakeup,
 }: {
   skills: SkillSource
-  draft: ComposerDraft
+  draft: ReturnType<typeof useChatDraft>["draft"]
   edit: QueueEdit
   actions: PromptActions
   modeControl: { mode: string; tooltip: string; disabled: boolean; toggle: () => void }
@@ -159,8 +151,8 @@ export function ChatControls({
     nudgeAgent: () => void
   }
 }) {
-  const { agentName, sessionId, workspaceId, userID, coding } = useChatContext()
-  const { draftId, draftKey, draftMessage, composerRef } = draft
+  const { agentName, sessionId, coding } = useChatContext()
+  const { savedDraft, draftKey, draftMessage, composerRef } = draft
   const { queueEdit, editSaving, closeQueueEdit, editStale, saveQueueEdit } = edit
   const {
     inputDisabled,
@@ -175,7 +167,6 @@ export function ChatControls({
   } = actions
   const { mode, tooltip, disabled: modeDisabled, toggle: toggleMode } = modeControl
   const { showWakeButton, sendWaiting, wakeOnIntent, nudgeAgent } = wakeup
-  const composerDraftID = sessionId ?? draftId
 
   return (
     <>
@@ -240,19 +231,7 @@ export function ChatControls({
       <ChatPromptInput
         key={queueEdit?.id ?? "composer"}
         draftKey={queueEdit ? ["queueEdit", queueEdit.scope, queueEdit.id] : draftKey}
-        savedDraft={
-          queueEdit ??
-          ((!coding || !sessionId) && userID && composerDraftID
-            ? {
-                id: composerDraftID,
-                sessionID: sessionId,
-                scope: sessionId
-                  ? `${userID}:${workspaceId}:${agentName}:${sessionId}`
-                  : `${userID}:${workspaceId}`,
-                agentName,
-              }
-            : undefined)
-        }
+        savedDraft={queueEdit ?? savedDraft}
         initialMessage={queueEdit?.message ?? draftMessage}
         className={cn(styles.host, "relative z-10 rounded-xl")}
         controllerRef={composerRef}

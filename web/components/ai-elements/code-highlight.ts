@@ -35,8 +35,9 @@ export async function createCodeHighlight(lang: BundledLanguage) {
   }
 
   function highlight(code: string, streaming: boolean) {
-    if (!code.startsWith(previous) || code.includes("\r")) dispose()
-    if ((!streaming && !live) || code.includes("\r")) return codeToTokens(code, options).tokens
+    const crlf = code.includes("\r")
+    if (crlf || !code.startsWith(previous)) dispose()
+    if (crlf || (!streaming && !live)) return codeToTokens(code, options).tokens
 
     // A delta can change the last line's tokens. Earlier lines keep their
     // identity so React can skip them without comparing individual tokens.

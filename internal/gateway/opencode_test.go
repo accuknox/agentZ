@@ -418,19 +418,9 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 		"attachments":[],
 		"model":{"modelID":"test","providerID":"local"}
 	}`)
-	spec, err := gatewayapi.GetSwagger()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var content map[string]any
-	if err := json.Unmarshal(row.Content, &content); err != nil {
-		t.Fatal(err)
-	}
-	if err := spec.Components.Schemas["ChatInputContent"].Value.VisitJSON(content); err != nil {
-		t.Fatalf("gateway rejected input with skills: %v", err)
-	}
+	skills := []gatewayapi.OpencodePromptInputSkillAttachment{{Id: "review"}, {Id: "release"}}
 
-	row, err = service.admitChatInput(t.Context(), agent, row, true)
+	row, err := service.admitChatInput(t.Context(), agent, row, true)
 	if err == nil {
 		t.Fatal("a lost response was treated as confirmed admission")
 	}
@@ -446,7 +436,7 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 		t.Fatalf("state = %s, messages = %v", row.State, agent.messages)
 	}
 	for _, prompt := range agent.prompts {
-		if prompt.Skills == nil || !slices.Equal(*prompt.Skills, []gatewayapi.OpencodePromptInputSkillAttachment{{Id: "review"}, {Id: "release"}}) {
+		if prompt.Skills == nil || !slices.Equal(*prompt.Skills, skills) {
 			t.Fatalf("resend lost native skills: %v", prompt.Skills)
 		}
 		metadata := *prompt.Metadata

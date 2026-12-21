@@ -68,7 +68,8 @@ export default function Chat(props: ChatProps) {
     wakeOnOpen: Boolean(sessionId),
   })
   const live = readiness.kind === "idle"
-  const { composerRef, user, draftKey, draftMessage, promoteDraft } = useChatDraft(props)
+  const { draft, user, promoteDraft } = useChatDraft(props)
+  const { composerRef, draftKey } = draft
   const userID = user?.id
   const identity = { agentName, workspaceId, sessionId, coding, userID }
   const [agentReady] = useState(createReadyGate)
@@ -299,7 +300,7 @@ export default function Chat(props: ChatProps) {
               directory: history.session?.location.directory,
               permissions: modeControl.permissions,
             }}
-            draft={{ draftId, draftKey, draftMessage, composerRef }}
+            draft={draft}
             edit={edit}
             actions={{
               inputDisabled,

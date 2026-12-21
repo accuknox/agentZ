@@ -48,7 +48,7 @@ export function ChatPromptInput({
   ...props
 }: Omit<ComponentProps<typeof PromptInput>, "onSubmitError"> & {
   draftKey: QueryKey
-  savedDraft?: Pick<SessionDraft, "id" | "scope" | "agentName" | "sessionID">
+  savedDraft?: Pick<SessionDraft, "id" | "scope" | "agentName">
 }) {
   const queryClient = useQueryClient()
   const draftID = savedDraft?.id

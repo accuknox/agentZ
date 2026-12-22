@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import type { Activity, TimelineRow } from "@/features/transcript/timeline"
 import { cn } from "@/lib/utils"
 import { LegendList } from "@legendapp/list/react"
-import { useMemo, type ComponentProps, type ReactNode } from "react"
+import { useId, useMemo, type ComponentProps, type ReactNode } from "react"
 import type { ChatNotice } from "./chat-composer"
 import { useChatContext } from "./chat-context"
 import { HistorySkeleton } from "./history-skeleton"
@@ -17,6 +17,68 @@ import type { TimelineScroll } from "./use-timeline-scroll"
 
 export const chatColumn = "mr-auto ml-auto max-w-3xl"
 const transcriptColumn = cn(chatColumn, "w-[calc(100%-2rem)] in-data-browser-beside:mr-4")
+
+const workingPhrases = [
+  "Turning the tiny gears",
+  "Following a little spark",
+  "Untangling a curious little knot",
+  "Fitting the pieces into place",
+  "Giving the idea a little wiggle",
+  "Connecting a few dots",
+  "Chasing a curious thought",
+  "Winding up the thinking cap",
+  "Sorting through the puzzle pieces",
+  "Taking a peek under the hood",
+  "Putting a thought on the workbench",
+  "Tracing a promising thread",
+  "Giving the gears a gentle nudge",
+  "Dusting off a useful idea",
+  "Finding the thread to pull",
+  "Lining up the little dominoes",
+  "Sketching a path through",
+  "Checking the hidden corners",
+  "Gathering a handful of clues",
+  "Making room for an aha",
+  "Stirring the thought pot",
+  "Trying a different puzzle piece",
+  "Following the breadcrumbs",
+  "Warming up the idea engine",
+  "Taking the scenic route through logic",
+  "Nudging a thought into focus",
+  "Tinkering with the possibilities",
+  "Measuring twice, thinking once",
+  "Rolling the idea around",
+  "Looking for the missing piece",
+  "Tugging gently at the loose ends",
+  "Giving a hunch a closer look",
+  "Turning the puzzle sideways",
+  "Rounding up a few thoughts",
+  "Finding a foothold in the details",
+  "Letting an idea stretch its legs",
+  "Peeking behind the question",
+  "Putting the clues in order",
+  "Testing the stepping stones",
+  "Smoothing out a wrinkle",
+  "Threading the little needle",
+  "Assembling a tiny aha machine",
+  "Tapping on a promising idea",
+  "Finding where the pieces click",
+  "Giving the details a second glance",
+  "Coaxing a thought into shape",
+  "Checking which way the clues point",
+  "Taking a pencil to the puzzle",
+  "Shaking the idea tree",
+  "Getting the little ducks in a row",
+] as const
+
+function WorkingShimmer({ text }: { text?: string }) {
+  const id = useId()
+  let index = 0
+  for (const char of id) index = (index * 31 + char.charCodeAt(0)) % workingPhrases.length
+  const fallback = workingPhrases[index] ?? workingPhrases[0]
+
+  return <Shimmer className="min-w-0 truncate text-sm leading-8">{text ?? fallback}</Shimmer>
+}
 
 export function chatActivityRow({
   motion,
@@ -32,8 +94,6 @@ export function chatActivityRow({
   notice?: ChatNotice
 }) {
   if (!waitingReason && (activity?.phase === "responding" || activity?.workShown)) return null
-  let label = activity?.text ?? "Working"
-  if (showWork && activity?.phase === "thinking") label = "Thinking"
   // Reserve the same height as a one-line answer with its action footer.
   return (
     <div className="flex min-h-15 items-start gap-2" role="status">
@@ -45,7 +105,9 @@ export function chatActivityRow({
           {notice?.message ?? waitingReason}
         </span>
       ) : (
-        <Shimmer className="min-w-0 truncate text-sm leading-8">{label}</Shimmer>
+        <WorkingShimmer
+          text={showWork && activity?.phase === "thinking" ? "Thinking" : activity?.text}
+        />
       )}
       {notice?.action && (
         <Button type="button" variant="outline" size="sm" onClick={notice.onClick}>

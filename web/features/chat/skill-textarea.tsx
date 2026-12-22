@@ -28,13 +28,16 @@ export type SkillSource = {
   permissions?: PermissionRuleset
 }
 
+function caret(input: HTMLTextAreaElement) {
+  return input.selectionStart === input.selectionEnd ? input.selectionStart : null
+}
+
 function skillAtCaret(input: HTMLTextAreaElement) {
-  const end = input.selectionStart
-  if (end !== input.selectionEnd) return null
+  const end = caret(input)
+  if (end === null) return null
   // Only inspect the current skill name, even in a long pasted draft.
   const before = input.value.slice(Math.max(0, end - 66), end)
-  const match = /(?:^|[\s([{,:;，。！？：、])\$([\w-]{0,64})$/.exec(before)
-  const query = match?.[1]
+  const query = /(?:^|[\s([{,:;，。！？：、])\$([\w-]{0,64})$/.exec(before)?.[1]
   if (query === undefined || /^\d+$/.test(query)) return null
   return { start: end - query.length - 1, end, query: query.toLowerCase(), index: 0 }
 }
@@ -43,17 +46,16 @@ function skillMarks(text: string, ids: string[]) {
   const ranges = []
   for (const id of ids) {
     const token = "$" + id
-    for (
-      let start = text.indexOf(token);
-      start >= 0;
-      start = text.indexOf(token, start + token.length)
-    ) {
+    let start = text.indexOf(token)
+    while (start >= 0) {
       const end = start + token.length
       if (!/[\w$-]/.test(text.charAt(start - 1)) && !/[\w-]/.test(text.charAt(end)))
         ranges.push({ start, end, id })
+      start = text.indexOf(token, end)
     }
   }
-  ranges.sort((a, b) => a.start - b.start || b.end - a.end)
+  if (!ranges.length) return
+  if (ids.length > 1) ranges.sort((a, b) => a.start - b.start || b.end - a.end)
   const kept = new Set<string>()
   const marks: ReactNode[] = []
   let offset = 0
@@ -72,7 +74,6 @@ function skillMarks(text: string, ids: string[]) {
     )
     offset = end
   }
-  if (!kept.size) return
   marks.push(text.slice(offset), "\u200b")
   return { ids: kept.size === ids.length ? ids : ids.filter((id) => kept.has(id)), marks }
 }
@@ -86,25 +87,19 @@ export function SkillTextarea({
   const { agentName, workspaceId } = useChatContext()
   const { skills: skillsRef } = usePromptInputAttachments()
   const [marks, setMarks] = useState<ReactNode[]>()
+  const input = useRef<HTMLTextAreaElement>(null)
   const mirror = useRef<HTMLDivElement>(null)
   const skillHistory = useRef(new Set<string>())
-  const syncSkills = useCallback(
-    (field: HTMLTextAreaElement) => {
-      for (const id of skillsRef.current ?? []) skillHistory.current.add(id)
-      const highlighted = skillsRef.current && skillMarks(field.value, skillsRef.current)
-      skillsRef.current = highlighted?.ids
-      setMarks(highlighted?.marks)
-    },
-    [skillsRef]
-  )
-  const input = useRef<HTMLTextAreaElement>(null)
-  const attach = useCallback(
-    (field: HTMLTextAreaElement | null) => {
-      input.current = field
-      if (field && skillsRef.current) syncSkills(field)
-    },
-    [skillsRef, syncSkills]
-  )
+  const syncSkills = useCallback(() => {
+    const ids = skillsRef.current
+    if (!ids || !input.current) return
+    for (const id of ids) skillHistory.current.add(id)
+    const highlighted = skillMarks(input.current.value, ids)
+    skillsRef.current = highlighted?.ids
+    setMarks(highlighted?.marks)
+  }, [skillsRef])
+  useLayoutEffect(syncSkills, [syncSkills])
+
   const list = useRef<HTMLDivElement>(null)
   const id = useId()
   const [trigger, setTrigger] = useState<ReturnType<typeof skillAtCaret>>(null)
@@ -163,13 +158,7 @@ export function SkillTextarea({
 
   function complete(skillID: string) {
     const field = input.current
-    if (
-      !field ||
-      !trigger ||
-      field.selectionStart !== trigger.end ||
-      field.selectionEnd !== trigger.end
-    )
-      return
+    if (!field || !trigger || caret(field) !== trigger.end) return
     const next = field.value[trigger.end]
     const end = next === " " ? trigger.end + 1 : trigger.end
     const space = next && /[\n\t.,!?;:)\]}，。！？：、]/.test(next) ? "" : " "
@@ -194,7 +183,7 @@ export function SkillTextarea({
       )}
       <PromptInputTextarea
         {...props}
-        ref={attach}
+        ref={input}
         spellCheck={marks ? false : undefined}
         onScroll={({ currentTarget }) => {
           if (mirror.current) mirror.current.scrollTop = currentTarget.scrollTop
@@ -204,26 +193,19 @@ export function SkillTextarea({
         aria-activedescendant={open && selected ? `${id}-${index}` : undefined}
         onBlur={() => setTrigger(null)}
         onSelect={({ currentTarget }) => {
-          if (
-            trigger &&
-            (currentTarget.selectionStart !== trigger.end ||
-              currentTarget.selectionEnd !== trigger.end)
-          )
-            setTrigger(null)
+          if (trigger && caret(currentTarget) !== trigger.end) setTrigger(null)
         }}
         onInput={(event) => {
           onInput?.(event)
-          const native = event.nativeEvent
-          const history =
-            native instanceof InputEvent &&
-            (native.inputType === "historyUndo" || native.inputType === "historyRedo")
-          if (!native.isTrusted) skillHistory.current.clear()
+          const { nativeEvent, currentTarget } = event
+          const edit = nativeEvent instanceof InputEvent ? nativeEvent : null
+          const history = edit?.inputType === "historyUndo" || edit?.inputType === "historyRedo"
+          if (!nativeEvent.isTrusted) skillHistory.current.clear()
           if (history && skillHistory.current.size) skillsRef.current = [...skillHistory.current]
-          if (skillsRef.current || marks) syncSkills(event.currentTarget)
-          const next =
-            !history && native.isTrusted && !(native instanceof InputEvent && native.isComposing)
-              ? skillAtCaret(event.currentTarget)
-              : null
+          if (skillsRef.current) syncSkills()
+          else if (marks) setMarks(undefined)
+          const typing = nativeEvent.isTrusted && !history && !edit?.isComposing
+          const next = typing ? skillAtCaret(currentTarget) : null
           if (next || trigger) setTrigger(next)
         }}
         onKeyDown={(event) => {

@@ -44,7 +44,7 @@ import {
   workflowInputFormDefaults,
   WorkflowInputsFields,
 } from "@/features/workflows/workflow-inputs-form"
-import { describeCron } from "@/lib/cron"
+import { describeCron, describeTiming } from "@/lib/cron"
 import { guessTimeZone, timeZoneNames } from "@/lib/format"
 import type { FormState, WorkflowActionScope } from "@/data/types"
 import type {
@@ -53,6 +53,7 @@ import type {
 } from "@/features/workflows/triggers/actions"
 import {
   type CreateWorkflowScheduleFormValues,
+  oneOffScheduleFormSchema,
   type WorkflowInputContract,
   workflowInputKey,
   workflowScheduleFormSchema,
@@ -63,6 +64,7 @@ import {
 const timeZones = timeZoneNames()
 const scheduleServerFieldSchema = workflowScheduleFormSchema.keyof()
 const scheduleResolver = zodResolver(workflowScheduleFormSchema)
+const oneOffResolver = zodResolver(oneOffScheduleFormSchema)
 
 const historyLimits = [
   {
@@ -120,8 +122,9 @@ export function ScheduleSheet({
     }),
     [scheduleItem, workflowName]
   )
+  const oneOff = scheduleItem?.run_at !== undefined
   const form = useForm<WorkflowScheduleFormValues>({
-    resolver: scheduleResolver,
+    resolver: oneOff ? oneOffResolver : scheduleResolver,
     values: initialValues,
   })
   const {
@@ -151,7 +154,7 @@ export function ScheduleSheet({
     async (_, values) => {
       const result = await saveWorkflowScheduleAction(agentName, {
         ...values,
-        suspend: scheduleItem?.suspend,
+        run_at: scheduleItem?.run_at,
       })
       if (result.success) {
         toast.success(isUpdate ? "Schedule updated" : "Schedule created")
@@ -289,7 +292,10 @@ export function ScheduleSheet({
                       aria-describedby="schedule-cron-error"
                     />
                     <FieldDescription>
-                      {describeCron(field.value) ?? "Enter a 5-field cron expression."}
+                      {describeCron(field.value) ??
+                        (oneOff && !field.value
+                          ? `${describeTiming(scheduleItem)}. Enter a cron expression to make it recurring.`
+                          : "Enter a 5-field cron expression.")}
                     </FieldDescription>
                     {fieldState.invalid ? (
                       <FieldError errors={[fieldState.error]} id="schedule-cron-error" />

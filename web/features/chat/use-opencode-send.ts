@@ -2,6 +2,7 @@
 
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import type { ProviderModelItem } from "@/data/types"
+import { guessTimeZone } from "@/lib/format"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import {
   listChatInputs,
@@ -208,6 +209,7 @@ export function useOpencodeSend(
                 agent: input.agent,
                 variant,
                 model: { modelID: model.modelID, providerID: model.providerID },
+                time_zone: guessTimeZone(),
               },
             },
           }

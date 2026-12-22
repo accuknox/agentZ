@@ -28,6 +28,10 @@ spec:
       jsonPath: .spec.schedule
       name: Schedule
       type: string
+    - description: When a one-off schedule runs
+      jsonPath: .spec.runAt
+      name: Run At
+      type: date
     - description: Whether the schedule is suspended
       jsonPath: .spec.suspend
       name: Suspended
@@ -91,6 +95,12 @@ spec:
               inputs:
                 description: Inputs contains execution inputs copied into each WorkflowRun.
                 x-kubernetes-preserve-unknown-fields: true
+              runAt:
+                description: |-
+                  RunAt makes the schedule one-off: it runs once at this time and then
+                  completes.
+                format: date-time
+                type: string
               schedule:
                 description: Schedule is the Cron expression evaluated by Kubernetes CronJobs.
                 minLength: 1
@@ -127,9 +137,11 @@ spec:
                 type: string
             required:
             - agentName
-            - schedule
             - workflowName
             type: object
+            x-kubernetes-validations:
+            - message: set exactly one of schedule and runAt
+              rule: has(self.schedule) != has(self.runAt)
           status:
             description: status defines the observed state of WorkflowSchedule.
             properties:
@@ -200,6 +212,27 @@ spec:
                 type: string
               lastScheduledAt:
                 description: LastScheduledAt is the latest time Kubernetes scheduled a Job.
+                format: date-time
+                type: string
+              missedThrough:
+                description: |-
+                  MissedThrough is the time up to which missed ticks are recorded as
+                  skipped runs. A spec change moves it to the change, so ticks skipped by
+                  an edit or while paused are not reported.
+                format: date-time
+                type: string
+              observation:
+                description: |-
+                  Observation is what the newest run that recorded one found. Each later
+                  run compares against it.
+                type: string
+              observationKey:
+                description: |-
+                  ObservationKey identifies the workflow definition and inputs of the run
+                  that recorded Observation. A run doing other work gets no baseline.
+                type: string
+              observedAt:
+                description: ObservedAt is when the run that recorded Observation finished.
                 format: date-time
                 type: string
               observedGeneration:

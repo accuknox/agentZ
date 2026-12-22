@@ -64,8 +64,10 @@ func (v *Validator) validateSchedule(ctx context.Context, schedule *agentzv1alph
 	var fields field.ErrorList
 	gk := schedule.GroupVersionKind().GroupKind()
 	specPath := field.NewPath("spec")
-	if err := workflow.ValidateCronSchedule(schedule.Spec.Schedule); err != nil {
-		fields = append(fields, field.Invalid(specPath.Child("schedule"), schedule.Spec.Schedule, err.Error()))
+	if schedule.Spec.RunAt == nil {
+		if err := workflow.ValidateCronSchedule(schedule.Spec.Schedule); err != nil {
+			fields = append(fields, field.Invalid(specPath.Child("schedule"), schedule.Spec.Schedule, err.Error()))
+		}
 	}
 	if err := workflow.ValidateTimeZone(schedule.Spec.TimeZone); err != nil {
 		fields = append(fields, field.Invalid(specPath.Child("timeZone"), schedule.Spec.TimeZone, err.Error()))

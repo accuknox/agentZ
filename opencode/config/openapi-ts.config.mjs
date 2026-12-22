@@ -31,6 +31,7 @@ const config = {
           "POST /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel",
           "POST /api/agent/{agentName}/steps/{scope}/{scopeId}/receive",
           "POST /api/workflow/{agentName}/{workflowName}/schedule",
+          "POST /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}/run",
           "PUT /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}",
         ],
       },

@@ -63,6 +63,11 @@ spec:
                 minLength: 1
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
+              baseline:
+                description: |-
+                  Baseline is the schedule's observation when this run was created, which
+                  the run compares against.
+                type: string
               definition:
                 description: Definition freezes the workflow graph the run executes, captured at creation.
                 x-kubernetes-preserve-unknown-fields: true
@@ -293,6 +298,11 @@ spec:
                 x-kubernetes-list-map-keys:
                 - name
                 x-kubernetes-list-type: map
+              observation:
+                description: |-
+                  Observation is what a succeeded scheduled run found, for the schedule's
+                  next run to compare against.
+                type: string
               observedGeneration:
                 description: ObservedGeneration is the latest reconciled generation.
                 format: int64
@@ -326,6 +336,11 @@ spec:
                   queue. The timeout excludes the time since then.
                 format: date-time
                 type: string
+              quiet:
+                description: |-
+                  Quiet marks a succeeded scheduled run that found nothing to report. Its
+                  result is not delivered.
+                type: boolean
               resumes:
                 description: |-
                   Resumes holds the OpenCode message ids, oldest first, of the messages that

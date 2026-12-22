@@ -758,7 +758,8 @@ func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, err = h.reconcile()
-	timedOut := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && run.Status.Message == "workflow run timed out before it started"
+	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+	timedOut := failed && strings.HasPrefix(run.Status.Message, "The run did not start within its")
 	if err != nil || !timedOut {
 		t.Fatalf("status = %+v, err = %v, want a timeout before the start", run.Status, err)
 	}
@@ -1204,5 +1205,63 @@ func TestDeletedSessionFailsRun(t *testing.T) {
 				t.Fatalf("session abort pending: %v", run.Status.Conditions)
 			}
 		})
+	}
+}
+
+// TestSkippedRunEndsWithItsReason ends a run recorded for a skipped tick as
+// Failed with reason Skipped, without starting a session, and keeps its
+// message current as its streak grows.
+func TestSkippedRunEndsWithItsReason(t *testing.T) {
+	t.Parallel()
+	reason := "Skipped this run because the previous run, digest-1, was still going when it was due."
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{
+		Name:        "run",
+		Annotations: map[string]string{agentzv1alpha1.WorkflowRunAnnotationSkipped: reason},
+	}})
+	run := h.mustReconcile()
+	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonSkipped {
+		t.Fatalf("phase %q, conditions %v", run.Status.Phase, run.Status.Conditions)
+	}
+	if run.Status.Message != reason || run.Status.SessionID != "" || len(h.agent.created) != 0 {
+		t.Fatalf("message %q, session %q", run.Status.Message, run.Status.SessionID)
+	}
+
+	// Later ticks of the streak extend the ended run's message.
+	later := "Later runs due up to Mon 21 Dec 11:00 UTC were skipped too."
+	run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkippedLater] = later
+	if err := h.cluster.Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if run = h.mustReconcile(); run.Status.Message != reason+" "+later {
+		t.Fatalf("message %q", run.Status.Message)
+	}
+}
+
+// TestScheduledRunPromptCarriesBaseline shows a scheduled run what the
+// previous run observed, so the run itself decides whether anything changed.
+func TestScheduledRunPromptCarriesBaseline(t *testing.T) {
+	t.Parallel()
+	prompt := func(run *agentzv1alpha1.WorkflowRun) string {
+		t.Helper()
+		request, err := buildPromptRequest(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return request.Text
+	}
+	run := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "digest-1"}}
+	if manual := prompt(run); strings.Contains(manual, "observation") {
+		t.Fatalf("manual run prompt mentions observations:\n%s", manual)
+	}
+	run.Spec.ScheduleRef = &corev1.LocalObjectReference{Name: "digest"}
+	first := prompt(run)
+	if !strings.Contains(first, "this run sets the baseline") || strings.Contains(first, "quiet true") {
+		t.Fatalf("first scheduled run prompt:\n%s", first)
+	}
+	run.Spec.Baseline = "newest issue #77012"
+	later := prompt(run)
+	if !strings.Contains(later, "\n\nnewest issue #77012\n\n") || !strings.Contains(later, "quiet true") {
+		t.Fatalf("later scheduled run prompt:\n%s", later)
 	}
 }

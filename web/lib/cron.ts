@@ -42,6 +42,35 @@ export function describeCron(expression: string, timeZone?: string): string | un
   return frequency && capitalize([frequency, days.tail].filter(Boolean).join(" "))
 }
 
+/**
+ * describeTiming says when a schedule runs: its cron expression as a sentence,
+ * or the one time a one-off schedule runs, in the schedule's time zone.
+ */
+export function describeTiming({
+  schedule,
+  run_at,
+  time_zone: timeZone = "UTC",
+}: {
+  schedule?: string
+  run_at?: string
+  time_zone?: string
+}) {
+  if (run_at) {
+    const at = new Date(run_at).toLocaleString("en-GB", {
+      timeZone,
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+    return `Once on ${at} ${timeZone}`
+  }
+  return schedule ? (describeCron(schedule, timeZone) ?? schedule) : ""
+}
+
 const capitalize = (sentence: string) => sentence.charAt(0).toUpperCase() + sentence.slice(1)
 
 function describeFrequency(minutes: Field, hours: Field) {

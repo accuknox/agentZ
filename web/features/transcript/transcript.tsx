@@ -22,7 +22,7 @@ import {
 import { ChatMessage, MessageResponse } from "@/components/ai-elements/message"
 import { CopyButton } from "@/components/interior/copy-button"
 import { RelativeDateTime } from "@/components/relative-date-time"
-import { Status, statuses } from "@/components/status"
+import { runStatus, Status, statuses } from "@/components/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Separator } from "@/components/ui/separator"
@@ -600,7 +600,7 @@ function RunSummary({
       data-testid="run-line"
       data-status={run.status}
     >
-      <Status {...statuses.run[run.status]} className="text-xs text-foreground" />
+      <Status {...runStatus(run)} className="text-xs text-foreground" />
       <span aria-hidden="true">·</span>
       <span className="font-medium text-foreground">{run.workflow_name}</span>
       {stage ? (

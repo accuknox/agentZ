@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { describeCron } from "./cron"
+import { describeCron, describeTiming } from "./cron"
 
 test("describeCron reads common schedules as a sentence", () => {
   for (const [expression, description] of Object.entries({
@@ -36,4 +36,15 @@ test("describeCron leaves schedules it cannot say plainly to the expression", ()
   for (const expression of ["5,35 9-17 * * 1-5", "0 9 1 * 1", "0 9 * * 1#2", "0 9 * *"]) {
     assert.equal(describeCron(expression), undefined, expression)
   }
+})
+
+test("describeTiming says a one-off schedule's time in its time zone", () => {
+  assert.equal(
+    describeTiming({ run_at: "2026-12-22T11:30:00Z", time_zone: "Asia/Kolkata" }),
+    "Once on Tue, 22 Dec 2026, 17:00 Asia/Kolkata"
+  )
+  assert.equal(
+    describeTiming({ schedule: "0 9 * * 1", time_zone: "Europe/Berlin" }),
+    "Mondays at 09:00 Europe/Berlin"
+  )
 })

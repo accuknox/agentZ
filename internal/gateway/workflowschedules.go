@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,7 +32,7 @@ func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	fields := workflow.ValidateScheduleCreateRequest(agentName, workflowName, &req)
+	fields := workflow.ValidateScheduleCreateRequest(agentName, workflowName, &req, time.Now())
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
@@ -195,6 +196,7 @@ func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 }
 
 // UpdateWorkflowSchedule handles PUT /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}.
+// It changes only the fields the request gives.
 func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, scheduleName gatewayapi.WorkflowScheduleName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
@@ -214,7 +216,7 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	fields := workflow.ValidateScheduleUpdateRequest(agentName, workflowName, scheduleName, &req)
+	fields := workflow.ValidateScheduleUpdateRequest(agentName, workflowName, scheduleName, &req, time.Now())
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, invalidRequest(fields...))
 		return
@@ -232,14 +234,16 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	fields, err = workflow.ValidateScheduleInputs(r.Context(), tx, ns, agentName, workflowName, req.Inputs)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	if len(fields) > 0 {
-		apiutil.WriteError(w, r, invalidRequest(fields...))
-		return
+	if req.Inputs != nil {
+		fields, err = workflow.ValidateScheduleInputs(r.Context(), tx, ns, agentName, workflowName, req.Inputs)
+		if err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
+		if len(fields) > 0 {
+			apiutil.WriteError(w, r, invalidRequest(fields...))
+			return
+		}
 	}
 
 	delivery, release, bindingErr := s.workflowDelivery(r.Context(), agentName, req.Delivery)
@@ -255,6 +259,10 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 				"update workflow schedule not found",
 				apierrors.NewNotFound(agentzv1alpha1.Resource("workflowschedule"), scheduleName),
 			))
+			return
+		}
+		if errors.Is(err, workflow.ErrRunAtPassed) {
+			apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: "run_at", Message: err.Error()}))
 			return
 		}
 		apiutil.WriteError(w, r, mapKubeHTTPError("update workflow schedule", err))

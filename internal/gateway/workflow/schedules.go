@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/robfig/cron/v3"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -27,33 +27,39 @@ import (
 // ErrScheduleAgentMismatch reports a schedule outside the requested agent or workflow.
 var ErrScheduleAgentMismatch = errors.New("workflow schedule agent mismatch")
 
-const defaultRunsHistoryLimit int32 = 3
+// ErrRunAtPassed reports resuming a one-off schedule whose time passed while
+// it was paused.
+var ErrRunAtPassed = errors.New("run_at passed while the schedule was paused; give a new run_at to resume it")
+
+const (
+	defaultRunsHistoryLimit int32 = 3
+	defaultTimeoutSeconds   int32 = 3600
+)
 
 // ValidateScheduleCreateRequest trims and validates a new schedule definition.
-func ValidateScheduleCreateRequest(agtName, wfName string, req *gatewayapi.CreateWorkflowScheduleRequest) []gatewayapi.FieldError {
+func ValidateScheduleCreateRequest(agtName, wfName string, req *gatewayapi.CreateWorkflowScheduleRequest, now time.Time) []gatewayapi.FieldError {
 	req.Name = strings.TrimSpace(req.Name)
-	req.Schedule = strings.TrimSpace(req.Schedule)
-	if req.TimeZone != nil {
-		timeZone := strings.TrimSpace(*req.TimeZone)
-		req.TimeZone = nil
-		if timeZone != "" {
-			req.TimeZone = &timeZone
-		}
+	req.Schedule = trimmed(req.Schedule)
+	req.TimeZone = trimmed(req.TimeZone)
+	fields := validateScheduleRequest(agtName, wfName, req.Name, req.Schedule, req.RunAt, req.TimeZone, now)
+	if req.Schedule == nil && req.RunAt == nil {
+		fields = append(fields, gatewayapi.FieldError{Field: "schedule", Message: "give schedule or run_at"})
 	}
-	return validateScheduleRequest(agtName, wfName, req.Name, req.Schedule, req.TimeZone)
+	return fields
 }
 
-// ValidateScheduleUpdateRequest trims and validates a replacement schedule.
-func ValidateScheduleUpdateRequest(agtName, wfName, name string, req *gatewayapi.UpdateWorkflowScheduleRequest) []gatewayapi.FieldError {
-	req.Schedule = strings.TrimSpace(req.Schedule)
-	if req.TimeZone != nil {
-		timeZone := strings.TrimSpace(*req.TimeZone)
-		req.TimeZone = nil
-		if timeZone != "" {
-			req.TimeZone = &timeZone
-		}
+// ValidateScheduleUpdateRequest trims and validates the fields an update changes.
+func ValidateScheduleUpdateRequest(agtName, wfName, name string, req *gatewayapi.UpdateWorkflowScheduleRequest, now time.Time) []gatewayapi.FieldError {
+	req.Schedule = trimmed(req.Schedule)
+	req.TimeZone = trimmed(req.TimeZone)
+	return validateScheduleRequest(agtName, wfName, name, req.Schedule, req.RunAt, req.TimeZone, now)
+}
+
+func trimmed(value *string) *string {
+	if value == nil || strings.TrimSpace(*value) == "" {
+		return nil
 	}
-	return validateScheduleRequest(agtName, wfName, name, req.Schedule, req.TimeZone)
+	return new(strings.TrimSpace(*value))
 }
 
 // ValidateScheduleLookup checks the names identifying a schedule.
@@ -122,24 +128,9 @@ func ValidateRunInputs(ctx context.Context, db workflowdb.DBTX, tenantNamespace,
 
 // CreateSchedule stores a schedule owned by its agent and returns the stored object.
 func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, req gatewayapi.CreateWorkflowScheduleRequest, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowSchedule, error) {
-	spec := gatewayapi.UpdateWorkflowScheduleRequest{
-		Schedule:                   req.Schedule,
-		TimeZone:                   req.TimeZone,
-		Inputs:                     req.Inputs,
-		TimeoutSeconds:             req.TimeoutSeconds,
-		Suspend:                    req.Suspend,
-		SuccessfulRunsHistoryLimit: req.SuccessfulRunsHistoryLimit,
-		FailedRunsHistoryLimit:     req.FailedRunsHistoryLimit,
-	}
-
-	inputsJSON, err := json.Marshal(spec.Inputs)
-	if err != nil {
-		return gatewayapi.WorkflowSchedule{}, err
-	}
-
 	agt := &agentzv1alpha1.Agent{}
 	agtKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
-	err = k8sClient.Get(ctx, agtKey, agt)
+	err := k8sClient.Get(ctx, agtKey, agt)
 	if err != nil {
 		return gatewayapi.WorkflowSchedule{}, fmt.Errorf("get agent %q: %w", agtName, err)
 	}
@@ -156,9 +147,29 @@ func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 				*metav1.NewControllerRef(agt, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent")),
 			},
 		},
+		Spec: agentzv1alpha1.WorkflowScheduleSpec{
+			AgentName:                  agtName,
+			WorkflowName:               wfName,
+			Delivery:                   delivery,
+			Inputs:                     apiextensionsv1.JSON{Raw: []byte("null")},
+			TimeoutSeconds:             defaultTimeoutSeconds,
+			SuccessfulRunsHistoryLimit: new(defaultRunsHistoryLimit),
+			FailedRunsHistoryLimit:     new(defaultRunsHistoryLimit),
+		},
 	}
-	applyScheduleSpec(&schedule.Spec, agtName, wfName, spec, inputsJSON)
-	schedule.Spec.Delivery = delivery
+	err = applyScheduleSpec(&schedule.Spec, gatewayapi.UpdateWorkflowScheduleRequest{
+		Schedule:                   req.Schedule,
+		RunAt:                      req.RunAt,
+		TimeZone:                   req.TimeZone,
+		Inputs:                     req.Inputs,
+		TimeoutSeconds:             req.TimeoutSeconds,
+		Suspend:                    req.Suspend,
+		SuccessfulRunsHistoryLimit: req.SuccessfulRunsHistoryLimit,
+		FailedRunsHistoryLimit:     req.FailedRunsHistoryLimit,
+	})
+	if err != nil {
+		return gatewayapi.WorkflowSchedule{}, err
+	}
 
 	if err := k8sClient.Create(ctx, schedule); err != nil {
 		return gatewayapi.WorkflowSchedule{}, err
@@ -203,7 +214,7 @@ func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName
 		case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortWorkflowName:
 			order = cmp.Compare(a.WorkflowName, b.WorkflowName)
 		case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortSchedule:
-			order = cmp.Compare(a.Schedule, b.Schedule)
+			order = cmp.Compare(ptr.Deref(a.Schedule, ""), ptr.Deref(b.Schedule, ""))
 		case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortCreatedAt:
 			order = a.CreatedAt.Compare(b.CreatedAt)
 		default:
@@ -240,24 +251,12 @@ func NextRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, desti
 			AgentName:    schedule.Spec.AgentName,
 			WorkflowName: schedule.Spec.WorkflowName,
 		}
-		at, soonest := nextRun(schedule), next[key]
+		at, soonest := inputworkflow.NextRun(schedule, time.Now()), next[key]
 		if at != nil && (soonest == nil || at.Before(*soonest)) {
 			next[key] = at
 		}
 	}
 	return next, nil
-}
-
-// nextRun is when a schedule fires next, or nil when it is suspended or unparsable.
-// Kubernetes CronJobs parse with cron.ParseStandard and default to UTC.
-func nextRun(schedule *agentzv1alpha1.WorkflowSchedule) *time.Time {
-	cronSchedule, cronErr := cron.ParseStandard(schedule.Spec.Schedule)
-	location, locationErr := time.LoadLocation(schedule.Spec.TimeZone)
-	if schedule.Spec.Suspend || cronErr != nil || locationErr != nil {
-		return nil
-	}
-	next := cronSchedule.Next(time.Now().In(location))
-	return &next
 }
 
 // DeleteSchedule removes a schedule after checking its agent and workflow scope.
@@ -273,17 +272,13 @@ func DeleteSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 	return k8sClient.Delete(ctx, schedule)
 }
 
-// UpdateSchedule replaces a schedule specification, retrying concurrent updates.
+// UpdateSchedule changes the fields req gives and keeps the rest, retrying
+// concurrent updates.
 func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, name string, req gatewayapi.UpdateWorkflowScheduleRequest, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowSchedule, error) {
 	current := &agentzv1alpha1.WorkflowSchedule{}
 	key := ctrlclient.ObjectKey{Name: name, Namespace: ns}
 
-	inputsJSON, err := json.Marshal(req.Inputs)
-	if err != nil {
-		return gatewayapi.WorkflowSchedule{}, err
-	}
-
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := k8sClient.Get(ctx, key, current); err != nil {
 			return err
 		}
@@ -292,7 +287,14 @@ func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 			return ErrScheduleAgentMismatch
 		}
 
-		applyScheduleSpec(&current.Spec, agtName, wfName, req, inputsJSON)
+		resuming := current.Spec.Suspend && req.Suspend != nil && !*req.Suspend
+		if err := applyScheduleSpec(&current.Spec, req); err != nil {
+			return err
+		}
+		runAt, last := current.Spec.RunAt, current.Status.LastScheduledAt
+		if resuming && runAt != nil && !runAt.After(time.Now()) && (last == nil || last.Before(runAt)) {
+			return ErrRunAtPassed
+		}
 		if delivery != nil {
 			current.Spec.Delivery = delivery
 		}
@@ -323,15 +325,20 @@ func scheduleViewFromCRD(schedule *agentzv1alpha1.WorkflowSchedule) (gatewayapi.
 		Name:           schedule.Name,
 		AgentName:      schedule.Spec.AgentName,
 		WorkflowName:   schedule.Spec.WorkflowName,
-		Schedule:       schedule.Spec.Schedule,
 		Inputs:         &inputs,
 		TimeoutSeconds: schedule.Spec.TimeoutSeconds,
 		Suspend:        schedule.Spec.Suspend,
-		NextRunAt:      nextRun(schedule),
+		NextRunAt:      inputworkflow.NextRun(schedule, time.Now()),
 		CreatedAt:      schedule.CreationTimestamp.Time,
 	}
 	if schedule.Spec.Delivery != nil {
 		view.Delivery = &gatewayapi.WorkflowDelivery{SessionId: schedule.Spec.Delivery.SessionID}
+	}
+	if schedule.Spec.Schedule != "" {
+		view.Schedule = &schedule.Spec.Schedule
+	}
+	if schedule.Spec.RunAt != nil {
+		view.RunAt = &schedule.Spec.RunAt.Time
 	}
 	if schedule.Spec.TimeZone != "" {
 		view.TimeZone = &schedule.Spec.TimeZone
@@ -345,19 +352,26 @@ func scheduleViewFromCRD(schedule *agentzv1alpha1.WorkflowSchedule) (gatewayapi.
 	return view, nil
 }
 
-func validateScheduleRequest(agtName, wfName, name, schedule string, timeZone *string) []gatewayapi.FieldError {
+func validateScheduleRequest(agtName, wfName, name string, schedule *string, runAt *time.Time, timeZone *string, now time.Time) []gatewayapi.FieldError {
 	fields := make([]gatewayapi.FieldError, 0, 5)
 	fields = append(fields, validateScheduleDNSLabel("agentName", agtName)...)
 	fields = append(fields, validateScheduleDNSLabel("workflowName", wfName)...)
 	fields = append(fields, validateScheduleDNSLabel("scheduleName", name)...)
-	if schedule == "" {
-		fields = append(fields, gatewayapi.FieldError{Field: "schedule", Message: "required"})
+	if schedule != nil && runAt != nil {
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "run_at",
+			Message: "give schedule or run_at, not both",
+		})
 	}
-	if schedule != "" {
-		err := inputworkflow.ValidateCronSchedule(schedule)
+	if schedule != nil {
+		err := inputworkflow.ValidateCronSchedule(*schedule)
 		if err != nil {
 			fields = append(fields, gatewayapi.FieldError{Field: "schedule", Message: err.Error()})
 		}
+	}
+	if runAt != nil && !runAt.After(now) {
+		message := fmt.Sprintf("must be in the future; it is now %s", now.UTC().Format(time.RFC3339))
+		fields = append(fields, gatewayapi.FieldError{Field: "run_at", Message: message})
 	}
 	if timeZone != nil {
 		err := inputworkflow.ValidateTimeZone(*timeZone)
@@ -368,33 +382,47 @@ func validateScheduleRequest(agtName, wfName, name, schedule string, timeZone *s
 	return fields
 }
 
-// applyScheduleSpec writes the schedule fields of req to spec. Delivery is
-// bound separately.
-func applyScheduleSpec(spec *agentzv1alpha1.WorkflowScheduleSpec, agtName, wfName string, req gatewayapi.UpdateWorkflowScheduleRequest, inputsJSON []byte) {
-	spec.AgentName = agtName
-	spec.WorkflowName = wfName
-	spec.Schedule = req.Schedule
-	spec.TimeZone = ""
+// applyScheduleSpec writes the fields req gives to spec and keeps the rest.
+// Delivery is bound separately.
+func applyScheduleSpec(spec *agentzv1alpha1.WorkflowScheduleSpec, req gatewayapi.UpdateWorkflowScheduleRequest) error {
+	if req.Schedule != nil {
+		spec.Schedule = *req.Schedule
+		spec.RunAt = nil
+	}
+	if req.RunAt != nil {
+		spec.RunAt = &metav1.Time{Time: *req.RunAt}
+		spec.Schedule = ""
+	}
 	if req.TimeZone != nil {
 		spec.TimeZone = *req.TimeZone
 	}
-	spec.Inputs = apiextensionsv1.JSON{Raw: inputsJSON}
-	spec.TimeoutSeconds = req.TimeoutSeconds
-	spec.Suspend = false
+	if req.Inputs != nil {
+		raw, err := json.Marshal(req.Inputs)
+		if err != nil {
+			return err
+		}
+		spec.Inputs = apiextensionsv1.JSON{Raw: raw}
+	}
+	if req.TimeoutSeconds != nil {
+		spec.TimeoutSeconds = *req.TimeoutSeconds
+	}
 	if req.Suspend != nil {
 		spec.Suspend = *req.Suspend
 	}
-	spec.SuccessfulRunsHistoryLimit = req.SuccessfulRunsHistoryLimit
-	if spec.SuccessfulRunsHistoryLimit != nil && *spec.SuccessfulRunsHistoryLimit == 0 {
-		value := defaultRunsHistoryLimit
-		spec.SuccessfulRunsHistoryLimit = &value
+	if req.SuccessfulRunsHistoryLimit != nil {
+		spec.SuccessfulRunsHistoryLimit = historyLimit(*req.SuccessfulRunsHistoryLimit)
 	}
+	if req.FailedRunsHistoryLimit != nil {
+		spec.FailedRunsHistoryLimit = historyLimit(*req.FailedRunsHistoryLimit)
+	}
+	return nil
+}
 
-	spec.FailedRunsHistoryLimit = req.FailedRunsHistoryLimit
-	if spec.FailedRunsHistoryLimit != nil && *spec.FailedRunsHistoryLimit == 0 {
-		value := defaultRunsHistoryLimit
-		spec.FailedRunsHistoryLimit = &value
+func historyLimit(limit int32) *int32 {
+	if limit == 0 {
+		return new(defaultRunsHistoryLimit)
 	}
+	return new(limit)
 }
 
 func validateScheduleDNSLabel(fieldName, value string) []gatewayapi.FieldError {

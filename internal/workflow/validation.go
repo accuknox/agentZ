@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -32,6 +33,9 @@ func ValidateTimeZone(name string) error {
 		return nil
 	}
 
+	if name == "Local" {
+		return errors.New("invalid time zone: Local is this server's zone; give an IANA name such as Asia/Kolkata")
+	}
 	_, err := time.LoadLocation(name)
 	if err != nil {
 		return fmt.Errorf("invalid time zone: %w", err)

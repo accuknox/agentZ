@@ -83,6 +83,7 @@ const reasonLabels: Partial<Record<WorkflowRunReason, string>> = {
   TimedOut: "Timed out",
   Canceled: "Canceled",
   GatewayError: "Gateway error",
+  Skipped: "Skipped",
 }
 
 const kindPlurals: Record<StepKind, string> = { script: "scripts", subagent: "sub-agents" }
@@ -190,6 +191,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
   if (run.status === "Running" && state.batches.size && !counts.Running)
     activity = counts.Queued ? "waiting-for-capacity" : "planning"
   let detail = run.reason === run.status ? undefined : reasonLabels[run.reason]
+  if (run.quiet) detail = "No change"
   if (activity) detail = activityLabels[activity]
 
   // Historical runs from before definitions were frozen carry one without

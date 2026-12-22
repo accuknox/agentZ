@@ -196,10 +196,11 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		return nil
 	}
 	if outcome == "" || outcome == gatewaydb.ChatBackgroundOutcomeFailed {
-		message := "The agent could not process the results."
+		message := "The agent hit an error while reporting these results."
 		if outcome == "" {
-			message = "The agent did not confirm processing the results. They will not be sent again automatically."
+			message = "The agent stopped before it finished reporting these results, and they will not be sent again."
 		}
+		message += " Open them from here, or ask the agent to report them again."
 		_, err = s.db.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
 			Error: message,

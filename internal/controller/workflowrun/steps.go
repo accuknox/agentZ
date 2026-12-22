@@ -58,7 +58,7 @@ func timedOut(run *agentzv1alpha1.WorkflowRun) string {
 	now := time.Now()
 	if status.StartedAt == nil {
 		if now.Sub(run.CreationTimestamp.Time) > timeout {
-			return "workflow run timed out before it started"
+			return fmt.Sprintf("The run did not start within its %ds timeout, usually because its agent was busy or waking up. Run it again, or raise the timeout.", run.Spec.TimeoutSeconds)
 		}
 		return ""
 	}
@@ -67,7 +67,7 @@ func timedOut(run *agentzv1alpha1.WorkflowRun) string {
 		queued += now.Sub(status.QueuedSince.Time)
 	}
 	if now.Sub(status.StartedAt.Time)-queued > timeout {
-		return "workflow run timed out"
+		return fmt.Sprintf("The run did not finish within its %ds timeout. Raise the timeout, or give each run less to do.", run.Spec.TimeoutSeconds)
 	}
 	return ""
 }

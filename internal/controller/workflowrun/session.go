@@ -64,6 +64,8 @@ type promptTemplateData struct {
 	Directory    string
 	InputsJSON   string
 	Definition   string
+	Scheduled    bool
+	Baseline     string
 }
 
 // Runs of one Agent share its home, so each run session works in its own
@@ -402,6 +404,8 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 		Directory:    path.Join(agentHome, runDirectory(run)),
 		InputsJSON:   inputs,
 		Definition:   string(run.Spec.Definition.Raw),
+		Scheduled:    run.Spec.ScheduleRef != nil,
+		Baseline:     run.Spec.Baseline,
 	})
 	if err != nil {
 		return gatewayapi.SessionPromptJSONRequestBody{}, fmt.Errorf("render session prompt: %w", err)

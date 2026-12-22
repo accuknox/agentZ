@@ -49,7 +49,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { RelativeDateTime } from "@/components/ui/table"
 import { Status, statuses } from "@/components/status"
-import { describeCron } from "@/lib/cron"
+import { describeTiming } from "@/lib/cron"
 import { cn } from "@/lib/utils"
 import type {
   TriggerWorkflowRunActionState,
@@ -165,7 +165,7 @@ export function ScheduleTriggersTable({
             <span
               className={cn("truncate text-xs text-muted-foreground", whileHidden(layout.schedule))}
             >
-              {describeCron(original.schedule, original.time_zone ?? "UTC") ?? original.schedule}
+              {describeTiming(original)}
               {original.next_run_at ? (
                 <>
                   {" · "}
@@ -272,9 +272,10 @@ export function ScheduleTriggersTableSkeleton() {
   )
 }
 
-function ScheduleDescription({ schedule, time_zone, suspend }: WorkflowSchedule) {
-  const description = describeCron(schedule, time_zone ?? "UTC")
-  if (!description) return <span className="font-mono text-sm">{schedule}</span>
+function ScheduleDescription({ schedule, run_at, time_zone, suspend }: WorkflowSchedule) {
+  const description = describeTiming({ schedule, run_at, time_zone })
+  if (!schedule) return <span className="truncate">{description}</span>
+  if (description === schedule) return <span className="font-mono text-sm">{schedule}</span>
   return (
     <span className={cn("flex min-w-0 flex-col", suspend && "text-muted-foreground")}>
       <span className="truncate">{description}</span>

@@ -1,4 +1,7 @@
-Workflow {{.Spec.WorkflowName}} run {{.Name}} ended with status {{.Status.Phase}}.
+Workflow {{.Spec.WorkflowName}} run {{.Name}}
+{{- with .Spec.ScheduleRef}} of schedule {{.Name}}{{end}} ended with status {{.Status.Phase}}
+{{- if and .Reason (ne .Reason (print .Status.Phase))}} ({{.Reason}}){{end}}.
+{{- if and .Spec.ScheduleRef (not .Spec.Baseline) (eq .Status.Phase "Succeeded")}} It had no earlier result to compare against, so it set the baseline later runs compare against.{{end}}
 {{- if .Status.SessionID}} Execution session: {{.Status.SessionID}}.
 {{- else}} It never started an execution session.
 {{- end}}

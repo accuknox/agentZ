@@ -13,10 +13,10 @@ export function NavSessionsSkeleton({
   coding: boolean
 }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-tour="loading-chats">
+    <div className="flex min-h-48 flex-1 flex-col" data-tour="loading-chats">
       <div
         aria-hidden="true"
-        className="flex shrink-0 items-center gap-1 px-(--sidebar-content-inset) pb-1"
+        className="flex shrink-0 items-center gap-1 border-t border-sidebar-border px-(--sidebar-content-inset) pt-2 pb-1"
       >
         <div className="flex h-8 min-w-0 flex-1 items-center gap-2 px-2">
           <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" />
@@ -117,7 +117,7 @@ export function SessionCardSkeleton({
         aria-hidden
         className="flex h-10 min-w-0 list-none items-center gap-2 px-(--sidebar-row-content-inset)"
       >
-        <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" />
+        <Skeleton className="size-5 shrink-0 rounded-sm bg-sidebar-border" />
         <div className="flex h-5 min-w-0 flex-1 items-center">
           <Skeleton className="h-3 w-4/5 bg-sidebar-border" />
         </div>
@@ -133,7 +133,7 @@ export function SessionCardSkeleton({
         )}
       >
         <div className="flex h-5 min-w-0 items-center gap-1.5">
-          {showAgent ? <Skeleton className="size-4 shrink-0 rounded-sm bg-sidebar-border" /> : null}
+          {showAgent ? <Skeleton className="size-5 shrink-0 rounded-sm bg-sidebar-border" /> : null}
           <div className="min-w-0 flex-1">
             {showAgent ? <Skeleton className="h-3 w-16 bg-sidebar-border" /> : null}
           </div>

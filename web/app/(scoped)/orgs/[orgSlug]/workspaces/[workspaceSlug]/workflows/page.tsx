@@ -4,7 +4,8 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { notFound } from "next/navigation"
 import { Suspense, type ReactNode } from "react"
-import { Lock } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Lock, SquarePen } from "lucide-react"
 import * as z from "zod"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { AgentAvatar } from "@/components/interior/agent-presence"
@@ -52,7 +53,8 @@ async function Workflows({ params, searchParams }: Props) {
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type === "coding") notFound()
   const workspaceId = scope.workspace.id
-  const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
+  const workspacePath =
+    `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}` as const
   const { agent_name } = searchSchema.parse(search)
   const [agents, result] = await Promise.all([
     listAllAgentsCachedQuery(workspaceId),
@@ -64,9 +66,12 @@ async function Workflows({ params, searchParams }: Props) {
   const empty = agent_name
     ? {
         title: `${agent_name} has no workflows`,
-        description: "Ask this agent in chat to create one, or show all agents.",
+        description: "Ask this agent to turn a recurring task into a workflow, or show all agents.",
       }
-    : { title: "No workflows yet", description: "Ask an agent in chat to create a workflow." }
+    : {
+        title: "No workflows yet",
+        description: "Try asking an agent to turn a weekly report into a workflow.",
+      }
 
   return (
     <>
@@ -154,7 +159,28 @@ async function Workflows({ params, searchParams }: Props) {
           )}
         </WorkflowsTable>
       ) : (
-        <AdministrationState kind="empty" {...empty} />
+        <AdministrationState
+          kind="empty"
+          {...empty}
+          actions={
+            agents.agents.some(
+              (agent) => agent.capabilities.use && (!agent_name || agent.name === agent_name)
+            ) ? (
+              <Button asChild>
+                <Link
+                  prefetch={false}
+                  href={{
+                    pathname: `${workspacePath}/sessions/new`,
+                    query: agent_name ? { agent: agent_name } : undefined,
+                  }}
+                >
+                  <SquarePen />
+                  Start a chat
+                </Link>
+              </Button>
+            ) : undefined
+          }
+        />
       )}
     </>
   )

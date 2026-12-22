@@ -44,7 +44,12 @@ export function ApprovalRequests({
     },
   })
 
-  const { isPending: isPermissionPending, mutateAsync: replyPermission } = useMutation({
+  const {
+    isPending: isPermissionPending,
+    variables: decision,
+    isError: permissionFailed,
+    mutate: replyPermission,
+  } = useMutation({
     mutationFn: async (decision: PermissionReply) => {
       if (!permissionRequest) throw new Error("No permission request is active")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
@@ -54,21 +59,17 @@ export function ApprovalRequests({
         decision,
       })
     },
-    onError: () => {
-      toast.error("Couldn't reply to permission", { description: "Try again in a moment." })
-    },
   })
 
   if (!permissionRequest && !formRequest) return null
 
   return (
-    <div className="flex min-h-0 flex-col">
+    <div data-chat-request="" className="flex min-h-0 flex-col overflow-y-auto overscroll-contain">
       {permissionRequest ? (
         <PermissionDock
-          onDecide={(reply) => {
-            void replyPermission(reply)
-          }}
-          pending={isPermissionPending}
+          failed={permissionFailed}
+          onDecide={replyPermission}
+          pending={isPermissionPending ? decision : undefined}
           request={permissionRequest}
         />
       ) : null}

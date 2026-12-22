@@ -1,7 +1,5 @@
 "use client"
 
-import { cn } from "@/lib/utils"
-
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
@@ -174,13 +172,7 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
         )}
         {headerActions}
       </SidebarHeader>
-      <SidebarContent
-        className={cn(
-          "overflow-x-hidden sidebar-collapsed:overflow-y-auto",
-          !settings && "overflow-y-hidden"
-        )}
-        data-tour="navigation"
-      >
+      <SidebarContent className="overflow-x-hidden overflow-y-auto" data-tour="navigation">
         {settings ? (
           <nav aria-label="Workspace settings" className="shrink-0">
             <div className="mx-2 my-2 flex h-9 items-center gap-2 px-2 sidebar-collapsed:hidden">

@@ -11,7 +11,7 @@ import {
   whileHidden,
 } from "@/components/admin-data-grid"
 import Link from "next/link"
-import { MoreHorizontal, Pencil, Settings, Trash2 } from "lucide-react"
+import { MessageCircle, MoreHorizontal, Pencil, Settings, Trash2 } from "lucide-react"
 import type { Agent, Sandbox, Skill } from "@/lib/gateway/client"
 import { AgentDialog } from "./agent-dialog"
 import { Status, statuses } from "@/components/status"
@@ -64,7 +64,7 @@ export const agentColumns: ColumnDef<AdminTableFeatures, Agent>[] = [
 
       return (
         <span className="flex min-w-0 items-center gap-2">
-          <AgentAvatar appearance={agent.appearance} size={20} />
+          <AgentAvatar appearance={agent.appearance} size={28} />
           <span className="flex min-w-0 flex-col">
             <span className="truncate font-medium">{agent.name}</span>
             <RelativeDateTime
@@ -124,6 +124,17 @@ function AgentActions({ row }: CellContext<AdminTableFeatures, Agent, unknown>) 
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
+          {agent.capabilities.use && (
+            <DropdownMenuItem asChild>
+              <Link
+                prefetch={false}
+                href={`${actionScope.workspacePath}/sessions/new?agent=${encodeURIComponent(agent.name)}`}
+              >
+                <MessageCircle />
+                New chat
+              </Link>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem asChild>
             <Link href={`${actionScope.workspacePath}/agents/${encodeURIComponent(agent.name)}`}>
               <Settings />

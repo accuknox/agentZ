@@ -28,24 +28,71 @@
 .bot [data-part="body"] {
   transform-origin: 50% 88%;
 }
-.bot[data-mascot="slinky"][data-state="working"] [data-part="body"] {
-  transform-origin: 50% 100%;
+.bot[data-state="thinking"] [data-part="body"] {
+  rotate: -5deg;
+}
+.bot[data-state="thinking"] [data-part="face"] {
+  translate: 5px -3px;
+}
+.bot[data-state="thinking"] [data-part="near"] {
+  scale: 1 0.48;
+}
+.bot[data-state="working"] [data-part="body"] {
+  scale: 1 0.92;
+  rotate: 3deg;
+}
+.bot[data-state="working"] [data-part="face"] {
+  translate: 2px 4px;
+  scale: 1 0.7;
+}
+.bot[data-state="waiting"] [data-part="body"] {
+  rotate: -8deg;
 }
 .bot[data-state="waiting"] [data-part="face"] {
-  transform: translate(-0.21px, -0.14px);
+  translate: var(--center-gaze) 0;
+  scale: 1.12;
+}
+.bot[data-state="waking"] [data-part="face"] {
+  scale: 1 0.56;
+}
+.bot[data-state="waking"] [data-part="body"] {
+  scale: 1 0.91;
+}
+.bot[data-state="starting"] [data-part="body"] {
+  scale: 0.98 1.04;
+}
+.bot[data-state="unwell"] [data-part="body"] {
+  rotate: -7deg;
+  scale: 1 0.87;
 }
 .bot[data-running="false"] + :global(.activity-shimmer) {
   animation-play-state: paused;
 }
-.bot[data-state="waking"] [data-part="body"] {
-  transform: translateY(0.35px) scale(1.005, 0.99);
-}
-.bot[data-state="waking"] [data-part="eyelid"] {
-  transform: scaleY(0.62);
-}
-.bot[data-state="starting"] [data-part="eyelid"] {
-  transform: scaleY(0.85);
-}
-.bot[data-state="unwell"] [data-part="body"] {
-  transform: translateY(1px) rotate(-8deg) scale(1.015, 0.975);
+
+@media (prefers-reduced-motion: no-preference) {
+  .bot[data-state] :is([data-part="body"], [data-part="face"], [data-part="near"]) {
+    transition:
+      translate 150ms ease-out,
+      rotate 240ms ease-out,
+      scale 200ms ease-out;
+  }
+  .bot[data-interactive] {
+    --settle: linear(0, 0.32 12%, 0.85 28%, 1.08 43%, 1.045 56%, 0.99 76%, 1);
+  }
+  .bot[data-interactive] [data-part="gesture"] {
+    transform-box: view-box;
+    transform-origin: 50% 80%;
+    rotate: calc(var(--look-x, 0) * 9deg);
+    transition:
+      rotate 320ms var(--settle),
+      scale 360ms var(--settle);
+  }
+  .bot[data-interactive] [data-part="gaze"] {
+    translate: calc(var(--look-x, 0) * 11px) calc(var(--look-y, 0) * 6px);
+    transition: translate 175ms cubic-bezier(0.15, 0.8, 0.25, 1);
+  }
+  .bot[data-interactive]:active [data-part="gesture"] {
+    scale: 1.04 0.84;
+    transition-duration: 85ms;
+  }
 }

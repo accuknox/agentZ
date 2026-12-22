@@ -41,6 +41,7 @@ import (
 	"github.com/accuknox/agentz/internal/gwreq"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/scope"
+	"github.com/accuknox/agentz/internal/tool"
 	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -216,8 +217,10 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		current.Status.Message = ""
 		const reason = agentzv1alpha1.WorkflowRunReasonSessionRunning
 		const message = "workflow run is executing"
-		current.Status.SetCondition(ctrlutil.Condition(run.Generation, agentzv1alpha1.WorkflowRunConditionReady, metav1.ConditionFalse, reason, message))
-		current.Status.SetCondition(ctrlutil.Condition(run.Generation, agentzv1alpha1.WorkflowRunConditionProgressing, metav1.ConditionTrue, reason, message))
+		ready := ctrlutil.Condition(run.Generation, agentzv1alpha1.WorkflowRunConditionReady, metav1.ConditionFalse, reason, message)
+		current.Status.SetCondition(ready)
+		progressing := ctrlutil.Condition(run.Generation, agentzv1alpha1.WorkflowRunConditionProgressing, metav1.ConditionTrue, reason, message)
+		current.Status.SetCondition(progressing)
 		if err := r.Status().Patch(ctx, current, patch); err != nil {
 			return err
 		}
@@ -420,10 +423,10 @@ func promptID(run *agentzv1alpha1.WorkflowRun) string {
 // on top of its Agent's rules. Each rule names a v2 tool (the rule's
 // Permission), a resource pattern and an effect. The last matching rule wins.
 func sessionPermissions(refs []agentzv1alpha1.MCPConnectionRef) gatewayapi.OpencodePermissionRuleset {
-	rule := func(tool string, effect gatewayapi.OpencodePermissionEffect) gatewayapi.OpencodePermissionRule {
-		return gatewayapi.OpencodePermissionRule{Action: tool, Resource: "*", Effect: effect}
+	rule := func(action string, effect gatewayapi.OpencodePermissionEffect) gatewayapi.OpencodePermissionRule {
+		return gatewayapi.OpencodePermissionRule{Action: action, Resource: "*", Effect: effect}
 	}
-	consent := mcp.ConsentActions(refs)
+	consent := append(mcp.ConsentActions(refs), tool.DeletionActions()...)
 	rules := make(gatewayapi.OpencodePermissionRuleset, 0, 5+len(consent))
 	rules = append(rules,
 		rule("question", gatewayapi.Deny),

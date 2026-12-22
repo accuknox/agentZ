@@ -263,8 +263,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	general := envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
 	var skills gatewayapi.OpencodePermissionRuleset
 	if !general {
-		creators := []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"}
-		for _, name := range creators {
+		for _, name := range skill.GeneralOnly() {
 			skills = append(skills, deny("skill", name))
 		}
 	}
@@ -342,7 +341,11 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	for _, name := range disabled {
 		cfg.Permissions = append(cfg.Permissions, deny(name, "*"))
 	}
-	for _, action := range mcp.ConsentActions(envCfg.MCPRefs) {
+	consent := mcp.ConsentActions(envCfg.MCPRefs)
+	if general {
+		consent = append(consent, tool.DeletionActions()...)
+	}
+	for _, action := range consent {
 		cfg.Permissions = append(cfg.Permissions, gatewayapi.OpencodePermissionRule{
 			Action:   action,
 			Resource: "*",

@@ -49,6 +49,7 @@ type PromptInputItem = PromptInputFile & { id: string }
 interface AttachmentsContext {
   files: PromptInputItem[]
   add: (files: File[] | FileList) => void
+  skills: RefObject<string[] | undefined>
   remove: (id: string) => void
   openFileDialog: () => void
 }
@@ -74,6 +75,7 @@ export const usePromptInputAttachments = () => {
 export interface PromptInputMessage {
   requestID?: string
   text: string
+  skills?: string[]
   files: PromptInputFile[]
 }
 
@@ -143,6 +145,7 @@ export const PromptInput = ({
   )
   const [isDraggingFiles, setIsDraggingFiles] = useState(false)
   const filesRef = useRef(items)
+  const skills = useRef(initialMessage?.skills)
 
   const replaceItems = useCallback((next: PromptInputItem[]) => {
     filesRef.current = next
@@ -204,6 +207,7 @@ export const PromptInput = ({
   const setMessage = useCallback(
     (message: PromptInputMessage) => {
       requestID.current = message.requestID ?? uuidv4()
+      skills.current = message.skills
       const next = message.files.map((file) => ({
         ...file,
         id: nanoid(),
@@ -230,7 +234,7 @@ export const PromptInput = ({
   const reportItems = useEffectEvent((files: PromptInputItem[]) => {
     if (!formRef.current) return
     const text = formRef.current.querySelector("textarea")?.value ?? ""
-    onMessageChange?.({ requestID: requestID.current, text, files })
+    onMessageChange?.({ requestID: requestID.current, text, files, skills: skills.current })
   })
   useEffect(() => {
     reportItems(items)
@@ -243,6 +247,7 @@ export const PromptInput = ({
       getMessage: () => ({
         requestID: requestID.current,
         text: formRef.current?.querySelector("textarea")?.value ?? "",
+        skills: skills.current,
         files: filesRef.current,
       }),
     }
@@ -323,6 +328,7 @@ export const PromptInput = ({
   const attachmentsCtx = useMemo<AttachmentsContext>(
     () => ({
       add,
+      skills,
       files: items,
       openFileDialog,
       remove,
@@ -347,10 +353,15 @@ export const PromptInput = ({
       const message = {
         requestID: submittedID,
         text,
+        skills: skills.current,
         files: submitted.map(({ id: _id, ...file }) => file),
       }
       if (clearOnSubmit) {
-        if (textarea) textarea.value = ""
+        skills.current = undefined
+        if (textarea) {
+          textarea.value = ""
+          if (message.skills) textarea.dispatchEvent(new Event("input", { bubbles: true }))
+        }
         setHasText(false)
         replaceItems([])
         onMessageChange?.({ requestID: requestID.current, text: "", files: [] })
@@ -411,6 +422,7 @@ export const PromptInput = ({
               onMessageChange?.({
                 requestID: requestID.current,
                 text,
+                skills: skills.current,
                 files: filesRef.current,
               })
             }}

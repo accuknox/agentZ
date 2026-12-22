@@ -156,7 +156,7 @@ export function useAgentReadiness(
       : observed
   // Whether it opened asleep is read from the live status, never a stale initial one.
   useWakeWhenOpened(readiness, wake, wakeOnOpen && agent !== undefined)
-  return { readiness, wake, wakePending }
+  return { agent, readiness, wake, wakePending }
 }
 
 /**
@@ -199,7 +199,7 @@ export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, e
 }
 
 // Observe existing watches. Organization views must not open a stream per workspace.
-export function useAgentSnapshot(name: string, workspaceId: string) {
+function useAgentSnapshot(name: string, workspaceId: string) {
   const watch = useQuery({
     ...watchAgentsQueryOptions(workspaceId),
     enabled: false,

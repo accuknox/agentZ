@@ -28,8 +28,13 @@ import {
   useRef,
   useState,
 } from "react"
-import { toast } from "sonner"
-import { sessionDrafts, useSessionDraft, type SessionDraft } from "./drafts"
+import {
+  recoverMessage,
+  sessionDrafts,
+  useSessionDraft,
+  withDraftLock,
+  type SessionDraft,
+} from "./drafts"
 import dynamic from "next/dynamic"
 import type { SelectedPromptAttachment } from "./prompt-attachment-dialog"
 
@@ -43,7 +48,7 @@ export function ChatPromptInput({
   ...props
 }: Omit<ComponentProps<typeof PromptInput>, "onSubmitError"> & {
   draftKey: QueryKey
-  savedDraft?: Pick<SessionDraft, "id" | "scope" | "agentName" | "sessionID">
+  savedDraft?: Pick<SessionDraft, "id" | "scope" | "agentName">
 }) {
   const queryClient = useQueryClient()
   const draftID = savedDraft?.id
@@ -58,6 +63,7 @@ export function ChatPromptInput({
       sessionDrafts.update(stored.scope, stored.id, { message: current })
       return
     }
+    if (current?.requestID && current.requestID === stored.message.requestID) return
     controllerRef?.current?.setMessage(stored.message)
     queryClient.setQueryData(draftKey, stored.message)
   })
@@ -124,25 +130,11 @@ export function ChatPromptInput({
         if (savedDraft && hydrated.current)
           sessionDrafts.update(savedDraft.scope, savedDraft.id, { message })
       }}
-      onSubmit={async (message, event, delivery) => {
-        if (!savedDraft || savedDraft.sessionID) return props.onSubmit(message, event, delivery)
-        // Hold the native browser lock through acknowledgement. Another tab
-        // must not create a second native session for the same local draft.
-        return navigator.locks.request(
-          `agentz-draft:${JSON.stringify([savedDraft.scope, savedDraft.id])}`,
-          { ifAvailable: true },
-          async (lock) => {
-            if (!lock) {
-              const error = new Error("This draft is being sent in another tab")
-              toast.error(error.message)
-              throw error
-            }
-            if (props.clearOnSubmit !== false)
-              sessionDrafts.update(savedDraft.scope, savedDraft.id, { submission: message })
-            await props.onSubmit(message, event, delivery)
-            sessionDrafts.update(savedDraft.scope, savedDraft.id, { submission: undefined })
-          }
-        )
+      onSubmit={(message, event, delivery) => {
+        const submit = () => Promise.resolve(props.onSubmit(message, event, delivery))
+        return savedDraft && props.clearOnSubmit === false
+          ? withDraftLock(savedDraft, submit)
+          : submit()
       }}
       onSubmitError={(message) => {
         if (savedDraft && !sessionDrafts.get(savedDraft.scope, savedDraft.id)) return
@@ -150,11 +142,8 @@ export function ChatPromptInput({
           // Logout and deletion remove the draft. A late failure must not
           // recreate private state after either boundary.
           if (!current) return
-          const untouched = !current.text && !current.files.length
           const restored: ChatDraft = {
-            requestID: untouched ? message.requestID : current.requestID,
-            text: [message.text, current.text].filter(Boolean).join("\n\n"),
-            files: [...message.files, ...current.files],
+            ...recoverMessage(message, current),
             restore: true,
           }
           if (savedDraft)

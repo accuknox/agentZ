@@ -7964,6 +7964,11 @@ components:
           type: array
           maxItems: 3
           items: {$ref: '#/components/schemas/ChatAttachment'}
+        skills:
+          type: array
+          description: OpenCode skill IDs selected for this message.
+          uniqueItems: true
+          items: {type: string, minLength: 1}
         model:
           type: object
           additionalProperties: false

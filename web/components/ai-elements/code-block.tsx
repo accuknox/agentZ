@@ -3,9 +3,10 @@
 import { cn } from "@/lib/utils"
 import type { CSSProperties, HTMLAttributes } from "react"
 import { memo, useEffect, useMemo, useState } from "react"
-import type { BundledLanguage, BundledTheme, HighlighterGeneric, ThemedToken } from "shiki"
+import type { BundledLanguage, ThemedToken } from "shiki"
+import type { createCodeHighlight } from "./code-highlight"
 
-const TokenSpan = ({ token }: { token: ThemedToken }) => {
+function renderToken(token: ThemedToken, index: number) {
   const fontStyle = token.fontStyle ?? 0
   const style: CSSProperties = {
     backgroundColor: token.bgColor,
@@ -17,7 +18,11 @@ const TokenSpan = ({ token }: { token: ThemedToken }) => {
   }
 
   return (
-    <span className="dark:bg-(--shiki-dark-bg)! dark:text-(--shiki-dark)!" style={style}>
+    <span
+      key={index}
+      className="dark:bg-(--shiki-dark-bg)! dark:text-(--shiki-dark)!"
+      style={style}
+    >
       {token.content}
     </span>
   )
@@ -27,172 +32,79 @@ type CodeBlockProps = HTMLAttributes<HTMLDivElement> & {
   code: string
   language: BundledLanguage
   showLineNumbers?: boolean
+  streaming?: boolean
 }
 
-interface TokenizedCode {
-  tokens: ThemedToken[][]
-  fg: string
-  bg: string
-}
+type CodeHighlight = Awaited<ReturnType<typeof createCodeHighlight>>
 
-const highlighterCache = new Map<
-  string,
-  Promise<HighlighterGeneric<BundledLanguage, BundledTheme>>
->()
-
-const tokensCache = new Map<string, Promise<TokenizedCode>>()
-
-const getHighlighter = (
-  language: BundledLanguage
-): Promise<HighlighterGeneric<BundledLanguage, BundledTheme>> => {
-  const cached = highlighterCache.get(language)
-  if (cached) {
-    return cached
-  }
-
-  const highlighterPromise = import("shiki").then(({ createHighlighter }) =>
-    createHighlighter({
-      langs: [language],
-      themes: ["github-light", "github-dark"],
-    })
+const CodeLine = memo(function CodeLine({
+  line,
+  showLineNumbers,
+}: {
+  line: ThemedToken[] | string
+  showLineNumbers: boolean
+}) {
+  return (
+    <span
+      className={
+        showLineNumbers
+          ? "block before:mr-4 before:inline-block before:w-8 before:text-right before:font-mono before:text-muted-foreground/50 before:content-[counter(line)] before:select-none before:[counter-increment:line]"
+          : "block"
+      }
+    >
+      {line.length === 0 ? "\n" : typeof line === "string" ? line : line.map(renderToken)}
+    </span>
   )
+})
 
-  highlighterCache.set(language, highlighterPromise)
-  return highlighterPromise
-}
+const CodeBlockContent = ({
+  code,
+  language,
+  streaming,
+  showLineNumbers,
+}: Required<Pick<CodeBlockProps, "code" | "language" | "streaming" | "showLineNumbers">>) => {
+  const [loaded, setLoaded] = useState<{ language: BundledLanguage; renderer: CodeHighlight }>()
 
-const createRawTokens = (code: string): TokenizedCode => {
-  let offset = 0
-  const tokens = code.split("\n").map((line) => {
-    const lineOffset = offset
-    offset += line.length + 1
-    return line === ""
-      ? []
-      : [
-          {
-            color: "inherit",
-            content: line,
-            offset: lineOffset,
-          },
-        ]
-  })
-
-  return {
-    bg: "transparent",
-    fg: "inherit",
-    tokens,
-  }
-}
-
-const highlightCode = (code: string, language: BundledLanguage): Promise<TokenizedCode> => {
-  const key = JSON.stringify([language, code])
-  const cached = tokensCache.get(key)
-  if (cached) {
-    return cached
-  }
-
-  const tokenized = getHighlighter(language).then((highlighter) => {
-    const lang = highlighter.getLoadedLanguages().includes(language) ? language : "text"
-    const result = highlighter.codeToTokens(code, {
-      lang,
-      themes: {
-        dark: "github-dark",
-        light: "github-light",
-      },
-    })
-    return {
-      bg: result.bg ?? "transparent",
-      fg: result.fg ?? "inherit",
-      tokens: result.tokens,
+  useEffect(() => {
+    let cancelled = false
+    let renderer: CodeHighlight | undefined
+    import("./code-highlight")
+      .then(({ createCodeHighlight }) => createCodeHighlight(language))
+      .then((result) => {
+        if (cancelled) return
+        renderer = result
+        setLoaded({ language, renderer })
+      })
+      .catch((error) => console.error("Failed to load highlighter:", error))
+    return () => {
+      cancelled = true
+      renderer?.dispose?.()
     }
-  })
-  tokensCache.set(key, tokenized)
-  tokenized.catch(() => tokensCache.delete(key))
-  return tokenized
-}
+  }, [language])
 
-const CodeBlockBody = memo(
-  ({ tokenized, showLineNumbers }: { tokenized: TokenizedCode; showLineNumbers: boolean }) => {
-    const preStyle = useMemo(
-      () => ({
-        backgroundColor: tokenized.bg,
-        color: tokenized.fg,
-      }),
-      [tokenized.bg, tokenized.fg]
-    )
+  const lines = useMemo(() => {
+    if (loaded?.language !== language) return code.split("\n")
+    try {
+      return loaded.renderer.highlight(code, streaming)
+    } catch {
+      return code.split("\n")
+    }
+  }, [code, language, loaded, streaming])
 
-    return (
-      <pre
-        className="m-0 p-4 text-sm dark:bg-(--shiki-dark-bg)! dark:text-(--shiki-dark)!"
-        style={preStyle}
-      >
+  return (
+    <div className="relative max-w-full overflow-auto">
+      <pre className="m-0 p-4 text-sm">
         <code
           className={cn(
             "font-mono text-sm",
             showLineNumbers && "[counter-increment:line_0] [counter-reset:line]"
           )}
         >
-          {tokenized.tokens.map((line, lineIndex) => (
-            <span
-              key={`line-${lineIndex}`}
-              className={
-                showLineNumbers
-                  ? "block before:mr-4 before:inline-block before:w-8 before:text-right before:font-mono before:text-muted-foreground/50 before:content-[counter(line)] before:select-none before:[counter-increment:line]"
-                  : "block"
-              }
-            >
-              {line.length === 0
-                ? "\n"
-                : line.map((token, tokenIndex) => (
-                    <TokenSpan key={`line-${lineIndex}-${tokenIndex}`} token={token} />
-                  ))}
-            </span>
+          {lines.map((line, lineIndex) => (
+            <CodeLine key={lineIndex} line={line} showLineNumbers={showLineNumbers} />
           ))}
         </code>
       </pre>
-    )
-  },
-  (prevProps, nextProps) =>
-    prevProps.tokenized === nextProps.tokenized &&
-    prevProps.showLineNumbers === nextProps.showLineNumbers
-)
-
-CodeBlockBody.displayName = "CodeBlockBody"
-
-const CodeBlockContent = ({
-  code,
-  language,
-  showLineNumbers = false,
-}: {
-  code: string
-  language: BundledLanguage
-  showLineNumbers?: boolean
-}) => {
-  const rawTokens = useMemo(() => createRawTokens(code), [code])
-  const [highlighted, setHighlighted] = useState<{
-    code: string
-    language: BundledLanguage
-    tokens: TokenizedCode
-  } | null>(null)
-
-  useEffect(() => {
-    let cancelled = false
-    highlightCode(code, language)
-      .then((tokens) => {
-        if (!cancelled) setHighlighted({ code, language, tokens })
-      })
-      .catch((error) => console.error("Failed to highlight code:", error))
-    return () => {
-      cancelled = true
-    }
-  }, [code, language])
-
-  const tokenized =
-    highlighted?.code === code && highlighted.language === language ? highlighted.tokens : rawTokens
-
-  return (
-    <div className="relative max-w-full overflow-auto">
-      <CodeBlockBody showLineNumbers={showLineNumbers} tokenized={tokenized} />
     </div>
   )
 }
@@ -201,21 +113,25 @@ export const CodeBlock = ({
   code,
   language,
   showLineNumbers = false,
+  streaming = false,
   className,
   children,
-  style,
   ...props
 }: CodeBlockProps) => (
   <div
     className={cn(
-      "group relative w-full overflow-hidden rounded-md border bg-background text-foreground",
+      "group relative w-full overflow-hidden rounded-md border bg-background text-foreground contain-content",
       className
     )}
     data-language={language}
-    style={{ containIntrinsicSize: "auto 200px", contentVisibility: "auto", ...style }}
     {...props}
   >
     {children}
-    <CodeBlockContent code={code} language={language} showLineNumbers={showLineNumbers} />
+    <CodeBlockContent
+      streaming={streaming}
+      code={code}
+      language={language}
+      showLineNumbers={showLineNumbers}
+    />
   </div>
 )

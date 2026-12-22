@@ -16,6 +16,12 @@ import (
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
+// DeletionActions names the permission checks issued by the deletion tools.
+// Workflow and schedule tools skip the check for an explicit deletion request.
+func DeletionActions() []string {
+	return []string{"delete_workflows", "delete_workflow_schedule", "dashboard.delete"}
+}
+
 // BrowserMutations lists browser actions that require execution mode.
 func BrowserMutations() []string {
 	return []string{

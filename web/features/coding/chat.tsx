@@ -6,8 +6,8 @@ import { useRouter } from "@bprogress/next/app"
 import { useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { authClient } from "@/lib/auth-client"
-import { ChatShell } from "@/features/chat/chat-shell"
-import { Spinner } from "@/components/ui/spinner"
+import { ChatShell, ChatSkeleton } from "@/features/chat/chat-shell"
+import type { ChatAgent } from "@/features/chat/agent-picker"
 import { opencodeErrorMessage } from "@/lib/opencode/errors"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
@@ -27,14 +27,14 @@ import type { WorkspacePath } from "@/data/types"
 export function CodingChat({
   project,
   greetingIndex,
-  agentNames,
+  initialAgents,
   chatPreferences,
   workspaceId,
   workspacePath,
 }: {
   project: CodingProject
   greetingIndex: number
-  agentNames: string[]
+  initialAgents: ChatAgent[]
   chatPreferences: ChatSessionPreference
   workspaceId: string
   workspacePath: WorkspacePath
@@ -55,6 +55,7 @@ export function CodingChat({
   const promotedDraft = id === promoted?.id || pathname === promotedPath ? promoted : undefined
   const draft = savedDraft?.projectId === project.id ? savedDraft : promotedDraft
   const [ready, setReady] = useState(false)
+  const agentNames = initialAgents.map((agent) => agent.name)
   const selected =
     [
       search.get("agent"),
@@ -115,22 +116,14 @@ export function CodingChat({
         </AlertDescription>
       </Alert>
     )
-  if (!ready || !draft)
-    return (
-      <div
-        role="status"
-        className="m-auto flex items-center gap-2 p-6 text-sm text-muted-foreground"
-      >
-        <Spinner /> Preparing chat…
-      </div>
-    )
+  if (!ready || !draft) return <ChatSkeleton draft coding />
   const agentName = agentNames.includes(draft.agentName) ? draft.agentName : selected
   return (
     <ChatShell
       key={draft.id}
       draftId={draft.id}
       agentName={agentName}
-      agentNames={agentNames}
+      initialAgents={initialAgents}
       chatPreferences={chatPreferences}
       title="New chat"
       projectName={project.name}

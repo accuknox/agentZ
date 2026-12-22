@@ -70,10 +70,12 @@ function PageHeaderFrame({
       ) : null}
       <div className="flex min-w-0 gap-1">
         {breadcrumb ? null : <SidebarTrigger className="mt-0.5 -ml-1.5 shrink-0" />}
-        <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div className="min-w-0">{heading}</div>
+        <div className="flex min-w-0 flex-1 flex-col gap-3 @xl:flex-row @xl:items-start @xl:justify-between">
+          <div className="max-w-full min-w-0">{heading}</div>
           {actions ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2 empty:hidden">{actions}</div>
+            <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2 empty:hidden">
+              {actions}
+            </div>
           ) : null}
         </div>
       </div>
@@ -86,6 +88,7 @@ export function AdministrationPageHeader<T extends string>({
   actions,
   crumb,
   description,
+  leading,
   meta,
   parents,
   scope,
@@ -96,6 +99,7 @@ export function AdministrationPageHeader<T extends string>({
   /** Replaces the breadcrumb's last item, which names the page by its title. */
   crumb?: ReactNode
   description?: ReactNode
+  leading?: ReactNode
   /** A line of small facts under the description, such as when something last ran. */
   meta?: ReactNode
   /** Pages above this one, broadest first. Phones drop the broadest when there are several. */
@@ -138,12 +142,15 @@ export function AdministrationPageHeader<T extends string>({
       }
       heading={
         <>
-          <h1
-            className="line-clamp-2 text-2xl font-semibold tracking-normal wrap-break-word"
-            title={title}
-          >
-            {title}
-          </h1>
+          <div className="flex items-center gap-2">
+            {leading}
+            <h1
+              className="line-clamp-2 text-2xl font-semibold tracking-normal wrap-break-word"
+              title={title}
+            >
+              {title}
+            </h1>
+          </div>
           {description ? <p className="mt-1 text-sm text-muted-foreground">{description}</p> : null}
           {meta ? (
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">{meta}</div>

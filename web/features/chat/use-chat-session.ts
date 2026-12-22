@@ -14,6 +14,7 @@ import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/r
 import { useEffect, useRef, useState } from "react"
 import { toast } from "sonner"
 import { type ChatProps } from "./chat"
+import type { ChatNotice } from "./chat-composer"
 import type { ChatScope } from "./chat-context"
 import { type ChatDraft } from "./chat-input"
 import { sessionActivityOptions, turnActivity } from "./session-activity"
@@ -25,7 +26,6 @@ export type ChatHistory = {
   messages: SessionMessageInfo[]
   session?: SessionInfo
   undelivered: string[]
-  textByPart: Record<string, string>
 }
 export type HistoryPaging = {
   hasEarlierMessages: boolean
@@ -38,24 +38,28 @@ export function useChatDraft({
   agentName,
   sessionId,
   draftId,
+  coding,
   initialMessage,
   createSession,
   onSessionCreated,
 }: ChatScope &
-  Pick<ChatProps, "draftId" | "initialMessage" | "createSession" | "onSessionCreated">) {
+  Pick<ChatProps, "draftId" | "coding" | "initialMessage" | "createSession" | "onSessionCreated">) {
   const queryClient = useQueryClient()
   const composerRef = useRef<PromptInputController | null>(null)
 
   const { data: authSession } = authClient.useSession()
-
-  const draftKey = [
-    "chatDraft",
-    workspaceId,
-    agentName,
-    authSession?.user.id,
-    sessionId ?? draftId ?? "new",
-  ]
-  const draftMessage = queryClient.getQueryData<ChatDraft>(draftKey) ?? initialMessage
+  const userID = authSession?.user.id
+  const draftID = sessionId ?? draftId
+  const draftKey = ["chatDraft", workspaceId, agentName, userID, draftID ?? "new"]
+  const scope = sessionId
+    ? `${userID}:${workspaceId}:${agentName}:${sessionId}`
+    : `${userID}:${workspaceId}`
+  const savedDraft =
+    userID && draftID && (!coding || !sessionId) ? { id: draftID, scope, agentName } : undefined
+  const draftMessage =
+    queryClient.getQueryData<ChatDraft>(draftKey) ??
+    initialMessage ??
+    (userID && draftID && !createSession ? sessionDrafts.get(scope, draftID)?.message : undefined)
 
   const promoteDraft = (id: string) => {
     // Carry unsent input into the session draft scope on promotion.
@@ -66,7 +70,11 @@ export function useChatDraft({
     }
     onSessionCreated?.(id)
   }
-  return { composerRef, user: authSession?.user, draftKey, draftMessage, promoteDraft }
+  return {
+    user: authSession?.user,
+    promoteDraft,
+    draft: { composerRef, draftKey, draftMessage, savedDraft },
+  }
 }
 
 export function useBackgroundTasks(
@@ -199,7 +207,6 @@ export function useChatHistory(
     session,
     sessionUnavailable,
     streamError,
-    textByPart,
     transcriptShown,
     waitingForSteps,
   } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, userId, {
@@ -225,47 +232,15 @@ export function useChatHistory(
   const statusShown =
     pane === "wake" || (!live && (sessionId ? transcriptShown : readiness.kind !== "unknown"))
 
-  useEffect(() => {
-    const id = `chat:${agentName}:${sessionId ?? "new"}:history-error`
-    if (!loadError || !live) return
-
-    toast.error("Couldn't load this chat", {
-      action: { label: "Retry", onClick: reload },
-      duration: Infinity,
-      id,
-    })
-    return () => {
-      toast.dismiss(id)
+  let notice: ChatNotice | undefined
+  if (live && loadError)
+    notice = { message: "Couldn’t load this chat", action: "Retry", onClick: reload }
+  else if (live && streamError)
+    notice = { message: "Live updates paused", action: "Reconnect", onClick: reconnectStream }
+  else if (retry)
+    notice = {
+      message: `Retrying turn (attempt ${retry.attempt}) · ${describeMessageError(retry.error).label}`,
     }
-  }, [agentName, live, loadError, reload, sessionId])
-
-  useEffect(() => {
-    const id = `chat:${agentName}:${sessionId ?? "new"}:stream-error`
-    if (!streamError || !live) return
-
-    toast.error("Live updates paused", {
-      action: { label: "Reconnect", onClick: reconnectStream },
-      duration: Infinity,
-      id,
-    })
-    return () => {
-      toast.dismiss(id)
-    }
-  }, [agentName, live, reconnectStream, sessionId, streamError])
-
-  useEffect(() => {
-    const id = `chat:${agentName}:${sessionId ?? "new"}:retry`
-    if (!retry) return
-
-    toast.warning(`Retrying turn (attempt ${retry.attempt})`, {
-      description: describeMessageError(retry.error).label,
-      duration: Infinity,
-      id,
-    })
-    return () => {
-      toast.dismiss(id)
-    }
-  }, [agentName, sessionId, retry])
 
   useQuery({
     ...chatSessionWatchOptions(workspaceId, threadUserId),
@@ -294,12 +269,16 @@ export function useChatHistory(
   }, [activity, agentName, live, loaded, queryClient, resolvedSessionID, session, workspaceId])
 
   return {
-    history: { session, messages, undelivered, textByPart } satisfies ChatHistory,
+    history: { session, messages, undelivered } satisfies ChatHistory,
     paging: { hasEarlierMessages, isLoadingEarlier, loadEarlier } satisfies HistoryPaging,
     requests: { permissionRequest, formRequest },
     lockedOut: Boolean(thread.data?.locked && !thread.data.is_participant),
     pane,
     statusShown,
+    notice,
+    activity,
+    completedId:
+      !activity && last?.type === "idle" && last.outcome === "succeeded" ? last.id : undefined,
     waitingReason,
     blocked,
     isBusy,

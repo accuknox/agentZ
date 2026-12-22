@@ -1,8 +1,25 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { createPortal } from "react-dom"
+import { ChatHeaderContext } from "./chat-context"
+import { useMediaQuery } from "@/hooks/use-media-query"
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuItem,
+  DropdownMenuContent,
+} from "@/components/ui/dropdown-menu"
+import { useContext, useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import dynamic from "next/dynamic"
-import { Globe, Files, Maximize2, Minimize2, PanelRightClose, type LucideIcon } from "lucide-react"
+import {
+  Globe,
+  Files,
+  PanelRight,
+  Maximize2,
+  Minimize2,
+  PanelRightClose,
+  type LucideIcon,
+} from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
 import {
   AgentStatusGlyph,
@@ -116,6 +133,23 @@ export function Workspace({
   }
   views.push(...tools)
   const active = views.find((view) => view.id === tab)
+  const toolAvailable = Boolean(active) || away
+  const header = useContext(ChatHeaderContext)
+  const compact = useMediaQuery("(width < 64rem)")
+  const overlay = docked && (compact || expanded)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  if (docked && !toolAvailable) setPanel({ tab: "files", docked: false })
+  useEffect(() => {
+    if (!overlay) return
+    const previous = compact ? trigger.current : document.activeElement
+    const frame = requestAnimationFrame(() => closeButton.current?.focus({ preventScroll: true }))
+    return () => {
+      cancelAnimationFrame(frame)
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true })
+    }
+  }, [overlay, compact])
 
   useEffect(() => {
     onPreviewerOpenChange(docked && tab === "files" && editorOpen)
@@ -142,23 +176,29 @@ export function Workspace({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
+      if (event.key === "Escape" && overlay && event.target === closeButton.current) {
+        togglePanel(tab)
+        return
+      }
       if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.code !== "KeyB") return
       event.preventDefault()
       event.stopPropagation()
-      togglePanel(tab)
+      togglePanel(toolAvailable ? tab : "files")
     }
     window.addEventListener("keydown", onKeyDown, true)
     return () => window.removeEventListener("keydown", onKeyDown, true)
-  }, [tab, togglePanel])
+  }, [tab, togglePanel, overlay, toolAvailable])
 
   return (
     <>
       <aside
         aria-label="Workspace panel"
+        data-overlay={overlay || undefined}
         className={cn(
           "min-h-0 min-w-0 shrink-0 flex-col bg-background",
           docked
-            ? "absolute inset-y-0 right-12 left-0 z-30 flex border-l lg:relative lg:inset-auto lg:z-auto lg:w-auto lg:max-w-[calc(100%-22rem)]"
+            ? "absolute inset-0 z-30 flex lg:relative lg:inset-auto lg:z-auto lg:w-auto lg:max-w-[calc(100%-22rem)] lg:border-l"
             : "contents",
           docked &&
             expanded &&
@@ -181,7 +221,7 @@ export function Workspace({
             !docked && "hidden"
           )}
         >
-          <span className="flex-1 text-sm font-semibold">{active?.label}</span>
+          <span className="flex-1 text-sm font-semibold">{active?.label ?? "Browser"}</span>
           {active?.count !== undefined ? (
             <span className="text-xs text-muted-foreground tabular-nums">
               {active.count} {active.count === 1 ? "file" : "files"}
@@ -200,6 +240,7 @@ export function Workspace({
             </Button>
           )}
           <Button
+            ref={closeButton}
             aria-label="Close workspace panel"
             title="Close workspace panel"
             size="icon-sm"
@@ -245,9 +286,47 @@ export function Workspace({
         )}
         {docked ? footer : null}
       </aside>
+      {compact &&
+        header &&
+        createPortal(
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                ref={trigger}
+                size="icon"
+                variant="ghost"
+                aria-label="Workspace tools"
+                className="relative order-last text-muted-foreground"
+              >
+                <PanelRight />
+                {!!browser.data?.tabs.length && (
+                  <span className="absolute top-1 right-1 size-2 rounded-full bg-primary" />
+                )}
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="w-48"
+              onCloseAutoFocus={(event) => {
+                if (closeButton.current?.offsetWidth) event.preventDefault()
+              }}
+            >
+              {views.map(({ id, icon: Icon, label, count }) => (
+                <DropdownMenuItem key={id} className="min-h-10" onSelect={() => togglePanel(id)}>
+                  <Icon />
+                  {label}
+                  <span className="ml-auto text-xs text-muted-foreground">
+                    {count ?? (id === "browser" && browser.data?.tabs.length ? "Active" : null)}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>,
+          header
+        )}
       <nav
         aria-label="Workspace tools"
-        className="flex w-12 shrink-0 flex-col items-center gap-1 border-l bg-sidebar py-2"
+        className="hidden w-12 shrink-0 flex-col items-center gap-1 border-l bg-sidebar py-2 lg:flex"
       >
         {views.map(({ id, label, icon: Icon, count }) => {
           const pressed = visibleTool === id

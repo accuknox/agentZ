@@ -4429,8 +4429,11 @@ type ChatInputContent struct {
 		ModelID    string `json:"modelID"`
 		ProviderID string `json:"providerID"`
 	} `json:"model"`
-	Text    string  `json:"text"`
-	Variant *string `json:"variant,omitempty"`
+
+	// Skills OpenCode skill IDs selected for this message.
+	Skills  *[]string `json:"skills,omitempty"`
+	Text    string    `json:"text"`
+	Variant *string   `json:"variant,omitempty"`
 }
 
 // ChatInputRequest defines model for ChatInputRequest.

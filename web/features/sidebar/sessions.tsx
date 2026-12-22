@@ -8,7 +8,6 @@ import dynamic from "next/dynamic"
 import {
   ChevronDown,
   Search,
-  SquarePen,
   Trash2,
   Pin,
   Users,
@@ -127,6 +126,15 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
     () => new Map(availableAgents.map((agent) => [agent.name, agent])),
     [availableAgents]
   )
+  if (!drafts)
+    return (
+      <div className="flex min-h-48 flex-1 flex-col">
+        <SessionToolbar {...toolbar} />
+        <div className="overflow-hidden px-(--sidebar-content-inset)">
+          <SessionListSkeleton groupBy={preferences.group_by} coding={workspaceType === "coding"} />
+        </div>
+      </div>
+    )
   const closeSearch = () => {
     setSearchOpen(false)
     setSearchText("")
@@ -134,7 +142,7 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
     searchTrigger.current?.focus({ preventScroll: true })
   }
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="flex min-h-48 flex-1 flex-col">
       <SessionToolbar {...toolbar} />
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain">
         {searchOpen ? (
@@ -183,14 +191,14 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
                         "group/draft relative list-none rounded-lg py-0.5 transition-colors",
                         query.get("draft") === draft.id
                           ? "bg-sidebar-accent"
-                          : "bg-primary/5 focus-within:bg-primary/10 hover:bg-primary/10 data-[state=open]:bg-primary/10"
+                          : "focus-within:bg-sidebar-accent hover:bg-sidebar-accent data-[state=open]:bg-sidebar-accent"
                       )}
                     >
                       <Link
                         prefetch={false}
                         aria-label={`Open unsent draft: ${label}`}
                         aria-current={query.get("draft") === draft.id ? "page" : undefined}
-                        className="block h-20 min-w-0 rounded-[inherit] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset) pr-8 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset"
+                        className="flex min-h-16 min-w-0 flex-col justify-center rounded-[inherit] px-(--sidebar-row-content-inset) py-(--sidebar-content-inset) pr-8 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring focus-visible:ring-inset"
                         onClick={(event) => {
                           if (
                             event.button ||
@@ -210,7 +218,9 @@ function NavSessionsContent(props: NavSessionsProps & { projectActions?: Project
                         }
                       >
                         <span className="flex h-5 items-center gap-1.5 text-xs text-sidebar-muted-foreground">
-                          <SquarePen aria-hidden className="size-3.5 shrink-0 text-primary" />
+                          <span className="font-medium text-primary">
+                            {draft.submission ? "Sending" : "Draft"}
+                          </span>
                           {draft.agentName ? (
                             <SessionAgentIcon agent={agents.get(draft.agentName)} />
                           ) : null}

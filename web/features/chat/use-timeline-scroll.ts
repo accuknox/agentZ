@@ -2,7 +2,7 @@ import { useReducedMotion } from "@/hooks/use-media-query"
 import type { LegendListProps } from "@legendapp/list/react"
 import { type LegendListRef } from "@legendapp/list/react"
 import { useQueryClient } from "@tanstack/react-query"
-import type { RefObject } from "react"
+import type { RefObject, Touch } from "react"
 import { useLayoutEffect, useMemo, useRef, useState } from "react"
 import type { ChatIdentity } from "./chat-context"
 import { sessionInfoQueryOptions } from "./use-opencode-chat"
@@ -10,6 +10,7 @@ import { sessionInfoQueryOptions } from "./use-opencode-chat"
 export type TimelineScroll = {
   timelineRef: RefObject<LegendListRef | null>
   timelineFollowing: boolean
+  reading: boolean
   reducedMotion: boolean
   initialScroll?: ChatScroll
   initialAnchorIndex: number
@@ -21,6 +22,7 @@ export type TimelineScroll = {
     | "onLoad"
     | "onWheel"
     | "onKeyDown"
+    | "onTouchStart"
     | "onTouchMove"
     | "onPointerDown"
     | "onScroll"
@@ -36,8 +38,7 @@ type ChatScroll = {
 
 export function useTimelineScroll(
   { agentName, sessionId, workspaceId, userID }: ChatIdentity,
-  timelineRows: { key: string }[],
-  showStarter: boolean
+  timelineRows: { key: string }[]
 ) {
   const queryClient = useQueryClient()
   const reducedMotion = useReducedMotion()
@@ -53,62 +54,22 @@ export function useTimelineScroll(
   const timelineHeaderHeightRef = useRef(0)
   const timelineFooterHeightRef = useRef(0)
   const followingRef = useRef(initialScroll?.atEnd ?? true)
-  const [timelineFollowing, setTimelineFollowing] = useState(initialScroll?.atEnd ?? true)
+  const [position, setPosition] = useState<"following" | "detached" | "reading">(
+    initialScroll?.atEnd === false ? "reading" : "following"
+  )
+  const touchStart = useRef<Touch | undefined>(undefined)
   const scrollFrameRef = useRef<number | undefined>(undefined)
   const releaseFollow = () => {
-    followingRef.current = false
-    setTimelineFollowing(false)
-    if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current)
+    if (!followingRef.current) return
     const node = timelineRef.current?.getScrollableNode()
+    if (!node || node.scrollHeight <= node.clientHeight) return
+    followingRef.current = false
+    setPosition("detached")
+    if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current)
     // Cancel a smooth follow before native wheel/key navigation takes over.
-    if (node) node.scrollTo({ top: node.scrollTop, behavior: "instant" })
+    node.scrollTo({ top: node.scrollTop, behavior: "instant" })
   }
 
-  const composerDock = useRef<HTMLDivElement>(null)
-  useLayoutEffect(() => {
-    const dock = composerDock.current
-    const root = dock?.parentElement
-    if (!dock || !root || showStarter) return
-    // Restore the list against its final footer inset before the first paint.
-    let height = Math.ceil(dock.getBoundingClientRect().height)
-    let publishedHeight = height
-    root.style.setProperty("--chat-composer-height", `${height}px`)
-    const publishHeight = () => {
-      // CSS owns intermediate geometry. Publish the inset once it settles.
-      const transitioning = dock
-        .getAnimations({ subtree: true })
-        .some(
-          (animation) =>
-            animation instanceof CSSTransition &&
-            animation.playState === "running" &&
-            (animation.transitionProperty === "padding-bottom" ||
-              animation.transitionProperty === "grid-template-rows")
-        )
-      if (transitioning || height === publishedHeight) return
-      if (height < publishedHeight && !followingRef.current) {
-        const node = timelineRef.current?.getScrollableNode()
-        // Keep the distance from the end when the footer shrinks, before
-        // the browser can clamp the user's small upward scroll to the end.
-        if (node) node.scrollTop -= publishedHeight - height
-      }
-      publishedHeight = height
-      root.style.setProperty("--chat-composer-height", `${height}px`)
-    }
-    const observer = new ResizeObserver(([entry]) => {
-      const box = entry?.borderBoxSize[0]
-      if (!box) return
-      height = Math.ceil(box.blockSize)
-      publishHeight()
-    })
-    observer.observe(dock)
-    dock.addEventListener("transitionend", publishHeight)
-    dock.addEventListener("transitioncancel", publishHeight)
-    return () => {
-      observer.disconnect()
-      dock.removeEventListener("transitionend", publishHeight)
-      dock.removeEventListener("transitioncancel", publishHeight)
-    }
-  }, [showStarter])
   useLayoutEffect(
     () => () => {
       if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current)
@@ -152,11 +113,7 @@ export function useTimelineScroll(
       timelineFooterHeightRef.current = footerSize
       if (!grew || !followingRef.current || !timelineLoadedRef.current) return
       // The list must measure its new footer before following it.
-      if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current)
-      scrollFrameRef.current = requestAnimationFrame(() => {
-        if (followingRef.current)
-          void timelineRef.current?.scrollToEnd({ animated: !reducedMotion })
-      })
+      follow(false)
     },
     onLoad: () => {
       timelineLoadedRef.current = true
@@ -169,7 +126,7 @@ export function useTimelineScroll(
       scrollRef.current = { offset: node.scrollTop, atEnd: followingRef.current }
     },
     onWheel: (event) => {
-      if (event.ctrlKey || event.deltaY >= 0) return
+      if (!followingRef.current || event.ctrlKey || event.deltaY >= 0) return
       const node = timelineRef.current?.getScrollableNode()
       if (!node || node.scrollHeight <= node.clientHeight) return
       // A nested code block owns wheel input while it can scroll.
@@ -196,7 +153,15 @@ export function useTimelineScroll(
         return
       if (["ArrowUp", "PageUp", "Home"].includes(event.key)) releaseFollow()
     },
-    onTouchMove: releaseFollow,
+    onTouchStart: (event) => {
+      touchStart.current = event.touches[0]
+    },
+    onTouchMove: (event) => {
+      const start = touchStart.current
+      const touch = event.touches[0]
+      if (!start || !touch || event.touches.length !== 1) return
+      if (touch.clientY - start.clientY > Math.abs(touch.clientX - start.clientX)) releaseFollow()
+    },
     onPointerDown: (event) => {
       const node = timelineRef.current?.getScrollableNode()
       if (node && event.clientX >= node.getBoundingClientRect().left + node.clientWidth)
@@ -207,43 +172,36 @@ export function useTimelineScroll(
       if (!timelineLoadedRef.current) return
       const node = timelineRef.current?.getScrollableNode()
       if (!node) return
-      const atEnd = Math.ceil(node.scrollTop + node.clientHeight) >= node.scrollHeight
+      const remaining = node.scrollHeight - node.clientHeight - node.scrollTop
       const scrolledDown = node.scrollTop > (scrollRef.current?.offset ?? node.scrollTop)
-      if (!followingRef.current && atEnd && scrolledDown) {
+      if (!followingRef.current && remaining < 1 && scrolledDown) {
         followingRef.current = true
-        setTimelineFollowing(true)
+        setPosition("following")
       }
+      // A small scroll must not be swallowed by the composer collapsing.
+      if (!followingRef.current && position !== "reading" && remaining > 48) setPosition("reading")
       scrollRef.current = { offset: node.scrollTop, atEnd: followingRef.current }
     },
   }
-  function followSubmission() {
+  function follow(animated: boolean) {
     followingRef.current = true
-    setTimelineFollowing(true)
+    setPosition("following")
     if (scrollFrameRef.current !== undefined) cancelAnimationFrame(scrollFrameRef.current)
     scrollFrameRef.current = requestAnimationFrame(() => {
-      if (followingRef.current) void timelineRef.current?.scrollToEnd({ animated: false })
-    })
-  }
-  function jumpToLatest() {
-    followingRef.current = true
-    setTimelineFollowing(true)
-    scrollFrameRef.current = requestAnimationFrame(() => {
-      void timelineRef.current?.scrollToEnd({
-        animated: !reducedMotion,
-      })
+      if (followingRef.current) void timelineRef.current?.scrollToEnd({ animated })
     })
   }
   return {
-    composerDock,
-    followSubmission,
+    followSubmission: () => follow(false),
     scroll: {
       timelineRef,
-      timelineFollowing,
+      timelineFollowing: position === "following",
+      reading: position === "reading",
       reducedMotion,
       initialScroll,
       initialAnchorIndex,
       releaseFollow,
-      jumpToLatest,
+      jumpToLatest: () => follow(!reducedMotion),
       events,
     } satisfies TimelineScroll,
   }

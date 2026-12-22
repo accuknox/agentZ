@@ -2248,6 +2248,13 @@ components:
           - modelID
           - providerID
           type: object
+        skills:
+          description: OpenCode skill IDs selected for this message.
+          items:
+            minLength: 1
+            type: string
+          type: array
+          uniqueItems: true
         text:
           maxLength: 1000000
           type: string

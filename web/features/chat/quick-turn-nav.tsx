@@ -1,18 +1,15 @@
-import { type LegendListRef } from "@legendapp/list/react"
 import { type TimelineRow } from "@/features/transcript/timeline"
 import { cn } from "@/lib/utils"
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 const markWidths = ["w-6 bg-muted-foreground/75", "w-4", "w-2.5"]
 
 export function QuickTurnNav({
-  listRef,
   rows,
-  onNavigate,
+  jump,
 }: {
-  listRef: RefObject<LegendListRef | null>
   rows: TimelineRow[]
-  onNavigate: () => void
+  jump: (index: number) => void
 }) {
   const [active, setActive] = useState<number>()
   const [viewportWidth, setViewportWidth] = useState(0)
@@ -85,17 +82,13 @@ export function QuickTurnNav({
           "absolute top-1/2 left-3 -translate-y-1/2 cursor-pointer bg-transparent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background focus-visible:outline-none",
           hitWidth > 0 ? "pointer-events-auto" : "pointer-events-none"
         )}
+        tabIndex={hitWidth > 0 ? 0 : -1}
         onBlur={() => setActive(undefined)}
         onClick={(event) => {
           const turn = turns[turnIndexAt(event.clientY, event.currentTarget)]
           if (!turn) return
 
-          onNavigate()
-          void listRef.current?.scrollToIndex({
-            animated: true,
-            index: turn.rowIndex,
-            viewOffset: 24,
-          })
+          jump(turn.rowIndex)
           event.currentTarget.blur()
         }}
         onFocus={() => setActive((current) => current ?? 0)}
@@ -117,12 +110,7 @@ export function QuickTurnNav({
           }
           if ((event.key === "Enter" || event.key === " ") && selected) {
             event.preventDefault()
-            onNavigate()
-            void listRef.current?.scrollToIndex({
-              animated: true,
-              index: selected.rowIndex,
-              viewOffset: 24,
-            })
+            jump(selected.rowIndex)
           }
         }}
         onMouseDown={(event) => event.preventDefault()}

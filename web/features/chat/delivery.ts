@@ -120,20 +120,19 @@ export function createSubmitHandler(
     if (!live) wakeOnIntent()
 
     if (delivery === "steer") followSubmission()
-    const localDraft =
+    const draft =
       !sessionId && draftId && userID
-        ? sessionDrafts.get(`${userID}:${workspaceId}`, draftId)
+        ? { scope: `${userID}:${workspaceId}`, id: draftId, submission: message }
         : undefined
+    const localDraft = draft && sessionDrafts.get(draft.scope, draft.id)
     await sendMessage({
-      draft: localDraft,
-      requestID: message.requestID,
+      ...message,
+      draft,
       delivery,
       agent: coding ? mode : undefined,
-      files: message.files,
       model: selectedModel,
       sessionID:
         sessionId ?? (localDraft?.agentName === agentName ? localDraft.sessionID : undefined),
-      text: message.text,
       variant: selectedReasoningVariant,
     })
 

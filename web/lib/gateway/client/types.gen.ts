@@ -555,6 +555,10 @@ export type ChatAttachment = {
 export type ChatInputContent = {
   text: string
   attachments: Array<ChatAttachment>
+  /**
+   * OpenCode skill IDs selected for this message.
+   */
+  skills?: Array<string>
   model: {
     modelID: string
     providerID: string

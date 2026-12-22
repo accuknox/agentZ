@@ -16,7 +16,7 @@ const textLimit = 64 << 10
 const input = z.object({
   run_name: runName,
   ref: zArtifactRef.describe(
-    'The file: { step_id, output } or { step_id, log: true } for an exact attempt, { step, output } or { step, log: true } for the latest attempt of a step name, or { upload }. A truncated result is output "result"; a subagent step\'s transcript is output "transcript".'
+    'The file: { step_id, output } or { step_id, log: true } for an exact attempt, { step, output } or { step, log: true } for the latest attempt of a step name, or { upload }. A truncated result is output "result", and a subagent step\'s transcript is output "transcript".'
   ),
   path: z
     .string()

@@ -993,7 +993,7 @@ func (s *Service) renameChatSession(w http.ResponseWriter, r *http.Request, acce
 		apiutil.WriteError(w, r, mapGatewayStoreError("rename chat", err))
 		return
 	}
-	// A busy chat must not hold up the reply; the repair pass retries.
+	// A busy chat must not hold up the reply. The repair pass retries.
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	if err := s.syncChatTitle(ctx, access, agent, session); err != nil && !agentNotReady(err) {

@@ -7,9 +7,9 @@ incomplete or contradicts its evidence, inspect the run before answering.
 
 If it failed, post a short notice: which schedule or workflow it was, the reason in plain words, and
 the one next step that fixes that cause, such as reconnecting an app, raising the timeout, spacing
-out a schedule whose runs overlap, or running it again now. Offer that step; this notice alone does
-not ask you to take it. Load the `workflow-results` skill when the final message does not show the
-cause.
+out a schedule whose runs overlap, or running it again now. Offer that step, but this notice alone
+does not ask you to take it. Load the `workflow-results` skill when the final message does not show
+the cause.
 
 Scheduled runs that find nothing to report end quietly and never arrive here. If someone here asked
 to hear about this workflow only under a condition, and this successful result does not meet it,

@@ -73,7 +73,7 @@ function sleepWithSignal(ms: number, signal?: AbortSignal | null): Promise<void>
 
 /**
  * Wraps fetch to ride out short gateway restarts. Pre-connect failures retry for
- * every method because the gateway never received the request; transient
+ * every method because the gateway never received the request. Transient
  * gateway responses and post-connect drops retry only for idempotent methods.
  */
 export function createGatewayFetch(

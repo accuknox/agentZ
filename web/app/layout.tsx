@@ -23,9 +23,9 @@ const iosevka = localFont({
     { path: "./fonts/iosevka-latin-700-normal.woff2", weight: "700", style: "normal" },
   ],
   display: "swap",
-  // Root-layout preloads apply to every route; most first paints have no monospace text.
+  // Root-layout preloads apply to every route, but most first paints have no monospace text.
   preload: false,
-  // The default Arial-metric fallback is proportional; let the CSS monospace stack cover loading.
+  // The default Arial-metric fallback is proportional, so let the CSS monospace stack cover loading.
   adjustFontFallback: false,
   variable: "--font-iosevka",
 })

@@ -293,7 +293,7 @@ func TestCredentials(t *testing.T) {
 		t.Fatalf("CredentialsForUpdate() error = %v", err)
 	}
 	if changed || record != nil {
-		t.Fatalf("CredentialsForUpdate() = %#v, %t; want nil, false", record, changed)
+		t.Fatalf("CredentialsForUpdate() = %#v, %t, want nil, false", record, changed)
 	}
 
 	bedrock.Bedrock.AuthMode = agentzv1alpha1.BedrockAuthModeBearerToken

@@ -54,7 +54,7 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
           content:
             total === 0
               ? `No matching steps in ${where(scope)}.`
-              : `No attempts after offset ${offset}; there are ${total}.`,
+              : `No attempts after offset ${offset}. There are ${total}.`,
         }
       }
       const shown = `Attempts ${offset + 1}-${offset + steps.length} of ${total} in ${where(scope)}: ${tally(steps)}.`

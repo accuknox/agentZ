@@ -27,7 +27,7 @@ import (
 
 // WorkflowRunTokenWindow bounds how long after a run ends its
 // OrchestratorTokens can still be recorded. The run's session usually settles
-// within seconds of the run's outcome; the window outlasts a slow final model
+// within seconds of the run's outcome. The window outlasts a slow final model
 // turn and controller retries, and bounds the work for one that never settles.
 const WorkflowRunTokenWindow = 5 * time.Minute
 

@@ -84,7 +84,7 @@ func assertOutsideUntouched(t *testing.T, outside string) {
 	}
 	data, err := os.ReadFile(filepath.Join(outside, "secret.txt"))
 	if err != nil || string(data) != "secret" {
-		t.Fatalf("outside secret = %q, %v; want it unchanged", data, err)
+		t.Fatalf("outside secret = %q, %v, want it unchanged", data, err)
 	}
 }
 
@@ -144,7 +144,7 @@ func TestFileRoutesStayInsideRoot(t *testing.T) {
 	}
 	info, err := os.Lstat(filepath.Join(home, "secret-link"))
 	if err != nil || !info.Mode().IsRegular() {
-		t.Fatalf("secret-link = %v, %v; want a regular file inside the root", info, err)
+		t.Fatalf("secret-link = %v, %v, want a regular file inside the root", info, err)
 	}
 	assertOutsideUntouched(t, outside)
 
@@ -188,11 +188,11 @@ func TestWriteFileRequiresCurrentVersion(t *testing.T) {
 
 	data, err := os.ReadFile(filepath.Join(home, "notes", "todo.md"))
 	if err != nil || string(data) != "second" {
-		t.Fatalf("content = %q, %v; want second", data, err)
+		t.Fatalf("content = %q, %v, want second", data, err)
 	}
 	entries, err := os.ReadDir(filepath.Join(home, "notes"))
 	if err != nil || len(entries) != 1 {
-		t.Fatalf("notes entries = %v, %v; want no leftover temporary files", entries, err)
+		t.Fatalf("notes entries = %v, %v, want no leftover temporary files", entries, err)
 	}
 }
 
@@ -232,7 +232,7 @@ func TestGitStaysInsideManagedProjects(t *testing.T) {
 	}
 	entries, err := os.ReadDir(filepath.Join(home, "notes"))
 	if err != nil || len(entries) != 0 {
-		t.Fatalf("notes entries = %v, %v; want nothing created outside Projects", entries, err)
+		t.Fatalf("notes entries = %v, %v, want nothing created outside Projects", entries, err)
 	}
 	assertOutsideUntouched(t, outside)
 

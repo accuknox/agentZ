@@ -59,7 +59,7 @@ export function SecretHostsField({
         Hosts
       </FieldLabel>
       <FieldDescription className="text-muted-foreground">
-        Add an exact host, IP address, or CIDR range. `*.` matches one subdomain label; `**.`
+        Add an exact host, IP address, or CIDR range. `*.` matches one subdomain label and `**.`
         matches any depth.
       </FieldDescription>
       <input type="hidden" name={name} value={value} readOnly />

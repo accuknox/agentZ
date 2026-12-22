@@ -17,7 +17,7 @@ func TestParseHost(t *testing.T) {
 	}
 	for raw, want := range valid {
 		if got, err := ParseHost(raw); err != nil || got != want {
-			t.Errorf("ParseHost(%q) = %+v, %v; want %+v", raw, got, err, want)
+			t.Errorf("ParseHost(%q) = %+v, %v, want %+v", raw, got, err, want)
 		}
 	}
 	invalid := map[string]string{

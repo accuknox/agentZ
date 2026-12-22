@@ -317,7 +317,7 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 					allowed = allowed && err == nil && got == types.True
 				}
 				if allowed != test.allowed {
-					t.Fatalf("allowed = %v; want %v", allowed, test.allowed)
+					t.Fatalf("allowed = %v, want %v", allowed, test.allowed)
 				}
 			})
 		}
@@ -342,7 +342,7 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		got, _, err := formCondition.Eval(map[string]any{"request": request, "llm": map[string]any{}})
 		form := slices.Contains(forms, string(operation))
 		if err != nil || (got == types.True) != form {
-			t.Fatalf("form admission for %s = %v, %v; want %v", operation, got, err, form)
+			t.Fatalf("form admission for %s = %v, %v, want %v", operation, got, err, form)
 		}
 	}
 	upload, other := conditional[0].Policy, conditional[1].Policy

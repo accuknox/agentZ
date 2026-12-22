@@ -78,7 +78,7 @@ function DisabledReason({ reason, children }: DisabledReasonProps) {
   )
 }
 
-// One observer serves every TruncatedText; tables can render hundreds.
+// One observer serves every TruncatedText because tables can render hundreds.
 const truncationListeners = new Map<Element, (truncated: boolean) => void>()
 let truncationObserver: ResizeObserver | undefined
 

@@ -51,7 +51,7 @@ export function serverCall(workspaceId?: string, organizationId?: string) {
   }
 }
 
-/** privateCall is serverCall for "use cache: private" scopes; see getPrivateOrganizationSession. */
+/** privateCall is serverCall for "use cache: private" scopes. See getPrivateOrganizationSession. */
 export function privateCall<Scope extends string | undefined>(
   workspaceId: Scope,
   organizationId?: string

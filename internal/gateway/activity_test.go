@@ -50,7 +50,7 @@ type activityCase struct {
 	dialed        bool
 }
 
-// queuedPromptCase is an Agent that cannot take a prompt yet; stopping means
+// queuedPromptCase is an Agent that cannot take a prompt yet. Stopping means
 // the Agent controller marked it asleep while it still shows ready.
 type queuedPromptCase struct {
 	agent     *agentzv1alpha1.Agent

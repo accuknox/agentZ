@@ -501,7 +501,7 @@ export default {
         name: "preview_act",
         options: { codemode: false },
         description:
-          'Act on your tab by locator="aria-ref=<ref>" from preview_snapshot, or by coordinates. To upload, click the attachment button first, then give paths without a locator to answer its file chooser; an upload locator must target an input[type=file], not the button. In coding workspaces, upload only from the session checkout or its attachments. clear=true replaces a field\'s text. Click, select, press, check and uncheck return a fresh page view, and observe=true returns one after other actions.',
+          'Act on your tab by locator="aria-ref=<ref>" from preview_snapshot, or by coordinates. To upload, click the attachment button first, then give paths without a locator to answer its file chooser. An upload locator must target an input[type=file], not the button. In coding workspaces, upload only from the session checkout or its attachments. clear=true replaces a field\'s text. Click, select, press, check and uncheck return a fresh page view, and observe=true returns one after other actions.',
         input: z.object({
           ...zBrowserRequest.pick({
             tabId: true,

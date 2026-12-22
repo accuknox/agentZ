@@ -205,7 +205,7 @@ func TestSinkIsolatesRejectedEvents(t *testing.T) {
 				s.run(ctx)
 			})
 			if !maps.Equal(store.seen, want) {
-				t.Fatalf("committed records = %v; want %v", store.seen, want)
+				t.Fatalf("committed records = %v, want %v", store.seen, want)
 			}
 			if s.stats.discarded != uint64(discarded) || s.stats.pending != 0 {
 				t.Fatalf("stats = %+v", s.stats.values())

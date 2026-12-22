@@ -221,7 +221,7 @@ config:
   tenantSinjectorClusterIssuerName: selfsigned
   # tiers defines the free, pro and max plans a Tenant names in spec.tier.
   # A custom Tenant carries its own tierSpec instead. Agents follow their
-  # Tenant's tier on every reconcile; an empty idleTimeout means always on.
+  # Tenant's tier on every reconcile. An empty idleTimeout means always on.
   tiers:
     free:
       agents:

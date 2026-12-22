@@ -123,7 +123,7 @@ export function SkillsClient(props: SkillsClientProps) {
 
 const noop = () => {}
 
-/** SkillsSkeleton holds the page while its scope resolves; Workspaces open on an Agent's mutable skills. */
+/** SkillsSkeleton holds the page while its scope resolves. Workspaces open on an Agent's mutable skills. */
 export function SkillsSkeleton({ workspace }: { workspace: boolean }) {
   return (
     <>

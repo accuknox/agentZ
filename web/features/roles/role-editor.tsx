@@ -352,7 +352,7 @@ export function RoleEditor({ data }: { data: RoleEditorData | WorkspaceRoleEdito
             <AlertTitle>Full Workspace authorization</AlertTitle>
             <AlertDescription>
               Workspace Admin grants every current and future capability in {workspace.name}. Only a
-              Superadmin can change its assignments; no one can edit its permission set.
+              Superadmin can change its assignments. No one can edit its permission set.
             </AlertDescription>
           </Alert>
         ) : null}

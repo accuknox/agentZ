@@ -199,7 +199,7 @@ export function AdminDataGrid<T extends RowData>({
           className={cn(cellProps.className, primaryOpen && "relative")}
           style={cellProps.style}
         >
-          {/* Sits beneath the content so cell controls stay usable; the row handles content clicks. */}
+          {/* Sits beneath the content so cell controls stay usable. The row handles content clicks. */}
           {primaryOpen && "href" in primaryOpen ? (
             <Link {...overlay} href={primaryOpen.href} />
           ) : null}

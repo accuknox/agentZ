@@ -56,5 +56,5 @@ Each of these is one call:
   through the `workflow-creator` skill. Either change drops the baseline, so the next run reports in
   full rather than only changes.
 - Deleting stops a schedule's runs and notifications for good, so delete only when the person asks
-  to remove it. Set `confirmed=true` only when they asked in this conversation; otherwise the tool
+  to remove it. Set `confirmed=true` only when they asked in this conversation. Otherwise the tool
   asks them.

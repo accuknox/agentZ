@@ -151,7 +151,7 @@ export const getOrganizationSession = cache(async () => {
  * getPrivateOrganizationSession is getOrganizationSession for "use cache: private" scopes.
  * React.cache does not cross those scopes, but Next.js shares this result across all of them
  * within one request and never across production requests. Private scopes cannot write
- * cookies, so this read never refreshes the session; request-scope reads keep refreshing it.
+ * cookies, so this read never refreshes the session. Request-scope reads keep refreshing it.
  */
 export async function getPrivateOrganizationSession() {
   "use cache: private"

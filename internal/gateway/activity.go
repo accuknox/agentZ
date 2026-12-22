@@ -64,7 +64,7 @@ const externalWakeWait = 2 * time.Minute
 
 // awaitAgent holds an external OpenCode client's request until its Agent can
 // serve it. Such a client has no wake call of its own, so every request but
-// its event stream wakes the Agent; an attached client that only listens
+// its event stream wakes the Agent. An attached client that only listens
 // lets its Agent sleep.
 func (s *Service) awaitAgent(ctx context.Context, namespace, agent string, wake bool) error {
 	ctx, cancel := context.WithTimeout(ctx, externalWakeWait)

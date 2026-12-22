@@ -63,7 +63,7 @@ var errReservedAddress = errors.New(
 )
 
 // CheckCIDR rejects a tenant-supplied range that lies within reserved
-// addresses. A wider range is admitted; PublicCIDRRule carves them out of it.
+// addresses. A wider range is admitted, and PublicCIDRRule carves them out of it.
 func CheckCIDR(prefix netip.Prefix) error {
 	if slices.ContainsFunc(reservedPrefixes, func(reserved netip.Prefix) bool { return within(prefix, reserved) }) {
 		return errReservedAddress

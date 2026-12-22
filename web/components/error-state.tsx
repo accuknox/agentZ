@@ -7,7 +7,7 @@ import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "@/comp
 import { StateIllustration } from "@/components/state-illustration"
 import { GoBackButton } from "@/components/go-back-button"
 
-/** ErrorState renders as server markup; only its buttons hydrate, keeping every boundary's chunk small. */
+/** ErrorState renders as server markup. Only its buttons hydrate, keeping every boundary's chunk small. */
 export function ErrorState({
   action,
   digest,

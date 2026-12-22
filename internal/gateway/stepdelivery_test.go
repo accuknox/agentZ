@@ -215,7 +215,7 @@ func TestInlineReceiptNeedsTheRecordedToolResult(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !slices.Equal(received, tc.received) || done != tc.done {
-				t.Fatalf("receipt = %v, done %t; want %v, done %t", received, done, tc.received, tc.done)
+				t.Fatalf("receipt = %v, done %t, want %v, done %t", received, done, tc.received, tc.done)
 			}
 		})
 	}

@@ -21,9 +21,9 @@ its evidence, or when someone asks for an audit.
 Go only as deep as the question needs, and say which evidence is missing or expired.
 
 1. `get_workflow_run` gives the status, each node's phase and message, what a scheduled run
-   observed, whether it stayed quiet, and the execution session. `list_workflow_runs` finds a run; a
-   prompt schedule's workflow has the schedule's name. A run without a session failed before it
-   started, so its status message is all the evidence there is.
+   observed, whether it stayed quiet, and the execution session. `list_workflow_runs` finds a run,
+   and a prompt schedule's workflow has the schedule's name. A run without a session failed before
+   it started, so its status message is all the evidence there is.
 2. `get_steps` and `artifact_get`, given the run's `run_name`, read its steps: each attempt's
    status, reason, result, exact script or prompt, log, outputs and a sub-agent step's transcript. A
    step name's latest attempt decides its node, and earlier attempts stay readable for comparison.

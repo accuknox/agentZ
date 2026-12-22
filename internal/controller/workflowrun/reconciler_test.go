@@ -608,7 +608,7 @@ func TestTokensAreRecordedOnlyWithinTheWindow(t *testing.T) {
 	})
 	result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key})
 	if err != nil || result.RequeueAfter == 0 {
-		t.Fatalf("result = %+v, %v; want a requeue while the session settles", result, err)
+		t.Fatalf("result = %+v, %v, want a requeue while the session settles", result, err)
 	}
 
 	ended = metav1.NewTime(time.Now().Add(-agentzv1alpha1.WorkflowRunTokenWindow - time.Second))
@@ -618,7 +618,7 @@ func TestTokensAreRecordedOnlyWithinTheWindow(t *testing.T) {
 	h.agent.active[run.Status.SessionID] = false
 	result, err = h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key})
 	if err != nil || result != (ctrl.Result{}) {
-		t.Fatalf("result = %+v, %v; want done after the window", result, err)
+		t.Fatalf("result = %+v, %v, want done after the window", result, err)
 	}
 	run, err = h.reconcile()
 	if err != nil {

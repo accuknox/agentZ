@@ -40,7 +40,7 @@ function parseDomain(value: string) {
 }
 
 // Mirrors networkpolicy.CheckPublicCIDR and CheckHost. The gateway remains the
-// authority; it also rejects non-ICANN names and wildcards over public suffixes.
+// authority. It also rejects non-ICANN names and wildcards over public suffixes.
 const reservedRanges = [
   "0.0.0.0/8",
   "127.0.0.0/8",

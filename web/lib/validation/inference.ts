@@ -14,7 +14,7 @@ export function isChatModel(model: Pick<InferenceModel, "endpoints">) {
   )
 }
 
-/** inferenceModelInput validates saved model metadata; only chat models need output limits and types. */
+/** inferenceModelInput validates saved model metadata. Only chat models need output limits and types. */
 export const inferenceModelInput = zInferenceModel.superRefine((model, ctx) => {
   if (!isChatModel(model)) return
   if (model.modalities.output.length === 0) {

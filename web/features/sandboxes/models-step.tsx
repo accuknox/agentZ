@@ -207,7 +207,7 @@ export function ModelsStep({
     }
   }
 
-  // One options feed both selects; display names fall back to raw IDs when a
+  // One options feed both selects. Display names fall back to raw IDs when a
   // provider or model no longer exists in the catalog (e.g. stale edit draft).
   const modelOptions: React.ReactElement[] = []
   const attachmentModelOptions: React.ReactElement[] = []

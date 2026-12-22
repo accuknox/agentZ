@@ -1215,7 +1215,7 @@ func TestInferenceTracingCallerIdentity(t *testing.T) {
 			}
 			got, _, err := program.Eval(activation)
 			if err != nil || got != types.String(want) {
-				t.Fatalf("%s %s = %v, %v; want %s", name, attribute, got, err, want)
+				t.Fatalf("%s %s = %v, %v, want %s", name, attribute, got, err, want)
 			}
 		}
 	}

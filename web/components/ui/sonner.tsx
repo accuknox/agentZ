@@ -12,7 +12,7 @@ import {
 } from "lucide-react"
 
 const toasterStyle: CSSProperties & Record<`--${string}`, string> = {
-  // Sonner's unlayered stylesheet sets its own font stack; toasts use the app's.
+  // Sonner's unlayered stylesheet sets its own font stack, but toasts use the app's.
   fontFamily: "inherit",
   "--normal-bg": "var(--popover)",
   "--normal-text": "var(--popover-foreground)",

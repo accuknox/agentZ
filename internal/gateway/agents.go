@@ -418,7 +418,7 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		deleteErr := s.kube.client.Delete(r.Context(), agt, client.Preconditions{UID: &agt.UID})
 		if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
-			err = fmt.Errorf("%w; rollback Kubernetes Agent: %v", err, deleteErr)
+			err = fmt.Errorf("%w, and rolling back the Kubernetes Agent failed: %v", err, deleteErr)
 		}
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return

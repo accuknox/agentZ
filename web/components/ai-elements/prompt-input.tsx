@@ -220,7 +220,7 @@ export const PromptInput = ({
       const textarea = formRef.current?.querySelector("textarea")
       if (textarea) {
         textarea.value = message.text
-        // The textarea is uncontrolled; a native input event re-runs its
+        // The textarea is uncontrolled, so a native input event re-runs its
         // autosize after a programmatic value change.
         textarea.dispatchEvent(new Event("input", { bubbles: true }))
         textarea.focus()

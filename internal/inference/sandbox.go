@@ -179,7 +179,7 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	formRequest := suffixes(FormOperations...)
 	// Realtime carries its model in the query of a body-less WebSocket upgrade.
 	// Repeated query models are refused rather than resolved. A native path
-	// model is llm.requestModel; a native path the backend does not route is
+	// model is llm.requestModel. A native path the backend does not route is
 	// parsed as chat, which reads the body, so any body model must pass too.
 	// Admission parses forms and checks their one model, since json() fails on
 	// a form and default() keeps that error. Go's MIME parser reads every

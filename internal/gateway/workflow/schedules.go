@@ -29,7 +29,7 @@ var ErrScheduleAgentMismatch = errors.New("workflow schedule agent mismatch")
 
 // ErrRunAtPassed reports resuming a one-off schedule whose time passed while
 // it was paused.
-var ErrRunAtPassed = errors.New("run_at passed while the schedule was paused; give a new run_at to resume it")
+var ErrRunAtPassed = errors.New("run_at passed while the schedule was paused. Give a new run_at to resume it")
 
 const (
 	defaultRunsHistoryLimit int32 = 3
@@ -370,7 +370,7 @@ func validateScheduleRequest(agtName, wfName, name string, schedule *string, run
 		}
 	}
 	if runAt != nil && !runAt.After(now) {
-		message := fmt.Sprintf("must be in the future; it is now %s", now.UTC().Format(time.RFC3339))
+		message := fmt.Sprintf("must be in the future, and it is now %s", now.UTC().Format(time.RFC3339))
 		fields = append(fields, gatewayapi.FieldError{Field: "run_at", Message: message})
 	}
 	if timeZone != nil {

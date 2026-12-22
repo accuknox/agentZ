@@ -42,7 +42,7 @@ func TestURLTarget(t *testing.T) {
 	for raw, want := range valid {
 		got, err := URLTarget(raw)
 		if err != nil || got != want {
-			t.Errorf("URLTarget(%q) = %+v, %v; want %+v", raw, got, err, want)
+			t.Errorf("URLTarget(%q) = %+v, %v, want %+v", raw, got, err, want)
 		}
 	}
 	invalid := []string{

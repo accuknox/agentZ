@@ -881,7 +881,7 @@ func TestRetryFailedWake(t *testing.T) {
 				t.Fatal("did not start the wake again after the failed pod stopped")
 			}
 
-			// The next failure would carry a later time; the test runs within a second.
+			// The next failure would carry a later time, and the test runs within a second.
 			h.retryWake("")
 			fail()
 			h.step()

@@ -52,7 +52,7 @@ func (input *DelegatedRequest) ValidateProvider(spec agentzv1alpha1.InferencePro
 		for i, operation := range operations {
 			supported[i] = string(operation)
 		}
-		return fmt.Errorf("this model supports %s; choose a supported endpoint", strings.Join(supported, ", "))
+		return fmt.Errorf("this model supports %s, so choose a supported endpoint", strings.Join(supported, ", "))
 	}
 	nativeResponses := kind == agentzv1alpha1.InferenceProviderKindOpenAI ||
 		kind == agentzv1alpha1.InferenceProviderKindAzure || kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
@@ -118,8 +118,8 @@ type inferenceFile struct {
 }
 
 // ValidateDelegated validates a delegated request for the operation of its
-// path. Native paths carry their model, and Realtime reads it from the query;
-// it has no body.
+// path. Native paths carry their model, and Realtime reads it from the query
+// because it has no body.
 func ValidateDelegated(path ModelPath, query url.Values, contentType string, body []byte) (*DelegatedRequest, error) {
 	operation := path.Operation
 	switch operation {
@@ -150,7 +150,7 @@ func ValidateDelegated(path ModelPath, query url.Values, contentType string, bod
 			return nil, errors.New("provide a valid JSON request with a model and no duplicate fields")
 		}
 		if input.Document.Type == "file" || input.Document.FileID != "" {
-			return nil, errors.New("stored provider files are unavailable; provide inline content or a URL")
+			return nil, errors.New("stored provider files are unavailable, so provide inline content or a URL")
 		}
 		return &DelegatedRequest{Model: input.Model, Stream: input.Stream, operation: operation}, nil
 	case GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict,
@@ -169,7 +169,7 @@ func ValidateDelegated(path ModelPath, query url.Values, contentType string, bod
 		for _, tool := range generation.Tools {
 			for name := range tool {
 				if name != "functionDeclarations" && name != "function_declarations" {
-					return nil, errors.New("use client-side function tools; provider hosted tools are unavailable")
+					return nil, errors.New("use client-side function tools because provider hosted tools are unavailable")
 				}
 			}
 		}
@@ -245,7 +245,7 @@ func validateNativeFields(body []byte) error {
 	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
 		return invalid
 	}
-	// The keys of each open object; arrays are nil.
+	// The keys of each open object, or nil for arrays.
 	open := []map[string]bool{{}}
 	key := true
 	for len(open) > 0 {
@@ -269,7 +269,7 @@ func validateNativeFields(body []byte) error {
 					return invalid
 				}
 				if slices.Contains(nativeStoredFields, name) {
-					return errors.New("stored provider files are unavailable; provide inline content")
+					return errors.New("stored provider files are unavailable, so provide inline content")
 				}
 				keys[name], key = true, false
 				continue
@@ -315,7 +315,7 @@ func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedReque
 	if err != nil || input.Model == "" {
 		return nil, errors.New("provide a valid inference request with a model and no duplicate fields")
 	}
-	// Responses default to store:true; compaction returns its result unstored.
+	// Responses default to store:true, but compaction returns its result unstored.
 	defaultStore := input.Store == nil && operation == Responses
 	storedResponse := responses && (defaultStore || input.Background || input.PreviousResponseID != "")
 	conversation := len(input.Conversation) != 0 && string(input.Conversation) != "null"

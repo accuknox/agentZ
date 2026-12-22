@@ -85,6 +85,7 @@ type managerConfig struct {
 	browserImage          string
 	browserSeccompProfile string
 	controllerImage       string
+	agentNixStoreSize     string
 	gatewayURL            string
 	resourcesFile         string
 
@@ -199,6 +200,7 @@ func newManagerCmd() *cli.Command {
 				Destination: &cfg.workflowRunOrphanRetention,
 			},
 			textFlag(&cfg.controllerImage, "controller-image", "", "Container image for workflow schedule CronJob pods"),
+			textFlag(&cfg.agentNixStoreSize, "agent-nix-store-size", "5Gi", "Default claim size for Agents that set no nixStoreSize"),
 			&cli.StringFlag{
 				Name:        "browser-seccomp-profile",
 				Usage:       "Node-local seccomp profile for Chromium user namespaces",
@@ -572,6 +574,10 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		return fmt.Errorf("parse skills s3 endpoint: %w", err)
 	}
 
+	agentNixStoreSize, err := resource.ParseQuantity(cfg.agentNixStoreSize)
+	if err != nil || agentNixStoreSize.Sign() <= 0 {
+		return fmt.Errorf("invalid agent nix store size %q", cfg.agentNixStoreSize)
+	}
 	dashboardRequestBytes, err := resource.ParseQuantity(cfg.tenantDashboardQuotaRequestBytes)
 	if err != nil {
 		return fmt.Errorf("parse Tenant dashboard request bytes: %w", err)
@@ -753,7 +759,7 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 			return fmt.Errorf("register webhook: %w", err)
 		}
 	}
-	if err := agentwebhook.RegisterWithManager(mgr, resourcesConfig.Tiers); err != nil {
+	if err := agentwebhook.RegisterWithManager(mgr, resourcesConfig.Tiers, agentNixStoreSize); err != nil {
 		return fmt.Errorf("register Agent webhook: %w", err)
 	}
 	err = workflowschedulewebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath)

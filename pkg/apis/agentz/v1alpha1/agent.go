@@ -197,8 +197,8 @@ type AgentSpec struct {
 	Tools []AgentTool `json:"tools,omitempty"`
 
 	// NixStoreSize sets the size of the Agent claim, which holds its home,
-	// immutable skills and browser state.
-	// +kubebuilder:default="5Gi"
+	// immutable skills and browser state. It defaults to the manager's
+	// --agent-nix-store-size.
 	// +optional
 	NixStoreSize resource.Quantity `json:"nixStoreSize,omitempty"`
 }

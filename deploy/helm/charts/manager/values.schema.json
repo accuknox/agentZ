@@ -154,6 +154,7 @@
         "workflowRunOrphanRetention": { "type": "string" },
         "controllerImage": { "type": "string" },
         "agentImage": { "type": "string" },
+        "agentNixStoreSize": { "type": "string", "minLength": 1 },
         "gatewayURL": { "type": "string" },
         "inferenceMaxBufferSize": { "type": "string", "minLength": 1 },
         "agentgatewayTraceMode": { "enum": ["service", "static"] },

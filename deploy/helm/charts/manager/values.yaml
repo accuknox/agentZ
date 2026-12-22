@@ -181,6 +181,8 @@ config:
   # agentImage is the platform base image for Agents that set no image.
   # It defaults to this chart's release.
   agentImage: ""
+  # agentNixStoreSize sizes the claim of Agents that set no nixStoreSize.
+  agentNixStoreSize: 5Gi
   # gatewayURL is required for standalone installs. Umbrella installs default
   # to the bundled gateway Service.
   gatewayURL: ""

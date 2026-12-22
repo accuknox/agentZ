@@ -56,7 +56,7 @@ function gatewayAuthContext(
   }
 }
 
-/** currentGatewayAuthToken signs identity for the selected scope; the gateway resolves grants per request. */
+/** currentGatewayAuthToken signs identity for the selected scope, and the gateway resolves grants per request. */
 export async function currentGatewayAuthToken(
   workspaceId?: string,
   organizationId?: string

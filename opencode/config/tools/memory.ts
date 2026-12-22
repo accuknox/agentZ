@@ -5,7 +5,9 @@ import { memory } from "../lib/memory"
 
 const target = z
   .enum(["profile", "memory"])
-  .describe('Use "profile" for user facts and "memory" for project or environment facts.')
+  .describe(
+    '"profile" for the person: preferences, role, style and how they work. "memory" for their projects and environment: conventions, tool quirks and lessons learned.'
+  )
 const action = z.enum(["list", "add", "replace", "remove"])
 const text = z
   .string()
@@ -27,19 +29,9 @@ const request = z.discriminatedUnion("action", [
 ])
 
 const description = `
-Save compact, high-signal facts that persist across sessions. The best memory prevents the user from having to repeat or correct themselves.
+Keep short facts across conversations. Write each entry as a compact fact, not an instruction. Leave out secrets, short-lived IDs and anything easy to look up again. Task progress belongs in the journal and procedures in skills.
 
-WHEN: save preferences, corrections, expectations, personal details, and stable environment or project facts. Prioritize user preferences and recurring corrections over procedural details.
-
-TARGETS: "profile" is who the user is: preferences, role, style, and workflow. "memory" is durable project or environment facts, conventions, tool quirks, and lessons.
-
-WRITE declarative facts, not instructions. Keep each entry compact and information-dense.
-
-SKIP secrets, easily rediscovered facts, raw dumps, task progress, completed-work logs, temporary TODOs, short-lived identifiers, and project instructions. Reusable procedures belong in skills.
-
-HOW: exact duplicate adds are no-ops. Replace and remove require a substring matching one entry. If full, list the store, remove or consolidate entries, and retry.
-
-Memory is frozen when a session starts. Writes are durable immediately and appear in new sessions only.
+Adding an exact duplicate does nothing. Replace and remove match one entry by a unique substring. When a store is full, list it, merge or remove entries, then retry. Saved facts appear from the next conversation.
 `.trim()
 
 const input = z.object({

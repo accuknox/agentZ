@@ -298,7 +298,7 @@ function indent(text: string) {
 
 /**
  * One attempt: its id, status and facts, then lineage, inputs, outputs and result. room bounds the
- * result previews of a list; detail adds the exact definition.
+ * result previews of a list, and detail adds the exact definition.
  */
 export function renderStep(step: RunStep, room?: Budget, detail = false) {
   const facts = [

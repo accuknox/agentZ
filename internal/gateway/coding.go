@@ -416,7 +416,7 @@ func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess
 
 // codingProjectAgentNames lists the Agents with checkouts of a project and
 // which of them no longer exist. Only the API server and database together
-// prove deletion; a missing informer entry may just reflect a watch delay.
+// prove deletion. A missing informer entry may just reflect a watch delay.
 func (s *Service) codingProjectAgentNames(ctx context.Context, namespace, projectID string) (names, deleted []string, err error) {
 	rows, err := s.db.queries.GatewayCodingProjectAgents(ctx, gatewaydb.GatewayCodingProjectAgentsParams{
 		ProjectID:       projectID,
@@ -455,7 +455,7 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 	if err != nil {
 		return err
 	}
-	// A sleeping Agent keeps its checkouts until it wakes; awake Agents are
+	// A sleeping Agent keeps its checkouts until it wakes. Awake Agents are
 	// cleaned now, so one never waits for another.
 	var asleep []string
 	for _, agent := range agents {

@@ -111,7 +111,7 @@ export function createSubmitHandler(
       toast.error("Message cannot be empty")
       return
     }
-    // Files go to the Agent itself, so they wait for it; the draft comes back.
+    // Files go to the Agent itself, so they wait for it. The draft comes back.
     if (!live && message.files.length > 0) {
       wakeOnIntent()
       toast(`Files can be sent once ${agentName} is awake`)

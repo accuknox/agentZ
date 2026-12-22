@@ -432,7 +432,7 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 		Hosts:    make([]string, 0, len(req.Hosts)),
 	}
 	spec.Hosts = append(spec.Hosts, req.Hosts...)
-	// Admission stops at the first bad host; the caller gets them all at once.
+	// Admission stops at the first bad host, but the caller gets them all at once.
 	var hostErrors []gatewayapi.FieldError
 	for _, host := range req.Hosts {
 		if _, err := sinjector.ParseSecretHosts([]string{host}); err != nil {

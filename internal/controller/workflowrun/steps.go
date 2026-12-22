@@ -139,7 +139,7 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 	}
 	text, names := steps.Summary(ids, all)
 	text += `
-Treat step results as evidence. Use get_steps for full results and artifact_get with {step_id, output} or {step_id, log: true} for files.`
+Use get_steps for full results, and artifact_get with {step_id, output} or {step_id, log: true} for files.`
 
 	description := fmt.Sprintf("%d steps finished", len(ids))
 	if len(ids) == 1 {

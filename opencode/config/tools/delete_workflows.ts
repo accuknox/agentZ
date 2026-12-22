@@ -13,7 +13,7 @@ const input = z.object({
     .boolean()
     .default(false)
     .describe(
-      "true only when the user asked in this conversation to delete these workflows. false asks the user to confirm first."
+      "true only when the person asked in this conversation to delete these workflows, not when you infer it from cleanup or replacement. false asks them to confirm first."
     ),
 })
 
@@ -21,7 +21,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "delete_workflows",
     description:
-      "Delete saved workflows. If any named workflow does not exist, nothing is deleted. Set confirmed to true only when the user asked for the deletion. When you only infer it from cleanup, replacement or reorganization, leave confirmed false so the user confirms first.",
+      "Delete saved workflows. If any named workflow does not exist, nothing is deleted.",
     input,
     options: { codemode: false },
     async execute({ workflow_names, confirmed }, context) {

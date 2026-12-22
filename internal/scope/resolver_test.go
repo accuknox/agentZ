@@ -145,7 +145,7 @@ func TestNamespace(t *testing.T) {
 				return
 			}
 			if err != nil || got != tt.want {
-				t.Fatalf("Namespace() = %q, %v; want %q", got, err, tt.want)
+				t.Fatalf("Namespace() = %q, %v, want %q", got, err, tt.want)
 			}
 		})
 	}
@@ -164,11 +164,11 @@ func TestSelectedNamespace(t *testing.T) {
 
 	got, err := SelectedNamespace(t.Context(), reader, testWorkspace, selection(api.ResourceScopeOrganisation, "codex"))
 	if err != nil || got != testOrg {
-		t.Fatalf("selected = %q, %v; want %q", got, err, testOrg)
+		t.Fatalf("selected = %q, %v, want %q", got, err, testOrg)
 	}
 	got, err = SelectedNamespace(t.Context(), reader, testWorkspace, selection(api.ResourceScopeOrganisation, "claude"))
 	if got != "" || !errors.Is(err, ErrNotSelected) {
-		t.Fatalf("unselected = %q, %v; want ErrNotSelected", got, err)
+		t.Fatalf("unselected = %q, %v, want ErrNotSelected", got, err)
 	}
 	missing := newReader(t, workspaceNamespace(testWorkspace, testOrg))
 	_, err = SelectedNamespace(t.Context(), missing, testWorkspace, selection(api.ResourceScopeOrganisation, "codex"))
@@ -177,7 +177,7 @@ func TestSelectedNamespace(t *testing.T) {
 	}
 	got, err = SelectedNamespace(t.Context(), reader, testWorkspace, selection(api.ResourceScopeWorkspace, "claude"))
 	if err != nil || got != testWorkspace {
-		t.Fatalf("workspace-local = %q, %v; want %q", got, err, testWorkspace)
+		t.Fatalf("workspace-local = %q, %v, want %q", got, err, testWorkspace)
 	}
 }
 

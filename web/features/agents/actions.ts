@@ -131,7 +131,10 @@ function agentBody(data: Omit<AgentFormValues, "name">) {
     skills: data.skills,
     browser: { enabled: data.browserEnabled },
     memory: { enabled: data.memoryEnabled },
-    opencode: { instruction: data.instruction },
+    opencode: {
+      instruction: data.instruction,
+      override_base_instructions: data.overrideBaseInstructions,
+    },
   }
 }
 export async function deleteAgentFormAction(

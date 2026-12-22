@@ -30,7 +30,7 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "artifact_put",
     description:
-      'Stage a file from your working directory for steps to read. Returns its immutable reference { upload: "<sha256>" }: give it as a step input\'s from, under any input name. The same bytes always get the same reference, so staging a file again is safe and changing it gives a new reference.',
+      'Stage a file for steps to read. Returns its reference { upload: "<sha256>" } to give as a step input\'s from, under any input name. The reference follows the bytes, so staging the same file again is safe and a changed file gets a new one.',
     input,
     options: { codemode: false },
     async execute({ path }, context) {

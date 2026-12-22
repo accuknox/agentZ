@@ -42,7 +42,7 @@ func (s *Service) evaluateGuardrailRevision(ctx context.Context, attrs *authv3.A
 			"guardrail_rollout_pending", slog.LevelWarn,
 		), request
 	}
-	// Only form uploads are forwarded, with the target's models; the route's
+	// Only form uploads are forwarded, with the target's models. The route's
 	// allowlist leaves their model to admission. See inference.RenderSandboxTarget.
 	models, upload := extensions[inference.FormModelsExtension]
 	if !upload {

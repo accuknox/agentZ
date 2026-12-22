@@ -693,7 +693,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	access, directory, project, err := s.chatAccess(ctx, row.AgentName, row.SessionID)
 	queued := row.State == string(gatewayapi.ChatInputStateQueued)
 	if queued && (err == nil || agentNotReady(err)) {
-		// A waiting prompt is user activity; this retries a wake its admission
+		// A waiting prompt is user activity. This retries a wake its admission
 		// lost, and keeps the prompt from an Agent that is stopping.
 		if wakeErr := s.wakeAgent(ctx, access.namespace, row.AgentName); wakeErr != nil {
 			err = wakeErr

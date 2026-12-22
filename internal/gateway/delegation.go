@@ -748,7 +748,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	}
 	// Anthropic and Gemini SDKs send keys in their own headers. Other values
 	// there are provider placeholders that OAuth clients already send. Some
-	// clients repeat one key in several headers; every carrier must hold it.
+	// clients repeat one key in several headers, so every carrier must hold it.
 	keys := slices.DeleteFunc(
 		slices.Concat(r.Header.Values("X-Api-Key"), r.Header.Values("X-Goog-Api-Key")),
 		func(value string) bool { return !isAPIKey(value) },
@@ -1056,7 +1056,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			query = url.Values{"model": {input.Model}}.Encode()
 			transport = s.delegation.upgrades
 		}
-		// Gemini streams SSE only when asked; otherwise it streams a JSON array.
+		// Gemini streams SSE only when asked, otherwise it streams a JSON array.
 		if operation == inference.StreamGenerateContent && r.URL.Query().Get("alt") == "sse" {
 			query = "alt=sse"
 		}
@@ -1213,7 +1213,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
 			if !failed && chat && mediaType == "application/json" {
 				// agentgateway forwards a unary provider error envelope with its
-				// success status. Envelopes are small; larger results pass unread.
+				// success status. Envelopes are small, and larger results pass unread.
 				head, err := io.ReadAll(io.LimitReader(response.Body, providerFailureLimit+1))
 				if err != nil {
 					return err

@@ -418,7 +418,7 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		deleteErr := s.kube.client.Delete(r.Context(), agt, client.Preconditions{UID: &agt.UID})
 		if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
-			err = fmt.Errorf("%w; rollback Kubernetes Agent: %v", err, deleteErr)
+			err = fmt.Errorf("%w, and rolling back the Kubernetes Agent failed: %v", err, deleteErr)
 		}
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -438,7 +438,7 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		Appearance:       agt.Spec.Appearance,
 		Name:             row.AgentName,
 		Sandbox:          req.Sandbox,
-		Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &agt.Spec.Instruction},
+		Opencode:         agentOpencodeConfig(agt),
 		Capabilities:     capabilities[name],
 		AutoArchiveHours: agt.Spec.AutoArchiveHours,
 		Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
@@ -538,7 +538,7 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		Appearance:       updated.Spec.Appearance,
 		Name:             row.AgentName,
 		Sandbox:          resourceReferenceFromCRD(updated.Spec.SandboxRef),
-		Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &updated.Spec.Instruction},
+		Opencode:         agentOpencodeConfig(updated),
 		Capabilities:     capabilities[name],
 		AutoArchiveHours: updated.Spec.AutoArchiveHours,
 		Browser:          gatewayapi.AgentBrowserConfig{Enabled: updated.Spec.Browser.Enabled},
@@ -1821,7 +1821,7 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 			Appearance:       agt.Spec.Appearance,
 			Name:             row.AgentName,
 			Sandbox:          resourceReferenceFromCRD(agt.Spec.SandboxRef),
-			Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &agt.Spec.Instruction},
+			Opencode:         agentOpencodeConfig(agt),
 			Capabilities:     caps[row.AgentName],
 			AutoArchiveHours: agt.Spec.AutoArchiveHours,
 			Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
@@ -2002,9 +2002,22 @@ func envVarsFromMap(items map[string]string) []corev1.EnvVar {
 	return env
 }
 
+func agentOpencodeConfig(agt *agentzv1alpha1.Agent) *gatewayapi.AgentOpencodeConfig {
+	return &gatewayapi.AgentOpencodeConfig{
+		Instruction:              &agt.Spec.Instruction,
+		OverrideBaseInstructions: &agt.Spec.OverrideBaseInstructions,
+	}
+}
+
 func applyOpencodeRequest(spec *agentzv1alpha1.AgentSpec, cfg *gatewayapi.AgentOpencodeConfig) {
-	if cfg != nil && cfg.Instruction != nil {
+	if cfg == nil {
+		return
+	}
+	if cfg.Instruction != nil {
 		spec.Instruction = *cfg.Instruction
+	}
+	if cfg.OverrideBaseInstructions != nil {
+		spec.OverrideBaseInstructions = *cfg.OverrideBaseInstructions
 	}
 }
 

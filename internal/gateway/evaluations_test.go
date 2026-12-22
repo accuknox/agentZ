@@ -391,7 +391,7 @@ const (
 // evaluationAgent serves the transcript fixtures and counts reads of them.
 type evaluationAgent struct {
 	lastTool string
-	// active keeps the run's session running; deleted removes the child's.
+	// active keeps the run's session running, and deleted removes the child's.
 	active  bool
 	deleted bool
 	reads   atomic.Int32

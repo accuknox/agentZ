@@ -34,7 +34,7 @@ func ValidateTimeZone(name string) error {
 	}
 
 	if name == "Local" {
-		return errors.New("invalid time zone: Local is this server's zone; give an IANA name such as Asia/Kolkata")
+		return errors.New("invalid time zone: Local is this server's zone, so give an IANA name such as Asia/Kolkata")
 	}
 	_, err := time.LoadLocation(name)
 	if err != nil {

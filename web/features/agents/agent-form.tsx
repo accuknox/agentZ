@@ -342,6 +342,7 @@ export default function AgentForm({
     browserEnabled: agent?.browser.enabled ?? false,
     memoryEnabled: actionScope.workspaceType !== "coding" && (agent?.memory.enabled ?? false),
     instruction: agent?.opencode?.instruction ?? "",
+    overrideBaseInstructions: agent?.opencode?.override_base_instructions ?? false,
   }
   const form = useForm<AgentFormValues>({
     resolver: zodResolver(createAgentSimpleFormSchema),
@@ -590,6 +591,32 @@ export default function AgentForm({
                 </Field>
               )
             }}
+          />
+          <Controller
+            name="overrideBaseInstructions"
+            control={form.control}
+            render={({ field }) => (
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor="agent-form-override-base">
+                    Override base instructions
+                  </FieldLabel>
+                  <FieldDescription id="agent-form-override-base-description">
+                    Use only your custom instructions for how the agent behaves. It keeps what it
+                    needs to work on AgentZ.
+                  </FieldDescription>
+                </FieldContent>
+                <Switch
+                  id="agent-form-override-base"
+                  ref={field.ref}
+                  checked={field.value}
+                  onBlur={field.onBlur}
+                  onCheckedChange={field.onChange}
+                  disabled={isPending}
+                  aria-describedby="agent-form-override-base-description"
+                />
+              </Field>
+            )}
           />
           <FieldSet className="-mx-5 gap-0">
             <FieldLegend className="sr-only">Behavior</FieldLegend>

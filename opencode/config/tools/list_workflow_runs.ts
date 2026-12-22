@@ -13,14 +13,13 @@ const { shape } = zListWorkflowRunsQuery
 const input = z.object({
   workflow_name: zWorkflowName.describe("Saved workflow whose runs to list."),
   status: shape.status.describe("Only list runs with this status."),
-  limit: shape.limit.describe("Most runs to list, newest first. Default 50."),
+  limit: shape.limit.describe("Most runs to list."),
   page_token: shape.page_token.describe("Continue a listing from its next page_token."),
 })
 
 export default {
   name: "list_workflow_runs",
-  description:
-    "List a workflow's runs, newest first, with status, trigger, times and message. Use get_workflow_run to inspect one.",
+  description: "List a workflow's runs, newest first, with status, trigger, times and message.",
   input,
   options: { codemode: false },
   async execute({ workflow_name, status, limit, page_token }, context) {

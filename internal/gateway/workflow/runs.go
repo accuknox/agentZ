@@ -83,8 +83,9 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 }
 
 // PatchRunStatus updates one running workflow run with a terminal phase.
-// Only a succeeded scheduled run can be quiet, so failures and runs someone
-// started always reach their conversation.
+// Only a succeeded scheduled run with a baseline to compare against can be
+// quiet, so failures, first runs and runs someone started always reach their
+// conversation.
 func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, runName string, req gatewayapi.PatchWorkflowRunStatusRequest, msg string) error {
 	key := types.NamespacedName{Namespace: ns, Name: runName}
 	phase := agentzv1alpha1.WorkflowRunPhase(req.Phase)
@@ -97,7 +98,8 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 		if current.Spec.AgentName != agtName || current.Spec.WorkflowName != wfName {
 			return ErrWorkflowRunScopeMismatch
 		}
-		quiet := ptr.Deref(req.Quiet, false) && phase == agentzv1alpha1.WorkflowRunPhaseSucceeded && current.Spec.ScheduleRef != nil
+		compared := current.Spec.ScheduleRef != nil && current.Spec.Baseline != ""
+		quiet := ptr.Deref(req.Quiet, false) && phase == agentzv1alpha1.WorkflowRunPhaseSucceeded && compared
 
 		if current.Status.Phase.Terminal() {
 			if current.Status.Phase != phase || current.Status.Message != msg || current.Status.Quiet != quiet {

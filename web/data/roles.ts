@@ -893,7 +893,7 @@ async function previewRole(
       severity: "critical" as const,
     })),
     ...effects.agents.map((agent) => ({
-      detail: `${agent.workspace}; transfer ownership before saving to preserve this Agent.`,
+      detail: `${agent.workspace}: transfer ownership before saving to preserve this Agent.`,
       group: "Owned Agents",
       href: {
         pathname: `/orgs/${scope.actor.organization.slug}/workspaces/${agent.workspaceSlug}/agents/${encodeURIComponent(agent.agentName)}/ownership`,
@@ -903,7 +903,7 @@ async function previewRole(
       severity: "critical" as const,
     })),
     ...effects.keys.map((key) => ({
-      detail: `${key.workspace}; access to its creator or selected target is removed.`,
+      detail: `${key.workspace}: access to its creator or selected target is removed.`,
       group: "API keys",
       id: `key:${key.id}`,
       label: key.name,

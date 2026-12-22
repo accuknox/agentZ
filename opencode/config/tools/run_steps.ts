@@ -20,12 +20,12 @@ const input = z.object({
   rationale: zSubmitStepsRequest.shape.rationale.describe(
     "One line on why this work exists. It stays with the attempts."
   ),
-  steps: zSubmitStepsRequest.shape.steps.describe("The steps to start, at most 50."),
+  steps: zSubmitStepsRequest.shape.steps.describe("The steps to start."),
   resume: zSubmitStepsRequest.shape.batch_key
     .regex(/^[a-f0-9]{64}$/)
     .optional()
     .describe(
-      "Recovery key from an interrupted run_steps call. Repeat the entire original steps array unchanged, including retries. Omit for new work."
+      "Recovery key from an interrupted run_steps call, sent with the entire original steps array unchanged. Omit for new work."
     ),
   wait: zUntil
     .optional()
@@ -51,12 +51,12 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
     description: [
       [
         "Start steps, each in its own sandbox with your environment. A step sees none of your files, this conversation or your credentials: only its script or prompt and the inputs it declares.",
-        '- Every new step needs name, kind and timeout_seconds. Kind "script" also needs script.interpreter, such as bash or python3, and script.source. Kind "subagent" also needs subagent.prompt and takes an optional subagent.model as provider/model. A subagent has no MCP connectors and cannot start steps; its final answer is its result and its transcript is output "transcript".',
+        '- Every new step needs name, kind and timeout_seconds. Kind "script" also needs script.interpreter, such as bash or python3, and script.source. Kind "subagent" also needs subagent.prompt and takes an optional subagent.model as provider/model. A subagent cannot start steps and has MCP connectors only in a workflow run. Its final answer is its result and its transcript is output "transcript".',
         "- A step reads each input at $AGENTZ_INPUTS/<input name>, writes each declared output to $AGENTZ_OUTPUTS/<output name>, and may write a short result to $AGENTZ_RESULT. A missing output fails the step. Its stdout and stderr are its log.",
-        '- An input comes from an upload ({ upload: "<sha256>" } from artifact_put), from a step of this call or the latest attempt of an earlier step if it succeeded ({ step: "<name>", output: "<name>" } or { step: "<name>", log: true }), or from an exact attempt ({ step_id, output }). Use the returned attempt id for evidence and follow-up inputs so later retries cannot change what you read. depends_on names steps that must succeed first without passing a file. A step waits for the steps it reads; independent steps run in parallel and keep running when another fails.',
-        "- timeout_seconds limits running time only; time queued for quota does not count.",
-        "- A name you already used with an identical definition and inputs returns its existing attempt. A different definition under that name is rejected. retry: true, or retry_of with the exact attempt id, starts a new attempt of a finished step from its last definition, and the fields you give replace it. Retry a producer and its consumers in one call to feed them its new output. A new call with retry: true can start another attempt. Use resume for interrupted submissions.",
-        "- Returns the attempt ids at once unless wait is set. Keep working or end your turn: a <step-results> message resumes this conversation when they finish.",
+        '- An input comes from an upload ({ upload: "<sha256>" } from artifact_put), from a step of this call or the latest attempt of an earlier step if it succeeded ({ step: "<name>", output: "<name>" } or { step: "<name>", log: true }), or from an exact attempt ({ step_id, output }). Cite and feed exact attempt ids so later retries cannot change what you read. depends_on names steps that must succeed first without passing a file. A step waits for the steps it reads. Independent steps run in parallel and keep running when another fails.',
+        "- timeout_seconds limits running time only, not time queued for quota.",
+        "- Reusing a name with an identical definition and inputs returns its existing attempt, and a different definition under that name is rejected. retry: true, or retry_of with the exact attempt id, starts a new attempt of a finished step from its last definition, with the fields you give replacing it. Retry a producer and its consumers in one call to feed them its new output. Each call with retry: true can start another attempt, so recover an interrupted call with resume.",
+        "- Returns the attempt ids at once unless wait is set.",
       ].join("\n"),
       example,
     ].join("\n\n"),

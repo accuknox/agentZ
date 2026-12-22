@@ -99,7 +99,7 @@ function UserIdentity({
   )
 }
 
-/** UserAvatar renders only a person's avatar; hovering reveals their name and email. */
+/** UserAvatar renders only a person's avatar. Hovering reveals their name and email. */
 function UserAvatar({
   className,
   email,

@@ -11,7 +11,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// tierCase validates a Tenant's tier; field names the rejected field, or is
+// tierCase validates a Tenant's tier. Field names the rejected field, or is
 // empty when the tier is valid.
 type tierCase struct {
 	tier     agentzv1alpha1.Tier

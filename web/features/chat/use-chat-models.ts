@@ -155,7 +155,7 @@ export function useChatModels(
           models,
         }
       },
-      // Read once the Agent is ready; a cached catalog keeps sends working while it sleeps.
+      // Read once the Agent is ready. A cached catalog keeps sends working while it sleeps.
       enabled: live,
       staleTime: 60_000,
     })

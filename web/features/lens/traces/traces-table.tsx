@@ -154,7 +154,7 @@ export function TracesTable({
                 <span className="text-xs text-muted-foreground">{data.traces.length} rows</span>
                 <TokenTablePagination
                   nextPageToken={data.nextPageToken}
-                  // Tokens are bound to their range; a default one moves with the clock.
+                  // Tokens are bound to their range, but a default one moves with the clock.
                   pinned={{ from: range.from, to: range.to }}
                 />
               </div>

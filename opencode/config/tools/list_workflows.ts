@@ -7,8 +7,7 @@ const input = z.object({})
 
 export default {
   name: "list_workflows",
-  description:
-    "List every saved workflow with its name, title, lock state and summary. Use get_workflow to read a workflow's nodes and edges.",
+  description: "List every saved workflow with its name, title, summary and whether it is locked.",
   input,
   options: { codemode: false },
   async execute(_, context) {

@@ -21,6 +21,11 @@ func MessageID(at time.Time, suffix string) string {
 // drops it from callers' messages.
 const RunMetadataKey = "agentz.dev/workflow-run"
 
+// JudgeAgent is the OpenCode agent that judges workflow executions. It has its
+// own system prompt and no tools, so the chat agent's behaviour doesn't shape
+// judgments.
+const JudgeAgent = "judge"
+
 // ErrSessionNotFound reports an OpenCode session that no longer exists.
 var ErrSessionNotFound = errors.New("session not found")
 

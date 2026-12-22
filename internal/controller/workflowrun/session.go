@@ -51,11 +51,10 @@ var promptTemplateText string
 
 var promptTemplate = template.Must(template.New("workflowrun-prompt").Parse(promptTemplateText))
 
-const resumeText = "The workflow run has not finished: no final status was reported. " +
-	"Your work may have been cut short, for example by a restart. " +
-	"Continue from where you left off without repeating completed work. " +
-	"get_steps shows the steps you already started. " +
-	"Then report the outcome with set_workflowrun_status mode \"run\"."
+const resumeText = "The workflow run has no final status yet, so your work may have been cut short, " +
+	"for example by a restart. Continue where you left off without repeating completed work, " +
+	"using get_steps to see the steps you already started, " +
+	"then end the run with set_workflowrun_status mode \"run\"."
 
 type promptTemplateData struct {
 	AgentName    string

@@ -18,7 +18,7 @@ const input = z.object({
 export default {
   name: "get_workflow",
   description:
-    "Read a saved workflow as a Markdown playbook: its summary, input contract, start and terminal nodes, nodes in execution order with their full instructions, goals, done criteria, preferred skills and tools, and every edge with its branch label and condition. Read the saved definition instead of reconstructing it from memory.",
+    "Read a saved workflow's full definition: its inputs, nodes in execution order with their instructions, and edges with their conditions.",
   input,
   options: { codemode: false },
   async execute({ workflow_name }, context) {

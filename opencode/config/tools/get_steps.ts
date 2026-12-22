@@ -29,8 +29,8 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "get_steps",
     description: [
-      "Show step attempts without waiting, grouped by the batch that started them with its rationale: status (Queued with reason and queue position, Running, Succeeded, Failed, Canceled), exit code, queue and running time, tokens, retry lineage, resolved inputs, outputs and result.",
-      'Reads your own steps, or a workflow run\'s with run_name. Read a file with artifact_get, such as { step_id, output: "result" } for a truncated result or { step_id, log: true } for the log, and a subagent step\'s transcript as output "transcript".',
+      "Show step attempts without waiting, grouped by the run_steps call that started them: status, queue position, exit code, times, tokens, retry lineage, inputs, outputs and result.",
+      "Reads your own steps, or a workflow run's with run_name. Read logs, outputs and truncated results with artifact_get.",
     ].join(" "),
     input,
     options: { codemode: false },
@@ -54,7 +54,7 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
           content:
             total === 0
               ? `No matching steps in ${where(scope)}.`
-              : `No attempts after offset ${offset}; there are ${total}.`,
+              : `No attempts after offset ${offset}. There are ${total}.`,
         }
       }
       const shown = `Attempts ${offset + 1}-${offset + steps.length} of ${total} in ${where(scope)}: ${tally(steps)}.`

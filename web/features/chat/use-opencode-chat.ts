@@ -459,7 +459,7 @@ export function sessionInfoQueryOptions(agentName: string, workspaceId: string, 
       return info
     },
     queryKey: ["opencode", "sessionInfo", workspaceId, agentName, sessionID] as const,
-    // A just-woken Agent can briefly miss a request; a denial or missing chat is final.
+    // A just-woken Agent can briefly miss a request, but a denial or missing chat is final.
     retry: (count, error) => count < 3 && !(error instanceof SessionUnavailableError),
     staleTime: 60_000,
   })

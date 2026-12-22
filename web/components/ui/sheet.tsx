@@ -114,7 +114,7 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-/** Scrolls between a pinned SheetHeader and SheetFooter; wrap both body and footer in a flex-1 form. */
+/** Scrolls between a pinned SheetHeader and SheetFooter. Wrap both body and footer in a flex-1 form. */
 function SheetBody({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div

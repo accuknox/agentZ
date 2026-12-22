@@ -1,6 +1,9 @@
 ---
 name: workflow-creator
-description: Use when creating or revising saved workflow definitions with several stages.
+description:
+  Use when creating or revising a saved workflow: stages that depend on an earlier stage's outcome,
+  or work started on demand with inputs or by webhook. A single task on a schedule needs only
+  workflow-scheduler.
 license: Apache-2.0
 compatibility: opencode
 metadata:
@@ -8,174 +11,118 @@ metadata:
   domain: core
 ---
 
-# Workflow Creator
+# Workflow creator
 
-Treat the workflow as a saved directed acyclic graph:
+A workflow is a saved directed acyclic graph: each node is one stage, each edge one allowed
+transition, and branching lives on edges rather than inside node instructions. A run executes the
+nodes one at a time in its own session, with nobody watching.
 
-- each node is one stage of execution
-- each edge is one allowed transition
-- branching belongs on edges, not inside node instructions
+## Build it
 
-A single task that runs on a schedule needs no hand-built workflow: `create_workflow_schedule` saves
-its prompt as one. Build a graph when the work has stages, branches or fan-outs.
+1. Sample the real sources or inputs before deciding the stages, so each node's instructions name
+   what it actually reads and produces.
+2. Save the whole graph with one `create_workflow` call. Give each node concrete `instructions`, a
+   `goal` and `done_criteria`. Add `preferred_skills` when a node should load a skill first, and
+   `preferred_tools` only when they give real guidance. Put fetching, parsing or calculation that
+   every run would redo in a tested script in your home, and name it in the node's instructions.
+3. Test it with one real run. When the person wants it scheduled and a run now is fine, schedule it
+   through the `workflow-scheduler` skill with `run_now`, and let that first run be the test.
+   Otherwise, when a run is safe to repeat, use `start_workflow_run`. Call it working once you have
+   read the run's result.
 
-## Authoring Rules
+## Graph rules
 
-- Base the graph on how the work actually goes: sample the real sources or inputs before deciding
-  the stages, so each node's instructions name what it really reads and produces.
-- Finalize the full graph before calling `create_workflow`.
-- Keep `workflow_name` to a DNS label up to 32 characters, for example `repo-triage`.
-- Keep each `node.name` unique and in the same DNS-label format.
-- Ensure the graph is connected and acyclic.
-- Ensure the graph has at least one start node and one terminal node.
-- Keep node instructions concrete. Each node must define `instructions`, `goal`, and
-  `done_criteria`.
-- Add `preferred_skills` when a node should load specific OpenCode skills before execution.
-- Add `preferred_tools` only when it gives real execution guidance.
-- When a run is safe to repeat, start it once with `start_workflow_run` after saving, and read its
-  result before scheduling it or reporting it as working.
+- The graph is connected and acyclic, with at least one start node and one terminal node.
+- Give a node several outgoing edges only when the next stage depends on a decision or outcome. Each
+  of those edges needs a non-empty `branch_label` and `condition_summary`. A straight transition has
+  both as empty strings.
+
+## Inputs
+
+- Omit `inputs` and `arbitrary_json` when the workflow takes no parameters. Otherwise use one of
+  them: typed `inputs` for named scalar parameters, or `arbitrary_json` for one free-form JSON
+  payload.
+- Each typed input is a schema object with `type` and `required` inside it. Nested objects, arrays
+  and other JSON Schema keywords are rejected.
+- `arbitrary_json.default_payload` prefills the run form. It is not a fallback at run time.
 
 ## Fan-out nodes
 
-A run executes nodes one at a time in its own session and chooses how to execute each one. Some
-nodes split into independent pieces, such as one per source, repository or file. When the pieces are
-numerous, slow or heavy, the run can execute them as isolated steps, each in its own pod, sized and
-batched from its actual inputs. Cheap uniform pieces run in one local script. The saved graph stays
-plain nodes and edges.
+A run chooses how to execute each node. When a node splits into independent pieces, such as one per
+source, repository or file, and they are numerous, slow or heavy, the run can execute them as
+isolated steps, each in its own pod. Cheap uniform pieces run in one local script. The saved graph
+stays plain nodes and edges.
 
 - Model a fan-out as one node whose instructions describe a single piece and how to split the work,
   followed by a node that combines the pieces' results.
-- Steps never see the agent's files or skills under `~/.agents/skills`. Sub-agent steps get the
-  sandbox's skills and MCP tools. Script steps get only the image and packages. In the node
-  instructions, name the script each piece runs, so the run can inline it or upload it as a step
-  input.
+- Steps see none of the agent's files, including skills under `~/.agents/skills`. Sub-agent steps
+  get the skills attached to the agent and its connected apps. Script steps get only the image and
+  its packages. Name in the node instructions the script each piece runs, so the run can inline it
+  or upload it as a step input.
 - Have each piece return a small JSON result or a file, so the combining node reads it directly.
-- When a run is safe to repeat, verify the saved fan-out end to end: start it with
-  `start_workflow_run`, then inspect it with `get_workflow_run`, `get_steps` and `artifact_get`.
 
-## Input Schema Rules
+## Revise
 
-- Omit `inputs` and `arbitrary_json` when the workflow takes no parameters.
-- Use exactly one input contract: either typed `inputs` or `arbitrary_json`, never both.
-- Use `arbitrary_json` when the workflow should accept one free-form JSON payload. Its allowed
-  fields are `description` and `default_payload`.
-- `arbitrary_json.default_payload` is a prefill example, not a runtime fallback.
-- When present, `inputs` must be a flat object keyed by input name.
-- Each input must be a schema object with at least `type` and `required`.
-- Supported input types are scalar only: `string`, `integer`, `number`, `boolean`.
-- Allowed input keys are: `type`, `description`, `required`, `default`, `enum`, `minLength`,
-  `maxLength`, `pattern`, `format`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`,
-  `multipleOf`.
-- Put `required` inside each input schema object. Do not use top-level JSON Schema `required` arrays
-  inside one input definition.
-- Do not use nested object or array schemas.
-- Do not include extra JSON Schema metadata such as `$schema`, `title`, `properties`, `items`,
-  `additionalProperties`, `oneOf`, `anyOf`, or `allOf`.
-- Workflow definition inputs declare the schema only. Runtime workflow inputs are separate JSON
-  values validated against that schema later.
+- Read the definition with `get_workflow`, then save the whole revised graph with `create_workflow`
+  and `replace: true`.
+- A locked workflow can be unlocked only by someone with Use access, on the Workflows page, so ask
+  them. The lock protects the workflow, so leave it in place rather than deleting or renaming the
+  workflow to get around it. The same goes for a name conflict when creating: choose another name,
+  or revise the existing workflow if it is the same job.
+- When a replacement's inputs no longer fit a schedule's saved inputs, the error names the schedules
+  and fields. Fix the definition, or update those schedules' inputs rather than recreating them, so
+  they keep their delivery.
 
-## Branching Rules
-
-- Use multiple outgoing edges only when the next step depends on a decision or observed outcome.
-- For straight-line transitions, set `branch_label` and `condition_summary` to empty strings.
-- If a node has multiple outgoing edges, every outgoing edge must have a non-empty `branch_label`
-  and `condition_summary`.
-- Do not use an unlabeled default edge from a branching node.
-
-## Conflict Handling
-
-- Read the existing definition before revising a workflow.
-- Use `create_workflow` with `replace: true` for an authorized revision. Replacement preserves
-  workflow identity, schedules, runs, threads, and webhook keys while replacing the graph
-  atomically.
-- If a workflow is locked, ask a user with Use access to unlock it on the Workflows page before
-  retrying. Agents cannot lock or unlock workflows. Do not delete or rename it to bypass protection.
-- Replacement rejects input contracts incompatible with saved schedules. Use the returned schedule
-  names and field errors to resolve the conflict. Adjust the definition or affected schedules as
-  appropriate. Preserve configuration and delivery settings if a schedule must be recreated.
-- Ordinary creation still rejects an existing name. Do not rename or delete a workflow to work
-  around that conflict.
-
-Call the `workflow-scheduler` skill before scheduling a saved workflow. Call the `workflow-results`
-skill before investigating a failed run.
-
-## Valid Pattern
+## Example
 
 ```json
 {
   "workflow_name": "repo-triage",
-  "title": "Repository Triage and Fix Routing",
-  "summary": "Inspect a reported issue, decide whether it is reproducible, then route to fix or clarification.",
+  "title": "Repository triage",
+  "summary": "Inspect a reported issue, then route it to a fix or a request for details.",
   "inputs": {
-    "issue_url": {
-      "type": "string",
-      "required": true,
-      "format": "uri",
-      "description": "Issue or report URL to inspect first."
-    },
-    "max_files": {
-      "type": "integer",
-      "required": false,
-      "default": 50,
-      "minimum": 1,
-      "maximum": 500
-    }
+    "issue_url": { "type": "string", "required": true, "format": "uri" }
   },
   "nodes": [
     {
       "name": "intake",
-      "instructions": "Read the report and inspect repository context before choosing the next step.",
-      "goal": "Classify the reported issue.",
-      "done_criteria": "The issue is understood well enough for investigation.",
-      "preferred_skills": ["typescript-pro"],
-      "preferred_tools": ["read", "grep", "glob"]
+      "instructions": "Read the issue at issue_url and the code it mentions.",
+      "goal": "Understand the report.",
+      "done_criteria": "The affected code and expected behaviour are known."
     },
     {
       "name": "reproduce",
-      "instructions": "Reproduce or disprove the reported behavior with the available information.",
-      "goal": "Confirm current behavior.",
-      "done_criteria": "The bug is reproduced or ruled out.",
-      "preferred_tools": ["shell", "read"]
+      "instructions": "Reproduce the reported behaviour with a minimal test.",
+      "goal": "Confirm current behaviour.",
+      "done_criteria": "The bug is reproduced or ruled out."
     },
     {
       "name": "fix",
-      "instructions": "Implement and verify a safe fix once the bug is reproduced.",
-      "goal": "Land a safe code change.",
-      "done_criteria": "Checks are complete and the fix is verified.",
-      "preferred_tools": ["edit", "shell"]
+      "instructions": "Fix the cause and run the tests.",
+      "goal": "Land a verified fix.",
+      "done_criteria": "The new test and the existing suite pass."
     },
     {
       "name": "clarify",
-      "instructions": "Gather the missing information needed to continue investigation.",
+      "instructions": "List the details needed to reproduce the issue.",
       "goal": "Unblock reproduction.",
-      "done_criteria": "The missing inputs are enumerated for the user."
+      "done_criteria": "The missing details are listed for the reporter."
     }
   ],
   "edges": [
-    {
-      "source": "intake",
-      "target": "reproduce",
-      "branch_label": "",
-      "condition_summary": ""
-    },
+    { "source": "intake", "target": "reproduce", "branch_label": "", "condition_summary": "" },
     {
       "source": "reproduce",
       "target": "fix",
       "branch_label": "reproduced",
-      "condition_summary": "The reported behavior is reproduced locally."
+      "condition_summary": "The reported behaviour reproduces."
     },
     {
       "source": "reproduce",
       "target": "clarify",
       "branch_label": "needs-info",
-      "condition_summary": "The issue cannot be reproduced with current information."
+      "condition_summary": "It cannot be reproduced with the information given."
     }
   ]
 }
 ```
-
-## Invalid Patterns
-
-- `"inputs": { "target_url": "string" }`
-- `"inputs": { "repo": { "type": "object", "required": true } }`
-- `"inputs": { "first_input": { "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "required": true } }`

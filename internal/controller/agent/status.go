@@ -81,7 +81,7 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 		ready, degraded := agentzv1alpha1.ConditionTypeReady, agentzv1alpha1.ConditionTypeDegraded
 		progressing := agentzv1alpha1.ConditionTypeProgressing
 		yes, no := metav1.ConditionTrue, metav1.ConditionFalse
-		// Only a wake from sleep reads as Waking; rollouts keep their own reasons.
+		// Only a wake from sleep reads as Waking. Rollouts keep their own reasons.
 		lastReady := apimeta.FindStatusCondition(agt.Status.Conditions, ready.String())
 		var lastReason string
 		if lastReady != nil {

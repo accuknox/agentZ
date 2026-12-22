@@ -7,7 +7,7 @@ const input = zCreateDashboardRequest
 export default {
   name: "create_dashboard",
   description:
-    "Create a dashboard definition. Load the dashboard-creator skill first. A definition cannot change, so delete and recreate the dashboard to change it.",
+    "Create a dashboard definition. A definition cannot change, so delete and recreate the dashboard to change it.",
   input,
   options: { codemode: false },
   async execute(body, context) {

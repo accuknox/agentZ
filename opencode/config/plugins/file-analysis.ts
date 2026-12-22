@@ -88,7 +88,7 @@ export default {
       tools.add({
         name: "analyze_file",
         description:
-          "Extract content from DOCX, PPTX, XLSX, XLS, and PDF files, or visually inspect raster images and scanned PDFs. Use read or shell for ordinary text files.",
+          "Extract content from DOCX, PPTX, XLSX, XLS and PDF files, or visually inspect raster images and scanned PDFs, up to 8 MiB. Use read or the shell for plain text files.",
         input,
         options: { codemode: false },
         async execute(args, context) {

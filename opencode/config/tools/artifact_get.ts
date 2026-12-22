@@ -16,7 +16,7 @@ const textLimit = 64 << 10
 const input = z.object({
   run_name: runName,
   ref: zArtifactRef.describe(
-    'The file: { step_id, output } or { step_id, log: true } for an exact attempt, { step, output } or { step, log: true } for the latest attempt of a step name, or { upload }. A truncated result is output "result"; a subagent step\'s transcript is output "transcript".'
+    'The file: { step_id, output } or { step_id, log: true } for an exact attempt, { step, output } or { step, log: true } for the latest attempt of a step name, or { upload }. A truncated result is output "result", and a subagent step\'s transcript is output "transcript".'
   ),
   path: z
     .string()
@@ -41,7 +41,7 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "artifact_get",
     description:
-      "Download a file of your steps, or of a workflow run's with run_name: a step attempt's declared output, its log, or a staged upload. With path, saves it in your working directory; without, returns its text. Unpack a directory output with tar.",
+      "Download a step attempt's declared output or log, or a staged upload, from your steps or a workflow run's with run_name. With path it saves the file, and without it returns the text.",
     input,
     options: { codemode: false },
     async execute({ run_name, ref, path }, context) {

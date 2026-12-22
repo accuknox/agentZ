@@ -9,7 +9,7 @@ const input = z.object({})
 export default {
   name: "list_workflow_schedules",
   description:
-    "List every schedule with its workflow, timing and time zone, whether it is paused, its next run, where results go, timeout and inputs.",
+    "List every schedule with its workflow, timing, next run, paused state, where results go, timeout and inputs.",
   input,
   options: { codemode: false },
   async execute(_, context) {

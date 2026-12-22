@@ -38,8 +38,8 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "wait_steps",
     description: [
-      `Block until steps finish, then report them. Without step_ids or names, waits for every latest attempt not yet reported to you. Returns after at most ${MAX_WAIT_SECONDS} seconds even if steps are still running; then do not wait again: do other work or end your turn, and a <step-results> message resumes this conversation when they finish.`,
-      "A <step-results> message never repeats steps this returned.",
+      `Block until steps finish, then report them. Without step_ids or names, waits for every latest attempt not yet reported to you. Returns after at most ${MAX_WAIT_SECONDS} seconds even if steps are still running.`,
+      "Steps that finish later arrive in a <step-results> message, which never repeats steps this returned.",
     ].join(" "),
     input,
     options: { codemode: false },

@@ -299,7 +299,7 @@ export function ChatControls({
                 ? `You can message ${agentName} once it's awake`
                 : `Message ${agentName}…`
             }
-            // Autosize replays input after programmatic edits; only typing wakes.
+            // Autosize replays input after programmatic edits, but only typing wakes.
             onInput={(event) => {
               if (event.nativeEvent.isTrusted) wakeOnIntent()
             }}

@@ -59,7 +59,7 @@ type catalogModel struct {
 
 // catalogTypeEndpoints maps a Models.dev model type to the endpoints serving
 // it, as agentgateway's catalog importer does. Chat models have no type or the
-// chat type; models of other types serve endpoints AgentZ cannot describe.
+// chat type. Models of other types serve endpoints AgentZ cannot describe.
 var catalogTypeEndpoints = map[string][]agentzv1alpha1.InferenceModelEndpoint{
 	"":              nil,
 	"chat":          nil,

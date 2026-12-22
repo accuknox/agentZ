@@ -124,7 +124,7 @@ var ModelPathOperations = []Operation{
 // OpenAI and for compatible providers that declare it, a provider with either
 // Decisions or SystemOne serves both, and agentgateway estimates Anthropic
 // token counts for providers without a native count. Native Gemini routes
-// serve Gemini models on Vertex; native Vertex and Bedrock paths belong to
+// serve Gemini models on Vertex. Native Vertex and Bedrock paths belong to
 // their own provider's API. Other forwarded operations are not gated by
 // agentgateway, so every API-key provider allows them and its upstream
 // answers. Subscriptions keep only the operations their tokens are issued for.

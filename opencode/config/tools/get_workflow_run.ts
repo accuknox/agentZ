@@ -18,7 +18,7 @@ const input = z.object({
 export default {
   name: "get_workflow_run",
   description:
-    "Inspect a workflow run: its status, trigger, times, inputs, what a scheduled run observed and whether it stayed quiet, each node's progress, token usage and orchestrator session.",
+    "Inspect a workflow run: status, trigger, times, inputs, each node's progress, its session, and for a scheduled run what it observed and whether it stayed quiet.",
   input,
   options: { codemode: false },
   async execute({ workflow_name, run_name }, context) {

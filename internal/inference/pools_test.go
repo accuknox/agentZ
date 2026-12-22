@@ -454,7 +454,7 @@ func TestRenderPoolBackend(t *testing.T) {
 				}
 				got, _, err := program.Eval(map[string]any{"response": input})
 				if err != nil || got != types.Bool(response.unhealthy) {
-					t.Fatalf("health condition = %v, %v; want %v", got, err, response.unhealthy)
+					t.Fatalf("health condition = %v, %v, want %v", got, err, response.unhealthy)
 				}
 			})
 		}

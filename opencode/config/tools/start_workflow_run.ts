@@ -23,7 +23,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "start_workflow_run",
     description:
-      "Start a run of a saved workflow now. It runs in its own session while you keep working. Started from a conversation, its result arrives there when it ends.",
+      "Start a run of a saved workflow now, in its own session. Started from a conversation, its result arrives there when it ends.",
     input,
     options: { codemode: false },
     async execute({ workflow_name, timeout_seconds, ...args }, context) {

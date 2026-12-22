@@ -36,6 +36,7 @@ import (
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -45,11 +46,11 @@ const (
 	toolsManifestKey            = "tools.json"
 	configVolume                = "config"
 	opencodeConfigDir           = "/etc/agentz/opencode"
-	opencodePhilosophyKey       = "philosophy.md"
-	opencodeUnslopKey           = "unslop.md"
+	opencodeSystemKey           = "system.md"
+	opencodeJudgeKey            = "judge.md"
 	opencodeInstructionKey      = "instruction.md"
-	opencodePhilosophyPath      = opencodeConfigDir + "/" + opencodePhilosophyKey
-	opencodeUnslopPath          = opencodeConfigDir + "/" + opencodeUnslopKey
+	opencodeSystemPath          = opencodeConfigDir + "/" + opencodeSystemKey
+	opencodeJudgePath           = opencodeConfigDir + "/" + opencodeJudgeKey
 	agentClaimVolume            = "agent-claim"
 	claimRootMount              = "/pvc"
 	homeSubPath                 = "home"
@@ -261,14 +262,17 @@ func (envCfg sandboxConfig) openCodeConfig() opencodeConfigFile {
 
 func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]byte, []opencodeInstructionFile, error) {
 	general := envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
-	var skills gatewayapi.OpencodePermissionRuleset
+	// OpenCode bundles skills about developing OpenCode itself.
+	hidden := []string{"opencode", "report"}
 	if !general {
-		for _, name := range skill.GeneralOnly() {
-			skills = append(skills, deny("skill", name))
-		}
+		hidden = append(hidden, skill.GeneralOnly()...)
+	}
+	skills := make(gatewayapi.OpencodePermissionRuleset, 0, len(hidden))
+	for _, name := range hidden {
+		skills = append(skills, deny("skill", name))
 	}
 	agent := opencodeAgentFile{
-		System:      "{file:" + opencodePhilosophyPath + "}\n\n{file:" + opencodeUnslopPath + "}",
+		System:      "{file:" + opencodeSystemPath + "}",
 		Permissions: skills,
 	}
 	// Uploaded scripts can mutate the sandbox. Keep them out of Plan even
@@ -312,6 +316,14 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	}
 	cfg := envCfg.openCodeConfig()
 	cfg.Agents = map[string]opencodeAgentFile{"build": agent, "general": child, "plan": plan}
+	if general {
+		cfg.Agents[workflow.JudgeAgent] = opencodeAgentFile{
+			System:      "{file:" + opencodeJudgePath + "}",
+			Mode:        "primary",
+			Hidden:      true,
+			Permissions: gatewayapi.OpencodePermissionRuleset{deny("*", "*")},
+		}
+	}
 	instructionFiles, err := renderOpencodeInstructions(agt, envCfg.WorkspaceType)
 	if err != nil {
 		return nil, nil, err
@@ -385,6 +397,8 @@ type opencodeConfigFile struct {
 
 type opencodeAgentFile struct {
 	System      string                               `json:"system"`
+	Mode        string                               `json:"mode,omitempty"`
+	Hidden      bool                                 `json:"hidden,omitempty"`
 	Permissions gatewayapi.OpencodePermissionRuleset `json:"permissions,omitempty"`
 }
 
@@ -490,32 +504,36 @@ func skillsJobHash(store skill.Config, skills []skill.ManifestSkill, placement a
 }
 
 func renderOpencodeInstructions(agt *agentzv1alpha1.Agent, workspaceType agentzv1alpha1.WorkspaceType) ([]opencodeInstructionFile, error) {
-	var philosophy strings.Builder
-	err := philosophyTemplate.Execute(&philosophy, philosophyData{
-		AgentName: agt.Name,
-		Coding:    workspaceType == agentzv1alpha1.WorkspaceTypeCoding,
+	instruction := strings.TrimSpace(agt.Spec.Instruction)
+	general := workspaceType != agentzv1alpha1.WorkspaceTypeCoding
+	var system strings.Builder
+	err := systemTemplate.Execute(&system, systemData{
+		AgentName:    agt.Name,
+		Base:         !agt.Spec.OverrideBaseInstructions,
+		General:      general,
+		Memory:       general && agt.Spec.Memory.Enabled,
+		Browser:      agt.Spec.Browser.Enabled,
+		Instructions: instruction != "",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("render agent philosophy: %w", err)
+		return nil, fmt.Errorf("render agent system prompt: %w", err)
 	}
 
-	files := []opencodeInstructionFile{
-		{
-			Path:    opencodePhilosophyPath,
-			Content: strings.TrimSpace(philosophy.String()),
-		},
-		{
-			Path:    opencodeUnslopPath,
-			Content: strings.TrimSpace(agentUnslop),
-		},
+	files := []opencodeInstructionFile{{
+		Path:    opencodeSystemPath,
+		Content: strings.TrimSpace(system.String()),
+	}}
+	if general {
+		files = append(files, opencodeInstructionFile{
+			Path:    opencodeJudgePath,
+			Content: strings.TrimSpace(judgePrompt),
+		})
 	}
-
-	if instruction := strings.TrimSpace(agt.Spec.Instruction); instruction != "" {
+	if instruction != "" {
 		files = append(files, opencodeInstructionFile{
 			Path:    opencodeInstructionPath,
 			Content: instruction,
 		})
 	}
-
 	return files, nil
 }

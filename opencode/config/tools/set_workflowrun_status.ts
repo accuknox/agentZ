@@ -23,6 +23,12 @@ const input = z.object({
   message: zPatchWorkflowRunStatusRequest.shape.message.describe(
     "For a node, its outcome or failure in one line. For the run, its result report. Put longer detail in a file and cite its path."
   ),
+  observation: zPatchWorkflowRunStatusRequest.shape.observation.describe(
+    "Run mode, scheduled runs: a short, stable summary of what this run found, which the next run compares against."
+  ),
+  quiet: zPatchWorkflowRunStatusRequest.shape.quiet.describe(
+    "Run mode, scheduled runs that succeeded: true when nothing meets the workflow's reporting condition, so nobody is notified. Failed runs are always delivered."
+  ),
 })
 
 const statusQueues = new Map<string, Promise<void>>()
@@ -75,7 +81,7 @@ export default (ctx: Plugin.Context) =>
       'Report this workflow run\'s progress. With mode "node", set phase "Running" before you start a node, "Succeeded" or "Failed" as soon as it finishes, and "Skipped" for each node the workflow does not take. With mode "run", set phase "Succeeded" or "Failed" exactly once, after the whole workflow finishes. Its message is the result delivered to whoever started or subscribed to the run: the outcome, what it covered out of what, exceptions such as failed, skipped, unreadable or missing items, and the absolute paths of deliverables, or the steps and outputs holding them. Cite only deliverables you checked exist.',
     input,
     options: { codemode: false },
-    async execute({ mode, node_name, phase, message }, context) {
+    async execute({ mode, node_name, phase, message, observation, quiet }, context) {
       if (mode === "node") {
         if (!node_name) {
           throw new Error("node_name is required when mode is node.")
@@ -103,7 +109,7 @@ export default (ctx: Plugin.Context) =>
         await context.progress({ title: `Mark run ${phase.toLowerCase()}` })
         const result = await patchWorkflowRunStatus({
           ...run,
-          body: { phase, message },
+          body: { phase, message, observation, quiet },
         })
         if (result.error) {
           throw gatewayError(`Marking the run ${phase}`, result.error)

@@ -95,10 +95,32 @@ const (
 	WorkflowRunReasonTimedOut = "TimedOut"
 	// WorkflowRunReasonGatewayError indicates the gateway call failed.
 	WorkflowRunReasonGatewayError = "GatewayError"
+	// WorkflowRunReasonSkipped indicates a scheduled run that never started.
+	WorkflowRunReasonSkipped = "Skipped"
 )
 
 // WorkflowRunAnnotationTriggerFailure records a failed trigger before run execution is admitted.
 const WorkflowRunAnnotationTriggerFailure = "agentz.accuknox.com/trigger-failure"
+
+// WorkflowRunAnnotationSkipped records why a scheduled run never started. The
+// run ends Failed with reason Skipped before it executes.
+const WorkflowRunAnnotationSkipped = "agentz.accuknox.com/skipped"
+
+// WorkflowRunAnnotationSkippedLater extends a skipped run's message with the
+// later ticks of its streak, which get no notice of their own.
+const WorkflowRunAnnotationSkippedLater = "agentz.accuknox.com/skipped-later"
+
+// WorkflowRunAnnotationBaselineKey is the WorkKey of the run that recorded a
+// scheduled run's baseline. Admission drops a baseline recorded by other work.
+const WorkflowRunAnnotationBaselineKey = "agentz.accuknox.com/baseline-key"
+
+// WorkflowRunAnnotationSkippedThrough is the newest tick, in RFC 3339, that a
+// skipped run's streak covers.
+const WorkflowRunAnnotationSkippedThrough = "agentz.accuknox.com/skipped-through"
+
+// WorkflowRunAnnotationScheduleGeneration records the schedule generation a
+// scheduled run was started under. An edit or a pause ends a streak of skips.
+const WorkflowRunAnnotationScheduleGeneration = "agentz.accuknox.com/schedule-generation"
 
 // WorkflowRunAnnotationWebhookAPIKeyID stores the Better Auth API key ID that
 // created one webhook-triggered run.
@@ -187,6 +209,11 @@ type WorkflowRunSpec struct {
 	// ScheduleRef points back to the owning WorkflowSchedule when created by cron.
 	// +optional
 	ScheduleRef *corev1.LocalObjectReference `json:"scheduleRef,omitempty"`
+
+	// Baseline is the schedule's observation when this run was created, which
+	// the run compares against.
+	// +optional
+	Baseline string `json:"baseline,omitempty"`
 }
 
 // WorkflowRunStatus defines the observed state of WorkflowRun.
@@ -233,6 +260,16 @@ type WorkflowRunStatus struct {
 	// Message contains the current error or completion summary.
 	// +optional
 	Message string `json:"message,omitempty"`
+
+	// Observation is what a succeeded scheduled run found, for the schedule's
+	// next run to compare against.
+	// +optional
+	Observation string `json:"observation,omitempty"`
+
+	// Quiet marks a succeeded scheduled run that found nothing to report. Its
+	// result is not delivered.
+	// +optional
+	Quiet bool `json:"quiet,omitempty"`
 
 	// CanceledBy is the ID of the user who canceled the run.
 	// +optional

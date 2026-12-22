@@ -22,7 +22,7 @@ import {
 import { ChatMessage, MessageResponse } from "@/components/ai-elements/message"
 import { CopyButton } from "@/components/interior/copy-button"
 import { RelativeDateTime } from "@/components/relative-date-time"
-import { Status, statuses } from "@/components/status"
+import { runStatus, Status, statuses } from "@/components/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Separator } from "@/components/ui/separator"
@@ -67,6 +67,8 @@ type RowProps = {
   scope: string
   selected?: string
 }
+
+const streamMotion = { duration: 135, stagger: 12, maxBacklogMs: 65 }
 
 export function Transcript({
   rows,
@@ -113,28 +115,26 @@ export function TranscriptRow({
           className={cn(marked && selectedClass)}
           avatar={avatar}
           footer={
-            <>
+            <div
+              className={cn(
+                "flex h-6 w-full max-w-[80%] items-center justify-end gap-2 text-xs tabular-nums",
+                !row.isWaiting &&
+                  "opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100",
+                avatar && "pe-11"
+              )}
+            >
               {row.isWaiting ? (
-                <div
-                  role="status"
-                  className={cn("text-xs text-muted-foreground", avatar && "pe-11")}
-                >
+                <span role="status" className="truncate text-muted-foreground">
                   Waiting for the current step…
-                </div>
-              ) : null}
-              <div
-                className={cn(
-                  "flex w-full max-w-[80%] items-center justify-end gap-2 text-xs tabular-nums opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100",
-                  avatar && "pe-11"
-                )}
-              >
+                </span>
+              ) : (
                 <RelativeDateTime value={row.createdAt} />
-                <div className="flex items-center gap-0.5">
-                  {row.text ? <CopyButton content={row.text} /> : null}
-                  {actions}
-                </div>
+              )}
+              <div className="flex items-center gap-0.5">
+                {row.text ? <CopyButton content={row.text} /> : null}
+                {actions}
               </div>
-            </>
+            </div>
           }
         >
           {row.attachments.length > 0 ? (
@@ -182,7 +182,7 @@ export function TranscriptRow({
         <ChatMessage
           from="assistant"
           footer={
-            <div className="mt-1.5 flex min-h-6 items-center gap-1 px-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100">
+            <div className="mt-1.5 flex min-h-6 items-center gap-1 px-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100 [@media(hover:none)]:opacity-100">
               {row.isStreaming ? null : (
                 <>
                   <RelativeDateTime className="text-xs" value={row.createdAt} />
@@ -238,6 +238,10 @@ export function TranscriptRow({
               return (
                 <MessageResponse
                   key={entry.key}
+                  animated={
+                    active && row.isStreaming && row.entries.at(-1) === entry ? streamMotion : false
+                  }
+                  isAnimating={active && row.isStreaming}
                   agentName={agent?.name}
                   workspaceId={agent?.workspaceId}
                   onAgentFileOpen={agent?.openFile}
@@ -596,7 +600,7 @@ function RunSummary({
       data-testid="run-line"
       data-status={run.status}
     >
-      <Status {...statuses.run[run.status]} className="text-xs text-foreground" />
+      <Status {...runStatus(run)} className="text-xs text-foreground" />
       <span aria-hidden="true">·</span>
       <span className="font-medium text-foreground">{run.workflow_name}</span>
       {stage ? (

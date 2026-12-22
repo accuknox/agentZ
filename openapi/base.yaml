@@ -7964,6 +7964,11 @@ components:
           type: array
           maxItems: 3
           items: {$ref: '#/components/schemas/ChatAttachment'}
+        skills:
+          type: array
+          description: OpenCode skill IDs selected for this message.
+          uniqueItems: true
+          items: {type: string, minLength: 1}
         model:
           type: object
           additionalProperties: false
@@ -7973,6 +7978,11 @@ components:
             providerID: {type: string, minLength: 1}
         agent: {type: string}
         variant: {type: string}
+        time_zone:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: IANA time zone of the sender, shown to the agent with the message.
     ChatInputRequest:
       type: object
       additionalProperties: false
@@ -8346,6 +8356,10 @@ components:
         name:
           type: string
           minLength: 1
+        time_zone:
+          type: string
+          minLength: 1
+          description: IANA time zone the sender's browser reported with the message.
 
     ResourceActor:
       type: object
@@ -9412,8 +9426,8 @@ components:
       - Unacked
 
     WorkflowRunReason:
-      x-enum-varnames: [WorkflowRunReasonPending, WorkflowRunReasonSessionRunning, WorkflowRunReasonSucceeded, WorkflowRunReasonFailed, WorkflowRunReasonUnacked, WorkflowRunReasonCanceled, WorkflowRunReasonTimedOut, WorkflowRunReasonGatewayError]
-      description: Why the run is in its current status. `message` explains it in words.
+      x-enum-varnames: [WorkflowRunReasonPending, WorkflowRunReasonSessionRunning, WorkflowRunReasonSucceeded, WorkflowRunReasonFailed, WorkflowRunReasonUnacked, WorkflowRunReasonCanceled, WorkflowRunReasonTimedOut, WorkflowRunReasonGatewayError, WorkflowRunReasonSkipped]
+      description: Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
       type: string
       enum:
       - Pending
@@ -9424,6 +9438,7 @@ components:
       - Canceled
       - TimedOut
       - GatewayError
+      - Skipped
 
     PatchWorkflowRunStatusRequest:
       type: object
@@ -9434,6 +9449,13 @@ components:
         message:
           type: string
           maxLength: 4096
+        observation:
+          type: string
+          maxLength: 2048
+          description: What a scheduled run found, kept for its schedule's next run to compare against.
+        quiet:
+          type: boolean
+          description: A succeeded scheduled run found nothing its instructions ask to report, so its result is not delivered.
       required: [phase]
 
     PatchWorkflowRunNodeStatusRequest:
@@ -10818,6 +10840,11 @@ components:
         schedule:
           type: string
           minLength: 1
+          description: Cron expression of a recurring schedule. Absent for a one-off schedule.
+        run_at:
+          type: string
+          format: date-time
+          description: When a one-off schedule runs. Absent for a recurring schedule.
         time_zone:
           type: string
         inputs:
@@ -10845,12 +10872,11 @@ components:
         next_run_at:
           type: string
           format: date-time
-          description: Next time the schedule fires. Absent while suspended.
+          description: Next time the schedule fires. Absent while suspended and after a one-off schedule ran.
       required:
       - name
       - agent_name
       - workflow_name
-      - schedule
       - timeout_seconds
       - inputs
       - suspend
@@ -11066,6 +11092,9 @@ components:
           $ref: '#/components/schemas/WorkflowRunReason'
         message:
           type: string
+        quiet:
+          type: boolean
+          description: The run found nothing to report, so its result was not delivered.
         created_at:
           type: string
           format: date-time
@@ -11125,6 +11154,12 @@ components:
           $ref: '#/components/schemas/ResourceActor'
         session_id:
           type: string
+        observation:
+          type: string
+          description: What the run found, for its schedule's next run to compare against.
+        quiet:
+          type: boolean
+          description: The run found nothing to report, so its result was not delivered.
         orchestrator_tokens:
           type: integer
           format: int64
@@ -11234,12 +11269,17 @@ components:
         schedule:
           type: string
           minLength: 1
+          description: Cron expression for a recurring schedule. Give schedule or run_at.
+        run_at:
+          type: string
+          format: date-time
+          description: Future time a one-off schedule runs once. Give schedule or run_at.
         time_zone:
           type: string
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
-          description: Seconds a run may take. 0 means no timeout.
+          description: Seconds a run may take. 0 means no timeout. Defaults to 3600.
           type: integer
           format: int32
           minimum: 0
@@ -11258,10 +11298,9 @@ components:
           maximum: 10
       required:
       - name
-      - schedule
-      - timeout_seconds
 
     UpdateWorkflowScheduleRequest:
+      description: Changes the given fields. Omitted fields keep their saved values.
       type: object
       additionalProperties: false
       properties:
@@ -11269,6 +11308,11 @@ components:
         schedule:
           type: string
           minLength: 1
+          description: Cron expression. Makes a one-off schedule recurring.
+        run_at:
+          type: string
+          format: date-time
+          description: Future time to run once. Makes a recurring schedule one-off.
         time_zone:
           type: string
         inputs:
@@ -11291,9 +11335,6 @@ components:
           format: int32
           minimum: 1
           maximum: 10
-      required:
-      - schedule
-      - timeout_seconds
 
     WorkflowSummary:
       type: object

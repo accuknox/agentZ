@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -139,4 +140,46 @@ func requestContext(t *testing.T, operation admissionv1.Operation) context.Conte
 	return admission.NewContextWithRequest(t.Context(), admission.Request{
 		AdmissionRequest: admissionv1.AdmissionRequest{Operation: operation},
 	})
+}
+
+type baselineCase struct {
+	name       string
+	definition string
+	want       string
+}
+
+// TestDefaultDropsBaselineOfOtherWork starts a scheduled run without the
+// previous observation once its prompt changed, so it reports afresh.
+func TestDefaultDropsBaselineOfOtherWork(t *testing.T) {
+	t.Parallel()
+
+	defaulter := testDefaulter(t, func(http.ResponseWriter, *http.Request) {})
+	old := []byte(`{"nodes":[{"name":"run","instructions":"List issues"}],"edges":[]}`)
+	tests := []baselineCase{
+		{
+			name:       "same work",
+			definition: `{"title":"Digest","nodes":[{"name":"run","instructions":"List issues"}],"edges":[]}`,
+			want:       "issue #84268",
+		},
+		{
+			name:       "new prompt",
+			definition: `{"nodes":[{"name":"run","instructions":"List issues with labels"}],"edges":[]}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			run := &agentzv1alpha1.WorkflowRun{}
+			run.Annotations = map[string]string{
+				agentzv1alpha1.WorkflowRunAnnotationBaselineKey: workflow.WorkKey(old, nil),
+			}
+			run.Spec.Definition.Raw = []byte(tc.definition)
+			run.Spec.Baseline = "issue #84268"
+			if err := defaulter.Default(requestContext(t, admissionv1.Create), run); err != nil {
+				t.Fatal(err)
+			}
+			if run.Spec.Baseline != tc.want {
+				t.Fatalf("baseline = %q, want %q", run.Spec.Baseline, tc.want)
+			}
+		})
+	}
 }

@@ -48,52 +48,6 @@ type SessionMessagePageParam = {
 const historyMessagePageSize = 200
 let historyRevision = 0
 
-const markdownFence = /^( *)(`{3,}|~{3,})/
-const markdownListItem = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]/
-const markdownSection = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|\*\*(?:[^*]|\*(?!\*))+\*\*:?$)/
-const markdownHeading = /^#{1,6}(?:[ \t]|$)/
-
-// Keep unfinished paragraphs, section headings and fences out of the rendered
-// prefix. The authoritative stream retains every character for completion.
-function readyAssistantText(text: string): string {
-  let fence = ""
-  let fenceIndent = 0
-  let boundary = 0
-  let start = 0
-  let title = false
-  for (;;) {
-    const newline = text.indexOf("\n", start)
-    const line = text.slice(start, newline < 0 ? text.length : newline).replace(/[ \t\r]+$/, "")
-    if (!fence && start > 0 && !title && markdownListItem.test(line)) boundary = start
-    if (newline < 0) break
-    const match = markdownFence.exec(line)
-    if (match) {
-      const marker = match[0].trimStart()
-      const indent = match[0].length - marker.length
-      if (!fence) {
-        fence = marker
-        fenceIndent = indent
-        title = false
-      } else if (
-        marker[0] === fence[0] &&
-        marker.length >= fence.length &&
-        indent <= fenceIndent + 3 &&
-        line.length === indent + marker.length
-      ) {
-        fence = ""
-        boundary = newline + 1
-      }
-    } else if (!fence && /^[ \t]*$/.test(line) && start > 0) {
-      if (!title) boundary = newline + 1
-    } else if (!fence) {
-      if (start > 0 && !title && markdownHeading.test(line)) boundary = start
-      title = markdownSection.test(line)
-    }
-    start = newline + 1
-  }
-  return text.slice(0, boundary)
-}
-
 type ChatStore = {
   messages: SessionMessageInfo[]
   // Admitted prompts wait here until OpenCode delivers them into the turn.
@@ -995,6 +949,7 @@ export function useOpencodeChat(
     const abortController = new AbortController()
     const queue: OpenCodeEvent[] = []
     let flushTimer: ReturnType<typeof setTimeout> | undefined
+    let textLength = 0
 
     function flushQueue() {
       clearTimeout(flushTimer)
@@ -1032,13 +987,18 @@ export function useOpencodeChat(
           continue
         }
 
-        // Bound raw delta processing. Visible paragraphs are gated below.
-        // Lifecycle events flush preceding text immediately, so approvals
-        // and final output never wait. Only adjacent deltas can safely merge.
-        if (event.type === "session.text.delta") {
+        // Show the opening words quickly. Batch sustained output so large
+        // Markdown blocks need fewer parses. Lifecycle events still flush immediately.
+        if (event.type === "session.text.started" && event.data.sessionID === sessionID)
+          textLength = 0
+        if (event.type === "session.text.delta" || event.type === "session.reasoning.delta") {
+          const activeText =
+            event.type === "session.text.delta" && event.data.sessionID === sessionID
+          const delay = activeText && textLength > 512 ? 240 : 32
+          if (activeText) textLength += event.data.delta.length
           const previous = queue.at(-1)
           const merges =
-            previous?.type === "session.text.delta" &&
+            previous?.type === event.type &&
             previous.data.sessionID === event.data.sessionID &&
             previous.data.assistantMessageID === event.data.assistantMessageID
           if (merges) {
@@ -1048,7 +1008,7 @@ export function useOpencodeChat(
             }
           } else queue.push(event)
           if (queue.length >= 512) flushQueue()
-          else flushTimer ??= setTimeout(flushQueue, 50)
+          else flushTimer ??= setTimeout(flushQueue, delay)
           continue
         }
         queue.push(event)
@@ -1145,59 +1105,6 @@ export function useOpencodeChat(
     workspaceId,
     agentName,
   ])
-  const bufferText = isBusy && !permissionRequest && !formRequest && !activeMessage?.retry
-  // Text is final once a later item starts or the provider response ends.
-  const streamingText = useMemo(
-    () =>
-      bufferText
-        ? messages.flatMap((message) => {
-            if (message.type !== "assistant" || message.time.streamed || message.time.completed)
-              return []
-            const last = message.content.at(-1)
-            return last?.type === "text"
-              ? [{ key: `${message.id}:${message.content.length - 1}`, text: last.text }]
-              : []
-          })
-        : [],
-    [bufferText, messages]
-  )
-  const [publishedText, setPublishedText] = useState<Record<string, { text: string; at: number }>>(
-    {}
-  )
-  const publishParagraphs = useEffectEvent(() => {
-    const now = performance.now()
-    const next: typeof publishedText = {}
-    let changed = false
-    for (const part of streamingText) {
-      const previous = publishedText[part.key]
-      if (previous) next[part.key] = previous
-      if (previous && now - previous.at < 400) continue
-      const text = readyAssistantText(part.text)
-      if (!text || text === previous?.text) continue
-      next[part.key] = { text, at: now }
-      changed = true
-    }
-    if (changed) setPublishedText(next)
-  })
-  useEffect(() => {
-    if (streamingText.length === 0) return
-    const now = performance.now()
-    const delay = Math.min(
-      ...streamingText.map((part) =>
-        Math.max(0, 400 - (now - (publishedText[part.key]?.at ?? -400)))
-      )
-    )
-    const timer = setTimeout(publishParagraphs, delay)
-    return () => clearTimeout(timer)
-  }, [streamingText, publishedText])
-  const textByPart = useMemo(() => {
-    const text: Record<string, string> = {}
-    for (const part of streamingText) {
-      const prefix = publishedText[part.key]?.text ?? ""
-      text[part.key] = part.text.startsWith(prefix) ? prefix : ""
-    }
-    return text
-  }, [streamingText, publishedText])
   // Undelivered prompts render after the transcript until OpenCode admits them.
   const timelineMessages = useMemo(
     () => [
@@ -1277,6 +1184,5 @@ export function useOpencodeChat(
     session: session.data ?? undefined,
     sessionUnavailable,
     streamError,
-    textByPart,
   }
 }

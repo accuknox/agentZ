@@ -9,6 +9,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -20,8 +21,13 @@ func newSchedule(cron string) (*Reconciler, *agentzv1alpha1.WorkflowSchedule) {
 	utilruntime.Must(batchv1.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	r := &Reconciler{
-		Scheme:          scheme,
-		Client:          fake.NewClientBuilder().WithScheme(scheme).Build(),
+		Scheme: scheme,
+		Client: fake.NewClientBuilder().WithScheme(scheme).
+			WithStatusSubresource(&agentzv1alpha1.WorkflowSchedule{}, &agentzv1alpha1.WorkflowRun{}).
+			WithIndex(&agentzv1alpha1.WorkflowRun{}, WorkflowRunByScheduleIndex, func(obj client.Object) []string {
+				return []string{obj.(*agentzv1alpha1.WorkflowRun).Spec.ScheduleRef.Name}
+			}).
+			Build(),
 		ControllerImage: "controller",
 	}
 	schedule := &agentzv1alpha1.WorkflowSchedule{

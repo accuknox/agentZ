@@ -50,6 +50,7 @@ const MultiSelectDropdown = dynamic(
 
 const allAgentsValue = "__all_agents__"
 export function SessionToolbar({
+  setOpenMobile,
   projectActions,
   workspaceId,
   workspaceType,
@@ -184,9 +185,9 @@ export function SessionToolbar({
     </FieldGroup>
   )
   return (
-    <div className="flex shrink-0 items-center gap-1 px-(--sidebar-content-inset) pb-1">
+    <div className="flex shrink-0 items-center gap-1 border-t border-sidebar-border px-(--sidebar-content-inset) pt-2 pb-1">
       <Button
-        className="h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-sm font-medium text-sidebar-muted-foreground shadow-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground"
+        className="h-8 min-w-0 flex-1 justify-start gap-2 rounded-md px-2 text-sm font-semibold text-sidebar-foreground shadow-none hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:bg-sidebar-accent focus-visible:text-sidebar-accent-foreground"
         data-tour="new-chat"
         onClick={async (event) => {
           if (projectActions) {
@@ -226,6 +227,7 @@ export function SessionToolbar({
           const search = new URLSearchParams({ draft: draft.id })
           if (agent) search.set("agent", agent)
           const path = `${workspacePath}/sessions/new?${search}` as Route
+          setOpenMobile(false)
           if (hasVisibleChat()) {
             window.history.pushState(null, "", path)
             return
@@ -235,7 +237,7 @@ export function SessionToolbar({
         size="sm"
         variant="ghost"
       >
-        <SquarePen aria-hidden="true" />
+        <SquarePen aria-hidden="true" className="text-primary" />
         New chat
       </Button>
       {projectActions && preferences.group_by === "project" ? (

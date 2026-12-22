@@ -174,12 +174,14 @@ export const zChatAttachment = z.object({
 export const zChatInputContent = z.object({
   text: z.string().max(1000000),
   attachments: z.array(zChatAttachment).max(3),
+  skills: z.array(z.string().min(1)).optional(),
   model: z.object({
     modelID: z.string().min(1),
     providerID: z.string().min(1),
   }),
   agent: z.string().optional(),
   variant: z.string().optional(),
+  time_zone: z.string().min(1).max(64).optional(),
 })
 
 export const zChatInputRequest = z.object({
@@ -524,6 +526,7 @@ export const zMessageActor = z.object({
   type: zEventTrailActorType,
   id: z.string().min(1),
   name: z.string().min(1),
+  time_zone: z.string().min(1).optional(),
 })
 
 export const zResourceActor = z.object({
@@ -1291,7 +1294,7 @@ export const zWorkflowRunStatus = z.enum([
 ])
 
 /**
- * Why the run is in its current status. `message` explains it in words.
+ * Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
  */
 export const zWorkflowRunReason = z.enum([
   "Pending",
@@ -1302,11 +1305,14 @@ export const zWorkflowRunReason = z.enum([
   "Canceled",
   "TimedOut",
   "GatewayError",
+  "Skipped",
 ])
 
 export const zPatchWorkflowRunStatusRequest = z.object({
   phase: zWorkflowRunTerminalPhase,
   message: z.string().max(4096).optional(),
+  observation: z.string().max(2048).optional(),
+  quiet: z.boolean().optional(),
 })
 
 export const zPatchWorkflowRunNodeStatusRequest = z.object({
@@ -1908,6 +1914,7 @@ export const zWorkflowRunSummary = z.object({
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
   message: z.string(),
+  quiet: z.boolean().optional(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),
   completed_at: z.iso.datetime({ offset: true }).optional(),
@@ -2456,7 +2463,8 @@ export const zWorkflowSchedule = z.object({
   name: zWorkflowScheduleName,
   agent_name: zAgentName,
   workflow_name: zWorkflowName,
-  schedule: z.string().min(1),
+  schedule: z.string().min(1).optional(),
+  run_at: z.iso.datetime({ offset: true }).optional(),
   time_zone: z.string().optional(),
   inputs: zJsonValue,
   timeout_seconds: z.int().gte(0).lte(604800),
@@ -2499,6 +2507,8 @@ export const zWorkflowRunDetail = z.object({
   message: z.string(),
   canceled_by: zResourceActor.optional(),
   session_id: z.string().optional(),
+  observation: z.string().optional(),
+  quiet: z.boolean().optional(),
   orchestrator_tokens: z.coerce
     .bigint()
     .gte(BigInt(1))
@@ -2536,21 +2546,26 @@ export const zCreateWorkflowScheduleRequest = z.object({
   context_session_id: z.string().optional(),
   delivery: zWorkflowDelivery.optional(),
   name: zWorkflowScheduleName,
-  schedule: z.string().min(1),
+  schedule: z.string().min(1).optional(),
+  run_at: z.iso.datetime({ offset: true }).optional(),
   time_zone: z.string().optional(),
   inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(0).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800).optional(),
   suspend: z.boolean().optional(),
   successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
   failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
 })
 
+/**
+ * Changes the given fields. Omitted fields keep their saved values.
+ */
 export const zUpdateWorkflowScheduleRequest = z.object({
   delivery: zWorkflowDelivery.optional(),
-  schedule: z.string().min(1),
+  schedule: z.string().min(1).optional(),
+  run_at: z.iso.datetime({ offset: true }).optional(),
   time_zone: z.string().optional(),
   inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(0).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800).optional(),
   suspend: z.boolean().optional(),
   successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
   failed_runs_history_limit: z.int().gte(1).lte(10).optional(),

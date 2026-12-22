@@ -1,3 +1,6 @@
+import Link from "next/link"
+import { SquarePen } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
@@ -62,8 +65,19 @@ async function DashboardContent({
     return (
       <AdministrationState
         kind="empty"
-        title="No dashboards"
-        description="Ask an agent to create a dashboard from its results."
+        title="No dashboards yet"
+        description="Ask an agent to build a dashboard from its results. For example, try tracking changes in weekly sales."
+        actions={
+          <Button asChild>
+            <Link
+              prefetch={false}
+              href={`/orgs/${route.orgSlug}/workspaces/${route.workspaceSlug}/sessions/new`}
+            >
+              <SquarePen />
+              Start a chat
+            </Link>
+          </Button>
+        }
       />
     )
 

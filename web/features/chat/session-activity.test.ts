@@ -6,6 +6,7 @@ import {
   sessionActivityOptions,
   sidebarActivity,
   turnActivity,
+  turnPresence,
 } from "./session-activity"
 
 const waiting = {
@@ -67,4 +68,16 @@ test("session activity is scoped to the workspace and agent", () => {
   assert.equal(client.getQueryData(key("one", "billy")), "Approval")
   assert.equal(client.getQueryData(key("two", "billy")), undefined)
   assert.equal(client.getQueryData(key("one", "other")), undefined)
+})
+
+test("only requests for the user get an attention gesture, even mid-reply", () => {
+  for (const activity of ["Approval", "Input"] as const)
+    assert.equal(turnPresence(activity, "responding"), "waiting")
+  assert.equal(turnPresence("Waiting", "responding"), "idle")
+  assert.equal(turnPresence("Retrying", "thinking"), "idle")
+  assert.equal(turnPresence("Reconnecting", "working"), "idle")
+  assert.equal(turnPresence("Failed", "working"), "unwell")
+  assert.equal(turnPresence(null, "responding"), "idle")
+  assert.equal(turnPresence("Working", "thinking"), "thinking")
+  assert.equal(turnPresence("Working", "responding"), "working")
 })

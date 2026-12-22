@@ -571,6 +571,13 @@ func (s *Service) DeliverWorkflowSession(w http.ResponseWriter, r *http.Request,
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// workflowResult is what workflow-result.tmpl renders: the run, and why it
+// ended as the API reports it.
+type workflowResult struct {
+	*agentzv1alpha1.WorkflowRun
+	Reason gatewayapi.WorkflowRunReason
+}
+
 func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAccess, run *agentzv1alpha1.WorkflowRun) error {
 	if run.Spec.Delivery == nil {
 		return nil
@@ -603,7 +610,8 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 			return pgx.ErrNoRows
 		}
 	}
-	if !run.Status.Phase.Terminal() {
+	// A quiet run found nothing to report, so it does not wake the conversation.
+	if !run.Status.Phase.Terminal() || run.Status.Quiet {
 		return nil
 	}
 	aborted := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
@@ -626,7 +634,7 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 		}
 	}
 	var text strings.Builder
-	err = gatewayPrompts.ExecuteTemplate(&text, "workflow-result.tmpl", run)
+	err = gatewayPrompts.ExecuteTemplate(&text, "workflow-result.tmpl", workflowResult{run, workflow.RunSummary(run).Reason})
 	if err != nil {
 		return fmt.Errorf("render workflow result: %w", err)
 	}

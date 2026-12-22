@@ -30,7 +30,7 @@ const model = {
   providerID: "example",
   modelID: "chat",
 }
-const message = { text: "hello", files: [], requestID: "request" }
+const message = { text: "Use $review", skills: ["review"], files: [], requestID: "request" }
 
 function setup({ blocked = false, live = true, fail = false, newChat = false } = {}) {
   const events: string[] = []

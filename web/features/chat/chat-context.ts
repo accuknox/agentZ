@@ -8,3 +8,5 @@ export function useChatContext() {
   if (!chat) throw new Error("Chat controls must be inside Chat")
   return chat
 }
+
+export const ChatHeaderContext = createContext<HTMLDivElement | null>(null)

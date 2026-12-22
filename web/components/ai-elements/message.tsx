@@ -31,7 +31,7 @@ import {
 import { bundledLanguages } from "shiki"
 import type { BundledLanguage } from "shiki"
 import type { ExtraProps } from "streamdown"
-import { defaultRemarkPlugins, Streamdown } from "streamdown"
+import { defaultRemarkPlugins, Streamdown, useIsCodeFenceIncomplete } from "streamdown"
 
 export function ChatMessage({
   from,
@@ -56,7 +56,7 @@ export function ChatMessage({
     >
       {from === "user" ? (
         <div className="flex w-full items-end justify-end gap-2">
-          <div className="relative max-w-[80%] rounded-2xl bg-message p-3 text-sm text-message-foreground">
+          <div className="relative max-w-[80%] min-w-0 rounded-xl bg-message px-3 py-2.5 text-sm text-message-foreground">
             {children}
           </div>
           {avatar}
@@ -116,6 +116,7 @@ type MarkdownCodeProps = ComponentProps<"code"> &
   }
 
 const MarkdownCode = ({ children, className, ...props }: MarkdownCodeProps) => {
+  const streaming = useIsCodeFenceIncomplete()
   const blockCode = typeof children === "string" ? children : Children.toArray(children).join("")
   const trimmedBlockCode = blockCode.replace(/\n+$/u, "")
 
@@ -126,6 +127,7 @@ const MarkdownCode = ({ children, className, ...props }: MarkdownCodeProps) => {
       <CodeBlock
         className="my-2 w-full"
         code={trimmedBlockCode}
+        streaming={streaming}
         language={codeBlockLanguage(language)}
       />
     )

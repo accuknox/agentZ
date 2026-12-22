@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -124,7 +125,8 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	}
 	if previous != "" {
 		slog.InfoContext(ctx, "skipping schedule tick while a workflow run is active", "schedule", schedule.Name, "workflowRun", previous)
-		return nil
+		return recordSkip(ctx, k8sClient, schedule, run, fmt.Sprintf(
+			"Skipped this run because the previous run, %s, was still going when it was due. Space the schedule out so each run can finish before the next is due.", previous))
 	}
 
 	err = k8sClient.Create(ctx, run)
@@ -164,6 +166,51 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	return fmt.Errorf("%w: %s %s: %s: %s", ErrRunUnsuccessful, run.Namespace, run.Name, run.Status.Phase, msg)
 }
 
+// recordSkip records run as skipped for reason. While the schedule's newest
+// run is already a skip, the record goes without a notice: one notice covers a
+// streak of skipped ticks.
+func recordSkip(ctx context.Context, k8sClient client.Client, schedule *agentzv1alpha1.WorkflowSchedule, run *agentzv1alpha1.WorkflowRun, reason string) error {
+	runs := &agentzv1alpha1.WorkflowRunList{}
+	err := k8sClient.List(ctx, runs, client.InNamespace(schedule.Namespace), client.MatchingLabels(run.Labels))
+	if err != nil {
+		return fmt.Errorf("list scheduled workflow runs: %w", err)
+	}
+	if LatestSkip(schedule, runs.Items) != nil {
+		run.Spec.Delivery = nil
+		run.Finalizers = nil
+	}
+	run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] = reason
+	err = client.IgnoreAlreadyExists(k8sClient.Create(ctx, run))
+	if err != nil {
+		return fmt.Errorf("record skipped workflow run: %w", err)
+	}
+	return nil
+}
+
+// LatestSkip returns the newest of schedule's runs when it is a skip recorded
+// since the schedule last changed.
+func LatestSkip(schedule *agentzv1alpha1.WorkflowSchedule, runs []agentzv1alpha1.WorkflowRun) *agentzv1alpha1.WorkflowRun {
+	var latest *agentzv1alpha1.WorkflowRun
+	for i := range runs {
+		run := &runs[i]
+		if !metav1.IsControlledBy(run, schedule) {
+			continue
+		}
+		if latest == nil || run.CreationTimestamp.After(latest.CreationTimestamp.Time) {
+			latest = run
+		}
+	}
+	if latest == nil {
+		return nil
+	}
+	skipped := latest.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] != ""
+	generation := latest.Annotations[agentzv1alpha1.WorkflowRunAnnotationScheduleGeneration]
+	if !skipped || generation != strconv.FormatInt(schedule.Generation, 10) {
+		return nil
+	}
+	return latest
+}
+
 // activeScheduledRun names a live run of schedule other than next, or returns
 // "" when there is none or next already exists. Runs can outlive their trigger
 // Job, so the runs decide rather than the Jobs.
@@ -182,7 +229,8 @@ func activeScheduledRun(ctx context.Context, reader client.Reader, schedule *age
 		if run.Name == next.Name {
 			return "", nil
 		}
-		if !run.Status.Phase.Terminal() {
+		// A skip record is still live until the run controller ends it.
+		if !run.Status.Phase.Terminal() && run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] == "" {
 			previous = run.Name
 		}
 	}
@@ -223,6 +271,9 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 			Namespace: schedule.Namespace,
 			Name:      name,
 			Labels:    map[string]string{"agentz.accuknox.com/workflow-schedule": schedule.Name},
+			Annotations: map[string]string{
+				agentzv1alpha1.WorkflowRunAnnotationScheduleGeneration: strconv.FormatInt(schedule.Generation, 10),
+			},
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(schedule, agentzv1alpha1.SchemeGroupVersion.WithKind("WorkflowSchedule")),
 			},
@@ -234,9 +285,13 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 			Inputs:         schedule.Spec.Inputs,
 			TimeoutSeconds: schedule.Spec.TimeoutSeconds,
 			ScheduleRef:    &corev1.LocalObjectReference{Name: schedule.Name},
+			Baseline:       schedule.Status.Observation,
 		},
 	}
 
+	if key := schedule.Status.ObservationKey; key != "" {
+		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationBaselineKey] = key
+	}
 	if name == "" {
 		run.GenerateName = schedule.Name + "-"
 	}

@@ -387,6 +387,7 @@ export function useSessionList({
   }
   return {
     toolbar: {
+      setOpenMobile,
       projectActions,
       workspaceId,
       workspaceType,

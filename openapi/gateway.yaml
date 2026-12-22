@@ -2251,8 +2251,20 @@ components:
           - modelID
           - providerID
           type: object
+        skills:
+          description: OpenCode skill IDs selected for this message.
+          items:
+            minLength: 1
+            type: string
+          type: array
+          uniqueItems: true
         text:
           maxLength: 1000000
+          type: string
+        time_zone:
+          description: IANA time zone of the sender, shown to the agent with the message.
+          maxLength: 64
+          minLength: 1
           type: string
         variant:
           type: string
@@ -3877,7 +3889,12 @@ components:
           $ref: '#/components/schemas/JSONValue'
         name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        run_at:
+          description: Future time a one-off schedule runs once. Give schedule or run_at.
+          format: date-time
+          type: string
         schedule:
+          description: Cron expression for a recurring schedule. Give schedule or run_at.
           minLength: 1
           type: string
         successful_runs_history_limit:
@@ -3890,15 +3907,13 @@ components:
         time_zone:
           type: string
         timeout_seconds:
-          description: Seconds a run may take. 0 means no timeout.
+          description: Seconds a run may take. 0 means no timeout. Defaults to 3600.
           format: int32
           maximum: 604800
           minimum: 0
           type: integer
       required:
       - name
-      - schedule
-      - timeout_seconds
       type: object
     CreateWorkspaceRequest:
       additionalProperties: false
@@ -7727,6 +7742,10 @@ components:
           minLength: 1
           type: string
         name:
+          minLength: 1
+          type: string
+        time_zone:
+          description: IANA time zone the sender's browser reported with the message.
           minLength: 1
           type: string
         type:
@@ -21654,8 +21673,15 @@ components:
         message:
           maxLength: 4096
           type: string
+        observation:
+          description: What a scheduled run found, kept for its schedule's next run to compare against.
+          maxLength: 2048
+          type: string
         phase:
           $ref: '#/components/schemas/WorkflowRunTerminalPhase'
+        quiet:
+          description: A succeeded scheduled run found nothing its instructions ask to report, so its result is not delivered.
+          type: boolean
       required:
       - phase
       type: object
@@ -23270,6 +23296,7 @@ components:
       type: object
     UpdateWorkflowScheduleRequest:
       additionalProperties: false
+      description: Changes the given fields. Omitted fields keep their saved values.
       properties:
         delivery:
           $ref: '#/components/schemas/WorkflowDelivery'
@@ -23280,7 +23307,12 @@ components:
           type: integer
         inputs:
           $ref: '#/components/schemas/JSONValue'
+        run_at:
+          description: Future time to run once. Makes a recurring schedule one-off.
+          format: date-time
+          type: string
         schedule:
+          description: Cron expression. Makes a one-off schedule recurring.
           minLength: 1
           type: string
         successful_runs_history_limit:
@@ -23298,9 +23330,6 @@ components:
           maximum: 604800
           minimum: 0
           type: integer
-      required:
-      - schedule
-      - timeout_seconds
       type: object
     UpdateWorkspaceLifecycleRequest:
       additionalProperties: false
@@ -23930,6 +23959,9 @@ components:
           items:
             $ref: '#/components/schemas/WorkflowRunNodeStatus'
           type: array
+        observation:
+          description: What the run found, for its schedule's next run to compare against.
+          type: string
         orchestrator_tokens:
           description: |
             Tokens the run's session and the native sub-agent sessions it started used, recorded once they settle after the run ends. Absent before then, when the provider reported no usage, and when they did not settle in time. Steps report their own tokens.
@@ -23939,6 +23971,9 @@ components:
         orchestrator_tokens_pending:
           description: |
             True while orchestrator_tokens can still be recorded: until the run ends, then for a few minutes while its session settles. Absent once the run's token accounting is final.
+          type: boolean
+        quiet:
+          description: The run found nothing to report, so its result was not delivered.
           type: boolean
         reason:
           $ref: '#/components/schemas/WorkflowRunReason'
@@ -24025,7 +24060,7 @@ components:
       - message
       type: object
     WorkflowRunReason:
-      description: Why the run is in its current status. `message` explains it in words.
+      description: Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
       enum:
       - Pending
       - SessionRunning
@@ -24035,6 +24070,7 @@ components:
       - Canceled
       - TimedOut
       - GatewayError
+      - Skipped
       type: string
       x-enum-varnames:
       - WorkflowRunReasonPending
@@ -24045,6 +24081,7 @@ components:
       - WorkflowRunReasonCanceled
       - WorkflowRunReasonTimedOut
       - WorkflowRunReasonGatewayError
+      - WorkflowRunReasonSkipped
     WorkflowRunStageCounts:
       additionalProperties: false
       description: |
@@ -24120,6 +24157,9 @@ components:
           type: string
         name:
           $ref: '#/components/schemas/WorkflowRunName'
+        quiet:
+          description: The run found nothing to report, so its result was not delivered.
+          type: boolean
         reason:
           $ref: '#/components/schemas/WorkflowRunReason'
         schedule_name:
@@ -24188,10 +24228,15 @@ components:
         name:
           $ref: '#/components/schemas/WorkflowScheduleName'
         next_run_at:
-          description: Next time the schedule fires. Absent while suspended.
+          description: Next time the schedule fires. Absent while suspended and after a one-off schedule ran.
+          format: date-time
+          type: string
+        run_at:
+          description: When a one-off schedule runs. Absent for a recurring schedule.
           format: date-time
           type: string
         schedule:
+          description: Cron expression of a recurring schedule. Absent for a one-off schedule.
           minLength: 1
           type: string
         successful_runs_history_limit:
@@ -24214,7 +24259,6 @@ components:
       - name
       - agent_name
       - workflow_name
-      - schedule
       - timeout_seconds
       - inputs
       - suspend

@@ -29,6 +29,7 @@ import {
 } from "@/components/ui/select"
 import type { ProviderModelItem } from "@/data/types"
 import { ProviderIcons } from "@/features/inference/providers/provider-shared"
+import { Skeleton } from "@/components/ui/skeleton"
 import { cn } from "@/lib/utils"
 import { CheckIcon, ChevronDownIcon, GaugeIcon, Settings2Icon } from "lucide-react"
 import { DEFAULT_REASONING_LEVEL } from "./use-chat-models"
@@ -62,6 +63,13 @@ export function ModelSelector({
   promptMobile: boolean
   inputDisabled: boolean
 }) {
+  if (live && loading)
+    return (
+      <Skeleton
+        aria-label="Loading models"
+        className="h-4 w-24 max-w-full bg-border @xl/chat:w-36"
+      />
+    )
   const selectedModelID = selectedModel?.id ?? ""
   const reasoningVariants = selectedModel?.variants ?? []
   return (
@@ -74,7 +82,7 @@ export function ModelSelector({
       >
         <DialogTrigger asChild>
           <PromptInputButton
-            className="h-8 max-w-56 justify-start px-1.5 text-muted-foreground"
+            className="h-8 max-w-56 min-w-0 shrink justify-start px-1.5 text-muted-foreground"
             disabled={inputDisabled || !live}
           >
             <ProviderIcons providers={modelBrands.get(selectedModelID) ?? []} />
@@ -110,15 +118,16 @@ export function ModelSelector({
           </Select>
         ) : null}
       </div>
-      <div className={cn("justify-start", promptMobile ? "flex" : "flex @xl/chat:hidden")}>
+      <div className={cn("min-w-0 justify-start", promptMobile ? "flex" : "flex @xl/chat:hidden")}>
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <PromptInputButton
               aria-label="Chat options"
-              className="size-8"
-              disabled={inputDisabled}
+              className="h-8 max-w-full min-w-0 justify-start gap-1.5 px-1 text-muted-foreground"
+              disabled={inputDisabled || !live}
             >
               <Settings2Icon />
+              <span className="max-w-40 truncate">{selectedModel?.name ?? "Model"}</span>
             </PromptInputButton>
           </DropdownMenuTrigger>
           <DropdownMenuContent
@@ -173,7 +182,7 @@ export function ModelSelector({
         <Command className="**:data-[slot=command-input-wrapper]:h-auto">
           <CommandInput className="h-auto py-3.5" placeholder="Search models…" />
           <CommandList>
-            <CommandEmpty>{loading ? "Loading models…" : "No models found."}</CommandEmpty>
+            <CommandEmpty>No models found.</CommandEmpty>
             {chefs.map((chef) => (
               <CommandGroup heading={chef} key={chef}>
                 {models

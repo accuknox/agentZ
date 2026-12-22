@@ -21,6 +21,9 @@ import type {
   CreateWorkflowData,
   CreateWorkflowErrors,
   CreateWorkflowResponses,
+  CreateWorkflowRunData,
+  CreateWorkflowRunErrors,
+  CreateWorkflowRunResponses,
   CreateWorkflowScheduleData,
   CreateWorkflowScheduleErrors,
   CreateWorkflowScheduleResponses,
@@ -256,6 +259,25 @@ export const updateWorkflowSchedule = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options.headers,
     },
+  })
+
+/**
+ * Trigger a workflow run from a workflow schedule.
+ *
+ * Creates a WorkflowRun from the addressed WorkflowSchedule without overriding any schedule-derived execution fields.
+ *
+ */
+export const createWorkflowRun = <ThrowOnError extends boolean = false>(
+  options: Options<CreateWorkflowRunData, ThrowOnError>
+): RequestResult<CreateWorkflowRunResponses, CreateWorkflowRunErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CreateWorkflowRunResponses,
+    CreateWorkflowRunErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}/run",
+    ...options,
   })
 
 /**

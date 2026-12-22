@@ -2721,6 +2721,10 @@ func (in *WorkflowScheduleSpec) DeepCopyInto(out *WorkflowScheduleSpec) {
 		*out = new(WorkflowDelivery)
 		**out = **in
 	}
+	if in.RunAt != nil {
+		in, out := &in.RunAt, &out.RunAt
+		*out = (*in).DeepCopy()
+	}
 	in.Inputs.DeepCopyInto(&out.Inputs)
 	if in.SuccessfulRunsHistoryLimit != nil {
 		in, out := &in.SuccessfulRunsHistoryLimit, &out.SuccessfulRunsHistoryLimit
@@ -2756,6 +2760,14 @@ func (in *WorkflowScheduleStatus) DeepCopyInto(out *WorkflowScheduleStatus) {
 	}
 	if in.LastScheduledAt != nil {
 		in, out := &in.LastScheduledAt, &out.LastScheduledAt
+		*out = (*in).DeepCopy()
+	}
+	if in.ObservedAt != nil {
+		in, out := &in.ObservedAt, &out.ObservedAt
+		*out = (*in).DeepCopy()
+	}
+	if in.MissedThrough != nil {
+		in, out := &in.MissedThrough, &out.MissedThrough
 		*out = (*in).DeepCopy()
 	}
 }

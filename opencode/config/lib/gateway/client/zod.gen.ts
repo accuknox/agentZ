@@ -196,6 +196,7 @@ export const zMessageActor = z.object({
   type: zEventTrailActorType,
   id: z.string().min(1),
   name: z.string().min(1),
+  time_zone: z.string().min(1).optional(),
 })
 
 export const zInheritedResourceType = z.enum([
@@ -465,7 +466,8 @@ export const zWorkflowSchedule = z.object({
   name: zWorkflowScheduleName,
   agent_name: zAgentName,
   workflow_name: zWorkflowName,
-  schedule: z.string().min(1),
+  schedule: z.string().min(1).optional(),
+  run_at: z.iso.datetime({ offset: true }).optional(),
   time_zone: z.string().optional(),
   inputs: zJsonValue,
   timeout_seconds: z.int().gte(0).lte(604800),
@@ -630,7 +632,7 @@ export const zWorkflowRunStageCounts = z.object({
 })
 
 /**
- * Why the run is in its current status. `message` explains it in words.
+ * Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
  */
 export const zWorkflowRunReason = z.enum([
   "Pending",
@@ -641,6 +643,7 @@ export const zWorkflowRunReason = z.enum([
   "Canceled",
   "TimedOut",
   "GatewayError",
+  "Skipped",
 ])
 
 export const zWorkflowRunSummary = z.object({
@@ -654,6 +657,7 @@ export const zWorkflowRunSummary = z.object({
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
   message: z.string(),
+  quiet: z.boolean().optional(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),
   completed_at: z.iso.datetime({ offset: true }).optional(),
@@ -703,6 +707,8 @@ export const zWorkflowRunDetail = z.object({
   message: z.string(),
   canceled_by: zResourceActor.optional(),
   session_id: z.string().optional(),
+  observation: z.string().optional(),
+  quiet: z.boolean().optional(),
   orchestrator_tokens: z.coerce
     .bigint()
     .gte(BigInt(1))
@@ -863,6 +869,8 @@ export const zWorkflowRunTerminalPhase = z.enum(["Succeeded", "Failed"])
 export const zPatchWorkflowRunStatusRequest = z.object({
   phase: zWorkflowRunTerminalPhase,
   message: z.string().max(4096).optional(),
+  observation: z.string().max(2048).optional(),
+  quiet: z.boolean().optional(),
 })
 
 export const zCreateDashboardRequest = z.object({
@@ -996,21 +1004,26 @@ export const zCreateWorkflowScheduleRequest = z.object({
   context_session_id: z.string().optional(),
   delivery: zWorkflowDelivery.optional(),
   name: zWorkflowScheduleName,
-  schedule: z.string().min(1),
+  schedule: z.string().min(1).optional(),
+  run_at: z.iso.datetime({ offset: true }).optional(),
   time_zone: z.string().optional(),
   inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(0).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800).optional(),
   suspend: z.boolean().optional(),
   successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
   failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
 })
 
+/**
+ * Changes the given fields. Omitted fields keep their saved values.
+ */
 export const zUpdateWorkflowScheduleRequest = z.object({
   delivery: zWorkflowDelivery.optional(),
-  schedule: z.string().min(1),
+  schedule: z.string().min(1).optional(),
+  run_at: z.iso.datetime({ offset: true }).optional(),
   time_zone: z.string().optional(),
   inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(0).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800).optional(),
   suspend: z.boolean().optional(),
   successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
   failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
@@ -1393,6 +1406,17 @@ export const zUpdateWorkflowSchedulePath = z.object({
  * Workflow schedule updated.
  */
 export const zUpdateWorkflowScheduleResponse = zWorkflowSchedule
+
+export const zCreateWorkflowRunPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  scheduleName: zWorkflowScheduleName,
+})
+
+/**
+ * Workflow run accepted.
+ */
+export const zCreateWorkflowRunResponse = zWorkflowRunSummary
 
 export const zListWorkflowRunsPath = z.object({
   agentName: zAgentName,

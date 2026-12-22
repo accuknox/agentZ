@@ -892,6 +892,7 @@ func TestAgentRunRoutes(t *testing.T) {
 		{http.MethodPost, run, "start-workflow-run"},
 		{http.MethodGet, run + "/{runName}", "get-workflow-run"},
 		{http.MethodPost, run + "/{runName}/cancel", "cancel-workflow-run"},
+		{http.MethodPost, "/api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}/run", "start-workflow-run"},
 		{
 			method:  http.MethodPost,
 			pattern: "/api/agent/{agentName}/steps/{scope}/{scopeId}/artifacts/download",

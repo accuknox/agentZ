@@ -15,6 +15,7 @@ import type {
   WorkflowEvaluationState,
   WorkflowRunNodePhase,
   WorkflowRunStatus,
+  WorkflowRunSummary,
   WorkspaceState,
 } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
@@ -253,4 +254,21 @@ export function Status({
       </TooltipContent>
     </Tooltip>
   )
+}
+
+/** runStatus names the two ways a scheduled run ends that its phase alone hides. */
+export function runStatus(
+  run: Pick<WorkflowRunSummary, "status" | "reason" | "quiet">
+): StatusEntry {
+  if (run.reason === "Skipped") {
+    return { status: "failed", label: "Skipped", hint: "The run never started." }
+  }
+  if (run.quiet) {
+    return {
+      status: "succeeded",
+      label: "No change",
+      hint: "The run found nothing new, so it posted nothing.",
+    }
+  }
+  return statuses.run[run.status]
 }

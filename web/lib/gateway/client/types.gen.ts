@@ -555,12 +555,20 @@ export type ChatAttachment = {
 export type ChatInputContent = {
   text: string
   attachments: Array<ChatAttachment>
+  /**
+   * OpenCode skill IDs selected for this message.
+   */
+  skills?: Array<string>
   model: {
     modelID: string
     providerID: string
   }
   agent?: string
   variant?: string
+  /**
+   * IANA time zone of the sender, shown to the agent with the message.
+   */
+  time_zone?: string
 }
 
 export type ChatInputRequest = {
@@ -752,6 +760,10 @@ export type MessageActor = {
   type: EventTrailActorType
   id: string
   name: string
+  /**
+   * IANA time zone the sender's browser reported with the message.
+   */
+  time_zone?: string
 }
 
 export type ResourceActor = {
@@ -1206,7 +1218,7 @@ export type WorkflowRunStatus =
   "Pending" | "Running" | "Succeeded" | "Failed" | "Canceled" | "Unacked"
 
 /**
- * Why the run is in its current status. `message` explains it in words.
+ * Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
  */
 export type WorkflowRunReason =
   | "Pending"
@@ -1217,10 +1229,19 @@ export type WorkflowRunReason =
   | "Canceled"
   | "TimedOut"
   | "GatewayError"
+  | "Skipped"
 
 export type PatchWorkflowRunStatusRequest = {
   phase: WorkflowRunTerminalPhase
   message?: string
+  /**
+   * What a scheduled run found, kept for its schedule's next run to compare against.
+   */
+  observation?: string
+  /**
+   * A succeeded scheduled run found nothing its instructions ask to report, so its result is not delivered.
+   */
+  quiet?: boolean
 }
 
 export type PatchWorkflowRunNodeStatusRequest = {
@@ -1921,7 +1942,14 @@ export type WorkflowSchedule = {
   name: WorkflowScheduleName
   agent_name: AgentName
   workflow_name: WorkflowName
-  schedule: string
+  /**
+   * Cron expression of a recurring schedule. Absent for a one-off schedule.
+   */
+  schedule?: string
+  /**
+   * When a one-off schedule runs. Absent for a recurring schedule.
+   */
+  run_at?: string
   time_zone?: string
   inputs: JsonValue
   timeout_seconds: number
@@ -1930,7 +1958,7 @@ export type WorkflowSchedule = {
   failed_runs_history_limit: number
   created_at: string
   /**
-   * Next time the schedule fires. Absent while suspended.
+   * Next time the schedule fires. Absent while suspended and after a one-off schedule ran.
    */
   next_run_at?: string
 }
@@ -2089,6 +2117,10 @@ export type WorkflowRunSummary = {
   status: WorkflowRunStatus
   reason: WorkflowRunReason
   message: string
+  /**
+   * The run found nothing to report, so its result was not delivered.
+   */
+  quiet?: boolean
   created_at: string
   started_at?: string
   completed_at?: string
@@ -2110,6 +2142,14 @@ export type WorkflowRunDetail = {
   message: string
   canceled_by?: ResourceActor
   session_id?: string
+  /**
+   * What the run found, for its schedule's next run to compare against.
+   */
+  observation?: string
+  /**
+   * The run found nothing to report, so its result was not delivered.
+   */
+  quiet?: boolean
   /**
    * Tokens the run's session and the native sub-agent sessions it started used, recorded once they settle after the run ends. Absent before then, when the provider reported no usage, and when they did not settle in time. Steps report their own tokens.
    *
@@ -2157,27 +2197,44 @@ export type CreateWorkflowScheduleRequest = {
   context_session_id?: string
   delivery?: WorkflowDelivery
   name: WorkflowScheduleName
-  schedule: string
+  /**
+   * Cron expression for a recurring schedule. Give schedule or run_at.
+   */
+  schedule?: string
+  /**
+   * Future time a one-off schedule runs once. Give schedule or run_at.
+   */
+  run_at?: string
   time_zone?: string
   inputs?: JsonValue
   /**
-   * Seconds a run may take. 0 means no timeout.
+   * Seconds a run may take. 0 means no timeout. Defaults to 3600.
    */
-  timeout_seconds: number
+  timeout_seconds?: number
   suspend?: boolean
   successful_runs_history_limit?: number
   failed_runs_history_limit?: number
 }
 
+/**
+ * Changes the given fields. Omitted fields keep their saved values.
+ */
 export type UpdateWorkflowScheduleRequest = {
   delivery?: WorkflowDelivery
-  schedule: string
+  /**
+   * Cron expression. Makes a one-off schedule recurring.
+   */
+  schedule?: string
+  /**
+   * Future time to run once. Makes a recurring schedule one-off.
+   */
+  run_at?: string
   time_zone?: string
   inputs?: JsonValue
   /**
    * Seconds a run may take. 0 means no timeout.
    */
-  timeout_seconds: number
+  timeout_seconds?: number
   suspend?: boolean
   successful_runs_history_limit?: number
   failed_runs_history_limit?: number

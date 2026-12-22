@@ -262,7 +262,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	// OpenCode bundles skills about developing OpenCode itself.
 	hidden := []string{"opencode", "report"}
 	if !general {
-		hidden = append(hidden, "workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator")
+		hidden = append(hidden, skill.GeneralOnly()...)
 	}
 	skills := make(gatewayapi.OpencodePermissionRuleset, 0, len(hidden))
 	for _, name := range hidden {
@@ -342,7 +342,11 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	for _, name := range disabled {
 		cfg.Permissions = append(cfg.Permissions, deny(name, "*"))
 	}
-	for _, action := range mcp.ConsentActions(envCfg.MCPRefs) {
+	consent := mcp.ConsentActions(envCfg.MCPRefs)
+	if general {
+		consent = append(consent, tool.DeletionActions()...)
+	}
+	for _, action := range consent {
 		cfg.Permissions = append(cfg.Permissions, gatewayapi.OpencodePermissionRule{
 			Action:   action,
 			Resource: "*",

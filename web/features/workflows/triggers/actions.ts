@@ -5,7 +5,6 @@ import "server-only"
 import { serverCall, gatewayAction, invalidForm } from "@/data/gateway"
 
 import { updateTag } from "next/cache"
-import * as z from "zod"
 import {
   createWorkflowSchedule,
   deleteWorkflowSchedule,
@@ -24,7 +23,7 @@ import {
 import { type FormState, type WorkflowActionScope } from "@/data/types"
 
 const scheduleIdentity = workflowScheduleFormSchema.pick({ name: true, workflow_name: true })
-type ScheduleInput = CreateWorkflowScheduleFormValues & { suspend?: boolean }
+type ScheduleInput = CreateWorkflowScheduleFormValues & { run_at?: string }
 
 export async function createWorkflowScheduleFormAction(
   scope: WorkflowActionScope,
@@ -52,10 +51,10 @@ async function saveSchedule(
   const path = { agentName, workflowName: identity.data.workflow_name }
   const { data: workflow, error } = await getWorkflow({ ...serverCall(scope.workspaceId), path })
   if (error) return { error }
-  const schema = buildWorkflowScheduleFormSchema({
-    inputs: workflow.inputs ?? {},
-    arbitrary_json: workflow.arbitrary_json,
-  }).extend({ suspend: z.boolean().optional() })
+  const schema = buildWorkflowScheduleFormSchema(
+    { inputs: workflow.inputs ?? {}, arbitrary_json: workflow.arbitrary_json },
+    editing && input.run_at !== undefined
+  )
   const result = await gatewayAction(
     scope,
     schema,
@@ -66,10 +65,11 @@ async function saveSchedule(
       `${agentWorkflowsTag(agentName)}:${scope.workspaceId}`,
     ],
     (call, values) => {
-      const { name, workflow_name, inputs, arbitrary_json, suspend, ...fields } = values
+      const { name, workflow_name, inputs, arbitrary_json, schedule, ...fields } = values
       const schedulePath = { agentName, workflowName: workflow_name }
       const body = {
         ...fields,
+        schedule: schedule || undefined,
         inputs: workflow.arbitrary_json
           ? workflowScheduleArbitraryJSONSchema.decode(arbitrary_json)
           : Object.fromEntries(
@@ -79,44 +79,23 @@ async function saveSchedule(
             ),
       }
       return editing
-        ? updateWorkflowSchedule({
-            ...call,
-            path: { ...schedulePath, scheduleName: name },
-            body: { ...body, suspend: suspend ?? false },
-          })
+        ? updateWorkflowSchedule({ ...call, path: { ...schedulePath, scheduleName: name }, body })
         : createWorkflowSchedule({ ...call, path: schedulePath, body: { name, ...body } })
     }
   )
   return result.error ? { error: result.error } : { success: true }
 }
-/** Pauses or resumes a schedule, saving the rest of its spec as listed. */
+/** Pauses or resumes a schedule. */
 export async function suspendWorkflowScheduleAction(
   scope: WorkflowActionScope,
   agentName: string,
-  {
-    name,
-    workflow_name,
-    schedule,
-    time_zone,
-    inputs,
-    timeout_seconds,
-    successful_runs_history_limit,
-    failed_runs_history_limit,
-  }: WorkflowSchedule,
+  { name, workflow_name }: Pick<WorkflowSchedule, "name" | "workflow_name">,
   suspend: boolean
 ) {
   const result = await updateWorkflowSchedule({
     ...serverCall(scope.workspaceId),
     path: { agentName, workflowName: workflow_name, scheduleName: name },
-    body: {
-      schedule,
-      time_zone,
-      inputs,
-      timeout_seconds,
-      suspend,
-      successful_runs_history_limit,
-      failed_runs_history_limit,
-    },
+    body: { suspend },
   })
   if (!result.error) {
     updateTag(workspaceWorkflowsTag(scope.workspaceId))

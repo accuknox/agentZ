@@ -312,6 +312,11 @@ test("the run explains why it is waiting, and why it ended", () => {
     undefined,
     "the status already says it"
   )
+  assert.equal(
+    derive({ status: "Succeeded", reason: "Succeeded", quiet: true }, []).detail,
+    "No change"
+  )
+  assert.equal(derive({ status: "Failed", reason: "Skipped" }, []).detail, "Skipped")
 })
 
 const repaired = steps({

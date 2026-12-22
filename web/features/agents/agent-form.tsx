@@ -21,7 +21,7 @@ import {
   FieldSet,
 } from "@/components/ui/field"
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group"
-import { AgentPresence } from "@/components/interior/agent-presence"
+import { AgentAvatar, AgentPresence } from "@/components/interior/agent-presence"
 import {
   defaultAgentAppearance,
   mascotNames,
@@ -30,6 +30,7 @@ import {
   mascotColors,
 } from "./mascots"
 import { cn } from "@/lib/utils"
+import { presenceStates, type PresenceState } from "@/components/interior/mascot-motion"
 import mascotStyles from "@/components/interior/agent-presence.module.css"
 import { Input } from "@/components/ui/input"
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
@@ -73,6 +74,7 @@ function AgentAppearanceFields({
 }) {
   const id = useId()
   const { errors } = useFormState({ control, name: "appearance" })
+  const [preview, setPreview] = useState<PresenceState>("working")
 
   return (
     <Controller
@@ -84,12 +86,42 @@ function AgentAppearanceFields({
         return (
           <Field data-invalid={fieldState.invalid}>
             <div className="flex items-center gap-3 pb-2">
-              <AgentPresence mascot={value.breed} color={value.color} state="working" size={48} />
+              <AgentPresence
+                key={value.breed}
+                mascot={value.breed}
+                color={value.color}
+                state={preview}
+                size={76}
+              />
               <div className="flex min-w-0 flex-col gap-1">
                 <p className="font-medium">
                   {character.name} · {mascotColors[value.color].name}
                 </p>
-                <p className="text-xs text-muted-foreground">{character.description}</p>
+                <Select
+                  value={preview}
+                  onValueChange={(state) => {
+                    const selected = presenceStates.find((p) => p === state)
+                    if (selected) setPreview(selected)
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label="Preview animation"
+                    variant="ghost"
+                    size="sm"
+                    className="-ml-2 h-7 gap-1 px-2 text-xs text-muted-foreground"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {presenceStates.map((state) => (
+                        <SelectItem key={state} value={state}>
+                          {state[0]?.toUpperCase() + state.slice(1)}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
             <FieldGroup className="gap-5">
@@ -102,6 +134,7 @@ function AgentAppearanceFields({
                   value={value.breed}
                   disabled={disabled}
                   className="grid-cols-3 gap-2"
+                  onValueChange={(breed) => field.onChange({ ...value, breed })}
                 >
                   {mascotNames.map((name) => (
                     <FieldLabel
@@ -113,16 +146,8 @@ function AgentAppearanceFields({
                         id={`${id}-${name}`}
                         value={name}
                         className="sr-only absolute"
-                        onClick={() => {
-                          if (name !== value.breed) field.onChange({ ...value, breed: name })
-                        }}
                       />
-                      <AgentPresence
-                        mascot={name}
-                        color={value.color}
-                        state={value.breed === name ? "working" : "idle"}
-                        size={28}
-                      />
+                      <AgentAvatar appearance={{ breed: name, color: value.color }} size={36} />
                       {mascots[name].name}
                     </FieldLabel>
                   ))}
@@ -137,6 +162,7 @@ function AgentAppearanceFields({
                   value={value.color}
                   disabled={disabled}
                   className="grid-cols-5 justify-items-center gap-2"
+                  onValueChange={(color) => field.onChange({ ...value, color })}
                 >
                   {mascotColorNames.map((color) => (
                     <FieldLabel
@@ -149,9 +175,6 @@ function AgentAppearanceFields({
                         id={`${id}-${color}`}
                         value={color}
                         className="sr-only absolute"
-                        onClick={() => {
-                          if (color !== value.color) field.onChange({ ...value, color })
-                        }}
                       />
                       <span
                         className={cn(
@@ -597,7 +620,7 @@ export default function AgentForm({
           />
           <FieldSet className="-mx-5 gap-0">
             <FieldLegend className="sr-only">Behavior</FieldLegend>
-            <Separator className="h-0 border-t-2 border-dashed border-muted-foreground/50 bg-transparent" />
+            <Separator className="bg-border" />
             <FieldGroup className="gap-4 px-5 pt-4">
               <Controller
                 name="browserEnabled"
@@ -685,7 +708,7 @@ export default function AgentForm({
             </FieldGroup>
           </FieldSet>
         </FieldGroup>
-        <aside className="min-w-0 border-2 border-x-0 border-b-0 border-dashed border-muted-foreground/50 bg-muted/20 p-5 md:border-t-0 md:border-l-2 md:pt-0">
+        <aside className="min-w-0 border-t p-5 md:border-t-0 md:border-l md:pt-0">
           <AgentAppearanceFields control={form.control} disabled={isPending} />
         </aside>
       </form>

@@ -267,6 +267,13 @@ test("tool file output becomes an attachment except automatic browser captures",
   )
 })
 
+test("an admitted first prompt is not waiting on a previous step", () => {
+  const { rows } = projectTimeline({ messages: [user], pending: [user.id], isBusy: true })
+  const [prompt] = rows
+  assert.ok(prompt?.type === "user")
+  assert.equal(prompt.isWaiting, false)
+})
+
 test("a steering message does not finish the assistant that is still streaming", () => {
   const { rows } = projectTimeline({
     messages: [user, assistant, steer],
@@ -763,4 +770,39 @@ test("a workflow run's start reads as its instructions, not a person's message",
     label: "Workflow run instructions",
     text: start.text,
   })
+})
+
+test("presence follows current work even when tool details are collapsed", () => {
+  const reading = tool("call-read", "read", {
+    status: "running",
+    metadata: {},
+    input: { path: "notes.md" },
+  })
+  const finished = tool("call-2", "shell", {
+    status: "completed",
+    input: { command: "pwd" },
+    content: [],
+  })
+  const activity = (content: typeof assistant.content) =>
+    projectTimeline({ messages: [user, { ...assistant, content }], isBusy: true, showWork: false })
+      .activity
+  assert.deepEqual(activity([finished, reading]), { phase: "working", eventId: reading.id })
+  assert.deepEqual(activity([finished]), { phase: "working", eventId: finished.id })
+  assert.equal(activity([reading, { type: "reasoning", text: "Checking" }])?.phase, "thinking")
+  assert.deepEqual(activity([finished, { type: "text", text: "Hello" }]), {
+    phase: "responding",
+    eventId: assistant.id + ":1",
+  })
+  assert.equal(project([user, assistant], false).activity, undefined)
+})
+
+test("the reply replaces the working indicator until the idle event arrives", () => {
+  const complete = { ...assistant, time: { created: 2, completed: 3 } }
+  for (const step of [assistant, complete]) {
+    const { rows, activity } = project([user, step], true)
+    assert.equal(rows.at(-1)?.type, "assistant")
+    assert.equal(activity?.phase, "responding")
+  }
+  const next = { ...assistant, id: "msg_03", content: [] }
+  assert.equal(project([user, complete, next], true).activity?.phase, "working")
 })

@@ -1,3 +1,4 @@
+import { connection } from "next/server"
 import { Suspense } from "react"
 import { AdministrationLoadingState } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
@@ -20,6 +21,7 @@ export default function OrganizationPage(props: Props) {
 }
 
 async function Destination({ params }: Props) {
+  await connection()
   const { orgSlug } = await params
   const result = await getWorkspaceDirectory(orgSlug)
   if (result.error) return <RequestError title="Could not load workspaces" error={result.error} />

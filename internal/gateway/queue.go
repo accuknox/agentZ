@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/skill"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 )
 
@@ -202,9 +204,19 @@ func (s *Service) ListChatInputs(w http.ResponseWriter, r *http.Request, agent s
 	apiutil.WriteJSON(w, http.StatusOK, result)
 }
 
-func validateChatInput(input gatewayapi.ChatInputContent) error {
+func validateChatInput(input gatewayapi.ChatInputContent, coding bool) error {
 	if strings.TrimSpace(input.Text) == "" && len(input.Attachments) == 0 {
 		return errors.New("message cannot be empty")
+	}
+	if input.Skills != nil {
+		for _, id := range *input.Skills {
+			if strings.TrimSpace(id) == "" {
+				return errors.New("skill IDs must be nonempty and unique")
+			}
+			if coding && slices.Contains(skill.GeneralOnly(), id) {
+				return fmt.Errorf("skill %q is unavailable in coding workspaces", id)
+			}
+		}
 	}
 	for _, file := range input.Attachments {
 		// Uploaded paths are relative to the agent home, just like the file API.
@@ -216,6 +228,15 @@ func validateChatInput(input gatewayapi.ChatInputContent) error {
 	return nil
 }
 
+// knownTimeZone drops a sender time zone this gateway cannot resolve, rather
+// than block a message from a browser with newer zone data.
+func knownTimeZone(name *string) *string {
+	if name == nil || *name == "" || inputworkflow.ValidateTimeZone(*name) != nil {
+		return nil
+	}
+	return name
+}
+
 // SubmitChatInput durably records intent before acknowledging the composer.
 func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent string, session string) {
 	var input gatewayapi.ChatInputRequest
@@ -223,13 +244,13 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	if err := validateChatInput(input.Content); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", err.Error(), err))
-		return
-	}
 	access, directory, project, err := s.chatAccess(r.Context(), agent, session)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
+		return
+	}
+	if err := validateChatInput(input.Content, project != ""); err != nil {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", err.Error(), err))
 		return
 	}
 	s.wakeAgent(r.Context(), access.namespace, agent)
@@ -339,7 +360,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", "Edited content is required.", nil))
 			return
 		}
-		if err := validateChatInput(*input.Content); err != nil {
+		if err := validateChatInput(*input.Content, project != ""); err != nil {
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", err.Error(), err))
 			return
 		}
@@ -350,6 +371,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		}
 		content.Text = input.Content.Text
 		content.Attachments = input.Content.Attachments
+		content.Skills = input.Content.Skills
 		row.Content, err = json.Marshal(content)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -600,7 +622,9 @@ func (s *Service) runChatInputs(ctx context.Context) {
 		}
 		for _, row := range rows {
 			cursor = gatewaydb.GatewayPendingChatInputsParams{
-				AfterWorkspaceID: row.WorkspaceID, AfterAgentName: row.AgentName, AfterSessionID: row.SessionID,
+				AfterWorkspaceID: row.WorkspaceID,
+				AfterAgentName:   row.AgentName,
+				AfterSessionID:   row.SessionID,
 			}
 			failed := gatewayapi.ChatInputState(row.State) == gatewayapi.ChatInputStateFailed
 			if row.Origin == gatewaydb.ChatInputOriginUser && failed && row.MessageID == "" {
@@ -908,6 +932,10 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 		}
 		text.WriteString(strings.TrimSpace(content.Text))
 		metadata := attributeMessage(nil, author, row.ID.String())
+		if actor, ok := (*metadata)[opencodeActorMetadataKey].(gatewayapi.MessageActor); ok {
+			actor.TimeZone = knownTimeZone(content.TimeZone)
+			(*metadata)[opencodeActorMetadataKey] = actor
+		}
 		unprocessed, err := s.db.queries.GatewayUnprocessedSteps(ctx, row.ID)
 		if err != nil {
 			return row, err
@@ -924,6 +952,13 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 			Metadata: metadata,
 			Delivery: &delivery,
 			Resume:   resume,
+		}
+		if content.Skills != nil {
+			skills := make([]gatewayapi.OpencodePromptInputSkillAttachment, len(*content.Skills))
+			for i, id := range *content.Skills {
+				skills[i].Id = id
+			}
+			prompt.Skills = &skills
 		}
 		response, err := client.SessionPromptWithResponse(ctx, row.AgentName, row.SessionID, prompt)
 		if err != nil {

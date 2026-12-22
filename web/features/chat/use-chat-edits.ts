@@ -1,8 +1,9 @@
-import type { PromptInputController } from "@/components/ai-elements/prompt-input"
-import { type PromptInputMessage } from "@/components/ai-elements/prompt-input"
+import type {
+  PromptInputController,
+  PromptInputMessage,
+} from "@/components/ai-elements/prompt-input"
 import { userMessageContent } from "@/features/transcript/timeline"
-import type { ChatInputs } from "@/lib/gateway/client"
-import { type ChatInput } from "@/lib/gateway/client"
+import type { ChatInput, ChatInputContent, ChatInputs } from "@/lib/gateway/client"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { useMutation, useQueryClient, type QueryKey } from "@tanstack/react-query"
 import type { RefObject } from "react"
@@ -15,7 +16,20 @@ import type { ChatHistory } from "./use-chat-session"
 import { updateSessionInfo } from "./use-opencode-chat"
 import type { UpdateInput } from "./use-opencode-send"
 
-export type ComposerRef = RefObject<PromptInputController | null>
+type ComposerRef = RefObject<PromptInputController | null>
+
+function composerMessage({
+  text,
+  attachments,
+  skills,
+}: Pick<ChatInputContent, "text" | "attachments" | "skills">): PromptInputMessage {
+  return {
+    text,
+    skills,
+    files: attachments.map((file) => ({ ...file, type: "file", source: "workspace" })),
+  }
+}
+
 export function useTurnRevert(
   { agentName, sessionId, workspaceId }: ChatScope,
   { session, messages }: Pick<ChatHistory, "session" | "messages">,
@@ -40,17 +54,14 @@ export function useTurnRevert(
     [agentName, isStopping, queryClient, session, sessionId, workspaceId]
   )
 
-  // A resendable composer draft (non-synthetic text + file attachments) for a
-  // stored user turn.
   const composerMessageFor = useCallback(
     (messageID: string): PromptInputMessage => {
       const message = messages.find((item) => item.id === messageID)
       if (message?.type !== "user") return { files: [], text: "" }
-      const { attachments, text } = userMessageContent(message)
-      return {
-        files: attachments.map((file) => ({ ...file, type: "file", source: "workspace" })),
-        text,
-      }
+      return composerMessage({
+        ...userMessageContent(message),
+        skills: message.skills?.map((skill) => skill.id),
+      })
     },
     [messages]
   )
@@ -144,14 +155,7 @@ export function useQueueEdits(
       return
     }
     restoreModel(item)
-    composerRef.current?.setMessage({
-      text: item.content.text,
-      files: item.content.attachments.map((file) => ({
-        ...file,
-        type: "file",
-        source: "workspace",
-      })),
-    })
+    composerRef.current?.setMessage(composerMessage(item.content))
     setRestoredInput(item)
   }
   const handleStop = async () => {
@@ -208,14 +212,7 @@ export function useQueueEdits(
       const normal = composerRef.current?.getMessage() ?? { text: "", files: [] }
       sessionDrafts.update(queueEditScope, draft.id, {
         queueEdit: { item, sessionID: sessionId, draft: normal },
-        message: {
-          text: item.content.text,
-          files: item.content.attachments.map((file) => ({
-            ...file,
-            type: "file",
-            source: "workspace",
-          })),
-        },
+        message: composerMessage(item.content),
       })
       const stored = sessionDrafts.get(queueEditScope, draft.id)
       setQueueEdit(stored)
@@ -258,7 +255,7 @@ export function useQueueEdits(
       await updateInput({
         item: original,
         action: "edit",
-        content: { ...original.content, text: message.text, attachments },
+        content: { ...original.content, text: message.text, skills: message.skills, attachments },
       })
       editBusy.current = false
       closeQueueEdit()

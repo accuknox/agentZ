@@ -20,6 +20,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -82,6 +83,8 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 }
 
 // PatchRunStatus updates one running workflow run with a terminal phase.
+// Only a succeeded scheduled run can be quiet, so failures and runs someone
+// started always reach their conversation.
 func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, runName string, req gatewayapi.PatchWorkflowRunStatusRequest, msg string) error {
 	key := types.NamespacedName{Namespace: ns, Name: runName}
 	phase := agentzv1alpha1.WorkflowRunPhase(req.Phase)
@@ -94,9 +97,10 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 		if current.Spec.AgentName != agtName || current.Spec.WorkflowName != wfName {
 			return ErrWorkflowRunScopeMismatch
 		}
+		quiet := ptr.Deref(req.Quiet, false) && phase == agentzv1alpha1.WorkflowRunPhaseSucceeded && current.Spec.ScheduleRef != nil
 
 		if current.Status.Phase.Terminal() {
-			if current.Status.Phase != phase || current.Status.Message != msg {
+			if current.Status.Phase != phase || current.Status.Message != msg || current.Status.Quiet != quiet {
 				return ErrWorkflowRunTerminal
 			}
 			return nil
@@ -109,6 +113,8 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 		now := metav1.Now()
 		current.Status.Phase = phase
 		current.Status.Message = msg
+		current.Status.Observation = strings.TrimSpace(ptr.Deref(req.Observation, ""))
+		current.Status.Quiet = quiet
 		current.Status.CompletedAt = &now
 		for i := range current.Status.Nodes {
 			if current.Status.Nodes[i].Phase != agentzv1alpha1.WorkflowRunNodePhaseRunning {
@@ -530,6 +536,9 @@ func RunSummary(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSummary {
 	if run.Spec.ScheduleRef != nil {
 		summary.ScheduleName = &run.Spec.ScheduleRef.Name
 	}
+	if run.Status.Quiet {
+		summary.Quiet = new(true)
+	}
 	if keyID := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID]; keyID != "" {
 		summary.WebhookApiKeyId = &keyID
 	}
@@ -567,6 +576,7 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 		Status:          summary.Status,
 		Reason:          summary.Reason,
 		Message:         summary.Message,
+		Quiet:           summary.Quiet,
 		ScheduleName:    summary.ScheduleName,
 		WebhookApiKeyId: summary.WebhookApiKeyId,
 		CreatedAt:       summary.CreatedAt,
@@ -577,6 +587,9 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 	}
 	if run.Status.SessionID != "" {
 		detail.SessionId = &run.Status.SessionID
+	}
+	if run.Status.Observation != "" {
+		detail.Observation = &run.Status.Observation
 	}
 	if tokens := run.Status.OrchestratorTokens; tokens != nil && *tokens > 0 {
 		detail.OrchestratorTokens = tokens
@@ -645,6 +658,7 @@ var runReasons = map[string]gatewayapi.WorkflowRunReason{
 	agentzv1alpha1.WorkflowRunReasonCanceled:       gatewayapi.WorkflowRunReasonCanceled,
 	agentzv1alpha1.WorkflowRunReasonTimedOut:       gatewayapi.WorkflowRunReasonTimedOut,
 	agentzv1alpha1.WorkflowRunReasonGatewayError:   gatewayapi.WorkflowRunReasonGatewayError,
+	agentzv1alpha1.WorkflowRunReasonSkipped:        gatewayapi.WorkflowRunReasonSkipped,
 }
 
 func workflowRunMessage(run *agentzv1alpha1.WorkflowRun) string {

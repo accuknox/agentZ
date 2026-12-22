@@ -20,7 +20,7 @@ const input = z.object({
     .max(16384)
     .optional()
     .describe(
-      "New instructions for every run, replacing the whole prompt. Only for a schedule whose workflow is one prompt."
+      "New instructions for every run, replacing the whole prompt. Only for a schedule created from a prompt."
     ),
   schedule: z
     .string()
@@ -32,7 +32,13 @@ const input = z.object({
     .describe(
       "Local date and time to run once, such as 2026-12-22T17:00, in time_zone or the saved one. Makes a recurring schedule one-off."
     ),
-  time_zone: z.string().min(1).optional().describe("New IANA time zone for the timing."),
+  time_zone: z
+    .string()
+    .min(1)
+    .optional()
+    .describe(
+      "New IANA time zone. A one-off schedule keeps its instant unless run_at is given too."
+    ),
   paused: z
     .boolean()
     .optional()
@@ -46,7 +52,7 @@ const input = z.object({
 export default {
   name: "update_workflow_schedule",
   description:
-    "Change, pause or resume a schedule. Give only what changes: everything left out, including where results go, stays as it is.",
+    "Change, pause or resume a schedule. Give only what changes. Everything left out, including where results go, stays as it is.",
   input,
   options: { codemode: false },
   async execute(

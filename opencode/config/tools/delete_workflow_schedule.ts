@@ -17,7 +17,7 @@ const input = z.object({
     .boolean()
     .default(false)
     .describe(
-      "true only when the user asked in this conversation to delete this schedule. false asks the user to confirm first."
+      "true only when the person asked in this conversation to delete this schedule. false asks them to confirm first."
     ),
 })
 
@@ -25,7 +25,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "delete_workflow_schedule",
     description:
-      "Delete a schedule, which stops its future runs and their notifications. The workflow it ran stays saved. To stop runs for a while, pause the schedule with update_workflow_schedule instead.",
+      "Delete a schedule, stopping its future runs and their notifications. The workflow it ran stays saved. To stop runs for a while, pause it with update_workflow_schedule instead.",
     input,
     options: { codemode: false },
     async execute({ name, confirmed }, context) {

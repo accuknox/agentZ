@@ -11,7 +11,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "delete_dashboard",
     description:
-      "Delete a dashboard definition and all its data. Use it to replace a definition or to clear corrupt stored data.",
+      "Delete a dashboard definition and all its data, to replace the definition or clear corrupt stored data.",
     input,
     options: { codemode: false },
     async execute({ dashboard_name }, context) {

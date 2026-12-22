@@ -36,6 +36,7 @@ import (
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -46,8 +47,10 @@ const (
 	configVolume                = "config"
 	opencodeConfigDir           = "/etc/agentz/opencode"
 	opencodeSystemKey           = "system.md"
+	opencodeJudgeKey            = "judge.md"
 	opencodeInstructionKey      = "instruction.md"
 	opencodeSystemPath          = opencodeConfigDir + "/" + opencodeSystemKey
+	opencodeJudgePath           = opencodeConfigDir + "/" + opencodeJudgeKey
 	agentClaimVolume            = "agent-claim"
 	claimRootMount              = "/pvc"
 	homeSubPath                 = "home"
@@ -313,6 +316,14 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	}
 	cfg := envCfg.openCodeConfig()
 	cfg.Agents = map[string]opencodeAgentFile{"build": agent, "general": child, "plan": plan}
+	if general {
+		cfg.Agents[workflow.JudgeAgent] = opencodeAgentFile{
+			System:      "{file:" + opencodeJudgePath + "}",
+			Mode:        "primary",
+			Hidden:      true,
+			Permissions: gatewayapi.OpencodePermissionRuleset{deny("*", "*")},
+		}
+	}
 	instructionFiles, err := renderOpencodeInstructions(agt, envCfg.WorkspaceType)
 	if err != nil {
 		return nil, nil, err
@@ -386,6 +397,8 @@ type opencodeConfigFile struct {
 
 type opencodeAgentFile struct {
 	System      string                               `json:"system"`
+	Mode        string                               `json:"mode,omitempty"`
+	Hidden      bool                                 `json:"hidden,omitempty"`
 	Permissions gatewayapi.OpencodePermissionRuleset `json:"permissions,omitempty"`
 }
 
@@ -510,6 +523,12 @@ func renderOpencodeInstructions(agt *agentzv1alpha1.Agent, workspaceType agentzv
 		Path:    opencodeSystemPath,
 		Content: strings.TrimSpace(system.String()),
 	}}
+	if general {
+		files = append(files, opencodeInstructionFile{
+			Path:    opencodeJudgePath,
+			Content: strings.TrimSpace(judgePrompt),
+		})
+	}
 	if instruction != "" {
 		files = append(files, opencodeInstructionFile{
 			Path:    opencodeInstructionPath,

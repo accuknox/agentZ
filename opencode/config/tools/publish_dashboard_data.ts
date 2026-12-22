@@ -19,7 +19,7 @@ const maxFileBytes = 8 * 1024 * 1024
 const agentHome = "/home/agentz"
 
 const inlineRecords = zPublishDashboardDataRequest.shape.records.describe(
-  "Publish 1-100 small records inline when they are already in context."
+  "Records inline, when a few are already in context."
 )
 
 const recordInput = z.union([
@@ -30,11 +30,11 @@ const recordInput = z.union([
         .string()
         .min(1)
         .describe(
-          "Path under the agent home directory to a UTF-8 JSON array of 1-100 records, up to 8 MiB. Relative paths resolve from the session directory. The gateway request-byte limit still applies."
+          "Path under the agent home directory to a UTF-8 JSON array of records, up to 8 MiB. Relative paths resolve from the session directory."
         ),
     })
     .describe(
-      "Use a JSON file when records already exist on disk or would waste model context. Do not read the file merely to copy its records into this call."
+      "Records from a JSON file, when they are already on disk or too many to keep in context. The tool reads the file, so there is no need to read it yourself."
     ),
 ])
 
@@ -135,7 +135,7 @@ async function readRecords(ctx: Plugin.Context, context: ToolContext, jsonFile: 
 export default (ctx: Plugin.Context) =>
   ({
     name: "publish_dashboard_data",
-    description: `Publish one precomputed widget update. Read the dashboard first and copy the widget's current data_revision. Pass a few records inline. Pass records already on disk, or too many to keep in context, as {"json_file":"path"} without reading the file first. Each call takes 1-100 records within the gateway's request-byte limit. Every record of a temporal widget needs recorded_at, and records of a latest widget must omit it.`,
+    description: `Publish one widget update of 1-100 precomputed records, within the gateway's request-byte limit. Give the widget's current data_revision from get_dashboard. Every record of a temporal widget needs recorded_at, and records of a latest widget omit it.`,
     input,
     options: { codemode: false },
     async execute({ dashboard_name, widget_name, data_revision, records }, context) {

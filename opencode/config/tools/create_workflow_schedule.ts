@@ -10,7 +10,7 @@ import {
   zCreateWorkflowScheduleRequest,
   zWorkflowName,
 } from "../lib/gateway"
-import { describeSchedule, runAtInstant, savePromptWorkflow } from "../lib/schedule"
+import { describeSchedule, runAtInstant, sameTiming, savePromptWorkflow } from "../lib/schedule"
 import { listSchedules, runInputArgs, runInputs } from "../lib/workflow"
 
 const { shape } = zCreateWorkflowScheduleRequest
@@ -22,40 +22,32 @@ const input = z.object({
     .max(16384)
     .optional()
     .describe(
-      "What every run does, as complete instructions for an unattended run that sees nothing of this conversation: what to check or do, what to report, and when to stay quiet, such as only when something changed. Saved as a one-step workflow named after the schedule. Give prompt or workflow_name."
+      "Complete instructions for every run, which sees nothing of this conversation, including any condition for staying quiet, such as only when something changed or only on problems. Saved as a one-step workflow named after the schedule."
     ),
-  workflow_name: zWorkflowName
-    .optional()
-    .describe("Saved workflow to run instead of a prompt, for work with several stages."),
+  workflow_name: zWorkflowName.optional().describe("Saved workflow to run instead of a prompt."),
   schedule: z
     .string()
     .optional()
     .describe(
-      "Cron expression for a recurring schedule, read in time_zone, such as 0 9 * * 1 for Mondays at 09:00. Give schedule or run_at."
+      "Cron expression for a recurring schedule, read in time_zone, such as 0 9 * * 1 for Mondays at 09:00."
     ),
   run_at: z
     .string()
     .optional()
     .describe(
-      "Local date and time in time_zone to run once, such as 2026-12-22T17:00. The schedule completes after that run. Give schedule or run_at."
+      "Local date and time in time_zone to run once, such as 2026-12-22T17:00. The schedule completes after that run."
     ),
   time_zone: z
     .string()
     .min(1)
     .describe(
-      "IANA time zone the timing is in, such as Europe/Berlin. Use the time_zone in the sender attribution unless the person names another. When neither exists, ask, or use UTC and say so."
-    ),
-  subscribe: z
-    .boolean()
-    .optional()
-    .describe(
-      "Post each run's result to this conversation. Defaults to false, for runs whose output goes elsewhere."
+      "IANA time zone the timing is in, such as Europe/Berlin. Use the time_zone in the sender marker unless the person names another. Without either, use UTC and say so."
     ),
   run_now: z
     .boolean()
     .optional()
     .describe(
-      "Also start one run right away, so the person sees real output and later runs have a baseline to compare against. Set it for digests, checks and watches. Leave it off for reminders, and for runs whose side effects the person did not ask for now."
+      "Also start one run now, with the same side effects as any run, so leave it off for reminders and for actions the person wants only later. It records the baseline later runs compare against, so it reports what it finds even when the prompt asks only for changes."
     ),
   ...runInputArgs,
   timeout_seconds: shape.timeout_seconds.describe(
@@ -66,22 +58,11 @@ const input = z.object({
 export default {
   name: "create_workflow_schedule",
   description:
-    "Schedule work to run on its own, recurring by cron or once at a time, and report the next run. For a single task give a prompt. For several stages give a saved workflow_name.",
+    "Schedule work to run unattended, by cron or once at a set time. Results, failures and skipped runs are posted to this conversation, except runs that stay quiet. Give one of prompt or workflow_name, and one of schedule or run_at. Returns the saved schedule with its next run.",
   input,
   options: { codemode: false },
   async execute(
-    {
-      name,
-      prompt,
-      workflow_name,
-      schedule,
-      run_at,
-      time_zone,
-      subscribe,
-      run_now,
-      timeout_seconds,
-      ...args
-    },
+    { name, prompt, workflow_name, schedule, run_at, time_zone, run_now, timeout_seconds, ...args },
     context
   ) {
     if (!prompt === !workflow_name) {
@@ -100,7 +81,7 @@ export default {
     const result = await createWorkflowSchedule({
       path: { agentName: agentName(), workflowName },
       body: {
-        context_session_id: subscribe ? context.sessionID : undefined,
+        context_session_id: context.sessionID,
         name,
         schedule: schedule?.trim(),
         run_at: runAt,
@@ -115,12 +96,7 @@ export default {
     if (!saved && result.response?.status === 409) {
       // A retry after a lost response finds the schedule it created.
       const existing = (await listSchedules(context.signal)).find((item) => item.name === name)
-      const savedRunAt = existing?.run_at ? new Date(existing.run_at).toISOString() : undefined
-      const same =
-        existing?.workflow_name === workflowName &&
-        existing.schedule === schedule?.trim() &&
-        savedRunAt === runAt
-      if (!same) {
+      if (!existing || !sameTiming(existing, workflowName, schedule?.trim(), runAt, time_zone)) {
         throw new Error(
           `A schedule named ${name} already exists with other settings. Choose another name, or change it with update_workflow_schedule.`
         )

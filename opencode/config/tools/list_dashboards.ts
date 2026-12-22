@@ -7,7 +7,7 @@ const input = z.object({})
 
 export default {
   name: "list_dashboards",
-  description: "List this agent's dashboards. Check the names before creating a dashboard.",
+  description: "List this agent's dashboards.",
   input,
   options: { codemode: false },
   async execute(_, context) {

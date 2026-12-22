@@ -112,12 +112,9 @@ func TestSystemPrompt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			wantFiles := 1
-			if tc.instruction != "" {
-				wantFiles = 2
-			}
-			if len(files) != wantFiles {
-				t.Fatalf("rendered %d instruction files, want %d", len(files), wantFiles)
+			owner := files[len(files)-1].Path == opencodeInstructionPath
+			if owner != (tc.instruction != "") {
+				t.Fatalf("owner instructions rendered = %v, want %v", owner, tc.instruction != "")
 			}
 			prompt := files[0].Content
 			for _, s := range slices.Concat(platformPrompt, tc.want) {

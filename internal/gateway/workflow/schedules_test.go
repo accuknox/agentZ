@@ -27,6 +27,7 @@ type timingCase struct {
 type quietCase struct {
 	name      string
 	scheduled bool
+	baseline  string
 	phase     gatewayapi.WorkflowRunTerminalPhase
 	quiet     bool
 }
@@ -174,19 +175,20 @@ func TestScheduleTimingValidation(t *testing.T) {
 	}
 }
 
-// TestQuietRunsAreOnlySucceededScheduledRuns keeps failures and runs someone
-// started from going quiet.
+// TestQuietRunsAreOnlySucceededScheduledRuns keeps failures, first runs and
+// runs someone started from going quiet.
 func TestQuietRunsAreOnlySucceededScheduledRuns(t *testing.T) {
 	succeeded, failed := gatewayapi.WorkflowRunTerminalPhaseSucceeded, gatewayapi.WorkflowRunTerminalPhaseFailed
 	tests := []quietCase{
-		{name: "scheduled success", scheduled: true, phase: succeeded, quiet: true},
-		{name: "scheduled failure", scheduled: true, phase: failed},
+		{name: "scheduled success", scheduled: true, baseline: "newest issue #77001", phase: succeeded, quiet: true},
+		{name: "first scheduled run", scheduled: true, phase: succeeded},
+		{name: "scheduled failure", scheduled: true, baseline: "newest issue #77001", phase: failed},
 		{name: "manual success", phase: succeeded},
 	}
 	for _, tt := range tests {
 		run := &agentzv1alpha1.WorkflowRun{
 			ObjectMeta: metav1.ObjectMeta{Name: "digest-1", Namespace: "tenant"},
-			Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: "a", WorkflowName: "digest"},
+			Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: "a", WorkflowName: "digest", Baseline: tt.baseline},
 			Status:     agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
 		}
 		if tt.scheduled {

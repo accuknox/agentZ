@@ -22,8 +22,8 @@ export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "cancel_steps",
     description: [
-      "Cancel steps you no longer need. Queued steps never start and running steps stop; finished steps keep their results and files.",
-      "A batch, the steps one run_steps call connected through inputs or depends_on, is canceled as a whole, so canceling one step also stops the unfinished steps of its batch. Use preview to see them first. Steps of other batches keep running. Calling it again is safe.",
+      "Cancel steps you no longer need. Queued steps never start, running steps stop, and finished steps keep their results and files.",
+      "Steps one run_steps call connected through inputs or depends_on form a batch that is canceled as a whole, so canceling one step also stops the rest of its batch. Use preview to see which. Calling it again is safe.",
     ].join(" "),
     input,
     options: { codemode: false },

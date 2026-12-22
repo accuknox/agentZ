@@ -1146,6 +1146,7 @@ func (s *Service) advanceJudge(ctx context.Context, upstream *gatewayapi.ClientW
 func (s *Service) startJudge(ctx context.Context, upstream *gatewayapi.ClientWithResponses, job workflowdb.WorkflowRunEvaluation, result *gatewayapi.WorkflowEvaluation, index int, prompt string) error {
 	judge := result.Request.Judge
 	session, err := upstream.SessionCreateWithResponse(ctx, job.AgentName, gatewayapi.SessionCreateJSONRequestBody{
+		Agent:    new(inputworkflow.JudgeAgent),
 		Id:       new(judgeSession(job, index)),
 		Title:    new("Judge workflow execution"),
 		Metadata: &map[string]any{"agentz.evaluation_id": job.ID.String()},

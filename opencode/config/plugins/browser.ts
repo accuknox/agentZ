@@ -59,12 +59,12 @@ const definitions = {
   ],
   preview_recording_start: [
     { operation: "recordingStart" },
-    "Start a silent 30 fps MP4 with an animated pointer and click highlights on this tab. Record only when requested. Stop before closing or handing off. Capture ends automatically on takeover, after ten minutes or near 80 MiB.",
+    "Record this tab as a silent MP4 with the pointer and clicks shown, only when someone asks for a recording. Stop it before closing the tab or handing off. Recording ends on its own at takeover, after ten minutes or near 80 MiB.",
     { tabId: zBrowserRequest.shape.tabId },
   ],
   preview_recording_stop: [
     { operation: "recordingStop" },
-    "Finish the tab's video. Include the returned videoMarkdown verbatim in your reply so the user can play or download it.",
+    "Finish the tab's recording. Put the returned videoMarkdown in your reply verbatim, so people can play or download it.",
     { tabId: zBrowserRequest.shape.tabId },
   ],
   preview_navigate: [
@@ -81,7 +81,7 @@ const definitions = {
   ],
   preview_snapshot: [
     { operation: "snapshot" },
-    "Inspect the page, accessibility tree and aria-ref locators. Searches and pagination preserve references to unchanged elements. A full snapshot, navigation or control handoff resets them. includeImage=true returns an image, and save=true saves a PNG. Use text to find matching lines anywhere on the page, or pass nextOffset as offset to read more.",
+    "Read the page's accessibility tree with aria-ref locators. text finds matching lines anywhere on the page, and offset continues from a returned nextOffset. Searches and pages keep the refs of unchanged elements, while a full snapshot, navigation or control handoff resets them. includeImage=true returns a screenshot, and save=true saves it as a PNG.",
     zBrowserRequest.pick({
       tabId: true,
       text: true,
@@ -93,7 +93,7 @@ const definitions = {
   ],
   preview_evaluate: [
     { operation: "evaluate" },
-    "Execute JavaScript in the page. It can mutate state. Results are limited to 64 KB.",
+    "Run JavaScript in the page, which can change its state. Results are limited to 64 KB.",
     zBrowserRequest.pick({
       tabId: true,
       expression: true,
@@ -102,7 +102,7 @@ const definitions = {
   ],
   preview_wait_for: [
     { operation: "waitFor" },
-    "Wait for every supplied locator, text and URL condition. Text matches visible elements, placeholders and image alt text, ignoring case and extra whitespace. Use preview_snapshot to inspect the page if a condition times out.",
+    "Wait until every given locator, text and URL condition holds. Text matches visible elements, placeholders and image alt text, ignoring case and extra whitespace.",
     zBrowserRequest.pick({
       tabId: true,
       locator: true,
@@ -501,7 +501,7 @@ export default {
         name: "preview_act",
         options: { codemode: false },
         description:
-          'Act on your tab using locator="aria-ref=<ref>" from preview_snapshot or coordinates. For upload, first click the attachment button, then supply paths without a locator to answer its file chooser. An upload locator must target an input[type=file], never the attachment button. In coding workspaces, upload files from the session checkout or its attachments. Use clear=true to fill a field in one step. Click, select and press return a fresh page view. Set observe=true for other actions when needed.',
+          'Act on your tab by locator="aria-ref=<ref>" from preview_snapshot, or by coordinates. To upload, click the attachment button first, then give paths without a locator to answer its file chooser; an upload locator must target an input[type=file], not the button. In coding workspaces, upload only from the session checkout or its attachments. clear=true replaces a field\'s text. Click, select, press, check and uncheck return a fresh page view, and observe=true returns one after other actions.',
         input: z.object({
           ...zBrowserRequest.pick({
             tabId: true,

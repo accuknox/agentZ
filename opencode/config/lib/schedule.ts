@@ -61,6 +61,26 @@ function zoneOffset(instant: number, timeZone: string) {
 }
 
 /** A time as people in timeZone read it, such as "Mon, 22 Dec 2026, 17:00 Asia/Kolkata". */
+/**
+ * Whether a saved schedule has the timing a create request asked for, so a retry after a lost
+ * response can adopt it. runAt is an ISO instant. A schedule saved without a zone uses UTC.
+ */
+export function sameTiming(
+  saved: WorkflowSchedule,
+  workflowName: string,
+  schedule: string | undefined,
+  runAt: string | undefined,
+  timeZone: string | undefined
+) {
+  const savedRunAt = saved.run_at ? new Date(saved.run_at).toISOString() : undefined
+  return (
+    saved.workflow_name === workflowName &&
+    saved.schedule === schedule &&
+    savedRunAt === runAt &&
+    (saved.time_zone || "UTC") === (timeZone?.trim() || "UTC")
+  )
+}
+
 export function localTime(time: string | Date, timeZone = "UTC") {
   const options = {
     weekday: "short",

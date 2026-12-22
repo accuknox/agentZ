@@ -5,10 +5,10 @@ import { agentName, createWorkflow, gatewayError, zCreateWorkflowRequest } from 
 const { shape } = zCreateWorkflowRequest
 const input = zCreateWorkflowRequest.extend({
   replace: shape.replace.describe(
-    "Replace the whole saved definition. The workflow keeps its schedules, runs, threads and webhook keys. Read the definition first."
+    "Replace the whole saved definition, for an authorized revision. The workflow keeps its schedules, runs, threads and webhook keys."
   ),
   inputs: shape.inputs.describe(
-    'Typed inputs, keyed by input name. Each value is a schema object with fields such as type, required, default and enum. A plain string such as {"target_url": "string"} is invalid, and so is other JSON Schema metadata.'
+    'Typed inputs keyed by input name, each a flat schema object such as {"type": "string", "required": true}.'
   ),
   arbitrary_json: shape.arbitrary_json.describe(
     "Use instead of inputs when the workflow takes one free-form JSON payload."
@@ -29,7 +29,7 @@ const input = zCreateWorkflowRequest.extend({
 export default {
   name: "create_workflow",
   description:
-    "Create or replace a saved workflow DAG. Load the workflow-creator skill first. Set replace: true to revise a workflow you are authorized to change.",
+    "Create or replace a saved workflow, a graph of nodes and edges that runs unattended. Load the workflow-creator skill first.",
   input,
   options: { codemode: false },
   async execute(body, context) {

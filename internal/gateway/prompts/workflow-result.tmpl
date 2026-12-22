@@ -1,11 +1,11 @@
 Workflow {{.Spec.WorkflowName}} run {{.Name}}
 {{- with .Spec.ScheduleRef}} of schedule {{.Name}}{{end}} ended with status {{.Status.Phase}}
 {{- if and .Reason (ne .Reason (print .Status.Phase))}} ({{.Reason}}){{end}}.
-{{- if and .Spec.ScheduleRef (not .Spec.Baseline) (eq .Status.Phase "Succeeded")}} It had no earlier result to compare against, so it set the baseline later runs compare against.{{end}}
+{{- if and .Spec.ScheduleRef (not .Spec.Baseline) (eq .Status.Phase "Succeeded")}} It had no earlier result to compare against, so its result is the baseline for later runs.{{end}}
 {{- if .Status.SessionID}} Execution session: {{.Status.SessionID}}.
 {{- else}} It never started an execution session.
 {{- end}}
-{{- if eq .Status.Phase "Canceled"}} Cancellation was requested. Do not resume or repair this canceled work.{{end}}
+{{- if eq .Status.Phase "Canceled"}} It was canceled on request, so confirm that it stopped and leave its work as it is.{{end}}
 
 Final message:
 {{.Status.Message}}

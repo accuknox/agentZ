@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { describeSchedule, localTime, runAtInstant } from "./schedule"
+import { describeSchedule, localTime, runAtInstant, sameTiming } from "./schedule"
 
 test("reads a run_at without an offset as wall-clock time in the time zone", () => {
   assert.equal(
@@ -65,4 +65,25 @@ test("describes a schedule in its own time zone", () => {
     description,
     /paused: true, next run: none while paused, results: posted to this conversation/
   )
+})
+
+test("adopts a retried schedule only when its timing matches, time zone included", () => {
+  const saved = {
+    name: "digest",
+    agent_name: "helper",
+    workflow_name: "digest",
+    schedule: "0 9 * * 1",
+    time_zone: "Asia/Kolkata",
+    inputs: null,
+    timeout_seconds: 3600,
+    suspend: false,
+    successful_runs_history_limit: 3,
+    failed_runs_history_limit: 3,
+    created_at: "2026-12-21T00:00:00Z",
+  }
+  assert.equal(sameTiming(saved, "digest", "0 9 * * 1", undefined, "Asia/Kolkata"), true)
+  assert.equal(sameTiming(saved, "digest", "0 9 * * 1", undefined, "Europe/Berlin"), false)
+  assert.equal(sameTiming(saved, "digest", "0 9 * * 1", undefined, undefined), false)
+  const utc = { ...saved, time_zone: "UTC" }
+  assert.equal(sameTiming(utc, "digest", "0 9 * * 1", undefined, undefined), true)
 })

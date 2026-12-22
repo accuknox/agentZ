@@ -3778,7 +3778,7 @@ type AgentComputePoint struct {
 	// CpuLimit Pod CPU limit in cores.
 	CpuLimit *float64 `json:"cpu_limit,omitempty"`
 
-	// Disk Persistent volume bytes used.
+	// Disk Persistent volume bytes used, as last measured while the agent ran.
 	Disk *float64 `json:"disk,omitempty"`
 
 	// Memory Peak working set in bytes.

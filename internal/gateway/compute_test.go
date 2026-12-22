@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -38,12 +39,17 @@ func TestAgentCompute(t *testing.T) {
 	if w := call("1h"); w.Code != 404 {
 		t.Fatalf("disabled: %d %s", w.Code, w.Body)
 	}
-	var hits atomic.Int32
+	var hits, served atomic.Int32
+	var down atomic.Bool
+	down.Store(true)
+	lookbacks := regexp.MustCompile(`\[(\d+)s(?::1m)?\]`)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if hits.Add(1) == 1 {
+		hits.Add(1)
+		if down.Load() {
 			w.WriteHeader(http.StatusBadGateway)
 			return
 		}
+		served.Add(1)
 		query := r.FormValue("query")
 		if !strings.Contains(query, `namespace="`+testWorkspaceNS+`"`) {
 			t.Errorf("missing workspace scope in %s", query)
@@ -57,11 +63,24 @@ func TestAgentCompute(t *testing.T) {
 		if start-step < agent.CreationTimestamp.Unix() {
 			t.Error("read earlier agent's metrics")
 		}
+		if !strings.Contains(query, "container_cpu_usage_seconds_total") {
+			for _, match := range lookbacks.FindAllStringSubmatch(query, -1) {
+				lookback, _ := strconv.ParseInt(match[1], 10, 64)
+				if start-lookback < agent.CreationTimestamp.Unix() {
+					t.Errorf("volume seed reads before creation: %s", match[0])
+				}
+			}
+			fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[
+				{"metric":{"field":"disk"},"values":[[%d,"5"]]}
+			]}}`, start)
+			return
+		}
 		fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[
 			{"metric":{"field":"cpu"},"values":[[%d,"0"],[%d,"NaN"],[%d,"0.3"]]},
 			{"metric":{"field":"sleeping"},"values":[[%d,"1"]]},
-			{"metric":{"field":"oom"},"values":[[%d,"%d"]]}
-		]}}`, start, end-step, end, end-2*step, end, end-step)
+			{"metric":{"field":"oom"},"values":[[%d,"%d"]]},
+			{"metric":{"field":"disk"},"values":[[%d,"7"]]}
+		]}}`, start, end-step, end, end-2*step, end, end-step, end-step)
 	}))
 	defer server.Close()
 	var err error
@@ -75,6 +94,7 @@ func TestAgentCompute(t *testing.T) {
 	if w := call("1h"); w.Code != 503 {
 		t.Fatalf("unavailable: %d %s", w.Code, w.Body)
 	}
+	down.Store(false)
 	for window, count := range map[string]int{"1h": 120, "6h": 180, "12h": 144, "24h": 144} {
 		w := call(window)
 		var body gatewayapi.AgentCompute
@@ -85,7 +105,7 @@ func TestAgentCompute(t *testing.T) {
 			t.Fatalf("%s: %d %s", window, w.Code, w.Body)
 		}
 		last := body.Points[count-1]
-		if last.Cpu == nil || *last.Cpu != 0.3 || last.Disk != nil || last.Sleeping != nil {
+		if last.Cpu == nil || *last.Cpu != 0.3 || last.Disk == nil || *last.Disk != 7 || last.Sleeping != nil {
 			t.Fatalf("%s: unexpected latest sample %+v", window, last)
 		}
 		previous := body.Points[count-2]
@@ -99,6 +119,10 @@ func TestAgentCompute(t *testing.T) {
 		if asleep := body.Points[count-3].Sleeping; asleep == nil || !*asleep {
 			t.Fatalf("%s: missing sleep interval", window)
 		}
+		disk := body.Points[count-3].Disk
+		if disk == nil || *disk != 5 || body.Points[0].Disk != nil {
+			t.Fatalf("%s: disk not carried from its last reading after creation", window)
+		}
 		zero := slices.ContainsFunc(body.Points, func(p gatewayapi.AgentComputePoint) bool {
 			return p.Cpu != nil && *p.Cpu == 0
 		})
@@ -110,8 +134,8 @@ func TestAgentCompute(t *testing.T) {
 	if w := call("1h"); w.Code != 403 {
 		t.Fatalf("revoked permission: %d %s", w.Code, w.Body)
 	}
-	if hits.Load() != 5 || upstream.hits.Load() != 0 {
-		t.Fatalf("prometheus calls %d, agent calls %d", hits.Load(), upstream.hits.Load())
+	if served.Load() != 8 || upstream.hits.Load() != 0 {
+		t.Fatalf("prometheus calls %d, agent calls %d", served.Load(), upstream.hits.Load())
 	}
 }
 
@@ -138,13 +162,14 @@ func TestComputeSharedReads(t *testing.T) {
 		viewers.Go(func() { read(3600 + int64(i)) })
 	}
 	viewers.Wait()
-	if hits.Load() != 1 {
+	// Each read queries usage and the volume seed.
+	if hits.Load() != 2 {
 		t.Fatalf("concurrent viewers made %d queries", hits.Load())
 	}
 	read(3630)
 	a.UID = "replacement"
 	read(3630)
-	if hits.Load() != 3 {
+	if hits.Load() != 6 {
 		t.Fatalf("refresh and replacement should each make a new query, got %d total", hits.Load())
 	}
 }

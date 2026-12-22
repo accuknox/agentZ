@@ -57,7 +57,7 @@ export async function testMetrics(browser, css) {
       const cpu = { 88: 0.6, 93: 0.5 }
       const points = Array.from({ length: count }, (_, i) => {
         const at = 1774116000 - (count - 1 - i) * step
-        if (mode === "asleep") return { at, sleeping: true }
+        if (mode === "asleep") return { at, sleeping: true, disk: 2 ** 30, capacity: 5 * 2 ** 30 }
         if (mode === "empty" || [16, 55, 60, 71, 72].includes(i)) return { at }
         if (i === 18) return { at, memory: 0, restart: true }
         if ([8, 9, 12, 13, 14, 34, 89, 91, 92].includes(i)) return { at, memory: 0 }
@@ -245,7 +245,7 @@ export async function testMetrics(browser, css) {
     await page.locator('[role=slider][aria-valuetext$="Sleeping"]').waitFor()
     assert.match(await cpu.innerText(), /0 cores/)
     assert.match(await cards.nth(1).innerText(), /0 B/)
-    assert.match(await cards.nth(2).innerText(), /No volume statistics/)
+    assert.match(await cards.nth(2).innerText(), /1 GiB\s*\/ 5 GiB/)
     mode = "error"
     await refresh.click()
     await page.getByText(/Showing the last readings/).waitFor()

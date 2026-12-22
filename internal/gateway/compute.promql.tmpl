@@ -78,3 +78,24 @@ or label_replace(
   ),
   "field", "capacity", "", ""
 )
+{{- /* Kubelets report a claim only while a pod mounts it. Seed the reading carried through sleep in
+   its own query, because a long range in the usage query widens the read for every selector. */ -}}
+{{define "volume" -}}
+{{- $claim := printf "namespace=%s, persistentvolumeclaim=%s" .Namespace .Claim -}}
+{{- $lookback := printf "[%ds]" .Lookback -}}
+{{- $newest := printf "[%ds:1m]" .Lookback -}}
+label_replace(
+  max(
+    last_over_time(kubelet_volume_stats_used_bytes{ {{$claim}} }{{$lookback}})
+    and topk(1, max_over_time(timestamp(kubelet_volume_stats_used_bytes{ {{$claim}} }){{$newest}}))
+  ),
+  "field", "disk", "", ""
+)
+or label_replace(
+  max(
+    last_over_time(kubelet_volume_stats_capacity_bytes{ {{$claim}} }{{$lookback}})
+    and topk(1, max_over_time(timestamp(kubelet_volume_stats_capacity_bytes{ {{$claim}} }){{$newest}}))
+  ),
+  "field", "capacity", "", ""
+)
+{{end}}

@@ -1654,7 +1654,7 @@ export type AgentComputePoint = {
    */
   memory_limit?: number
   /**
-   * Persistent volume bytes used.
+   * Persistent volume bytes used, as last measured while the agent ran.
    */
   disk?: number
   /**

@@ -159,7 +159,10 @@ function ChartSkeletons() {
   return (
     <div role="status" aria-label="Loading compute metrics">
       {Array.from({ length: 5 }, (_, index) => (
-        <div key={index} className="flex h-32 items-center gap-6 border-b @lg:h-[108px]">
+        <div
+          key={index}
+          className="-mx-4 flex h-32 items-center gap-6 border-b px-4 md:-mx-6 md:px-6 @lg:h-[108px]"
+        >
           <div className="space-y-2">
             <Skeleton className="h-4 w-16" />
             <Skeleton className="h-6 w-20" />

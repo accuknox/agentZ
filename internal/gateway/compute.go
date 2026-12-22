@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/hashicorp/golang-lru/v2/simplelru"
 	"github.com/prometheus/common/model"
+	"golang.org/x/sync/errgroup"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -30,6 +33,9 @@ type computeRange struct {
 	intervals     int
 	step, refresh int64 // seconds
 }
+
+// volumeLookback bounds, in seconds, how long a sleeping agent's last volume reading is carried.
+const volumeLookback = 7 * 24 * 60 * 60
 
 var computeRanges = map[gatewayapi.GetAgentComputeParamsRange]computeRange{
 	gatewayapi.N1h:  {intervals: 120, step: 30, refresh: 30},
@@ -160,9 +166,10 @@ type computeQueryData struct {
 	ReplicaSetPattern string
 	Step              int64
 	TerminationWindow int64
+	Lookback          int64
 }
 
-func computeQuery(namespace, name string, step int64) (string, error) {
+func computeQueries(namespace, name string, step, lookback int64) (usage, volume string, err error) {
 	replicaSet := regexp.QuoteMeta(name) + "-[a-z0-9]{1,10}"
 	data := computeQueryData{
 		Namespace:         strconv.Quote(namespace),
@@ -172,13 +179,19 @@ func computeQuery(namespace, name string, step int64) (string, error) {
 		ReplicaSetPattern: strconv.Quote(replicaSet),
 		Step:              step,
 		TerminationWindow: 2 * step,
+		Lookback:          lookback,
 	}
 	var query strings.Builder
 	query.Grow(4096)
 	if err := computeTemplate.Execute(&query, data); err != nil {
-		return "", fmt.Errorf("render compute query: %w", err)
+		return "", "", fmt.Errorf("render compute query: %w", err)
 	}
-	return query.String(), nil
+	usage = query.String()
+	query.Reset()
+	if err := computeTemplate.ExecuteTemplate(&query, "volume", data); err != nil {
+		return "", "", fmt.Errorf("render volume query: %w", err)
+	}
+	return usage, query.String(), nil
 }
 
 func (c *computeClient) load(ctx context.Context, a *agentzv1alpha1.Agent, w computeRange, end int64) ([]gatewayapi.AgentComputePoint, error) {
@@ -196,22 +209,31 @@ func (c *computeClient) load(ctx context.Context, a *agentzv1alpha1.Agent, w com
 	if first > end {
 		return points, nil
 	}
-	query, err := computeQuery(a.Namespace, a.Name, w.step)
+	usage, volume, err := computeQueries(a.Namespace, a.Name, w.step, min(first-created, volumeLookback))
 	if err != nil {
 		return nil, err
 	}
-	form := url.Values{
-		"query":   {query},
-		"start":   {strconv.FormatInt(first, 10)},
-		"end":     {strconv.FormatInt(end, 10)},
-		"step":    {strconv.FormatInt(w.step, 10)},
-		"timeout": {"5s"},
+	var seed, matrix model.Matrix
+	group, groupCtx := errgroup.WithContext(ctx)
+	read := func(result *model.Matrix, query string, until int64) {
+		group.Go(func() (err error) {
+			*result, err = c.queryRange(groupCtx, url.Values{
+				"query":   {query},
+				"start":   {strconv.FormatInt(first, 10)},
+				"end":     {strconv.FormatInt(until, 10)},
+				"step":    {strconv.FormatInt(w.step, 10)},
+				"timeout": {"5s"},
+			})
+			return err
+		})
 	}
-	matrix, err := c.queryRange(ctx, form)
-	if err != nil {
+	read(&seed, volume, first)
+	read(&matrix, usage, end)
+	if err := group.Wait(); err != nil {
 		return nil, err
 	}
-	for _, series := range matrix {
+	// A reading in the first bucket replaces the volume seed.
+	for _, series := range slices.Concat(seed, matrix) {
 		field := series.Metric["field"]
 		for _, sample := range series.Values {
 			at := sample.Timestamp.Unix()
@@ -255,6 +277,13 @@ func (c *computeClient) load(ctx context.Context, a *agentzv1alpha1.Agent, w com
 				p.Sleeping = new(true)
 			}
 		}
+	}
+	// Volume usage persists while no pod mounts the claim to report it.
+	var disk, capacity *float64
+	for i := (first - start) / w.step; i < int64(len(points)); i++ {
+		p := &points[i]
+		disk, capacity = cmp.Or(p.Disk, disk), cmp.Or(p.Capacity, capacity)
+		p.Disk, p.Capacity = disk, capacity
 	}
 	return points, nil
 }

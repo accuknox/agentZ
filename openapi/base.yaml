@@ -10188,7 +10188,7 @@ components:
         cpu_limit: {type: number, format: double, description: Pod CPU limit in cores.}
         memory: {type: number, format: double, description: Peak working set in bytes.}
         memory_limit: {type: number, format: double, description: Pod memory limit in bytes.}
-        disk: {type: number, format: double, description: Persistent volume bytes used.}
+        disk: {type: number, format: double, description: "Persistent volume bytes used, as last measured while the agent ran."}
         capacity: {type: number, format: double, description: Persistent volume capacity in bytes.}
         received: {type: number, format: double, description: Incoming bytes per second.}
         sent: {type: number, format: double, description: Outgoing bytes per second.}

@@ -83,6 +83,7 @@ spec:
             - --enable-http2={{ .Values.config.enableHTTP2 }}
             - --workflowrun-orphan-retention={{ .Values.config.workflowRunOrphanRetention }}
             - --controller-image={{ default $image .Values.config.controllerImage }}
+            - --agent-nix-store-size={{ .Values.config.agentNixStoreSize }}
             - --resources-file=/etc/agentz/resources.yaml
             - --gateway-url={{ required "manager.config.gatewayURL is required for standalone installs" $gatewayURL }}
             - --delegation-trace-port={{ .Values.config.delegationTracePort }}

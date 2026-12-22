@@ -819,7 +819,7 @@ components:
           format: double
           type: number
         disk:
-          description: Persistent volume bytes used.
+          description: Persistent volume bytes used, as last measured while the agent ran.
           format: double
           type: number
         memory:

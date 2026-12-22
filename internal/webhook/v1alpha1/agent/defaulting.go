@@ -34,7 +34,9 @@ import (
 // Defaulter sets default values for Agent resources.
 //
 // +kubebuilder:object:generate=false
-type Defaulter struct{}
+type Defaulter struct {
+	nixStoreSize resource.Quantity
+}
 
 var _ admission.Defaulter[*agentzv1alpha1.Agent] = &Defaulter{}
 
@@ -58,7 +60,7 @@ func (d *Defaulter) Default(ctx context.Context, agt *agentzv1alpha1.Agent) erro
 		agt.Spec.ImagePullPolicy = corev1.PullIfNotPresent
 	}
 	if agt.Spec.NixStoreSize.IsZero() {
-		agt.Spec.NixStoreSize = resource.MustParse("5Gi")
+		agt.Spec.NixStoreSize = d.nixStoreSize
 	}
 	return nil
 }

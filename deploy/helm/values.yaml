@@ -280,6 +280,10 @@ manager:
     # Platform base image for Agents that set no image.
     agentImage: ""
 
+    # Claim size for Agents that set no nixStoreSize. Growing it later does
+    # not resize existing Agents.
+    agentNixStoreSize: 5Gi
+
     # Base URL exposed to agents for gateway-backed workflow tools.
     gatewayURL: ""
 

@@ -281,10 +281,10 @@ spec:
                 anyOf:
                 - type: integer
                 - type: string
-                default: 5Gi
                 description: |-
                   NixStoreSize sets the size of the Agent claim, which holds its home,
-                  immutable skills and browser state.
+                  immutable skills and browser state. It defaults to the manager's
+                  --agent-nix-store-size.
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
               overrideBaseInstructions:

@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"k8s.io/apimachinery/pkg/api/resource"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/accuknox/agentz/internal/resources"
@@ -24,9 +25,9 @@ import (
 )
 
 // RegisterWithManager registers the Agent webhook with the manager.
-func RegisterWithManager(mgr ctrl.Manager, tiers resources.Tiers) error {
+func RegisterWithManager(mgr ctrl.Manager, tiers resources.Tiers, nixStoreSize resource.Quantity) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Agent{}).
 		WithValidator(NewValidator(mgr.GetAPIReader(), tiers)).
-		WithDefaulter(&Defaulter{}).
+		WithDefaulter(&Defaulter{nixStoreSize: nixStoreSize}).
 		Complete()
 }

@@ -101,7 +101,7 @@ function timeline(points: Point[]) {
       point.memory !== undefined ||
       point.received !== undefined ||
       point.sent !== undefined
-    if (running || point.disk !== undefined || point.sleeping) latest = index
+    if (running || point.sleeping) latest = index
     const asleep = point.sleeping && !running && !point.oom && !point.restart
     if (asleep) sleepStart ??= index - 0.5
     if (sleepStart !== undefined && (!asleep || index === points.length - 1)) {
@@ -358,7 +358,7 @@ function MetricRow({
   return (
     <section
       aria-label={title}
-      className="col-span-full grid h-32 grid-cols-subgrid items-center border-b pb-3 @lg:h-[108px] @lg:pb-0"
+      className="col-span-full -mx-4 grid h-32 grid-cols-subgrid items-center border-b px-4 pb-3 md:-mx-6 md:px-6 @lg:h-[108px] @lg:pb-0"
     >
       <div className="col-span-full flex items-center justify-between gap-1 @lg:col-span-1 @lg:block">
         <h3 className="flex items-center gap-1.5 text-[13px] font-medium">
@@ -492,7 +492,7 @@ export default memo(function ComputeCharts({ points }: { points: Point[] }) {
 
   return (
     <div className="metrics-palette tabular-nums">
-      <div className="relative grid grid-cols-[0_4.5rem_minmax(0,1fr)] border-t pr-4 @lg:grid-cols-[clamp(186px,24%,236px)_5.5rem_minmax(0,1fr)]">
+      <div className="relative -mx-4 grid grid-cols-[0_4.5rem_minmax(0,1fr)_1rem] border-t px-4 md:-mx-6 md:px-6 @lg:grid-cols-[clamp(186px,24%,236px)_5.5rem_minmax(0,1fr)_1rem]">
         {rows.map((row) => (
           <MetricRow key={row.metric.key} row={row} cursor={cursor} markers={markers} />
         ))}

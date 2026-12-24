@@ -7,11 +7,16 @@ import { eq } from "drizzle-orm"
 import type { Route } from "next"
 import { organizationSessionTag } from "@/data/cache"
 import { refresh, updateTag } from "next/cache"
+import { redirect } from "next/navigation"
 import { z } from "zod"
 import { organizationNameInputSchema } from "@/lib/validation/organization"
-import { getOrganizationSession, resolveOrganizationDestination } from "@/data/organizations"
+import {
+  getOrganizationSession,
+  resolveOrganizationDestination,
+  rootOrganizationPath,
+} from "@/data/organizations"
 import { getDB, schema } from "@/db"
-import { getAuth } from "@/lib/auth"
+import { ensureOrganization, getAuth, getAuthSession } from "@/lib/auth"
 import {
   createOrganizationLogoUpload,
   deleteOrganizationLogo,
@@ -48,6 +53,22 @@ export type OrganizationNameFormState = {
 
 export async function resolveOrganizationDestinationAction(organizationId: string): Promise<Route> {
   return (await resolveOrganizationDestination(organizationId)) ?? "/settings/account"
+}
+
+export async function createOrganizationAction(): Promise<{ error?: string }> {
+  const authSession = await getAuthSession()
+  if (!authSession) redirect("/signin")
+  const { user } = authSession.session
+
+  try {
+    await ensureOrganization(user)
+  } catch (error) {
+    console.error("Organization creation failed", { actorId: user.id, error })
+    return { error: "The Organization could not be created. Try again." }
+  }
+
+  updateTag(organizationSessionTag)
+  redirect(await rootOrganizationPath())
 }
 
 async function getEditableOrganization(organizationId: string) {

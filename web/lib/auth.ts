@@ -24,7 +24,7 @@ import { headers } from "next/headers"
 import { z } from "zod"
 import { authErrorMessages } from "./auth-messages"
 import { authSearchParamsSchema } from "./auth-params"
-import { getDB, schema } from "@/db"
+import { getDB, schema, withAdvisoryLock } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
 import { getEnv } from "@/lib/env"
 import {
@@ -297,22 +297,7 @@ function buildAuthOptions() {
       user: {
         create: {
           after: async (user) => {
-            const organization = await getAuth().api.createOrganization({
-              body: {
-                name: `${user.name}'s Organization`,
-                slug: `org-${randomUUID()}`,
-                userId: user.id,
-              },
-            })
-            await getDB()
-              .update(schema.sessions)
-              .set({ activeOrganizationId: organization.id })
-              .where(
-                and(
-                  eq(schema.sessions.userId, user.id),
-                  isNull(schema.sessions.activeOrganizationId)
-                )
-              )
+            await ensureOrganization(user)
           },
         },
       },
@@ -753,6 +738,38 @@ function buildAuthOptions() {
       nextCookies(), // make sure this is the last plugin in the array
     ],
   } satisfies BetterAuthOptions
+}
+
+export async function hasActiveMembership(userId: string) {
+  const [membership] = await getDB()
+    .select({ id: schema.members.id })
+    .from(schema.members)
+    .where(and(eq(schema.members.userId, userId), isNull(schema.members.disabledAt)))
+    .limit(1)
+  return membership !== undefined
+}
+
+/** ensureOrganization creates an organization for a user who has no active membership. */
+export async function ensureOrganization(user: { id: string; name: string }) {
+  await withAdvisoryLock(`user-organization:${user.id}`, async () => {
+    if (await hasActiveMembership(user.id)) return
+
+    const slug = `org-${randomUUID()}`
+    const organization = await getAuth()
+      .api.createOrganization({
+        body: { name: `${user.name}'s Organization`, slug, userId: user.id },
+      })
+      .catch(async (error: unknown) => {
+        // Better Auth adds the member before its Superadmin role. If that fails, the
+        // leftover membership has no access and makes every retry a no-op.
+        await getDB().delete(schema.organizations).where(eq(schema.organizations.slug, slug))
+        throw error
+      })
+    await getDB()
+      .update(schema.sessions)
+      .set({ activeOrganizationId: organization.id })
+      .where(and(eq(schema.sessions.userId, user.id), isNull(schema.sessions.activeOrganizationId)))
+  })
 }
 
 async function createSocialAdmissionMembership(

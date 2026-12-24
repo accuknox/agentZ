@@ -37,20 +37,21 @@ func TestRefreshSurvivesDisconnectAndLostResponse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	installed := installation{
-		externalAgent: externalAgent{Provider: "github-copilot-cli", ClientID: "client"},
-		profile:       t.TempDir(),
-		upstream:      upstream,
+	p := profile{
+		Provider: "github-copilot-cli",
+		ClientID: "client",
+		dir:      t.TempDir(),
+		upstream: upstream,
 	}
 	expired := oauth2.Token{TokenType: "Bearer", RefreshToken: "original", Expiry: time.Unix(1, 0)}
-	if err := installed.saveCredential("inference", profileCredential{Token: expired}); err != nil {
+	if err := p.saveCredential("inference", profileCredential{Token: expired}); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := installed.accessToken(ctx, "inference", ""); err != nil {
+	if _, err := p.accessToken(ctx, "inference", ""); err != nil {
 		t.Fatal(err)
 	}
-	stored, err := installed.readCredential("inference")
+	stored, err := p.readCredential("inference")
 	if err != nil {
 		t.Fatal(err)
 	}

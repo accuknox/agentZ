@@ -96,158 +96,164 @@ type copilotStream struct {
 }
 
 // Read preserves streamed events and retains items for the terminal response.
-func (stream *copilotStream) Read(p []byte) (int, error) {
+func (s *copilotStream) Read(p []byte) (int, error) {
 	if len(p) == 0 {
 		return 0, nil
 	}
-	for len(stream.data) == 0 {
-		frame, err, ok := stream.next()
-		if err != nil {
-			return 0, err
-		}
-		if !ok {
-			return 0, io.EOF
-		}
-		if frame.Type == "response.output_item.done" || frame.Type == "response.completed" {
-			var output copilotOutput
-			if err := json.Unmarshal([]byte(frame.Data), &output); err != nil {
-				return 0, err
-			}
-			if frame.Type == "response.output_item.done" {
-				stream.size += len(output.Item) - len(stream.items[output.OutputIndex])
-				if stream.size > 32<<20 {
-					return 0, errors.New("response exceeds the Copilot relay limit")
-				}
-				stream.items[output.OutputIndex] = output.Item
-			}
-			if frame.Type == "response.completed" && len(output.Response.Output) == 0 && len(stream.items) > 0 {
-				items := make([]json.RawMessage, 0, len(stream.items))
-				for _, index := range slices.Sorted(maps.Keys(stream.items)) {
-					items = append(items, stream.items[index])
-				}
-				data, err := json.Marshal(items)
-				if err != nil {
-					return 0, err
-				}
-				var envelope map[string]json.RawMessage
-				if err := json.Unmarshal([]byte(frame.Data), &envelope); err != nil {
-					return 0, err
-				}
-				var response map[string]json.RawMessage
-				if err := json.Unmarshal(envelope["response"], &response); err != nil {
-					return 0, err
-				}
-				if response == nil {
-					return 0, errors.New("missing completed Copilot response")
-				}
-				response["output"] = data
-				envelope["response"], err = json.Marshal(response)
-				if err != nil {
-					return 0, err
-				}
-				data, err = json.Marshal(envelope)
-				if err != nil {
-					return 0, err
-				}
-				frame.Data = string(data)
-			}
-		}
-		var message sse.Message
-		message.AppendData(frame.Data)
-		message.Type, err = sse.NewType(frame.Type)
-		if err != nil {
-			return 0, err
-		}
-		message.ID, err = sse.NewID(frame.LastEventID)
-		if err != nil {
-			return 0, err
-		}
-		stream.data, err = message.MarshalText()
-		if err != nil {
+	for len(s.data) == 0 {
+		if err := s.advance(); err != nil {
 			return 0, err
 		}
 	}
-	n := copy(p, stream.data)
-	stream.data = stream.data[n:]
+	n := copy(p, s.data)
+	s.data = s.data[n:]
 	return n, nil
 }
 
-// Close releases the upstream body and the suspended SSE iterator.
-func (stream *copilotStream) Close() error {
-	err := stream.ReadCloser.Close()
-	stream.stop()
+// advance encodes the next upstream event into data.
+func (s *copilotStream) advance() error {
+	event, err, ok := s.next()
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return io.EOF
+	}
+
+	switch event.Type {
+	case "response.output_item.done":
+		err = s.retain(event.Data)
+	case "response.completed":
+		event.Data, err = s.restore(event.Data)
+	}
+	if err != nil {
+		return err
+	}
+
+	var message sse.Message
+	message.AppendData(event.Data)
+	message.Type, err = sse.NewType(event.Type)
+	if err != nil {
+		return err
+	}
+	message.ID, err = sse.NewID(event.LastEventID)
+	if err != nil {
+		return err
+	}
+	s.data, err = message.MarshalText()
 	return err
 }
 
-func (installed *installation) copilot(ctx context.Context, command *cli.Command, args []string) error {
+func (s *copilotStream) retain(data string) error {
+	var output copilotOutput
+	if err := json.Unmarshal([]byte(data), &output); err != nil {
+		return err
+	}
+	s.size += len(output.Item) - len(s.items[output.OutputIndex])
+	if s.size > 32<<20 {
+		return errors.New("response exceeds the Copilot relay limit")
+	}
+	s.items[output.OutputIndex] = output.Item
+	return nil
+}
+
+// restore adds the retained items to a completed response that has no output.
+func (s *copilotStream) restore(data string) (string, error) {
+	var completed copilotOutput
+	if err := json.Unmarshal([]byte(data), &completed); err != nil {
+		return "", err
+	}
+	if len(completed.Response.Output) > 0 || len(s.items) == 0 {
+		return data, nil
+	}
+
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(data), &envelope); err != nil {
+		return "", err
+	}
+	var response map[string]json.RawMessage
+	if err := json.Unmarshal(envelope["response"], &response); err != nil {
+		return "", err
+	}
+	if response == nil {
+		return "", errors.New("missing completed Copilot response")
+	}
+
+	items := make([]json.RawMessage, 0, len(s.items))
+	for _, index := range slices.Sorted(maps.Keys(s.items)) {
+		items = append(items, s.items[index])
+	}
+	output, err := json.Marshal(items)
+	if err != nil {
+		return "", err
+	}
+	response["output"] = output
+	envelope["response"], err = json.Marshal(response)
+	if err != nil {
+		return "", err
+	}
+	restored, err := json.Marshal(envelope)
+	return string(restored), err
+}
+
+// Close releases the upstream body and the suspended SSE iterator.
+func (s *copilotStream) Close() error {
+	err := s.ReadCloser.Close()
+	s.stop()
+	return err
+}
+
+func (p *profile) copilot(ctx context.Context, command *cli.Command, args []string) error {
 	if command.Name == "login" {
 		resource := "inference"
 		if slices.Equal(args, []string{"--mcp"}) {
-			resource = "mcp"
-			args = nil
+			resource, args = "mcp", nil
 		}
 		if len(args) != 0 {
-			return fmt.Errorf("usage: agentz login %s [--profile NAME] [--mcp]", installed.Provider)
+			return fmt.Errorf("usage: agentz login %s [--profile NAME] [--mcp]", p.Provider)
 		}
-		return installed.loginDevice(ctx, command, resource)
+		return p.loginDevice(ctx, command, resource)
 	}
-	desktop := installed.Provider == "github-copilot-desktop"
+
+	desktop := p.Provider == providerCopilotDesktop
+	home := filepath.Join(p.dir, "copilot")
+	providersPath := filepath.Join(home, "providers.json")
 	binary := "copilot"
 	if desktop {
-		binary = installed.DesktopExecutable
+		providersPath = filepath.Join(p.dir, "desktop-connection.json")
+		binary = p.DesktopExecutable
 		if binary == "" {
-			binary = "copilot-desktop"
 			switch runtime.GOOS {
 			case "darwin":
 				binary = "/Applications/GitHub Copilot.app/Contents/MacOS/github"
 			case "windows":
 				binary = "github.exe"
+			default:
+				binary = "copilot-desktop"
 			}
 		}
 		if _, err := exec.LookPath(binary); err != nil {
 			return fmt.Errorf("install GitHub Copilot Desktop or set desktopExecutable in this profile: %w", err)
 		}
-		// Serialize cold launches. Neither process may be visible to the other yet.
-		launch := flock.New(filepath.Join(installed.profile, "desktop.lock"))
-		defer launch.Close()
-		locked, err := launch.TryLock()
-		if err != nil {
-			return fmt.Errorf("lock Copilot Desktop launch: %w", err)
-		}
-		if !locked {
-			return errors.New("GitHub Copilot Desktop is already starting or running for this profile. Quit the app before launching again")
-		}
-		running, err := installed.desktopRunning(ctx)
+		lock, err := p.lockCopilotDesktop(ctx)
 		if err != nil {
 			return err
 		}
-		if running {
-			return errors.New("GitHub Copilot Desktop is already running for this profile. Quit the app before launching again")
-		}
+		defer lock.Close()
 	}
-	// Native management commands must work before model consent, including an
-	// MCP-only setup. Inference authentication is needed only for conversations.
-	management := false
-	if !desktop && len(args) > 0 {
-		switch args[0] {
-		case "login", "mcp", "help", "config", "completion", "version", "update", "sessions", "memories",
-			"plugin", "skill", "instruction", "lsp", "sandbox", "--help", "-h", "--version":
-			management = true
-		}
-	}
-	profile := filepath.Join(installed.profile, "copilot")
-	if err := os.MkdirAll(profile, 0o700); err != nil {
+
+	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
 	var registry copilotRegistry
-	if !management {
-		_, err := os.Stat(filepath.Join(installed.profile, "inference-oauth.json"))
+	if desktop || !copilotManagement(args) {
+		_, err := os.Stat(p.credentialPath("inference"))
 		if errors.Is(err, os.ErrNotExist) {
-			if err := installed.loginDevice(ctx, command, "inference"); err != nil {
+			if err := p.loginDevice(ctx, command, "inference"); err != nil {
 				return err
 			}
 		}
-		registry, err = installed.copilotModels(ctx)
+		registry, err = p.copilotModels(ctx)
 		if err != nil {
 			return err
 		}
@@ -255,75 +261,133 @@ func (installed *installation) copilot(ctx context.Context, command *cli.Command
 		if err != nil {
 			return err
 		}
-		path := filepath.Join(profile, "providers.json")
-		if desktop {
-			path = filepath.Join(installed.profile, "desktop-connection.json")
-		}
-		if err := writeProfileFile(path, data); err != nil {
+		if err := writeProfileFile(providersPath, data); err != nil {
 			return err
 		}
 	}
-	_, err := os.Stat(filepath.Join(installed.profile, "mcp-oauth.json"))
-	if err == nil {
-		path := filepath.Join(profile, "mcp-config.json")
-		data, err := os.ReadFile(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if errors.Is(err, os.ErrNotExist) {
-			data = []byte(`{}`)
-		}
-		config, err := hujson.Parse(data)
-		if err != nil {
-			return fmt.Errorf("read Copilot MCP configuration: %w", err)
-		}
-		// Native MCP commands read this file, including its comments. Patch
-		// only our server so user and plugin configuration remain native-owned.
-		patch := make([]jsonpatch.Operation, 0, 2)
-		if config.Find("/mcpServers") == nil {
-			patch = append(patch, jsonpatch.Operation{
-				Operation: "add",
-				Path:      "/mcpServers",
-				Value:     map[string]copilotServer{},
-			})
-		}
-		patch = append(patch, jsonpatch.Operation{
-			Operation: "add",
-			Path:      "/mcpServers/agentz",
-			Value: copilotServer{
-				Type:    "http",
-				URL:     installed.address + "/mcp",
-				Headers: map[string]string{"Authorization": "Bearer " + installed.clientKey},
-				Tools:   []string{"*"},
-			},
-		})
-		data, err = json.Marshal(patch)
-		if err != nil {
-			return err
-		}
-		if err := config.Patch(data); err != nil {
-			return fmt.Errorf("configure AgentZ MCP: %w", err)
-		}
-		if err := writeProfileFile(path, config.Pack()); err != nil {
+	if _, err := os.Stat(p.credentialPath("mcp")); err == nil {
+		if err := p.writeCopilotMCP(filepath.Join(home, "mcp-config.json")); err != nil {
 			return err
 		}
 	}
-	flags := append([]string{"--disable-builtin-mcps"}, args...)
+
+	environment := p.copilotEnvironment(home)
 	if desktop {
-		flags = append([]string{"--config-dir", profile}, args...)
-		instructions := desktopInstructionData{
-			Path: filepath.Join(installed.profile, "desktop-connection.json"),
-		}
+		instructions := desktopInstructionData{Path: providersPath}
 		err := desktopInstructions.ExecuteTemplate(command.Writer, "copilot_desktop.tmpl", instructions)
 		if err != nil {
 			return err
 		}
+		args = append([]string{"--config-dir", home}, args...)
 	}
-	environment := slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		if runtime.GOOS == "windows" {
-			name = strings.ToUpper(name)
+	if !desktop {
+		environment = append(environment, "COPILOT_PROVIDERS_CONFIG="+providersPath)
+		if len(registry.Models) > 0 {
+			model, err := copilotModelOverride(ctx, registry, environment)
+			if err != nil {
+				return err
+			}
+			if model != "" {
+				environment = append(environment, "COPILOT_MODEL="+model)
+			}
 		}
+		args = append([]string{"--disable-builtin-mcps"}, args...)
+	}
+
+	child := exec.CommandContext(ctx, binary, args...)
+	child.Env = environment
+	return p.runNative(ctx, command, child, "Copilot exited.")
+}
+
+// lockCopilotDesktop admits one desktop app per profile. The lock serializes
+// cold launches, when neither process may be visible to the other yet.
+func (p *profile) lockCopilotDesktop(ctx context.Context) (*flock.Flock, error) {
+	lock := flock.New(filepath.Join(p.dir, "desktop.lock"))
+	locked, err := lock.TryLock()
+	if err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("lock Copilot Desktop launch: %w", err)
+	}
+	if !locked {
+		return nil, errors.New(
+			"GitHub Copilot Desktop is already starting or running for this profile. Quit the app before launching again",
+		)
+	}
+
+	running, err := p.desktopRunning(ctx)
+	if err == nil && running {
+		err = errors.New("GitHub Copilot Desktop is already running for this profile. Quit the app before launching again")
+	}
+	if err != nil {
+		lock.Close()
+		return nil, err
+	}
+	return lock, nil
+}
+
+// copilotManagement reports whether args run a native management command. Those
+// must work before model consent, including in an MCP-only setup, because only
+// conversations need inference authentication.
+func copilotManagement(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "login", "mcp", "help", "config", "completion", "version", "update", "sessions", "memories",
+		"plugin", "skill", "instruction", "lsp", "sandbox", "--help", "-h", "--version":
+		return true
+	}
+	return false
+}
+
+// writeCopilotMCP adds the AgentZ server to Copilot's MCP configuration.
+// Native MCP commands read this file, including its comments. Patch only our
+// server so user and plugin configuration remain native-owned.
+func (p *profile) writeCopilotMCP(path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err != nil {
+		data = []byte(`{}`)
+	}
+	config, err := hujson.Parse(data)
+	if err != nil {
+		return fmt.Errorf("read Copilot MCP configuration: %w", err)
+	}
+
+	var patch []jsonpatch.Operation
+	if config.Find("/mcpServers") == nil {
+		patch = append(patch, jsonpatch.Operation{
+			Operation: "add",
+			Path:      "/mcpServers",
+			Value:     map[string]copilotServer{},
+		})
+	}
+	server := copilotServer{
+		Type:    "http",
+		URL:     p.address + "/mcp",
+		Headers: map[string]string{"Authorization": "Bearer " + p.clientKey},
+		Tools:   []string{"*"},
+	}
+	patch = append(patch, jsonpatch.Operation{
+		Operation: "add",
+		Path:      "/mcpServers/agentz",
+		Value:     server,
+	})
+
+	data, err = json.Marshal(patch)
+	if err != nil {
+		return err
+	}
+	if err := config.Patch(data); err != nil {
+		return fmt.Errorf("configure AgentZ MCP: %w", err)
+	}
+	return writeProfileFile(path, config.Pack())
+}
+
+func (p *profile) copilotEnvironment(home string) []string {
+	environment := environWithout(func(name string) bool {
 		switch name {
 		case "COPILOT_HOME", "COPILOT_MODEL", "COPILOT_OFFLINE",
 			"COPILOT_API_URL", "GITHUB_COPILOT_API_TOKEN", "OLLAMA_HOST":
@@ -332,146 +396,148 @@ func (installed *installation) copilot(ctx context.Context, command *cli.Command
 		return strings.HasPrefix(name, "COPILOT_PROVIDER") || strings.HasPrefix(name, "OTEL_") ||
 			strings.HasPrefix(name, "COPILOT_OTEL_")
 	})
-	environment = append(environment,
-		"COPILOT_HOME="+profile,
+	return append(environment,
+		"COPILOT_HOME="+home,
 		// Keep GitHub authentication available for repository features while
 		// routing Copilot's own inference and discovery through this relay too.
-		"COPILOT_API_URL="+installed.address+"/v1",
-		"GITHUB_COPILOT_API_TOKEN="+installed.clientKey,
+		"COPILOT_API_URL="+p.address+"/v1",
+		"GITHUB_COPILOT_API_TOKEN="+p.clientKey,
 		// Native discovery must not add a direct local inference provider.
-		"OLLAMA_HOST="+installed.address,
+		"OLLAMA_HOST="+p.address,
 		"COPILOT_OTEL_ENABLED=true",
-		"OTEL_EXPORTER_OTLP_ENDPOINT="+installed.address,
+		"OTEL_EXPORTER_OTLP_ENDPOINT="+p.address,
 		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
-		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer "+installed.clientKey,
+		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer "+p.clientKey,
 		"OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true",
 	)
-	if !desktop {
-		environment = append(environment, "COPILOT_PROVIDERS_CONFIG="+filepath.Join(profile, "providers.json"))
-	}
-	if !desktop && len(registry.Models) > 0 {
-		// Use the native settings command so JSONC and future settings changes
-		// stay Copilot's responsibility. Preserve an approved saved selection.
-		settings := exec.CommandContext(ctx, "copilot", "config", "model")
-		settings.Env = environment
-		data, err := settings.Output()
-		if err != nil {
-			exit, ok := errors.AsType[*exec.ExitError](err)
-			if !ok || exit.ExitCode() != 1 {
-				return fmt.Errorf("read Copilot model setting: %w", err)
-			}
-		}
-		configured := strings.TrimSpace(string(data))
-		approved := slices.ContainsFunc(registry.Models, func(model copilotModel) bool {
-			return configured == model.Provider+"/"+model.ID
-		})
-		if !approved {
-			model := registry.Models[0]
-			environment = append(environment, "COPILOT_MODEL="+model.Provider+"/"+model.ID)
-		}
-	}
-	child := exec.CommandContext(ctx, binary, flags...)
+}
+
+// copilotModelOverride returns the first approved model, or nothing when the
+// user's saved selection is still approved. It asks the native settings
+// command, so JSONC and future settings changes stay Copilot's responsibility.
+func copilotModelOverride(ctx context.Context, registry copilotRegistry, environment []string) (string, error) {
+	child := exec.CommandContext(ctx, "copilot", "config", "model")
 	child.Env = environment
-	child.Stdin, child.Stdout, child.Stderr = os.Stdin, command.Writer, command.ErrWriter
-	if err := installed.runAgent(ctx, child); err != nil {
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			return cli.Exit("Copilot exited.", exit.ExitCode())
+	data, err := child.Output()
+	if err != nil {
+		exit, ok := errors.AsType[*exec.ExitError](err)
+		if !ok || exit.ExitCode() != 1 {
+			return "", fmt.Errorf("read Copilot model setting: %w", err)
 		}
-		return err
 	}
-	return nil
+
+	saved := strings.TrimSpace(string(data))
+	approved := slices.ContainsFunc(registry.Models, func(model copilotModel) bool {
+		return saved == model.Provider+"/"+model.ID
+	})
+	if approved {
+		return "", nil
+	}
+	return registry.Models[0].Provider + "/" + registry.Models[0].ID, nil
 }
 
 // copilotModels projects approved models into native providers and protocols.
-func (installed *installation) copilotModels(ctx context.Context) (copilotRegistry, error) {
+func (p *profile) copilotModels(ctx context.Context) (copilotRegistry, error) {
 	var registry copilotRegistry
-	catalog, err := installed.modelCatalog(ctx)
+	catalog, err := p.modelCatalog(ctx)
 	if err != nil {
-		return copilotRegistry{}, err
+		return registry, err
 	}
+
 	for _, model := range catalog.Models {
-		if model.ModelInfo == nil || !model.ModelInfo.Capabilities.ToolCall || model.ApiCompatibility == nil {
+		tools := model.ModelInfo != nil && model.ModelInfo.Capabilities.ToolCall
+		if !tools || model.ApiCompatibility == nil {
 			continue
 		}
-		provider, rank := "", 6
-		// Native protocols preserve provider-specific tools and reasoning.
-		// Responses conversion is deliberately excluded for that reason.
-		for _, compatibility := range *model.ApiCompatibility {
-			if compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportUnsupported {
-				continue
-			}
-			candidate, score := "", 6
-			switch compatibility.Api {
-			case gatewayapi.Responses:
-				if compatibility.Support != gatewayapi.DelegationAPICompatibilitySupportNative {
-					continue
-				}
-				candidate, score = "agentz-responses", 0
-			case gatewayapi.Messages:
-				candidate, score = "agentz-messages", 1
-				if compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportTranslated {
-					score = 4
-				}
-			case gatewayapi.ChatCompletions:
-				candidate, score = "agentz-chat", 2
-				if compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportTranslated {
-					score = 3
-				}
-			}
-			if score < rank {
-				provider, rank = candidate, score
-			}
-		}
-		if provider == "" {
+		name := copilotProviderName(*model.ApiCompatibility)
+		if name == "" {
 			continue
 		}
-		configured := slices.ContainsFunc(registry.Providers, func(connection copilotProvider) bool {
-			return connection.Name == provider
+
+		configured := slices.ContainsFunc(registry.Providers, func(provider copilotProvider) bool {
+			return provider.Name == name
 		})
 		if !configured {
-			connection := copilotProvider{
-				Name:      provider,
+			provider := copilotProvider{
+				Name:      name,
 				Type:      "openai",
-				BaseURL:   installed.address + "/v1",
-				APIKey:    installed.clientKey,
+				BaseURL:   p.address + "/v1",
+				APIKey:    p.clientKey,
 				Transport: "http",
 			}
-			switch provider {
+			switch name {
 			case "agentz-responses":
-				connection.WireAPI = "responses"
+				provider.WireAPI = "responses"
 			case "agentz-messages":
-				connection.Type = "anthropic"
-				connection.BaseURL = installed.address
+				provider.Type = "anthropic"
+				provider.BaseURL = p.address
 			case "agentz-chat":
-				connection.WireAPI = "completions"
+				provider.WireAPI = "completions"
 			}
-			registry.Providers = append(registry.Providers, connection)
+			registry.Providers = append(registry.Providers, provider)
 		}
+
+		limits := model.ModelInfo.Limits
 		vision := slices.Contains(model.ModelInfo.Modalities.Input, gatewayapi.InferenceModelModalityImage)
 		registry.Models = append(registry.Models, copilotModel{
 			ID:                     model.Id,
-			Provider:               provider,
+			Provider:               name,
 			Name:                   model.ModelDisplayName,
 			WireModel:              model.Id,
 			ModelID:                model.Model,
-			MaxPromptTokens:        model.ModelInfo.Limits.Input,
-			MaxContextWindowTokens: model.ModelInfo.Limits.Context,
-			MaxOutputTokens:        model.ModelInfo.Limits.Output,
+			MaxPromptTokens:        limits.Input,
+			MaxContextWindowTokens: limits.Context,
+			MaxOutputTokens:        limits.Output,
 			Capabilities: copilotCapabilities{
-				Limits: copilotLimits{
-					Prompt:  model.ModelInfo.Limits.Input,
-					Context: model.ModelInfo.Limits.Context,
-					Output:  model.ModelInfo.Limits.Output,
-				},
+				Limits:   copilotLimits{Prompt: limits.Input, Context: limits.Context, Output: limits.Output},
 				Supports: copilotSupport{Vision: vision, ToolCalls: true, Streaming: true},
 			},
 		})
 	}
 	if len(registry.Models) == 0 {
-		return copilotRegistry{}, fmt.Errorf(
+		return registry, fmt.Errorf(
 			"no approved model supports Copilot tool calls. Run agentz login %s and select a compatible model",
-			installed.Provider,
+			p.Provider,
 		)
 	}
 	return registry, nil
+}
+
+// copilotProviderName picks the best protocol a model supports, or nothing if
+// Copilot cannot use it. Native protocols preserve provider-specific tools and
+// reasoning. Responses conversion is deliberately excluded for that reason.
+func copilotProviderName(compatibilities []gatewayapi.DelegationAPICompatibility) string {
+	best, bestRank := "", 5
+	for _, compatibility := range compatibilities {
+		if compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportUnsupported {
+			continue
+		}
+		translated := compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportTranslated
+
+		var name string
+		var rank int
+		switch compatibility.Api {
+		case gatewayapi.Responses:
+			if compatibility.Support != gatewayapi.DelegationAPICompatibilitySupportNative {
+				continue
+			}
+			name, rank = "agentz-responses", 0
+		case gatewayapi.Messages:
+			name, rank = "agentz-messages", 1
+			if translated {
+				rank = 4
+			}
+		case gatewayapi.ChatCompletions:
+			name, rank = "agentz-chat", 2
+			if translated {
+				rank = 3
+			}
+		default:
+			continue
+		}
+		if rank < bestRank {
+			best, bestRank = name, rank
+		}
+	}
+	return best
 }

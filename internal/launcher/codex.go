@@ -76,31 +76,78 @@ type codexModel struct {
 	BaseInstructions             string                `json:"base_instructions"`
 }
 
-func (installed *installation) codex(ctx context.Context, command *cli.Command, args []string) error {
-	mcpLogin := command.Name == "login" && slices.Equal(args, []string{"--mcp"})
-	if installed.Provider == "chatgpt-desktop" && mcpLogin {
+func (p *profile) codex(ctx context.Context, command *cli.Command, args []string) error {
+	chatGPT := p.Provider == providerChatGPTDesktop
+	if chatGPT && command.Name == "login" && slices.Equal(args, []string{"--mcp"}) {
 		args = []string{"mcp", "login", "agentz"}
 	}
-	profile := filepath.Join(installed.profile, "codex")
-	if err := os.MkdirAll(profile, 0o700); err != nil {
+	// MCP owns a separate OAuth grant and does not need an inference login.
+	mcp := len(args) > 0 && args[0] == "mcp"
+
+	home := filepath.Join(p.dir, "codex")
+	if err := os.MkdirAll(home, 0o700); err != nil {
 		return err
 	}
-
-	environment := slices.DeleteFunc(os.Environ(), func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		if runtime.GOOS == "windows" {
-			name = strings.ToUpper(name)
-		}
+	environment := environWithout(func(name string) bool {
 		return name == "CODEX_HOME" || name == "CODEX_API_KEY" || strings.HasPrefix(name, "OPENAI_")
 	})
-	environment = append(environment, "CODEX_HOME="+profile)
+	environment = append(environment, "CODEX_HOME="+home)
 
-	// JSON strings are valid TOML basic strings, including Windows paths.
-	client, _ := json.Marshal(installed.ClientID)
-	authorize, _ := json.Marshal(installed.upstream.String() + "/api/auth/oauth2/authorize?prompt=consent")
-	token, _ := json.Marshal(installed.address + "/oauth/token")
-	resource, _ := json.Marshal(installed.upstream.String() + "/api/inference/v1")
-	mcpURL, _ := json.Marshal(installed.upstream.String() + "/api/mcp")
+	overrides := p.codexOverrides()
+	if !mcp {
+		approved, err := p.approvedCodexModels(ctx, command, overrides, environment)
+		if err != nil {
+			return err
+		}
+		modelFile := filepath.Join(home, "models.json")
+		model, err := p.writeCodexModels(ctx, approved, modelFile, environment)
+		if err != nil {
+			return err
+		}
+		if command.Name == "login" {
+			message := "Codex is connected."
+			if chatGPT {
+				message = "ChatGPT Desktop is connected."
+			}
+			fmt.Fprintln(command.Writer, message)
+			return nil
+		}
+		overrides = append(overrides, "model="+tomlString(model), "model_catalog_json="+tomlString(modelFile))
+	}
+
+	if !chatGPT || mcp {
+		child := exec.CommandContext(ctx, "codex", append(codexFlags(overrides), args...)...)
+		child.Env = environment
+		return p.runNative(ctx, command, child, "Codex exited.")
+	}
+
+	if err := writeCodexConfig(filepath.Join(home, "config.toml"), overrides); err != nil {
+		return err
+	}
+	binary := p.DesktopExecutable
+	if binary == "" {
+		binary = "chatgpt"
+		if runtime.GOOS == "darwin" {
+			binary = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
+		}
+	}
+	executable, err := exec.LookPath(binary)
+	if err != nil {
+		return fmt.Errorf("install ChatGPT Desktop or set desktopExecutable in this profile: %w", err)
+	}
+
+	args = append([]string{"--user-data-dir=" + filepath.Join(p.dir, "chatgpt")}, args...)
+	child := exec.CommandContext(ctx, executable, args...)
+	child.Env = environment
+	return p.runNative(ctx, command, child, "ChatGPT Desktop exited.")
+}
+
+// codexOverrides returns the TOML assignments that route Codex through AgentZ.
+func (p *profile) codexOverrides() []string {
+	upstream := p.upstream.String()
+	client := tomlString(p.ClientID)
+	resource := tomlString(upstream + "/api/inference/v1")
+
 	provider := fmt.Sprintf(`model_providers.agentz={
 		name="AgentZ",
 		base_url=%s,
@@ -118,7 +165,13 @@ func (installed *installation) codex(ctx context.Context, command *cli.Command, 
 			redirect_port=8766,
 			delivery={kind="header",name="X-AgentZ-Authorization",scheme="Bearer"}
 		}
-	}`, resource, authorize, token, client, resource)
+	}`,
+		resource,
+		tomlString(upstream+"/api/auth/oauth2/authorize?prompt=consent"),
+		tomlString(p.address+"/oauth/token"),
+		client,
+		resource,
+	)
 	mcp := fmt.Sprintf(`mcp_servers.agentz={
 		url=%s,
 		scopes=["mcp:use","offline_access"],
@@ -127,132 +180,67 @@ func (installed *installation) codex(ctx context.Context, command *cli.Command, 
 			callback_port=8767,
 			callback_url="http://127.0.0.1:8767/callback"
 		}
-	}`, mcpURL, client)
-	flags := []string{
-		"-c", `model_provider="agentz"`,
-		"-c", `web_search="disabled"`,
-		"-c", "mcp_oauth_callback_port=8767", "-c", provider, "-c", mcp,
-	}
+	}`, tomlString(upstream+"/api/mcp"), client)
 
-	mcpCommand := len(args) > 0 && args[0] == "mcp"
-	// MCP owns a separate OAuth grant and does not need an inference login.
-	if !mcpCommand {
-		cache := filepath.Join(installed.profile, "codex-catalog.json")
-		data, err := os.ReadFile(cache)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("read approved models: %w", err)
-		}
-		// Cached models let normal launches skip the login controller.
-		// Codex refreshes its own credentials.
-		if command.Name == "login" || errors.Is(err, os.ErrNotExist) {
-			if err := installed.codexLogin(ctx, command, flags, environment); err != nil {
-				return err
-			}
-			data, err = os.ReadFile(cache)
-		}
-		if err != nil {
-			return fmt.Errorf("read approved models: %w\nRun 'agentz login %s' with the same --profile", err, installed.Provider)
-		}
-		var approved gatewayapi.DelegationCatalog
-		if err := json.Unmarshal(data, &approved); err != nil {
-			return fmt.Errorf("read approved models: %w", err)
-		}
-		modelFile := filepath.Join(profile, "models.json")
-		model, err := installed.codexModels(ctx, approved, modelFile, environment)
-		if err != nil {
-			return err
-		}
-		if command.Name == "login" {
-			message := "Codex is connected."
-			if installed.Provider == "chatgpt-desktop" {
-				message = "ChatGPT Desktop is connected."
-			}
-			fmt.Fprintln(command.Writer, message)
-			return nil
-		}
-		modelJSON, _ := json.Marshal(model)
-		fileJSON, _ := json.Marshal(modelFile)
-		flags = append(flags, "-c", "model="+string(modelJSON), "-c", "model_catalog_json="+string(fileJSON))
+	return []string{
+		`model_provider="agentz"`,
+		`web_search="disabled"`,
+		"mcp_oauth_callback_port=8767",
+		provider,
+		mcp,
 	}
-	var child *exec.Cmd
-	if installed.Provider == "chatgpt-desktop" && !mcpCommand {
-		path := filepath.Join(profile, "config.toml")
-		existing, err := os.ReadFile(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		config := make(map[string]any)
-		tables := codexTables{Providers: make(map[string]any), Servers: make(map[string]any)}
-		if len(existing) != 0 {
-			if err := toml.Unmarshal(existing, &config); err != nil {
-				return fmt.Errorf("read desktop configuration: %w", err)
-			}
-			if err := toml.Unmarshal(existing, &tables); err != nil {
-				return err
-			}
-		}
-		inline := strings.NewReplacer("\n", " ", "\t", " ")
-		for i := 0; i < len(flags); i += 2 {
-			value := inline.Replace(flags[i+1])
-			update := make(map[string]any)
-			if err := toml.Unmarshal([]byte(value), &update); err != nil {
-				return err
-			}
-			managed := codexTables{}
-			if err := toml.Unmarshal([]byte(value), &managed); err != nil {
-				return err
-			}
-			maps.Copy(tables.Providers, managed.Providers)
-			maps.Copy(tables.Servers, managed.Servers)
-			maps.Copy(config, update)
-		}
-		config["model_providers"], config["mcp_servers"] = tables.Providers, tables.Servers
-		data, err := toml.Marshal(config)
-		if err != nil {
-			return err
-		}
-		if err := writeProfileFile(path, data); err != nil {
-			return err
-		}
-		binary := installed.DesktopExecutable
-		if binary == "" {
-			binary = "chatgpt"
-			if runtime.GOOS == "darwin" {
-				binary = "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT"
-			}
-		}
-		executable, err := exec.LookPath(binary)
-		if err != nil {
-			return fmt.Errorf("install ChatGPT Desktop or set desktopExecutable in this profile: %w", err)
-		}
-		desktopArgs := append([]string{"--user-data-dir=" + filepath.Join(installed.profile, "chatgpt")}, args...)
-		child = exec.CommandContext(ctx, executable, desktopArgs...)
-	}
-	if child == nil {
-		flags = append(flags, args...)
-		child = exec.CommandContext(ctx, "codex", flags...)
-	}
-	child.Env = environment
-	child.Stdin, child.Stdout, child.Stderr = os.Stdin, command.Writer, command.ErrWriter
-	if err := installed.runAgent(ctx, child); err != nil {
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			message := "Codex exited."
-			if installed.Provider == "chatgpt-desktop" && !mcpCommand {
-				message = "ChatGPT Desktop exited."
-			}
-			return cli.Exit(message, exit.ExitCode())
-		}
-		return err
-	}
-	return nil
 }
 
-func (installed *installation) codexLogin(ctx context.Context, command *cli.Command, flags, environment []string) error {
+// tomlString quotes a value. JSON strings are valid TOML basic strings,
+// including Windows paths.
+func tomlString(value string) string {
+	data, _ := json.Marshal(value)
+	return string(data)
+}
+
+func codexFlags(overrides []string) []string {
+	flags := make([]string, 0, 2*len(overrides))
+	for _, override := range overrides {
+		flags = append(flags, "-c", override)
+	}
+	return flags
+}
+
+// approvedCodexModels returns the approved models that the relay cached at sign-in.
+// They let normal launches skip the login controller, because Codex refreshes
+// its own credentials.
+func (p *profile) approvedCodexModels(ctx context.Context, command *cli.Command, overrides, environment []string) (gatewayapi.DelegationCatalog, error) {
+	var approved gatewayapi.DelegationCatalog
+
+	cache := filepath.Join(p.dir, "codex-catalog.json")
+	data, err := os.ReadFile(cache)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return approved, fmt.Errorf("read approved models: %w", err)
+	}
+	if err != nil || command.Name == "login" {
+		if err := codexLogin(ctx, command, overrides, environment); err != nil {
+			return approved, err
+		}
+		data, err = os.ReadFile(cache)
+	}
+	if err != nil {
+		return approved, fmt.Errorf("read approved models: %w\nRun 'agentz login %s' with the same --profile", err, p.Provider)
+	}
+
+	if err := json.Unmarshal(data, &approved); err != nil {
+		return approved, fmt.Errorf("read approved models: %w", err)
+	}
+	return approved, nil
+}
+
+// codexLogin drives Codex's own OAuth flow through its app server.
+func codexLogin(ctx context.Context, command *cli.Command, overrides, environment []string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
-	args := append([]string{"app-server", "--strict-config"}, flags...)
+
+	args := append([]string{"app-server", "--strict-config"}, codexFlags(overrides)...)
 	child := exec.CommandContext(ctx, "codex", args...)
 	child.Env, child.Stderr = environment, command.ErrWriter
 	input, err := child.StdinPipe()
@@ -275,7 +263,8 @@ func (installed *installation) codexLogin(ctx context.Context, command *cli.Comm
 		child.Wait()
 	}()
 	defer output.Close()
-	handle := func(_ context.Context, _ *jsonrpc2.Conn, request *jsonrpc2.Request) (any, error) {
+
+	handler := jsonrpc2.HandlerWithError(func(_ context.Context, _ *jsonrpc2.Conn, request *jsonrpc2.Request) (any, error) {
 		if request.Method != "account/gatewayOAuth/changed" || request.Params == nil {
 			return nil, nil
 		}
@@ -283,19 +272,23 @@ func (installed *installation) codexLogin(ctx context.Context, command *cli.Comm
 		if err := json.Unmarshal(*request.Params, &changed); err != nil {
 			return nil, err
 		}
-		if changed.AuthUrl != nil {
-			fmt.Fprintln(command.Writer, "Sign in to AgentZ in your browser:", *changed.AuthUrl)
-			// SSH users can open the printed URL on their own machine.
-			if runtime.GOOS != "linux" || os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
-				go func() { browser.OpenURL(*changed.AuthUrl) }()
-			}
+		if changed.AuthUrl == nil {
+			return nil, nil
+		}
+
+		fmt.Fprintln(command.Writer, "Sign in to AgentZ in your browser:", *changed.AuthUrl)
+		// SSH users can open the printed URL on their own machine.
+		if runtime.GOOS != "linux" || os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != "" {
+			// Opening can block for as long as the browser runs, so it must not
+			// hold up the connection and may outlive the sign-in.
+			go func() { browser.OpenURL(*changed.AuthUrl) }()
 		}
 		return nil, nil
-	}
-	handler := jsonrpc2.HandlerWithError(handle)
+	})
 	stream := jsonrpc2.NewPlainObjectStream(codexTransport{Reader: output, WriteCloser: input})
 	conn := jsonrpc2.NewConn(ctx, stream, handler)
 	defer conn.Close()
+
 	// Codex accepts a JSON-RPC version field but leaves it out of replies.
 	// The JSON-RPC client supports both forms.
 	initialize := InitializeParams{
@@ -321,7 +314,9 @@ func (installed *installation) codexLogin(ctx context.Context, command *cli.Comm
 	return conn.Call(ctx, "account/gatewayOAuth/login", nil, nil)
 }
 
-func (installed *installation) codexModels(ctx context.Context, approved gatewayapi.DelegationCatalog, name string, environment []string) (string, error) {
+// writeCodexModels writes a catalog of the approved models that Codex can use
+// and returns the ID of the first one.
+func (p *profile) writeCodexModels(ctx context.Context, approved gatewayapi.DelegationCatalog, path string, environment []string) (string, error) {
 	child := exec.CommandContext(ctx, "codex", "debug", "models", "--bundled")
 	child.Env = environment
 	data, err := child.Output()
@@ -332,69 +327,118 @@ func (installed *installation) codexModels(ctx context.Context, approved gateway
 	if err := json.Unmarshal(data, &bundled); err != nil {
 		return "", err
 	}
-	catalog := codexCatalog{Models: []json.RawMessage{}}
+
 	first := ""
-	for _, selected := range approved.Models {
-		tools := selected.ModelInfo != nil && selected.ModelInfo.Capabilities.ToolCall
-		if !tools || !supportsAPI(selected, gatewayapi.Responses, true) {
+	var catalog codexCatalog
+	for _, model := range approved.Models {
+		tools := model.ModelInfo != nil && model.ModelInfo.Capabilities.ToolCall
+		if !tools || !supportsAPI(model, gatewayapi.Responses, true) {
 			continue
 		}
-		var entry json.RawMessage
-		for _, raw := range bundled.Models {
-			var native codexModel
-			if err := json.Unmarshal(raw, &native); err != nil {
-				return "", err
-			}
-			if native.Slug != selected.Model {
-				continue
-			}
-			// Keep Codex's settings. Change the routing ID and show approved models.
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(raw, &fields); err != nil {
-				return "", err
-			}
-			fields["slug"], _ = json.Marshal(selected.Id)
-			fields["visibility"] = json.RawMessage(`"list"`)
-			entry, err = json.Marshal(fields)
-			if err != nil {
-				return "", err
-			}
-			break
-		}
-		if entry == nil {
-			model := codexModel{
-				Slug:                       selected.Id,
-				DisplayName:                selected.ModelDisplayName,
-				SupportedReasoningLevels:   []codexReasoningLevel{},
-				ShellType:                  "unified_exec",
-				Visibility:                 "list",
-				SupportedInAPI:             true,
-				Priority:                   99,
-				TruncationPolicy:           codexTruncation{Mode: "bytes", Limit: 10000},
-				ExperimentalSupportedTools: []string{},
-				ContextWindow:              272000,
-				MaxContextWindow:           272000,
-				BaseInstructions:           codexInstructions,
-			}
-			entry, err = json.Marshal(model)
-			if err != nil {
-				return "", err
-			}
-		}
-		if first == "" {
-			first = selected.Id
+		entry, err := codexEntry(model, bundled)
+		if err != nil {
+			return "", err
 		}
 		catalog.Models = append(catalog.Models, entry)
+		if first == "" {
+			first = model.Id
+		}
 	}
 	if first == "" {
 		return "", fmt.Errorf(
 			"no approved model supports native Responses and tools. Run 'agentz login %s' with the same --profile and select a compatible model",
-			installed.Provider,
+			p.Provider,
 		)
 	}
+
 	data, err = json.Marshal(catalog)
 	if err != nil {
 		return "", err
 	}
-	return first, writeProfileFile(name, data)
+	return first, writeProfileFile(path, data)
+}
+
+// codexEntry describes an approved model, keeping Codex's own settings for the
+// models it knows.
+func codexEntry(approved gatewayapi.DelegationModel, bundled codexCatalog) (json.RawMessage, error) {
+	for _, raw := range bundled.Models {
+		var native codexModel
+		if err := json.Unmarshal(raw, &native); err != nil {
+			return nil, err
+		}
+		if native.Slug != approved.Model {
+			continue
+		}
+
+		// Change only the routing ID, and show models that Codex hides.
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &fields); err != nil {
+			return nil, err
+		}
+		slug, err := json.Marshal(approved.Id)
+		if err != nil {
+			return nil, err
+		}
+		fields["slug"] = slug
+		fields["visibility"] = json.RawMessage(`"list"`)
+		return json.Marshal(fields)
+	}
+
+	return json.Marshal(codexModel{
+		Slug:                       approved.Id,
+		DisplayName:                approved.ModelDisplayName,
+		SupportedReasoningLevels:   []codexReasoningLevel{},
+		ShellType:                  "unified_exec",
+		Visibility:                 "list",
+		SupportedInAPI:             true,
+		Priority:                   99,
+		TruncationPolicy:           codexTruncation{Mode: "bytes", Limit: 10000},
+		ExperimentalSupportedTools: []string{},
+		ContextWindow:              272000,
+		MaxContextWindow:           272000,
+		BaseInstructions:           codexInstructions,
+	})
+}
+
+// writeCodexConfig merges overrides into the configuration file that the
+// desktop app reads. Other settings, providers and MCP servers are preserved.
+func writeCodexConfig(path string, overrides []string) error {
+	existing, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	config := make(map[string]any)
+	tables := codexTables{Providers: make(map[string]any), Servers: make(map[string]any)}
+	if len(existing) != 0 {
+		if err := toml.Unmarshal(existing, &config); err != nil {
+			return fmt.Errorf("read desktop configuration: %w", err)
+		}
+		if err := toml.Unmarshal(existing, &tables); err != nil {
+			return err
+		}
+	}
+
+	// TOML 1.0 inline tables must stay on one line.
+	inline := strings.NewReplacer("\n", " ", "\t", " ")
+	for _, override := range overrides {
+		assignment := []byte(inline.Replace(override))
+		update := make(map[string]any)
+		if err := toml.Unmarshal(assignment, &update); err != nil {
+			return err
+		}
+		var managed codexTables
+		if err := toml.Unmarshal(assignment, &managed); err != nil {
+			return err
+		}
+		maps.Copy(tables.Providers, managed.Providers)
+		maps.Copy(tables.Servers, managed.Servers)
+		maps.Copy(config, update)
+	}
+	config["model_providers"], config["mcp_servers"] = tables.Providers, tables.Servers
+
+	data, err := toml.Marshal(config)
+	if err != nil {
+		return err
+	}
+	return writeProfileFile(path, data)
 }

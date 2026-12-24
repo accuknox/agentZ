@@ -81,7 +81,7 @@ type desktopServer struct {
 	HeadersHelperArgs []string `json:"headersHelperArgs"`
 }
 
-func (installed *installation) claudeDesktop(ctx context.Context, command *cli.Command, args []string) error {
+func (p *profile) claudeDesktop(ctx context.Context, command *cli.Command, args []string) error {
 	if command.Name == "login" {
 		resource := "inference"
 		if slices.Equal(args, []string{"--mcp"}) {
@@ -90,157 +90,184 @@ func (installed *installation) claudeDesktop(ctx context.Context, command *cli.C
 		if len(args) != 0 {
 			return errors.New("desktop login accepts only --mcp")
 		}
-		return installed.loginDevice(ctx, command, resource)
+		return p.loginDevice(ctx, command, resource)
 	}
-	catalog, err := installed.modelCatalog(ctx)
+
+	models, err := p.claudeDesktopModels(ctx)
 	if err != nil {
 		return err
 	}
-	config := desktopConnection{
+	mcp, err := p.claudeDesktopMCP(ctx)
+	if err != nil {
+		return err
+	}
+	if err := p.ensureRelay(ctx); err != nil {
+		return err
+	}
+
+	credential := desktopCredential{
+		Kind:       "static",
+		APIKey:     p.clientKey,
+		AuthScheme: "bearer",
+	}
+	connection := desktopConnection{
 		SchemaVersion: 2,
 		Inference: desktopInference{
-			Provider: "gateway",
-			BaseURL:  installed.address,
-			Credential: desktopCredential{
-				Kind:       "static",
-				APIKey:     installed.clientKey,
-				AuthScheme: "bearer",
-			},
+			Provider:   "gateway",
+			BaseURL:    p.address,
+			Credential: credential,
 		},
-		Models: desktopModels{List: []desktopModel{}},
+		Models: desktopModels{List: models},
+		MCP:    mcp,
 	}
-	for _, model := range catalog.Models {
-		if model.ModelInfo == nil || !model.ModelInfo.Capabilities.ToolCall || !strings.HasPrefix(model.Model, "claude-") {
-			continue
-		}
-		if !supportsAPI(model, gatewayapi.Messages, false) {
-			continue
-		}
-		config.Models.List = append(config.Models.List, desktopModel{
-			Name:          model.Id,
-			LabelOverride: model.ModelDisplayName,
-			BehavesAs:     model.Model,
-		})
-	}
-	if len(config.Models.List) == 0 {
-		return errors.New("approve a tool-capable Claude model with Messages API support, then reconnect")
-	}
-	_, err = os.Stat(filepath.Join(installed.profile, "mcp-oauth.json"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	if err == nil {
-		if _, err := installed.accessToken(ctx, "mcp", ""); err != nil {
-			return err
-		}
-		executable, err := os.Executable()
-		if err != nil {
-			return err
-		}
-		profile, err := filepath.Abs(installed.profile)
-		if err != nil {
-			return err
-		}
-		// Claude rejects these characters in helper arguments on every platform.
-		if strings.ContainsAny(profile, "\"%") || strings.IndexFunc(profile, unicode.IsControl) >= 0 {
-			return errors.New("profile paths for Claude Desktop cannot contain quotes, percent signs or control characters")
-		}
-		config.MCP = &desktopMCP{ManagedServers: []desktopServer{{
-			Name:              "AgentZ",
-			Transport:         "http",
-			URL:               installed.address + "/mcp",
-			HeadersHelper:     executable,
-			HeadersHelperArgs: []string{"relay", "headers", "--profile-directory", profile},
-		}}}
-	}
-	if err := installed.ensureRelay(ctx); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(config, "", "  ")
+	data, err := json.MarshalIndent(connection, "", "  ")
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(installed.profile, "desktop-connection.json")
+	path := filepath.Join(p.dir, "desktop-connection.json")
 	if err := writeProfileFile(path, data); err != nil {
 		return err
 	}
-	instructions := desktopInstructionData{Path: path, MCP: config.MCP != nil}
+	instructions := desktopInstructionData{Path: path, MCP: mcp != nil}
 	err = desktopInstructions.ExecuteTemplate(command.Writer, "claude_desktop.tmpl", instructions)
 	if err != nil {
 		return err
 	}
-	binary := installed.DesktopExecutable
+
+	binary := p.DesktopExecutable
 	if binary == "" {
-		binary = "claude-desktop"
 		switch runtime.GOOS {
 		case "darwin":
 			binary = "/Applications/Claude.app/Contents/MacOS/Claude"
 		case "windows":
 			binary = "Claude.exe"
+		default:
+			binary = "claude-desktop"
 		}
 	}
 	executable, err := exec.LookPath(binary)
 	if err != nil {
 		return fmt.Errorf("install Claude Desktop or set desktopExecutable in this profile: %w", err)
 	}
-	desktopArgs := append([]string{"--user-data-dir=" + filepath.Join(installed.profile, "claude")}, args...)
-	child := exec.CommandContext(ctx, executable, desktopArgs...)
+
+	args = append([]string{"--user-data-dir=" + filepath.Join(p.dir, "claude")}, args...)
+	child := exec.CommandContext(ctx, executable, args...)
 	// Native prompt IDs correlate every model/tool cycle of a user turn.
 	child.Env = append(os.Environ(), "CLAUDE_CODE_GATEWAY_HINT_HEADERS=1")
-	child.Stdin, child.Stdout, child.Stderr = os.Stdin, command.Writer, command.ErrWriter
-	if err := installed.runAgent(ctx, child); err != nil {
-		if exit, ok := errors.AsType[*exec.ExitError](err); ok {
-			return cli.Exit("Claude Desktop exited.", exit.ExitCode())
-		}
-		return err
-	}
-	return nil
+	return p.runNative(ctx, command, child, "Claude Desktop exited.")
 }
 
-func writeDesktopHeaders(writer io.Writer, profile string) error {
-	if !filepath.IsAbs(profile) {
+func (p *profile) claudeDesktopModels(ctx context.Context) ([]desktopModel, error) {
+	catalog, err := p.modelCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var models []desktopModel
+	for _, model := range catalog.Models {
+		tools := model.ModelInfo != nil && model.ModelInfo.Capabilities.ToolCall
+		if !tools || !strings.HasPrefix(model.Model, "claude-") {
+			continue
+		}
+		if !supportsAPI(model, gatewayapi.Messages, false) {
+			continue
+		}
+		models = append(models, desktopModel{
+			Name:          model.Id,
+			LabelOverride: model.ModelDisplayName,
+			BehavesAs:     model.Model,
+		})
+	}
+	if len(models) == 0 {
+		return nil, errors.New("approve a tool-capable Claude model with Messages API support, then reconnect")
+	}
+	return models, nil
+}
+
+// claudeDesktopMCP returns nil when the user has not connected MCP tools.
+func (p *profile) claudeDesktopMCP(ctx context.Context) (*desktopMCP, error) {
+	_, err := os.Stat(p.credentialPath("mcp"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := p.accessToken(ctx, "mcp", ""); err != nil {
+		return nil, err
+	}
+
+	executable, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	dir, err := filepath.Abs(p.dir)
+	if err != nil {
+		return nil, err
+	}
+	// Claude rejects these characters in helper arguments on every platform.
+	if strings.ContainsAny(dir, "\"%") || strings.ContainsFunc(dir, unicode.IsControl) {
+		return nil, errors.New("profile paths for Claude Desktop cannot contain quotes, percent signs or control characters")
+	}
+
+	server := desktopServer{
+		Name:              "AgentZ",
+		Transport:         "http",
+		URL:               p.address + "/mcp",
+		HeadersHelper:     executable,
+		HeadersHelperArgs: []string{"relay", "headers", "--profile-directory", dir},
+	}
+	return &desktopMCP{ManagedServers: []desktopServer{server}}, nil
+}
+
+func writeDesktopHeaders(w io.Writer, dir string) error {
+	if !filepath.IsAbs(dir) {
 		return errors.New("--profile-directory must be an absolute AgentZ profile directory")
 	}
-	key, err := os.ReadFile(filepath.Join(profile, "relay.key"))
+	key, err := os.ReadFile(filepath.Join(dir, "relay.key"))
 	if err != nil {
 		return err
 	}
 	if len(key) < 32 {
 		return errors.New("invalid AgentZ relay key")
 	}
-	return json.NewEncoder(writer).Encode(map[string]string{
+	return json.NewEncoder(w).Encode(map[string]string{
 		"Authorization": "Bearer " + clientKey(key),
 	})
 }
 
-// Track the profile across native process replacement and launcher exits.
-func (installed *installation) desktopRunning(ctx context.Context) (bool, error) {
-	if !strings.HasSuffix(installed.Provider, "-desktop") {
+// desktopRunning finds this profile's desktop app by its data directory, which
+// survives native process replacement and launcher exits.
+func (p *profile) desktopRunning(ctx context.Context) (bool, error) {
+	app, desktop := strings.CutSuffix(p.Provider, "-desktop")
+	if !desktop {
 		return false, nil
 	}
 	processes, err := process.ProcessesWithContext(ctx)
 	if err != nil {
 		return false, err
 	}
-	profile := filepath.Join(installed.profile, strings.TrimSuffix(installed.Provider, "-desktop"))
+
+	copilot := p.Provider == providerCopilotDesktop
 	flag := `--user-data-dir=`
-	if installed.Provider == "github-copilot-desktop" {
-		profile = filepath.Join(installed.profile, "copilot")
-		flag = `--config-dir(?:=|\s+)`
+	if copilot {
+		app, flag = "copilot", `--config-dir(?:=|\s+)`
 	}
 	// Electron rewrites argv into its process title, so argv boundaries may
 	// disappear. Match the complete native flag, including quoted paths.
-	marker := regexp.MustCompile(`(?:^|\s|")` + flag + `"?` + regexp.QuoteMeta(profile) + `"?(?:\s|$)`)
-	for _, app := range processes {
-		command, err := app.CmdlineWithContext(ctx)
-		if err != nil || !marker.MatchString(command) {
+	directory := regexp.QuoteMeta(filepath.Join(p.dir, app))
+	marker := regexp.MustCompile(`(?:^|\s|")` + flag + `"?` + directory + `"?(?:\s|$)`)
+
+	for _, candidate := range processes {
+		cmdline, err := candidate.CmdlineWithContext(ctx)
+		if err != nil || !marker.MatchString(cmdline) {
 			continue
 		}
 		// Copilot's SDK worker shares the directory flag but does not own the app.
-		if installed.Provider == "github-copilot-desktop" && strings.Contains(command, " --server ") {
-			continue
-		}
-		if !strings.Contains(command, " --type=") {
+		worker := copilot && strings.Contains(cmdline, " --server ")
+		// Electron's helper processes carry a type. The app itself does not.
+		helper := strings.Contains(cmdline, " --type=")
+		if !worker && !helper {
 			return true, nil
 		}
 	}

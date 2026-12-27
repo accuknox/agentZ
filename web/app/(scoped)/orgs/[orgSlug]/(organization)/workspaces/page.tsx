@@ -9,7 +9,9 @@ import { Plus } from "lucide-react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { listWorkspaceRemovals } from "@/data/cleanup"
 import { getWorkspacePage } from "@/data/workspaces"
+import { WorkspaceRemovals } from "@/features/workspaces/workspace-removals"
 import { WorkspaceTable } from "@/features/workspaces/workspace-table"
 
 // OrganizationGate can replace the page entirely. Validate instant navigation at the layout.
@@ -74,11 +76,13 @@ async function Workspaces({ params, searchParams }: Props) {
   }
 
   const { directory } = result
-  const slug = result.scope.organization.slug
+  const { slug, id, superadmin } = result.scope.organization
+  const removals = superadmin ? await listWorkspaceRemovals(id) : []
 
   return (
     <>
       <RememberRoute />
+      {removals.length > 0 && <WorkspaceRemovals rows={removals} />}
       <WorkspaceTable
         page={{
           canCreate: directory.can_create,

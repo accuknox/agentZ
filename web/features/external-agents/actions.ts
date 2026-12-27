@@ -17,6 +17,7 @@ import {
   createExternalAgent,
   changeExternalAgent,
   deleteCopilotStudio,
+  studioHostedOnly,
 } from "@/data/external-agents"
 import type { externalAgentInput } from "@/lib/validation/delegation"
 
@@ -78,6 +79,7 @@ export async function setCopilotStudioEnabledAction(
   const value = z.boolean().parse(enabled)
   const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") return { error: "Workspace unavailable." }
+  if (scope.workspace.installation_id) return { error: studioHostedOnly }
   const result = await getCopilotStudioIntegration({
     ...serverCall(scope.workspace.id),
     path: { integrationId: id },
@@ -108,6 +110,7 @@ export async function saveCopilotStudioAction(
 ) {
   const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") return { error: "Workspace unavailable." }
+  if (scope.workspace.installation_id) return { error: studioHostedOnly }
   const parsed = zCopilotStudioIntegrationInput.safeParse(input)
   if (!parsed.success)
     return { error: parsed.error.issues[0]?.message ?? "Check the connection fields." }

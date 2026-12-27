@@ -8,6 +8,7 @@ import { cache } from "react"
 import { and, eq, isNull } from "drizzle-orm"
 import {
   createWorkspace,
+  listClusterInheritedResources,
   listMcpConnections,
   listSandboxes,
   listWorkspaceInheritedResources,
@@ -22,6 +23,8 @@ import {
   type InheritedResourceType,
   type Workspace,
 } from "@/lib/gateway/client"
+import { listClusters } from "@/data/clusters"
+import { workspacePlacements } from "@/lib/resource-target"
 import { serverCall } from "@/data/gateway"
 import { allPages } from "@/lib/gateway/call"
 import {
@@ -158,22 +161,31 @@ export async function getWorkspaceCreation(orgSlug: string) {
 
   await activateOrganization(scope.organization.id)
   const call = serverCall()
-  const [members, skills, sandboxes, mcps, providers, guardrailConnections, guardrailPolicies] =
-    await Promise.all([
-      listWorkspaceMemberCandidates(call),
-      listImmutableSkillsCachedQuery(),
-      allPages(
-        (query) => listSandboxes({ ...call, query }),
-        (page) => page.sandboxes.map(({ name }) => name)
-      ),
-      allPages(
-        (query) => listMcpConnections({ ...call, query }),
-        (page) => page.mcp_connections
-      ),
-      listInferenceProvidersCachedQuery(),
-      listGuardrailConnectionsQuery(),
-      listGuardrailPoliciesQuery(),
-    ])
+  const [
+    members,
+    skills,
+    sandboxes,
+    mcps,
+    providers,
+    guardrailConnections,
+    guardrailPolicies,
+    targets,
+  ] = await Promise.all([
+    listWorkspaceMemberCandidates(call),
+    listImmutableSkillsCachedQuery(),
+    allPages(
+      (query) => listSandboxes({ ...call, query }),
+      (page) => page.sandboxes.map(({ name }) => name)
+    ),
+    allPages(
+      (query) => listMcpConnections({ ...call, query }),
+      (page) => page.mcp_connections
+    ),
+    listInferenceProvidersCachedQuery(),
+    listGuardrailConnectionsQuery({ organizationId: scope.organization.id }),
+    listGuardrailPoliciesQuery({ organizationId: scope.organization.id }),
+    listClusters(orgSlug),
+  ])
   if (guardrailConnections.error) return { scope, error: guardrailConnections.error }
   if (guardrailPolicies.error) return { scope, error: guardrailPolicies.error }
   if (members.error) return { scope, error: members.error }
@@ -183,6 +195,7 @@ export async function getWorkspaceCreation(orgSlug: string) {
   if (providers.error) return { scope, error: providers.error }
 
   return {
+    placements: targets?.canRegister ? workspacePlacements(targets.clusters) : [],
     candidates: members.data.members,
     resources: {
       guardrail_connections: guardrailConnections.data.items.map(
@@ -211,6 +224,53 @@ export async function getWorkspaceCreation(orgSlug: string) {
   }
 }
 
+/** What a new workspace on a customer cluster can inherit, by resource type. */
+export async function getClusterInheritance(orgSlug: string, clusterId: string) {
+  const scope = await resolveOrganizationSlug(orgSlug)
+  if (scope.kind !== "ready" || !scope.organization.superadmin) return
+  const call = serverCall(undefined, scope.organization.id)
+  const load = async (resourceType: InheritedResourceType) => {
+    const result = await listClusterInheritedResources({
+      ...call,
+      path: { clusterId, resourceType },
+    })
+    if (result.error) throw new Error(result.error.message)
+    return result.data.resources.map(({ name, display_name }) => ({
+      value: name,
+      label: display_name ? `${display_name} (${name})` : name,
+    }))
+  }
+  try {
+    const [
+      guardrail_connections,
+      guardrail_policies,
+      skills,
+      sandboxes,
+      mcp_connections,
+      inference_providers,
+    ] = await Promise.all([
+      load("guardrail_connection"),
+      load("guardrail_policy"),
+      load("skill"),
+      load("sandbox"),
+      load("mcp_connection"),
+      load("inference_provider"),
+    ])
+    return {
+      options: {
+        guardrail_connections,
+        guardrail_policies,
+        skills,
+        sandboxes,
+        mcp_connections,
+        inference_providers,
+      },
+    }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "This cluster could not be read." }
+  }
+}
+
 export async function getWorkspaceInheritedResources(
   orgSlug: string,
   workspaceSlug: string,
@@ -230,7 +290,7 @@ export async function getWorkspaceInheritedResources(
   if (result.error) {
     return { error: result.error }
   }
-  return { ...scope, resources: result.data.resources }
+  return { ...scope, resources: result.data.resources, unavailable: result.data.unavailable }
 }
 
 export async function replaceWorkspaceInheritedResourceSelection(

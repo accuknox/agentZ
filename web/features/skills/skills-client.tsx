@@ -1,5 +1,7 @@
 "use client"
 
+import { FeatureButton, UnsupportedReason, type Feature } from "@/components/cluster-features"
+import { ClusterSelect } from "@/components/cluster-select"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
@@ -76,6 +78,7 @@ import {
   type ImmutableSkillSummary,
   type MutableSkillSortByQuery,
   type MutableSkillSummary,
+  type SkillState,
   type SkillSummarySortByQuery,
   type SortOrderQuery,
 } from "@/lib/gateway/client"
@@ -86,6 +89,10 @@ import {
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
 
 import { SkillTable } from "./skill-table"
+import { TokenTablePagination } from "@/components/table-pagination"
+import { RelativeDateTime } from "@/components/ui/table"
+import { useAttempt } from "@/hooks/use-attempt"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import { resourceLabels } from "@/lib/resource-labels"
 
 const pageSize = 50
@@ -102,6 +109,8 @@ export type Skill = MutableSkill | ImmutableSkill
 type SkillListData = {
   skills: Skill[]
   nextPageToken: string
+  /** What the cluster last confirmed, while it cannot be read. */
+  offline?: SkillState[]
 }
 
 const emptySkills: Skill[] = []
@@ -110,14 +119,21 @@ type SkillsClientProps = {
   agents: Agent[]
   canCreateImmutable: boolean
   canReadImmutable: boolean
+  /** Clusters an organization page can switch to. */
+  clusters?: { id: string; name: string }[]
   pageScope: AdministrationPageScope
-  workspaceId?: string
+  scope: GatewayScope
 }
 
 export function SkillsClient(props: SkillsClientProps) {
   const search = useSearchParams()
   // Browser navigation must also clear selections and dialogs from the old scope.
-  const key = JSON.stringify([props.workspaceId, search.get("type"), search.get("agent_name")])
+  const key = JSON.stringify([
+    props.scope.workspaceId,
+    props.scope.installationId,
+    search.get("type"),
+    search.get("agent_name"),
+  ])
   return <Skills key={key} {...props} />
 }
 
@@ -175,9 +191,13 @@ function Skills({
   agents,
   canCreateImmutable,
   canReadImmutable,
+  clusters = [],
   pageScope,
-  workspaceId,
+  scope,
 }: SkillsClientProps) {
+  const { workspaceId } = scope
+  const call = browserCall(scope)
+  const operation = useAttempt()
   const router = useRouter()
   const pathname = usePathname()
   const searchParams = useSearchParams()
@@ -206,7 +226,6 @@ function Skills({
   const [editingSkill, setEditingSkill] = React.useState<ImmutableSkill>()
   const [importOpen, setImportOpen] = React.useState(false)
   const [exporting, setExporting] = React.useState(false)
-  const scopeHeaders = workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined
   const routeType = requestedKind ?? startType
   const routeAgentName = searchParams.get("agent_name") ?? ""
   const requestedSort = searchParams.get("sort_by")
@@ -248,7 +267,7 @@ function Skills({
     </span>
   )
   const mutableOptions = listAgentMutableSkillsOptions({
-    headers: scopeHeaders,
+    ...call,
     path: { agentName },
     query: {
       limit: pageSize,
@@ -258,8 +277,9 @@ function Skills({
     },
   })
   const immutableOptions = listImmutableSkillSummariesOptions({
-    headers: scopeHeaders,
+    ...call,
     query: {
+      allow_summary: true,
       agent_name: agentName === allAgentsValue ? undefined : agentName,
       limit: pageSize,
       page_token: pageToken || undefined,
@@ -289,6 +309,7 @@ function Skills({
         type: "immutable",
       })),
       nextPageToken: result.next_page_token,
+      offline: result.summaries,
     }),
   })
   const query = type === "mutable" ? mutableQuery : immutableQuery
@@ -364,12 +385,12 @@ function Skills({
             skill.type === "immutable" ? [{ name: skill.name, scope: skill.scope }] : []
           ),
         },
-        headers: scopeHeaders,
+        ...call,
       })
     } else if (selectedAgent) {
       request = exportAgentMutableSkills({
         body: { skill_names: targets.map((skill) => skill.name) },
-        headers: scopeHeaders,
+        ...call,
         path: { agentName: selectedAgent.name },
       })
     } else {
@@ -413,14 +434,18 @@ function Skills({
     const namesToDelete = deleteTargets.map((skill) => skill.name)
     let request
     if (type === "immutable") {
+      const revisions = deleteTargets.map((skill) =>
+        skill.type === "immutable" ? skill.revision : ""
+      )
       request = deleteImmutableSkills({
         body: { skill_names: namesToDelete },
-        headers: scopeHeaders,
+        ...call,
+        headers: { ...call.headers, "Idempotency-Key": operation(revisions) },
       })
     } else if (selectedAgent) {
       request = deleteAgentMutableSkills({
         body: { skill_names: namesToDelete },
-        headers: scopeHeaders,
+        ...call,
         path: { agentName: selectedAgent.name },
       })
     } else {
@@ -440,23 +465,31 @@ function Skills({
   }
 
   const actionsEnabled = ready && (type === "immutable" || agentName.length > 0)
-  const canImport = type === "mutable" ? ready : canCreateImmutable
+  const offline = type === "immutable" ? immutableQuery.data?.offline : undefined
+  const canImport = type === "mutable" ? ready : canCreateImmutable && !offline
+  const empty = !offline && !query.isPending && !query.error && skills.length === 0
   const showAgentFilter = type === "immutable" || liveAgents.length > 0
 
   return (
     <>
       <AdministrationPageHeader
         actions={
-          <SkillsActions
-            canDelete={canDeleteSelected}
-            canImport={canImport}
-            disabled={!actionsEnabled}
-            exporting={exporting}
-            hasSelection={activeSelected.size > 0}
-            onDelete={() => setDeleteKeys([...activeSelected])}
-            onExport={() => void exportSkills([...activeSelected])}
-            onImport={() => setImportOpen(true)}
-          />
+          <>
+            {clusters.length ? (
+              <ClusterSelect clusters={clusters} value={scope.installationId} />
+            ) : null}
+            <SkillsActions
+              canDelete={canDeleteSelected}
+              canImport={canImport}
+              importRequires={type === "mutable" ? "AgentFiles" : "Skills"}
+              disabled={!actionsEnabled}
+              exporting={exporting}
+              hasSelection={activeSelected.size > 0}
+              onDelete={() => setDeleteKeys([...activeSelected])}
+              onExport={() => void exportSkills([...activeSelected])}
+              onImport={() => setImportOpen(true)}
+            />
+          </>
         }
         scope={pageScope}
         title={resourceLabels.skill.collection}
@@ -528,14 +561,32 @@ function Skills({
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
-      {!query.isPending && !query.error && skills.length === 0 ? (
+      {offline ? (
+        <section className="space-y-4 px-4 py-2 md:px-6">
+          <p className="text-sm text-muted-foreground">
+            <UnsupportedReason feature="Skills">This cluster cannot be reached.</UnsupportedReason>{" "}
+            Showing the last confirmed skills. Agents there keep the skills they already have.
+          </p>
+          <ul className="divide-y">
+            {offline.map((skill) => (
+              <li key={skill.name} className="flex items-center gap-4 py-3 text-sm">
+                <span className="flex-1 font-medium">{skill.name}</span>
+                <RelativeDateTime value={skill.confirmed_at} />
+              </li>
+            ))}
+          </ul>
+          <TokenTablePagination nextPageToken={query.data?.nextPageToken ?? ""} />
+        </section>
+      ) : null}
+      {empty ? (
         <AdministrationState
           icon={ScrollText}
           kind={canImport ? "welcome" : "empty"}
           title="No skills"
           description="Import a Markdown file or ZIP bundle to give agents reusable instructions."
         />
-      ) : (
+      ) : null}
+      {!offline && !empty ? (
         <SkillTable
           data={skills}
           disabled={!ready}
@@ -555,7 +606,7 @@ function Skills({
           onEdit={setEditingSkill}
           onExport={(key) => void exportSkills([key])}
         />
-      )}
+      ) : null}
       {importOpen && (
         <React.Suspense
           fallback={
@@ -586,12 +637,12 @@ function Skills({
             open
             setOpen={setImportOpen}
             onImported={refreshSkills}
-            workspaceId={workspaceId}
+            scope={scope}
           />
         </React.Suspense>
       )}
       <EditSkillDialog
-        key={editingSkill ? `${editingSkill.name}:${editingSkill.version}` : "edit-skill"}
+        key={editingSkill ? `${editingSkill.name}:${editingSkill.revision}` : "edit-skill"}
         skill={editingSkill}
         open={editingSkill !== undefined}
         setOpen={(open) => {
@@ -600,7 +651,7 @@ function Skills({
           }
         }}
         onUpdated={refreshSkills}
-        workspaceId={workspaceId}
+        scope={scope}
       />
       <DeleteDialog
         open={deleteKeys.length > 0}
@@ -622,6 +673,7 @@ function SkillsActions({
   disabled,
   exporting,
   hasSelection,
+  importRequires,
   onDelete,
   onExport,
   onImport,
@@ -631,6 +683,7 @@ function SkillsActions({
   disabled: boolean
   exporting: boolean
   hasSelection: boolean
+  importRequires: Feature
   onDelete: () => void
   onExport: () => void
   onImport: () => void
@@ -648,10 +701,10 @@ function SkillsActions({
   return (
     <div className="flex items-center gap-2">
       {canImport ? (
-        <Button onClick={onImport}>
+        <FeatureButton requires={importRequires} onClick={onImport}>
           <Upload />
           {resourceLabels.skill.action}
-        </Button>
+        </FeatureButton>
       ) : null}
       <DropdownMenu>
         {blocker ? (
@@ -681,23 +734,24 @@ function EditSkillDialog({
   open,
   setOpen,
   onUpdated,
-  workspaceId,
+  scope,
 }: {
   skill?: ImmutableSkill
   open: boolean
   setOpen: (open: boolean) => void
   onUpdated: () => Promise<void>
-  workspaceId?: string
+  scope: GatewayScope
 }) {
+  const call = browserCall(scope)
+  const operation = useAttempt()
   const [error, setError] = React.useState<string>()
   const [pending, startTransition] = React.useTransition()
   const [version, setVersion] = React.useState(skill?.version)
-  const scopeHeaders = workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined
   const versionsQuery = useQuery({
     ...listImmutableSkillVersionsOptions({
-      headers: scopeHeaders,
+      ...call,
       path: { skillName: skill?.name ?? "" },
-      query: { scope: workspaceId ? "Workspace" : "Organisation" },
+      query: { scope: scope.workspaceId ? "Workspace" : "Organisation" },
     }),
     enabled: open && skill !== undefined,
   })
@@ -722,7 +776,12 @@ function EditSkillDialog({
     startTransition(async () => {
       setError(undefined)
       const result = await updateSkill({
-        headers: scopeHeaders,
+        ...call,
+        headers: {
+          ...call.headers,
+          "Idempotency-Key": operation({ version, revision: skill.revision }),
+          "If-Match": skill.revision,
+        },
         path: { skillName: skill.name },
         body: { version },
       })

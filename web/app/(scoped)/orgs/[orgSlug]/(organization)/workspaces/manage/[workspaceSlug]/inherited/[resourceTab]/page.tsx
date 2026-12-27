@@ -97,7 +97,10 @@ async function InheritedResources(
   if (scope.kind !== "ready") return missingRoute()
   const [result, enrichment] = await Promise.all([
     getWorkspaceInheritedResources(orgSlug, workspaceSlug, resourceType, sortBy, sortOrder),
-    resourceDetails(resourceType, label),
+    // Hosted names would mislabel a cluster's own resources, which carry theirs.
+    scope.workspace.installation_id
+      ? { icons: {}, displayNames: undefined }
+      : resourceDetails(resourceType, label, scope.scope.organization.id),
   ])
   if (!result) return <AdministrationState kind="forbidden" />
   if (result.error)
@@ -113,19 +116,25 @@ async function InheritedResources(
         displayNames={displayNames}
         icons={icons}
         resources={result.resources}
+        unavailable={result.unavailable}
+        workspace={{ organizationId: scope.scope.organization.id, id: scope.workspace.id }}
       />
     </>
   )
 }
 
-async function resourceDetails(resourceType: InheritedResourceType, label: string) {
+async function resourceDetails(
+  resourceType: InheritedResourceType,
+  label: string,
+  organizationId: string
+) {
   let displayNames: Record<string, string> | undefined
   const icons: Record<string, ReactNode> = {}
   if (resourceType === "guardrail_policy" || resourceType === "guardrail_connection") {
     const result =
       resourceType === "guardrail_policy"
-        ? await listGuardrailPoliciesQuery()
-        : await listGuardrailConnectionsQuery()
+        ? await listGuardrailPoliciesQuery({ organizationId })
+        : await listGuardrailConnectionsQuery({ organizationId })
     if (result.error)
       return {
         error: (

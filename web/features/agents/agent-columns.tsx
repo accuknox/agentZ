@@ -46,7 +46,7 @@ export const AgentTableContext = React.createContext<{
 // Narrow tables fold the creation time into the name cell.
 export const agentLayout = {
   name: { minWidth: 192, contentMaxWidth: 320 },
-  status: { minWidth: 112, width: 112 },
+  status: { minWidth: 144, width: 144 },
   created_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
   last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
   created_at: { minWidth: 128, width: 128, hiddenBelow: "@lg", fold: true },
@@ -79,7 +79,16 @@ export const agentColumns: ColumnDef<AdminTableFeatures, Agent>[] = [
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ row }) => <Status {...statuses.agent[row.original.status]} />,
+    cell: ({ row: { original: agent } }) => (
+      <span className="flex flex-col">
+        <Status {...statuses.agent[agent.status]} message={agent.status_message} />
+        {agent.observed_at ? (
+          <span className="text-xs text-muted-foreground">
+            Offline, seen <RelativeDateTime value={agent.observed_at} />
+          </span>
+        ) : null}
+      </span>
+    ),
   },
   {
     accessorKey: "created_by",
@@ -142,7 +151,10 @@ function AgentActions({ row }: CellContext<AdminTableFeatures, Agent, unknown>) 
             </Link>
           </DropdownMenuItem>
           {agent.capabilities.modify ? (
-            <DropdownMenuItem onSelect={() => setEditOpen(true)}>
+            <DropdownMenuItem
+              disabled={agent.observed_at !== undefined}
+              onSelect={() => setEditOpen(true)}
+            >
               <Pencil />
               Edit
             </DropdownMenuItem>

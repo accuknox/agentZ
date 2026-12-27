@@ -41,6 +41,8 @@ import {
   type SkillImportDecision,
 } from "@/lib/gateway/client"
 import { zAgentName, zSkillName } from "@/lib/gateway/client/zod.gen"
+import { useAttempt } from "@/hooks/use-attempt"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
 import { cn } from "@/lib/utils"
 
 const importTypeSchema = z.enum(["mutable", "immutable"])
@@ -91,15 +93,18 @@ export function SkillImportDialog({
   open,
   setOpen,
   onImported,
-  workspaceId,
+  scope,
 }: {
   agents: Agent[]
   canImportImmutable: boolean
   open: boolean
   setOpen: (open: boolean) => void
   onImported: () => Promise<void>
-  workspaceId?: string
+  scope: GatewayScope
 }) {
+  const { workspaceId } = scope
+  const call = browserCall(scope)
+  const operation = useAttempt()
   const inputRef = React.useRef<HTMLInputElement>(null)
   const errorSummaryRef = React.useRef<HTMLDivElement>(null)
   const [inputKey, setInputKey] = React.useState(0)
@@ -107,6 +112,7 @@ export function SkillImportDialog({
   const [file, setFile] = React.useState<File>()
   const [preview, setPreview] = React.useState<ImportPreview[]>([])
   const [error, setError] = React.useState<GatewayError>()
+  const [attempt, setAttempt] = React.useState(0)
   const [pending, startTransition] = React.useTransition()
   const defaultType = workspaceId && agents.length > 0 ? "mutable" : "immutable"
   const emptyForm = {
@@ -125,7 +131,6 @@ export function SkillImportDialog({
   const selectedAgents = useWatch({ control: form.control, name: "agents" })
   const resolutions = useWatch({ control: form.control, name: "resolutions" })
   const conflicts = preview.filter((skill) => skillHasConflict(skill, type, selectedAgents)).length
-  const scopeHeaders = workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined
 
   React.useEffect(() => {
     if (error) errorSummaryRef.current?.focus()
@@ -183,12 +188,10 @@ export function SkillImportDialog({
         workspaceId && readyAgents.length > 0
           ? previewMutableSkillImport({
               body: { agents: readyAgents, file },
-              headers: scopeHeaders,
+              ...call,
             })
           : undefined,
-        canImportImmutable
-          ? previewImmutableSkillImport({ body: { file }, headers: scopeHeaders })
-          : undefined,
+        canImportImmutable ? previewImmutableSkillImport({ body: { file }, ...call }) : undefined,
       ])
       if (mutableResult?.error) {
         setError(mutableResult.error)
@@ -251,7 +254,7 @@ export function SkillImportDialog({
                 decisions: JSON.stringify(decisions),
                 file,
               },
-              headers: scopeHeaders,
+              ...call,
             })
           : await importImmutableSkills({
               body: {
@@ -259,10 +262,21 @@ export function SkillImportDialog({
                 decisions: JSON.stringify(decisions),
                 file,
               },
-              headers: scopeHeaders,
+              ...call,
+              headers: {
+                ...call.headers,
+                "Idempotency-Key": operation({
+                  attempt,
+                  agents: values.agents,
+                  decisions,
+                  file: [file.name, file.size, file.lastModified],
+                }),
+              },
             })
       if (result.error) {
         setError(result.error)
+        // A refused import is over. An unanswered one is finished by repeating it.
+        if (result.error.code !== "configuration_unavailable") setAttempt((count) => count + 1)
         toast.error(preview.length === 1 ? "Failed to import skill" : "Failed to import skills")
         return
       }

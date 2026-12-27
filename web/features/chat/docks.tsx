@@ -412,6 +412,17 @@ function permissionQuestion({ action, resources, message }: PermissionRequest) {
       </strong>
     ) : null
   switch (action) {
+    case "dashboard.update":
+      return {
+        title: "Dashboard",
+        question: (
+          <>
+            Should I update {name ?? "this dashboard"}? Removed or redefined widgets lose their
+            data.
+          </>
+        ),
+        confirm: "Update dashboard",
+      }
     case "dashboard.delete":
       return {
         title: "Dashboard",

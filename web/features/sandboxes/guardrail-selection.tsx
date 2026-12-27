@@ -8,6 +8,7 @@ import {
   adminTableFeatures,
   type AdminTableFeatures,
 } from "@/components/admin-data-grid"
+import { UnsupportedReason } from "@/components/cluster-features"
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Switch } from "@/components/ui/switch"
@@ -115,7 +116,11 @@ export function GuardrailSelection({
       <div className="-mx-4 w-[calc(100%+2rem)] min-w-0 sm:-mx-6 sm:w-[calc(100%+3rem)]">
         <AdminDataGrid
           ariaLabel="Guardrail policies"
-          emptyState={<p className="py-8 text-center text-muted-foreground">No policies found.</p>}
+          emptyState={
+            <p className="py-8 text-center text-muted-foreground">
+              <UnsupportedReason feature="Guardrails">No policies found.</UnsupportedReason>
+            </p>
+          }
           layout={{
             displayName: { minWidth: 160, contentMaxWidth: 320 },
             checks: { minWidth: 80, width: 80 },

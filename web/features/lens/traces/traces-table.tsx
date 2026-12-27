@@ -65,6 +65,8 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatRecentTimestamp } from "@/lib/format"
 import type { LensDateRange } from "@/features/lens/search-params"
+import { ActivityGapNotice, ContentGapNotice } from "@/features/lens/content-gap"
+import { useWorkspaceHealth } from "@/features/workspaces/workspace-health"
 import { traceLayout, useTraceTable } from "./traces-grid"
 
 const TraceConversation = dynamic(
@@ -73,6 +75,7 @@ const TraceConversation = dynamic(
 )
 
 const lensStaleTime = 30_000
+const offlineEmpty = "This cluster is offline. Recent activity may not be synced yet."
 
 function spanDetailOptions(workspaceId: string, ref: SpanRef | undefined) {
   return queryOptions({
@@ -80,7 +83,8 @@ function spanDetailOptions(workspaceId: string, ref: SpanRef | undefined) {
     queryFn: ref
       ? ({ signal }) => unwrap(readSpanDetail(ref, browserCall(workspaceId, signal)))
       : skipToken,
-    staleTime: lensStaleTime,
+    // A gap can close at any time, so content is asked for again once revisited.
+    staleTime: ({ state }) => (state.data?.gap ? 0 : lensStaleTime),
   })
 }
 
@@ -118,6 +122,7 @@ export function TracesTable({
   const copilotStudio =
     subject.kind === "external-agent" && subject.providerKind === "microsoft-copilot-studio"
   const searchParams = useSearchParams()
+  const offline = useWorkspaceHealth(workspaceId)?.availability.code === "offline"
   const [selectedTrace, setSelectedTrace] = React.useState(() =>
     data?.traces.find((trace) => trace.traceId === searchParams.get("trace_id"))
   )
@@ -141,7 +146,9 @@ export function TracesTable({
           ariaLabel="Traces"
           emptyState={
             <AdministrationState
-              description="Choose another session or widen the date range."
+              description={
+                offline ? offlineEmpty : "Choose another session or widen the date range."
+              }
               kind="empty"
               title="No traces found"
             />
@@ -428,6 +435,7 @@ function SpansInspectorContent({
         trace={trace}
         span={selectedSpan}
         detail={detailQuery.data}
+        onRetry={() => void detailQuery.refetch()}
         error={detailQuery.error ?? undefined}
         pending={detailQuery.isPending && detailQuery.fetchStatus !== "idle"}
       />
@@ -480,14 +488,35 @@ function SpanDetailViewer({
   detail,
   error,
   pending,
+  onRetry,
 }: {
   trace?: TraceListItem
   span?: SpanListItem
   detail?: SpanDetailData
+  onRetry: () => void
   error?: { message: string }
   pending: boolean
 }) {
   const title = span?.displayName ?? (trace ? trace.traceId.slice(0, 8) : "Trace")
+  let content = (
+    <>
+      {detail?.gap ? (
+        <div className="mb-4">
+          <ContentGapNotice gap={detail.gap} onRetry={onRetry} />
+        </div>
+      ) : null}
+      <SpanJSONSections span={span} detail={detail} trace={trace} />
+    </>
+  )
+  if (pending) content = <TraceContentSkeleton />
+  if (error) {
+    content = (
+      <Alert variant="destructive">
+        <CircleAlert aria-hidden="true" />
+        <AlertDescription>{error.message}</AlertDescription>
+      </Alert>
+    )
+  }
 
   return (
     <TraceInspectorDetail
@@ -515,16 +544,7 @@ function SpanDetailViewer({
           ]}
         />
       ) : null}
-      {error ? (
-        <Alert variant="destructive">
-          <CircleAlert aria-hidden="true" />
-          <AlertDescription>{error.message}</AlertDescription>
-        </Alert>
-      ) : pending ? (
-        <TraceContentSkeleton />
-      ) : (
-        <SpanJSONSections span={span} detail={detail} trace={trace} />
-      )}
+      {content}
     </TraceInspectorDetail>
   )
 }
@@ -686,6 +706,11 @@ function RuntimeTelemetryContent({
         </TabsTrigger>
       </TabsList>
       <div className="min-h-0 flex-1 overflow-auto px-1 pt-4 pb-8">
+        {telemetryPage.gap ? (
+          <div className="mb-4">
+            <ActivityGapNotice gap={telemetryPage.gap} />
+          </div>
+        ) : null}
         <TabsContent value="process">
           {telemetryPage.tab === "process" ? (
             <TelemetryTable

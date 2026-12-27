@@ -188,7 +188,7 @@ function ResourcePicker(props: ResourcePickerProps) {
         "guardrail-resources",
         orgSlug,
         actor?.user.id,
-        scope.workspaceId,
+        scope,
         connection.scope,
         connection.name,
         connection.status.revision,
@@ -197,7 +197,7 @@ function ResourcePicker(props: ResourcePickerProps) {
       ],
       queryFn: async ({ pageParam, signal }) => {
         const result = await discoverGuardrailConnectionResources({
-          ...browserCall(scope.workspaceId, signal),
+          ...browserCall(scope, signal),
           path: { name: connection.name },
           body: {
             scope: connection.scope,

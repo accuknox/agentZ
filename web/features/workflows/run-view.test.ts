@@ -531,7 +531,19 @@ test("a run settles once its steps finish and its orchestrator tokens are final"
     settled(createRunState(ended, steps({ steps: [step("a", { status: "Running" })] }))),
     false
   )
+  assert.equal(settled(createRunState({ ...ended, delivery_status: "Pending" }, done)), false)
+  assert.equal(settled(createRunState({ ...ended, delivery_status: "Undeliverable" }, done)), true)
   assert.equal(settled(createRunState(ended, done)), true)
+})
+
+test("replayed execution details cannot reopen a confirmed chat delivery", () => {
+  const ended = { ...run, status: "Succeeded", delivery_status: "Enqueued" } as const
+  const state = applyRunEvents(createRunState(ended, steps()), [
+    { ...steps(), run: { ...ended, delivery_status: "Pending", orchestrator_tokens: 5 } },
+  ])
+  assert.equal(state.run.delivery_status, "Enqueued")
+  assert.equal(state.run.orchestrator_tokens, 5)
+  assert.equal(settled(state), true)
 })
 
 test("chat attempts lay out one batch per component and count each step by its latest attempt", () => {

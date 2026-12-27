@@ -28,6 +28,7 @@ import { resolveWorkspace } from "@/data/workspaces"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { workflowPath, workflowRunPath } from "@/lib/workflow-routes"
 import { AgentFilter } from "@/features/workflows/agent-filter"
+import { changeLabel } from "@/features/workflows/publication"
 
 export const metadata: Metadata = { title: "Workflows" }
 
@@ -87,6 +88,7 @@ async function Workflows({ params, searchParams }: Props) {
           {result.workflows.map(
             ({ agent_name: agentName, workflow, last_run: lastRun, next_run_at: nextRunAt }) => {
               const title = workflow.title || workflow.workflow_name
+              const change = workflow.publication && changeLabel(workflow.publication)
               return (
                 <RoutedTableRow
                   key={`${agentName}/${workflow.workflow_name}`}
@@ -114,6 +116,9 @@ async function Workflows({ params, searchParams }: Props) {
                           aria-label="Locked"
                           className="size-3.5 shrink-0 text-muted-foreground"
                         />
+                      ) : null}
+                      {change ? (
+                        <span className="shrink-0 text-xs text-muted-foreground">{change}</span>
                       ) : null}
                     </span>
                   </TableCell>

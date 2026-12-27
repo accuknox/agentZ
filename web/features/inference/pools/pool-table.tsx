@@ -6,6 +6,7 @@ import dynamic from "next/dynamic"
 import { useStreamedRows } from "@/lib/use-streamed-rows"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
+import { useAttempt } from "@/hooks/use-attempt"
 import * as React from "react"
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
@@ -383,6 +384,7 @@ function DeletePoolDialog({
 }) {
   const [error, setError] = React.useState("")
   const [pending, startTransition] = React.useTransition()
+  const operation = useAttempt()
   return (
     <Dialog
       open={open}
@@ -416,7 +418,12 @@ function DeletePoolDialog({
             variant="destructive"
             onConfirm={() =>
               startTransition(async () => {
-                const result = await deleteInferencePoolAction(scope, pool.id)
+                const result = await deleteInferencePoolAction(
+                  scope,
+                  pool.id,
+                  pool.resource_version,
+                  operation([pool.id, pool.resource_version])
+                )
                 if (result.error) {
                   const details =
                     result.error.errors?.map((item) => `${item.field}: ${item.message}`) ?? []

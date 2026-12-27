@@ -81,6 +81,13 @@ const historyLimits = [
 
 const noInputs: WorkflowInputContract = { inputs: {} }
 
+// Only a save with one of these outcomes may resolve to its first attempt.
+const unconfirmedSaves = new Set([
+  "network_error",
+  "cluster_unavailable",
+  "configuration_unavailable",
+])
+
 /** A server action with its workspace scope already bound. */
 export type ScopedAction<Action> = Action extends (
   scope: WorkflowActionScope,
@@ -110,6 +117,9 @@ export function ScheduleSheet({
   const { orgSlug, workspaceSlug } = useParams<{ orgSlug: string; workspaceSlug: string }>()
   const isUpdate = scheduleItem !== undefined
   const [timeZoneOpen, setTimeZoneOpen] = React.useState(false)
+  // The table refreshes behind the sheet. Save against what was opened.
+  const [revision] = React.useState(scheduleItem?.revision)
+  const attempt = React.useRef<{ draft: string; id: string } | null>(null)
   const initialValues = React.useMemo<WorkflowScheduleFormValues>(
     () => ({
       name: scheduleItem?.name ?? "",
@@ -152,10 +162,26 @@ export function ScheduleSheet({
   const { errors } = form.formState
   const [, action, isPending] = React.useActionState<FormState, CreateWorkflowScheduleFormValues>(
     async (_, values) => {
-      const result = await saveWorkflowScheduleAction(agentName, {
-        ...values,
-        run_at: scheduleItem?.run_at,
-      })
+      // Retrying an unchanged draft resolves the first attempt.
+      const draft = JSON.stringify(values)
+      if (attempt.current?.draft !== draft) attempt.current = { draft, id: crypto.randomUUID() }
+      let result: FormState
+      try {
+        result = await saveWorkflowScheduleAction(
+          agentName,
+          { ...values, run_at: scheduleItem?.run_at },
+          attempt.current.id,
+          revision
+        )
+      } catch {
+        result = {
+          error: {
+            code: "network_error",
+            message: "Save unconfirmed. Try again to check whether it was saved.",
+          },
+        }
+      }
+      if (result.error && !unconfirmedSaves.has(result.error.code)) attempt.current = null
       if (result.success) {
         toast.success(isUpdate ? "Schedule updated" : "Schedule created")
         onOpenChangeAction(false)

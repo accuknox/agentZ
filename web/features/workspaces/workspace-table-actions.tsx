@@ -87,7 +87,7 @@ export function WorkspaceTableActions({
           open={deleteOpen}
           showTrigger={false}
           submitLabel="Delete Workspace"
-          successMessage="Workspace deleted"
+          successMessage="Workspace deletion requested"
           title={`Delete ${deleteData.name}?`}
         />
       ) : null}

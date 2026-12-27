@@ -159,7 +159,8 @@ export function useQueueEdits(
     setRestoredInput(item)
   }
   const handleStop = async () => {
-    const result = await abortMessage()
+    const result = await abortMessage().catch(() => undefined)
+    if (!result || result.stopping) return
     const recovered = result.items.find(
       (item) => item.state === "recovered" && item.author.id === userID
     )

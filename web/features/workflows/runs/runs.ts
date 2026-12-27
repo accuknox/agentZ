@@ -81,8 +81,11 @@ export function currentRuns(
   const byName = new Map(rows.map((row) => [row.name, row]))
   for (const [name, { run, deleted }] of seen) {
     const listed = byName.get(name)
-    // A finished run never changes, so it outranks a stream that has not caught up.
-    const latest = listed && !active(listed) ? listed : run
+    // Delivery can settle after execution. A stale stream cannot reopen either.
+    const latest =
+      listed && !active(listed) && (active(run) || listed.delivery_status !== "Pending")
+        ? listed
+        : run
     if (deleted || !page.matches(latest)) {
       byName.delete(name)
       continue

@@ -19,35 +19,62 @@ const secretValueSchema = z
   .trim()
   .min(1, "Secret value is required")
   .max(49152, "Secret value must be at most 48 KB")
+  .refine((value) => !/[\r\n\0]/.test(value), "Secret value must be a single line")
 
-export const secretHostSchema = z
-  .string({ error: "Host is required" })
-  .trim()
-  .min(1, "Host is required")
-  .max(253, "Host must be at most 253 characters")
-  .transform(parseSecretHost)
+const secretHost = (allowPrivate: boolean) =>
+  z
+    .string({ error: "Host is required" })
+    .trim()
+    .min(1, "Host is required")
+    .max(253, "Host must be at most 253 characters")
+    .transform((value, ctx) => parseSecretHost(value, allowPrivate, ctx))
 
-const secretHostsInputSchema = z
-  .string({ error: "Hosts are required" })
-  .transform((value) =>
-    value
-      .split(/[\n,]+/)
-      .map((host) => host.trim())
-      .filter(Boolean)
-  )
-  .pipe(
-    z
-      .array(secretHostSchema, { error: "Secret hosts must be a list" })
-      .min(1, "At least one host is required")
-      .max(100, "Use at most 100 hosts")
-      .transform((hosts) => Array.from(new Set(hosts)).sort())
-  )
+export const secretHostSchema = secretHost(false)
+/** Agents on a customer cluster can also send secrets to its private network. */
+export const customerSecretHostSchema = secretHost(true)
+
+const secretHostsInput = (host: typeof secretHostSchema) =>
+  z
+    .string({ error: "Hosts are required" })
+    .transform((value) =>
+      value
+        .split(/[\n,]+/)
+        .map((host) => host.trim())
+        .filter(Boolean)
+    )
+    .pipe(
+      z
+        .array(host, { error: "Secret hosts must be a list" })
+        .min(1, "At least one host is required")
+        .max(100, "Use at most 100 hosts")
+        .transform((hosts) => Array.from(new Set(hosts)).sort())
+    )
+const secretHostsInputSchema = secretHostsInput(secretHostSchema)
 
 export const secretFormInputSchema = z.object({
   key: secretKeySchema,
   value: secretValueSchema,
   hosts: secretHostsInputSchema,
 })
+
+export const customerSecretFormInputSchema = secretFormInputSchema.extend({
+  hosts: secretHostsInput(customerSecretHostSchema),
+})
+
+export const replaceSecretFormInputSchema = z.object({ value: secretValueSchema })
+
+export const prepareSecretInputSchema = z.discriminatedUnion("purpose", [
+  z.strictObject({
+    purpose: z.literal("create"),
+    key: secretKeySchema,
+    hosts: z.array(customerSecretHostSchema).min(1).max(100),
+  }),
+  z.strictObject({
+    purpose: z.literal("replace"),
+    key: secretKeySchema,
+    expected_revision: z.uuid(),
+  }),
+])
 
 const endpointURLSchema = z
   .string({ error: "OAuth server is required" })
@@ -81,112 +108,125 @@ const oauthSecretScopesSchema = z
       .filter(Boolean)
   )
 
-export const oauthSecretFormInputSchema = z
-  .object({
-    key: secretKeySchema,
-    endpoint_url: endpointURLSchema,
-    hosts: secretHostsInputSchema,
-    provider: optionalText("Provider"),
-    oauth_discovery_state: oauthDiscoveryStateSchema.default("idle"),
-    client_id: optionalText("Client ID"),
-    client_secret: optionalText("Client secret"),
-    issuer: optionalHTTPSURL("Issuer"),
-    authorization_endpoint: optionalHTTPSURL("Authorization endpoint"),
-    token_endpoint: optionalHTTPSURL("Token endpoint"),
-    registration_endpoint: optionalHTTPSURL("Registration endpoint"),
-    resource: optionalHTTPSURL("Resource"),
-    scopes: oauthSecretScopesSchema,
-  })
-  .superRefine((value, ctx) => {
-    const hasClientID = Boolean(value.client_id)
-    const hasClientSecret = Boolean(value.client_secret)
-    const hasRegistrationEndpoint = Boolean(value.registration_endpoint)
-    const hasEndpointURL = endpointURLSchema.safeParse(value.endpoint_url).success
-    const hasRequiredOAuthMetadata = Boolean(
-      value.issuer && value.authorization_endpoint && value.token_endpoint
-    )
-    const needsManualFields =
-      value.oauth_discovery_state === "manual" ||
-      (value.oauth_discovery_state === "idle" && hasEndpointURL)
-    const needsOAuthMetadata = needsManualFields || value.oauth_discovery_state === "success"
-    const discoveryNeedsClientCredentials =
-      value.oauth_discovery_state === "success" && !hasRegistrationEndpoint
-    const providerNeedsClientCredentials = value.provider === "gws" && !hasRegistrationEndpoint
-    const needsClientCredentials =
-      hasClientID ||
-      hasClientSecret ||
-      discoveryNeedsClientCredentials ||
-      (providerNeedsClientCredentials && hasRequiredOAuthMetadata)
+const oauthSecretFormInput = (hosts: typeof secretHostsInputSchema) =>
+  z
+    .object({
+      key: secretKeySchema,
+      endpoint_url: endpointURLSchema,
+      hosts,
+      provider: optionalText("Provider"),
+      oauth_discovery_state: oauthDiscoveryStateSchema.default("idle"),
+      client_id: optionalText("Client ID"),
+      client_secret: optionalText("Client secret"),
+      issuer: optionalHTTPSURL("Issuer"),
+      authorization_endpoint: optionalHTTPSURL("Authorization endpoint"),
+      token_endpoint: optionalHTTPSURL("Token endpoint"),
+      registration_endpoint: optionalHTTPSURL("Registration endpoint"),
+      resource: optionalHTTPSURL("Resource"),
+      scopes: oauthSecretScopesSchema,
+    })
+    .superRefine((value, ctx) => {
+      const hasClientID = Boolean(value.client_id)
+      const hasClientSecret = Boolean(value.client_secret)
+      const hasRegistrationEndpoint = Boolean(value.registration_endpoint)
+      const hasEndpointURL = endpointURLSchema.safeParse(value.endpoint_url).success
+      const hasRequiredOAuthMetadata = Boolean(
+        value.issuer && value.authorization_endpoint && value.token_endpoint
+      )
+      const needsManualFields =
+        value.oauth_discovery_state === "manual" ||
+        (value.oauth_discovery_state === "idle" && hasEndpointURL)
+      const needsOAuthMetadata = needsManualFields || value.oauth_discovery_state === "success"
+      const discoveryNeedsClientCredentials =
+        value.oauth_discovery_state === "success" && !hasRegistrationEndpoint
+      const providerNeedsClientCredentials = value.provider === "gws" && !hasRegistrationEndpoint
+      const needsClientCredentials =
+        hasClientID ||
+        hasClientSecret ||
+        discoveryNeedsClientCredentials ||
+        (providerNeedsClientCredentials && hasRequiredOAuthMetadata)
 
-    if (value.oauth_discovery_state === "discovering") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["endpoint_url"],
-        message: "OAuth discovery is still running.",
-      })
-    }
-
-    if (needsClientCredentials && !hasClientID) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["client_id"],
-        message: "Client ID is required.",
-      })
-    }
-
-    if (needsClientCredentials && !hasClientSecret) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["client_secret"],
-        message: "Client secret is required.",
-      })
-    }
-
-    if (needsOAuthMetadata) {
-      if (!value.issuer) {
+      if (value.oauth_discovery_state === "discovering") {
         ctx.addIssue({
           code: "custom",
-          path: ["issuer"],
-          message: "Issuer is required.",
+          path: ["endpoint_url"],
+          message: "OAuth discovery is still running.",
         })
       }
-      if (!value.authorization_endpoint) {
+
+      if (needsClientCredentials && !hasClientID) {
         ctx.addIssue({
           code: "custom",
-          path: ["authorization_endpoint"],
-          message: "Authorization endpoint is required.",
+          path: ["client_id"],
+          message: "Client ID is required.",
         })
       }
-      if (!value.token_endpoint) {
+
+      if (needsClientCredentials && !hasClientSecret) {
         ctx.addIssue({
           code: "custom",
-          path: ["token_endpoint"],
-          message: "Token endpoint is required.",
+          path: ["client_secret"],
+          message: "Client secret is required.",
         })
       }
-    }
 
-    if (
-      needsManualFields &&
-      !providerNeedsClientCredentials &&
-      !hasClientID &&
-      !hasClientSecret &&
-      !hasRegistrationEndpoint
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["registration_endpoint"],
-        message: "Registration endpoint is required.",
-      })
-    }
-  })
+      if (needsOAuthMetadata) {
+        if (!value.issuer) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["issuer"],
+            message: "Issuer is required.",
+          })
+        }
+        if (!value.authorization_endpoint) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["authorization_endpoint"],
+            message: "Authorization endpoint is required.",
+          })
+        }
+        if (!value.token_endpoint) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["token_endpoint"],
+            message: "Token endpoint is required.",
+          })
+        }
+      }
 
-function parseSecretHost(value: string, ctx: z.RefinementCtx) {
+      if (
+        needsManualFields &&
+        !providerNeedsClientCredentials &&
+        !hasClientID &&
+        !hasClientSecret &&
+        !hasRegistrationEndpoint
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["registration_endpoint"],
+          message: "Registration endpoint is required.",
+        })
+      }
+    })
+
+export const oauthSecretFormInputSchema = oauthSecretFormInput(secretHostsInputSchema)
+export const customerOAuthSecretFormInputSchema = oauthSecretFormInput(
+  secretHostsInput(customerSecretHostSchema)
+)
+
+function parseSecretHost(value: string, allowPrivate: boolean, ctx: z.RefinementCtx) {
   const host = parseHost(value, true)
-  const message = host
-    ? (tenantHostError(host) ??
-      (spansNonPublic(host) ? "Must not span private or reserved addresses" : undefined))
-    : "Use a hostname, *.hostname, **.hostname, IP address, or CIDR range"
+  let message: string | undefined
+  if (!host) {
+    message = "Use a hostname, *.hostname, **.hostname, IP address, or CIDR range"
+  } else if (allowPrivate && host.endsWith(".svc.cluster.local")) {
+    // Agents reach these directly, not through the proxy that adds the secret.
+    message = "Secrets cannot be sent to a service in the cluster"
+  } else if (spansNonPublic(host)) {
+    message = "Must not span private or reserved addresses"
+  } else {
+    message = tenantHostError(host, allowPrivate)
+  }
   if (!host || message) {
     ctx.addIssue({ code: "custom", message })
     return z.NEVER

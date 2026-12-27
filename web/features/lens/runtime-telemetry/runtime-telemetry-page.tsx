@@ -15,6 +15,7 @@ import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
 import { lensDateRange, type LensDateRange } from "@/features/lens/search-params"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { resolveWorkspace } from "@/data/workspaces"
+import { ActivityGapNotice } from "@/features/lens/content-gap"
 import { TelemetrySummaryTable } from "./summary-table"
 
 const telemetrySearchParamsSchema = z.object({
@@ -177,7 +178,16 @@ async function Table({ tab, load }: { tab: RuntimeTelemetryTab; load: TelemetryL
   if (result.error) {
     return <RequestError title="Could not load runtime telemetry" error={result.error} />
   }
-  return <TelemetrySummaryTable tab={tab} data={result.data} />
+  return (
+    <>
+      {result.data.gap ? (
+        <div className="px-4 py-4 md:px-6">
+          <ActivityGapNotice gap={result.data.gap} />
+        </div>
+      ) : null}
+      <TelemetrySummaryTable tab={tab} data={result.data} />
+    </>
+  )
 }
 
 async function Filters({

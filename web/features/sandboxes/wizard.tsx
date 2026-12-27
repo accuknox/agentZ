@@ -35,6 +35,7 @@ import { IdentityForm, PackageStep } from "./setup-steps"
 import { McpStep } from "./mcp-step"
 import { ModelsStep } from "./models-step"
 import { SkillsStep } from "./skills-step"
+import { GuardrailEnforcement } from "@/features/guardrails/enforcement"
 import { GuardrailSelection } from "./guardrail-selection"
 import { AllowedHostsStep } from "./allowed-hosts-step"
 
@@ -113,7 +114,10 @@ export function SandboxWizard({
   scope,
 }: SandboxWizardProps) {
   const [direction, setDirection] = useState(1)
+  // A refresh may bring in a newer revision while this draft is still open.
+  const [revision] = useState(scope.revision)
   const pendingNavigationRef = useRef<NavigationRequest | undefined>(undefined)
+  const [submitted, setSubmitted] = useState<ReadonlySet<string>>(() => new Set())
   const initialIdentity = { name: initialName }
   const [data, setData] = useState<SandboxWizardData>({
     identity: initialName ? initialIdentity : undefined,
@@ -130,6 +134,15 @@ export function SandboxWizard({
       {(stepper) => {
         const currentIndex = stepper.index
         const currentStepId = stepper.current.id
+
+        function isComplete(id: (typeof steps)[number]["id"]) {
+          if (id === "models" && !data.inference?.default_model) return false
+          if (mode === "create") return id !== currentStepId && submitted.has(id)
+          // Saved steps are valid until changed. Models and hosts also allow unsubmitted drafts.
+          if (id === "allowedHosts") return !data.allowedHosts.draft.trim()
+          if (id === "identity") return Boolean(data.identity)
+          return true
+        }
 
         const completeNavigation = (request?: NavigationRequest) => {
           if (!request) {
@@ -179,6 +192,7 @@ export function SandboxWizard({
         }
 
         const advance = (changes?: Partial<SandboxWizardData>) => {
+          if (mode === "create") setSubmitted((previous) => new Set(previous).add(currentStepId))
           if (changes) setData((current) => ({ ...current, ...changes }))
           completeNavigation(pendingNavigationRef.current)
           pendingNavigationRef.current = undefined
@@ -193,7 +207,7 @@ export function SandboxWizard({
             }}
           >
             <WizardShell
-              steps={steps}
+              steps={steps.map((step) => ({ ...step, done: isComplete(step.id) }))}
               currentIndex={currentIndex}
               currentStepId={currentStepId}
               direction={direction}
@@ -271,6 +285,9 @@ export function SandboxWizard({
                       settings={guardrailSettings}
                       onChange={(guardrails) => setData((current) => ({ ...current, guardrails }))}
                     />
+                    {mode === "update" && initialName ? (
+                      <GuardrailEnforcement sandbox={initialName} scope={scope} />
+                    ) : null}
                     <StepNavigation pending={false} />
                   </form>
                 ),
@@ -286,7 +303,7 @@ export function SandboxWizard({
                       skills={data.skills}
                       inference={data.inference}
                       mode={mode}
-                      scope={scope}
+                      scope={{ ...scope, revision }}
                       onAllowedHostsChangeAction={(nextData) => {
                         setData((current) => ({ ...current, allowedHosts: nextData }))
                       }}

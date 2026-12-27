@@ -4,7 +4,12 @@ import { openDB, type DBSchema } from "idb"
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
-import type { ChatInput, CodingProject, CodingTextRequest } from "@/lib/gateway/client"
+import type {
+  ChatInput,
+  ChatInputRequest,
+  CodingProject,
+  CodingTextRequest,
+} from "@/lib/gateway/client"
 import type { SessionInfo } from "@opencode/client"
 
 export type SessionDraft = {
@@ -20,10 +25,11 @@ export type SessionDraft = {
   baseRef?: string
   message: PromptInputMessage
   submission?: PromptInputMessage
+  prepared?: { sessionID: string; body: ChatInputRequest }
   queueEdit?: { item: ChatInput; sessionID: string; draft: PromptInputMessage }
 }
 
-export type DraftMetadata = Omit<SessionDraft, "message" | "submission" | "queueEdit">
+export type DraftMetadata = Omit<SessionDraft, "message" | "submission" | "prepared" | "queueEdit">
 
 interface DraftDatabase extends DBSchema {
   drafts: { key: [string, string]; value: SessionDraft; indexes: { scope: string } }
@@ -49,7 +55,13 @@ let generation = 0
 
 function setMetadata(
   key: string,
-  { message: _message, submission: _submission, queueEdit: _queueEdit, ...info }: SessionDraft
+  {
+    message: _message,
+    submission: _submission,
+    prepared: _prepared,
+    queueEdit: _queueEdit,
+    ...info
+  }: SessionDraft
 ) {
   metadata.set(key, info)
 }
@@ -328,6 +340,16 @@ export const sessionDrafts = {
     const key = JSON.stringify([scope, id])
     syncing.delete(key)
     const draft = { ...current, ...change }
+    if (
+      draft.prepared &&
+      (draft.agentName !== current.agentName ||
+        (change.message &&
+          !draft.submission &&
+          change.message.requestID !== draft.prepared.body.id &&
+          change.message.text))
+    ) {
+      draft.prepared = undefined
+    }
     records.set(key, draft)
     const contentOnly = Object.keys(change).every((key) => key === "message")
     if (!contentOnly) setMetadata(key, draft)
@@ -339,7 +361,8 @@ export const sessionDrafts = {
       setTimeout(() => this.flush(scope, id), 250)
     )
   },
-  flush(scope?: string, id?: string): void {
+  async flush(scope?: string, id?: string): Promise<void> {
+    const saving: Promise<unknown>[] = []
     for (const key of writes.keys()) {
       const draft = records.get(key)
       if (scope && (draft?.scope !== scope || draft.id !== id)) continue
@@ -347,49 +370,52 @@ export const sessionDrafts = {
       if (!draft) continue
       const write = Symbol()
       writing.set(key, write)
-      void (async () => {
-        const db = await openDrafts()
-        if (records.get(key) !== draft) return
-        const tx = db.transaction(["drafts", "discarded"], "readwrite")
-        void tx.done.catch(() => {})
-        const store = tx.objectStore("drafts")
-        // An explicit deletion in another tab wins over a stale queued write.
-        // Its durable marker also covers suspended tabs that missed broadcasts.
-        const markers = tx.objectStore("discarded")
-        const identity: [string, string] = [draft.scope, draft.id]
-        const discarded = await markers.get(identity)
-        const cleared =
-          discarded === undefined && persisted.has(key) && !(await store.getKey(identity))
-        if (discarded || cleared) {
+      saving.push(
+        (async () => {
+          const db = await openDrafts()
+          if (records.get(key) !== draft) return
+          const tx = db.transaction(["drafts", "discarded"], "readwrite")
+          void tx.done.catch(() => {})
+          const store = tx.objectStore("drafts")
+          // An explicit deletion in another tab wins over a stale queued write.
+          // Its durable marker also covers suspended tabs that missed broadcasts.
+          const markers = tx.objectStore("discarded")
+          const identity: [string, string] = [draft.scope, draft.id]
+          const discarded = await markers.get(identity)
+          const cleared =
+            discarded === undefined && persisted.has(key) && !(await store.getKey(identity))
+          if (discarded || cleared) {
+            await tx.done
+            forgetDraft(key)
+            publish(draft.scope)
+            return
+          }
+          const message = draft.submission ?? draft.message
+          const keep = Boolean(message.text.trim() || message.files.length || draft.queueEdit)
+          const track = keep || persisted.has(key) || (await store.getKey(identity)) !== undefined
+          if (keep) {
+            await store.put(draft)
+            if (discarded === false) await markers.delete(identity)
+          } else {
+            // A missed empty save is writable. Logout clears both stores.
+            if (track) await markers.put(false, identity)
+            await store.delete(identity)
+          }
           await tx.done
-          forgetDraft(key)
-          publish(draft.scope)
-          return
-        }
-        const message = draft.submission ?? draft.message
-        const keep = Boolean(message.text.trim() || message.files.length || draft.queueEdit)
-        const track = keep || persisted.has(key) || (await store.getKey(identity)) !== undefined
-        if (keep) {
-          await store.put(draft)
-          if (discarded === false) await markers.delete(identity)
-        } else {
-          // A missed empty save is writable. Logout clears both stores.
-          if (track) await markers.put(false, identity)
-          await store.delete(identity)
-        }
-        await tx.done
-        if (track) persisted.add(key)
-        channel?.postMessage({
-          scope: draft.scope,
-          id: draft.id,
-          removed: false,
-        } satisfies DraftChange)
-      })()
-        .catch(() => toast.error("Could not save the draft. Keep this tab open to preserve it."))
-        .finally(() => {
-          if (writing.get(key) === write) writing.delete(key)
-        })
+          if (track) persisted.add(key)
+          channel?.postMessage({
+            scope: draft.scope,
+            id: draft.id,
+            removed: false,
+          } satisfies DraftChange)
+        })()
+          .catch(() => toast.error("Could not save the draft. Keep this tab open to preserve it."))
+          .finally(() => {
+            if (writing.get(key) === write) writing.delete(key)
+          })
+      )
     }
+    await Promise.all(saving)
   },
   remove(scope: string, id: string): void {
     if (!this.get(scope, id)) return

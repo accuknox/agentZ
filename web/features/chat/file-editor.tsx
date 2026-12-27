@@ -1,8 +1,9 @@
+import { useUnsupported } from "@/components/cluster-features"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import dynamic from "next/dynamic"
-import { Code2, Copy, Download, Eye, Save, TriangleAlert } from "lucide-react"
+import { Code2, Copy, Download, Eye, Info, Save, TriangleAlert } from "lucide-react"
 import { toast } from "sonner"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -73,9 +74,11 @@ export function EditorPane({
   const queryClient = useQueryClient()
   const draftRef = React.useRef(draft)
   const [preview, setPreview] = React.useState(false)
+  const unsupported = useUnsupported("AgentFiles")
   const headers = { "X-AgentZ-Workspace-ID": workspaceId }
   const statQuery = useQuery({
     ...statAgentFileOptions({ headers, path: { agentName }, query: { path } }),
+    enabled: !unsupported,
     refetchInterval: 2_000,
   })
   const mediaType = statQuery.data?.media_type
@@ -87,7 +90,7 @@ export function EditorPane({
   const readText = mediaType !== undefined && binaryPreview === undefined && !presentation
   const fileQuery = useQuery({
     ...readAgentFileOptions({ headers, path: { agentName }, query: { path } }),
-    enabled: readText,
+    enabled: readText && !unsupported,
     retry: (failures, error) => error.code !== "unsupported_media_type" && failures < 3,
   })
   const unsupportedText = fileQuery.isError && fileQuery.error.code === "unsupported_media_type"
@@ -185,7 +188,7 @@ export function EditorPane({
   const tsv = mediaType?.startsWith("text/tab-separated-values") === true
   const canPreview = markdown || json || html || csv || tsv
   const saveDraft = (overwrite = false, version = draft?.version) => {
-    if (!draft || !version || draft.truncated || save.isPending) {
+    if (!draft || !version || unsupported || draft.truncated || save.isPending) {
       return
     }
     save.mutate({
@@ -201,7 +204,20 @@ export function EditorPane({
     })
   }
 
-  if (statQuery.isError || (fileQuery.isError && !unsupportedText)) {
+  // An open draft outlives the feature, so its text is never taken away.
+  if (unsupported && !(draft && statQuery.data)) {
+    return (
+      <div className="flex h-full items-center justify-center p-6">
+        <Alert variant="info">
+          <Info aria-hidden="true" />
+          <AlertTitle>Could not open {filename}</AlertTitle>
+          <AlertDescription>{unsupported}</AlertDescription>
+        </Alert>
+      </div>
+    )
+  }
+
+  if (!unsupported && (statQuery.isError || (fileQuery.isError && !unsupportedText))) {
     return (
       <div className="flex h-full items-center justify-center p-6">
         <RequestError
@@ -215,7 +231,7 @@ export function EditorPane({
     )
   }
 
-  if (statQuery.isPending || (readText && fileQuery.isPending)) {
+  if (!statQuery.data || (readText && fileQuery.isPending)) {
     return (
       <div
         aria-live="polite"
@@ -297,7 +313,9 @@ export function EditorPane({
             <LoadingButton
               pending={save.isPending}
               aria-label={save.isPending ? "Saving file" : "Save file"}
-              disabled={!draft.dirty || save.isPending || draft.truncated}
+              disabled={
+                !draft.dirty || save.isPending || draft.truncated || unsupported !== undefined
+              }
               onClick={() => saveDraft()}
               size="icon-sm"
               variant="ghost"
@@ -311,6 +329,7 @@ export function EditorPane({
           <TooltipTrigger asChild>
             <Button
               aria-label="Download file"
+              disabled={unsupported !== undefined}
               onClick={() => void downloadAgentFile(agentName, workspaceId, path, filename)}
               size="icon-sm"
               variant="ghost"
@@ -339,6 +358,17 @@ export function EditorPane({
         </Tooltip>
       </div>
 
+      {unsupported ? (
+        <Alert variant="info" className="shrink-0 px-3 py-2">
+          <Info aria-hidden="true" />
+          <AlertTitle>Saving is unavailable</AlertTitle>
+          <AlertDescription>
+            {unsupported}
+            {draft.dirty ? " Your changes stay here while this page is open." : null}
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
       {draft.truncated ? (
         <Alert variant="warning" className="shrink-0 px-3 py-2">
           <TriangleAlert aria-hidden="true" />
@@ -349,7 +379,7 @@ export function EditorPane({
         </Alert>
       ) : null}
 
-      {draft.conflict ? (
+      {draft.conflict && !unsupported ? (
         <Alert variant="warning" className="shrink-0 px-3 py-2">
           <TriangleAlert aria-hidden="true" />
           <AlertTitle>This file changed on disk</AlertTitle>

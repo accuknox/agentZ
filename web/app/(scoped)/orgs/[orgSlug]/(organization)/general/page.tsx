@@ -3,6 +3,7 @@ import { Suspense } from "react"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Skeleton } from "@/components/ui/skeleton"
 import { resolveOrganizationSlug } from "@/data/organizations"
+import { DeleteOrganization } from "@/features/organizations/delete-organization"
 import { OrganizationForm } from "@/features/organizations/organization-form"
 
 export const metadata = { title: "General" }
@@ -66,6 +67,7 @@ async function General({ params }: Props) {
     <>
       <RememberRoute />
       <OrganizationForm organization={result.organization} />
+      <DeleteOrganization orgSlug={result.organization.slug} />
     </>
   )
 }

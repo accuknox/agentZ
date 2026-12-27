@@ -4,9 +4,11 @@ import { useSyncExternalStore } from "react"
 import dynamic from "next/dynamic"
 import { useSearchParams } from "next/navigation"
 import { focusManager, partialMatchKey, queryOptions, useQuery } from "@tanstack/react-query"
-import { Moon, RefreshCw } from "lucide-react"
+import { Info, Moon, RefreshCw } from "lucide-react"
+import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { RelativeDateTime } from "@/components/ui/table"
 import { browserCall } from "@/lib/gateway/call"
 import { getAgentCompute, type GetAgentComputeData } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
@@ -78,6 +80,7 @@ export function AgentComputeView({
       : "Could not load compute metrics."
   }
   if (data === null) message = "You no longer have access to compute metrics."
+  const confirmed = data && (!data.gap || data.observed_at !== undefined)
   return (
     <div className="@container space-y-4 px-4 pb-6 md:px-6">
       <div className="flex items-center justify-between gap-2">
@@ -131,12 +134,25 @@ export function AgentComputeView({
           </Button>
         </div>
       )}
+      {data?.gap && !message && (
+        <Alert variant={data.gap.code === "not_configured" ? "info" : "warning"}>
+          <Info aria-hidden="true" />
+          <AlertDescription>
+            <p>{data.gap.message}</p>
+            {data.observed_at ? (
+              <p>
+                Showing usage last confirmed <RelativeDateTime value={data.observed_at} />
+              </p>
+            ) : null}
+          </AlertDescription>
+        </Alert>
+      )}
       <div
         aria-busy={isFetching}
         inert={isPlaceholderData}
         className="transition-opacity inert:opacity-60"
       >
-        {data && <Charts key={range} points={data.points} />}
+        {confirmed && <Charts key={range} points={data.points} />}
         {!data && !message && <ChartSkeletons />}
       </div>
     </div>

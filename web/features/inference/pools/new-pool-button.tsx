@@ -2,7 +2,7 @@
 import { InferenceSheetSkeleton } from "../inference-sheet-skeleton"
 import dynamic from "next/dynamic"
 import * as React from "react"
-import { Button } from "@/components/ui/button"
+import { FeatureButton } from "@/components/cluster-features"
 import { Plus } from "lucide-react"
 import type { InferenceProvider } from "@/lib/gateway/client"
 import type { InferencePoolActionScope } from "@/features/inference/pools/actions"
@@ -18,10 +18,10 @@ export function NewInferencePoolButton({
 
   return (
     <>
-      <Button onClick={() => setOpen(true)}>
+      <FeatureButton requires="Inference" onClick={() => setOpen(true)}>
         <Plus />
         New pool
-      </Button>
+      </FeatureButton>
       {open && (
         <React.Suspense fallback={<InferenceSheetSkeleton pool onOpenChange={setOpen} />}>
           <PoolSheet open={open} providers={providers} scope={scope} onOpenChange={setOpen} />

@@ -33,6 +33,7 @@ import {
   DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog"
+import { FeatureButton } from "@/components/cluster-features"
 import { Button } from "@/components/ui/button"
 import { Status, statuses } from "@/components/status"
 import { Field, FieldLabel, FieldDescription, FieldGroup } from "@/components/ui/field"
@@ -424,7 +425,8 @@ export function Evaluations({
             </Button>
           ) : null}
           {shown?.state === "completed" ? (
-            <Button
+            <FeatureButton
+              requires="Evaluations"
               size="sm"
               variant="outline"
               disabled={!evaluation}
@@ -432,12 +434,12 @@ export function Evaluations({
             >
               <RefreshCw />
               Judge again
-            </Button>
+            </FeatureButton>
           ) : null}
-          <Button size="sm" onClick={() => openSheet("create")}>
+          <FeatureButton requires="Evaluations" size="sm" onClick={() => openSheet("create")}>
             <Plus />
             New evaluation
-          </Button>
+          </FeatureButton>
         </div>
       </div>
       {history.error || detail.error || (actionError && !deleting) ? (

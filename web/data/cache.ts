@@ -26,10 +26,6 @@ export function workflowTag(agentName: string, workflowName: string) {
   return `${workflowsTag}:${agentName}:${workflowName}`
 }
 
-export function dashboardTag(agentName: string, dashboardName: string) {
-  return `${dashboardsTag}:${agentName}:${dashboardName}`
-}
-
 export function workspaceWorkflowsTag(workspaceId: string) {
   return `${workflowsTag}:${workspaceId}`
 }

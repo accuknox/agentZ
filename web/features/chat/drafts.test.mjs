@@ -187,3 +187,34 @@ test("an older sync finishing after promotion cannot resurrect a submitted draft
   await syncing
   assert.equal(second.get(scope, "send"), undefined)
 })
+
+test("a refresh after a lost reply preserves the exact prepared request", async () => {
+  const scope = "user:workspace:agent:lost-reply"
+  const first = await openTab(scope)
+  const { id } = await first.start(scope, "", "agent", "lost-reply")
+  const submission = { requestID: "one", text: "ask again", files: [] }
+  const prepared = {
+    sessionID: id,
+    body: {
+      id: submission.requestID,
+      delivery: "steer",
+      content: {
+        text: submission.text,
+        model: { modelID: "chosen", providerID: "local" },
+        attachments: [{ path: "uploads/one/file" }],
+        time_zone: "Pacific/Auckland",
+      },
+    },
+  }
+  first.update(scope, id, { sessionID: id, submission, prepared })
+  await first.flush(scope, id)
+  const reopened = await openTab(scope)
+  assert.equal(reopened.get(scope, id)?.message.requestID, submission.requestID)
+  assert.deepEqual(reopened.get(scope, id)?.prepared, prepared)
+  await reopened.save(id, "different request")
+  assert.equal(reopened.get(scope, id)?.prepared, undefined)
+  assert.equal(
+    (await openTab("other:workspace:agent:lost-reply")).get("other:workspace:agent:lost-reply", id),
+    undefined
+  )
+})

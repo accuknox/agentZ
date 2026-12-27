@@ -33,26 +33,30 @@ async function SandboxEditorPage({
   )
 }
 async function SandboxEditor({ scope, providersHref, name }: Props & { name?: string }) {
-  const { workspaceId, organizationId } = scope
-  const call = serverCall(workspaceId, organizationId)
+  const { workspaceId, organizationId, installationId } = scope
+  const call = serverCall(workspaceId, organizationId, installationId)
   const [existing, result, skills, providers, pools, policies, guardrailSettings] =
     await Promise.all([
       name ? findSandbox(name, scope) : undefined,
       listMcpConnectionsCachedQuery(
         { limit: 50, sort_by: "created_at", sort_order: "desc" },
         workspaceId,
-        organizationId
+        organizationId,
+        installationId
       ),
       listSkills({
         ...call,
         query: { limit: 50, sort_by: "name", sort_order: "asc" },
       }),
-      listInferenceProvidersCachedQuery(workspaceId, organizationId),
+      listInferenceProvidersCachedQuery(workspaceId, organizationId, installationId),
       workspaceId
         ? listInferencePoolsCachedQuery(workspaceId, organizationId)
         : Promise.resolve({ pools: [], error: undefined }),
       listGuardrailPolicies(call),
-      getGuardrailSettings(call),
+      // The organization baseline applies only to hosted workspaces.
+      installationId
+        ? { data: { mandatoryPolicies: [] }, error: undefined }
+        : getGuardrailSettings(call),
     ])
 
   if (existing?.error)
@@ -63,7 +67,9 @@ async function SandboxEditor({ scope, providersHref, name }: Props & { name?: st
         description={existing.error.message}
       />
     )
-  if (policies.error || guardrailSettings.error)
+  // A sandbox can still be saved without the policies its cluster is too old to list.
+  const policiesUnsupported = scope.privateHosts && policies.error?.code === "cluster_incompatible"
+  if ((policies.error && !policiesUnsupported) || guardrailSettings.error)
     return (
       <AdministrationState
         description={
@@ -102,13 +108,13 @@ async function SandboxEditor({ scope, providersHref, name }: Props & { name?: st
     <>
       {sandbox && <RememberRoute />}
       <SandboxWizard
-        key={JSON.stringify([organizationId, workspaceId, initial])}
+        key={JSON.stringify([organizationId, workspaceId, installationId, name])}
         {...initial}
         mode={sandbox ? "update" : "create"}
-        guardrailPolicies={policies.data.items}
+        guardrailPolicies={policies.data?.items ?? []}
         guardrailSettings={guardrailSettings.data}
         providersHref={providersHref}
-        scope={scope}
+        scope={{ ...scope, revision: sandbox?.revision }}
         immutableSkills={skills.data?.skills ?? []}
         immutableSkillsNextPageToken={skills.data?.next_page_token ?? ""}
         inferenceProviders={providers.providers ?? []}
@@ -120,18 +126,28 @@ async function SandboxEditor({ scope, providersHref, name }: Props & { name?: st
   )
 }
 
-export function NewSandboxRoute({ params }: { params: ScopeParams }) {
-  return <SandboxEditorRoute params={params} update={false} />
+type EditorRouteProps = {
+  params: ScopeParams
+  searchParams: Promise<Record<string, string | string[] | undefined>>
 }
 
-export function UpdateSandboxRoute({ params }: { params: ScopeParams }) {
-  return <SandboxEditorRoute params={params} update />
+export function NewSandboxRoute(props: EditorRouteProps) {
+  return <SandboxEditorRoute {...props} update={false} />
 }
 
-function SandboxEditorRoute({ params, update }: { params: ScopeParams; update: boolean }) {
+export function UpdateSandboxRoute(props: EditorRouteProps) {
+  return <SandboxEditorRoute {...props} update />
+}
+
+function SandboxEditorRoute({
+  params,
+  searchParams,
+  update,
+}: EditorRouteProps & { update: boolean }) {
   return (
     <ScopedResourcePage
       params={params}
+      searchParams={searchParams}
       resource="sandboxes"
       fallback={
         <div className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
@@ -150,9 +166,15 @@ function SandboxEditorRoute({ params, update }: { params: ScopeParams; update: b
               basePath: `${scope.basePath}/sandboxes`,
               workspaceId: scope.workspaceId,
               organizationId: scope.organizationId,
+              installationId: scope.workspaceId ? undefined : scope.cluster?.id,
+              privateHosts: scope.cluster !== undefined,
             }}
             params={params}
-            providersHref={{ pathname: `${scope.basePath}/inference/providers` }}
+            providersHref={{
+              pathname: `${scope.basePath}/inference/providers`,
+              query:
+                scope.cluster && !scope.workspaceId ? { cluster: scope.cluster.id } : undefined,
+            }}
           />
         </>
       )}

@@ -1,16 +1,33 @@
 "use server"
 
 import "server-only"
-import { startOAuth } from "@/data/oauth"
-import { gatewayAction, invalidForm } from "@/data/gateway"
+import { startedAuthorization, type OAuthStart } from "@/data/oauth"
+import { mcpOAuthCallbackURL } from "@/lib/mcp-oauth-callback-url"
+import type { ManualClient } from "@/features/credentials/use-provider-sign-in"
+import { currentGatewayAuthContext } from "@/lib/gateway/auth"
+import { gatewayAction } from "@/data/gateway"
 
 import * as z from "zod"
-import { deleteSecret, putSecret } from "@/lib/gateway/client"
+import {
+  cancelSecretCredential,
+  deleteSecret,
+  prepareSecretCredential,
+  putSecret,
+  startSecretAuthorization,
+  submitSecretCredential,
+  type Credential,
+  type Error as GatewayError,
+  type PreparedCredential,
+  type StartSecretAuthorizationRequest,
+} from "@/lib/gateway/client"
+import {
+  zStartSecretAuthorizationRequestWritable,
+  zSubmitCredentialRequest,
+} from "@/lib/gateway/client/zod.gen"
 import { workspaceAgentSecretsTag, secretsTag } from "@/data/cache"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
-import { defaultMcpAuthLocation } from "@/lib/validation/mcp"
 import {
-  oauthSecretFormInputSchema,
+  prepareSecretInputSchema,
   secretFormInputSchema,
   secretKeySchema,
 } from "@/lib/validation/secrets"
@@ -45,56 +62,121 @@ export async function putSecretFormAction(
   )
   return error ? { error } : { success: true, warning: data.warning }
 }
-export type StartOAuthSecretAction = (
-  agentName: string,
-  input: z.input<typeof oauthSecretFormInputSchema>
-) => Promise<PutSecretFormState>
-export async function startOAuthSecretFormAction(
+
+export type PrepareSecretInput = z.input<typeof prepareSecretInputSchema>
+
+/** Authorizes a secret for the browser to encrypt. It never receives the value. */
+export async function prepareSecretAction(
   scope: SecretActionScope,
   agentName: string,
-  input: z.input<typeof oauthSecretFormInputSchema>
-): Promise<PutSecretFormState> {
-  const parsed = oauthSecretFormInputSchema.safeParse(input)
-  if (!parsed.success) {
-    return {
-      error: invalidForm(
-        parsed.error.flatten().formErrors[0] ?? "OAuth secret configuration is invalid.",
-        parsed.error.issues
-      ),
+  id: string,
+  input: PrepareSecretInput
+): Promise<{ prepared: PreparedCredential } | { error: GatewayError }> {
+  const { data, error } = await gatewayAction(
+    scope,
+    z.object({ id: z.uuid(), settings: prepareSecretInputSchema }),
+    { id, settings: input },
+    "Secret configuration is invalid",
+    [],
+    async (call, { id, settings }) => {
+      const preferences = settings.purpose === "create" ? await getCurrentUserPreferences() : null
+      return prepareSecretCredential({
+        ...call,
+        path: { agentName },
+        body: {
+          id,
+          ...settings,
+          ...(preferences && { update_sandbox: preferences.updateSandbox }),
+        },
+      })
     }
-  }
-
-  return startOAuth({
-    kind: "secret",
-    form: {
-      name: parsed.data.key,
-      endpoint: {
-        url: parsed.data.endpoint_url,
-        insecure_skip_verify: false,
-        headers: {},
-      },
-      authMode: "oauth",
-      oauth: {
-        issuer: parsed.data.issuer,
-        authorizationEndpoint: parsed.data.authorization_endpoint,
-        tokenEndpoint: parsed.data.token_endpoint,
-        registrationEndpoint: parsed.data.registration_endpoint,
-        resource: parsed.data.resource,
-        scopes: parsed.data.scopes,
-        location: defaultMcpAuthLocation,
-        clientId: parsed.data.client_id || undefined,
-        clientSecret: parsed.data.client_secret || undefined,
-      },
-    },
-    workspaceId: scope.workspaceId,
-    secret: {
-      agentName,
-      key: parsed.data.key,
-      hosts: parsed.data.hosts,
-      provider: parsed.data.provider,
-    },
-  })
+  )
+  return error ? { error } : { prepared: data }
 }
+
+/** Relays an encrypted value. */
+export async function submitSecretAction(
+  scope: SecretActionScope,
+  agentName: string,
+  id: string,
+  envelope: string
+): Promise<{ credential: Credential } | { error: GatewayError }> {
+  const { data, error } = await gatewayAction(
+    scope,
+    zSubmitCredentialRequest.extend({ id: z.uuid() }),
+    { id, envelope },
+    "The encrypted secret is invalid",
+    [secretsTag, workspaceAgentSecretsTag(scope.workspaceId, agentName)],
+    (call, { id, envelope }) =>
+      submitSecretCredential({
+        ...call,
+        path: { agentName, credentialId: id },
+        body: { envelope },
+      })
+  )
+  return error ? { error } : { credential: data }
+}
+
+export async function cancelSecretAction(
+  scope: SecretActionScope,
+  agentName: string,
+  _: FormState,
+  formData: FormData
+): Promise<FormState> {
+  const { error } = await gatewayAction(
+    scope,
+    z.object({ id: z.uuid() }),
+    formData,
+    "This request is invalid",
+    [secretsTag, workspaceAgentSecretsTag(scope.workspaceId, agentName)],
+    (call, { id }) => cancelSecretCredential({ ...call, path: { agentName, credentialId: id } })
+  )
+  return error ? { error } : { success: true }
+}
+
+export type SecretSignInSettings = Pick<
+  StartSecretAuthorizationRequest,
+  "auth" | "endpoint_url" | "hosts" | "key" | "provider"
+>
+
+export type StartOAuthSecretAction = (
+  agentName: string,
+  settings: SecretSignInSettings,
+  id: string,
+  client?: Partial<ManualClient>
+) => Promise<OAuthStart>
+
+/** Starts a provider sign-in where the agent runs. */
+export async function startOAuthSecretAction(
+  scope: SecretActionScope,
+  agentName: string,
+  settings: SecretSignInSettings,
+  id: string,
+  client?: Partial<ManualClient>
+): Promise<OAuthStart> {
+  const [{ organizationId }, preferences] = await Promise.all([
+    currentGatewayAuthContext(),
+    getCurrentUserPreferences(),
+  ])
+  const { data, error } = await gatewayAction(
+    scope,
+    zStartSecretAuthorizationRequestWritable,
+    {
+      ...settings,
+      client,
+      id,
+      redirect_url: mcpOAuthCallbackURL(),
+      update_sandbox: preferences.updateSandbox,
+    },
+    "OAuth secret configuration is invalid",
+    [],
+    (call, body) => startSecretAuthorization({ ...call, path: { agentName }, body })
+  )
+  return error
+    ? { error }
+    : startedAuthorization({ organizationId, workspaceId: scope.workspaceId }, data)
+}
+
 export async function deleteSecretFormAction(
   scope: SecretActionScope,
   agentName: string,

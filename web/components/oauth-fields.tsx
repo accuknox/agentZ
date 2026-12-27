@@ -1,11 +1,9 @@
 "use client"
 
-import { usePathname } from "next/navigation"
 import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import * as React from "react"
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import { type FieldError as RHFFieldError, type UseFormRegisterReturn } from "react-hook-form"
-import * as z from "zod"
 import { X, TriangleAlert } from "lucide-react"
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
@@ -14,34 +12,9 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
 import { Textarea } from "@/components/ui/textarea"
+import type { GatewayResult } from "@/data/types"
+import type { DiscoveredAuthorization } from "@/lib/gateway/client"
 import { httpsURL } from "@/lib/validation/https-url"
-
-const oauthDiscoveryResponseSchema = z.object({
-  oauth: z
-    .object({
-      issuer: z.string().optional(),
-      authorization_endpoint: z.string().optional(),
-      token_endpoint: z.string().optional(),
-      registration_endpoint: z.string().optional(),
-      resource: z.string().optional(),
-      location: z
-        .object({
-          header: z
-            .object({
-              name: z.string().optional(),
-              prefix: z.string().optional(),
-            })
-            .optional(),
-        })
-        .optional(),
-    })
-    .optional(),
-  default_scopes: z.array(z.string()).optional(),
-  supported_scopes: z.array(z.string()).optional(),
-})
-const oauthDiscoveryErrorSchema = z.object({
-  message: z.string(),
-})
 
 export const oauthMetadataFields = [
   { name: "issuer", label: "Issuer", placeholder: "https://issuer.example.com" },
@@ -98,13 +71,23 @@ export function useRequiredValidation<Field extends string>(
 
 const discoveryURLSchema = httpsURL("OAuth server URL")
 
+/** Discovery runs where the credential will be used, which can reach private servers. */
+export type OAuthDiscovery = {
+  /** Names the target, so results are never shared between targets. */
+  key: readonly (string | undefined)[]
+  discover: (
+    endpointURL: string,
+    signal: AbortSignal
+  ) => Promise<GatewayResult<DiscoveredAuthorization>>
+}
+
 export function useOAuthDiscovery(
   kind: "mcp" | "secret",
   trimmedEndpointURL: string,
   enabled: boolean,
+  { discover, key: target }: OAuthDiscovery,
   validate: () => Promise<boolean>
 ) {
-  const pathname = usePathname()
   const [dismissedDiscoveryWarningKey, setDismissedDiscoveryWarningKey] = React.useState<string>()
   const [discoveryURLOverride, setDiscoveryURLOverride] = React.useState<string>()
   const [hasTriggeredDiscovery, setHasTriggeredDiscovery] = React.useState(kind === "mcp")
@@ -115,29 +98,14 @@ export function useOAuthDiscovery(
   const active = enabled && hasTriggeredDiscovery && validEndpointURL
   const oauthQuery = useQuery(
     queryOptions({
-      queryKey: [kind, "oauth-discovery", pathname, discoveryURL],
+      queryKey: [kind, "oauth-discovery", ...target, discoveryURL],
       enabled: active && isCurrentDiscoveryTarget,
       staleTime: kind === "mcp" ? 300_000 : 0,
-      retry: kind === "mcp" ? false : undefined,
+      retry: false,
       queryFn: async ({ signal }) => {
-        const response = await fetch(
-          kind === "mcp" ? "/mcps/oauth/discovery" : `${pathname}/oauth/discovery`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ endpointUrl: discoveryURL }),
-            signal,
-          }
-        )
-        const payload = await response.json()
-        if (!response.ok) {
-          const fallback =
-            kind === "mcp"
-              ? "If the MCP server supports OAuth, enter its endpoints under Advanced."
-              : "OAuth discovery failed."
-          throw new Error(oauthDiscoveryErrorSchema.safeParse(payload).data?.message ?? fallback)
-        }
-        return { ...oauthDiscoveryResponseSchema.parse(payload), endpointURL: discoveryURL }
+        const { data, error } = await discover(discoveryURL, signal)
+        if (error) throw new Error(error.message)
+        return { ...data, endpointURL: discoveryURL }
       },
     })
   )

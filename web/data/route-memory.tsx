@@ -43,6 +43,8 @@ export async function RememberRoute() {
         organizationId: schema.organizations.id,
         workspaceId: schema.workspaces.id,
         route: sql<string>`${route}`.as("route"),
+        // A new row starts on Hosted. An existing choice is left out of the update below.
+        installationId: sql<string | null>`null::uuid`.as("installation_id"),
         updatedAt: sql<Date>`${visited}`.as("updated_at"),
       })
       .from(schema.organizations)

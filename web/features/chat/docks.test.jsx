@@ -8,8 +8,9 @@ function render(request) {
   )
 }
 
-test("deletion asks about the named item and offers only a one-time decision", () => {
+test("a destructive change asks about the named item and offers only a one-time decision", () => {
   for (const [action, label] of [
+    ["dashboard.update", "Update dashboard"],
     ["dashboard.delete", "Delete dashboard"],
     ["delete_workflow_schedule", "Delete schedule"],
     ["delete_workflows", "Delete workflow"],

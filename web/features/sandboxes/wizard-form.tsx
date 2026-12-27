@@ -1,4 +1,4 @@
-import { createSandboxFormSchema } from "@/lib/validation/sandbox"
+import { createPrivateSandboxFormSchema, createSandboxFormSchema } from "@/lib/validation/sandbox"
 import {
   type GuardrailAssignment,
   type SandboxInference,
@@ -30,6 +30,7 @@ export const nameHints = {
 
 export const identitySchema = createSandboxFormSchema.pick({ name: true })
 export const allowedHostsStepSchema = createSandboxFormSchema.pick({ allowedHosts: true })
+export const privateHostsStepSchema = createPrivateSandboxFormSchema.pick({ allowedHosts: true })
 export const packageStepSchema = z.object({
   packages: z.array(
     z.string({ error: "Package name is required" }).min(1, "Package name is required"),

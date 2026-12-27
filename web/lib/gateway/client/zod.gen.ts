@@ -80,6 +80,26 @@ export const zGuardrailConnectionInput = z.object({
   region: z.string().optional(),
 })
 
+export const zGuardrailSummary = z.object({
+  name: z.string(),
+  revision: z.string(),
+  state: z.string(),
+  confirmed_at: z.iso.datetime({ offset: true }),
+})
+
+export const zPrepareGuardrailConnectionCredentialRequest = z.object({
+  id: z.uuid(),
+  name: z
+    .string()
+    .max(63)
+    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/),
+  displayName: z.string().min(1).max(128),
+  description: z.string().max(2048).optional(),
+  provider: z.enum(["AccuKnox", "OpenAI", "Bedrock", "ModelArmor", "Webhook"]),
+  endpoint: z.string().max(2048).optional(),
+  region: z.string().max(64).optional(),
+})
+
 export const zGuardrailDiscoveredResource = z.object({
   id: z.string(),
   label: z.string(),
@@ -115,6 +135,16 @@ export const zAppPayload = z.object({
   tool_result: z.string(),
 })
 
+/**
+ * Why some captured content was not returned. Without a gap, a null value means that nothing was captured.
+ *
+ */
+export const zCapturedContentGap = z.object({
+  code: z.enum(["offline", "incompatible", "unavailable", "expired", "missing", "too_large"]),
+  message: z.string(),
+  synced_at: z.iso.datetime({ offset: true }).optional(),
+})
+
 export const zAppTraceChartPoint = z.object({
   time: z.iso.datetime({ offset: true }),
   count: z.coerce
@@ -129,6 +159,11 @@ export const zAppTraceChartPoint = z.object({
 
 export const zAppTraceChartResponse = z.object({
   points: z.array(zAppTraceChartPoint),
+})
+
+export const zDelegationOwner = z.object({
+  uid: z.string().min(1),
+  generation: z.int().gte(1).lte(9007199254740991),
 })
 
 export const zChatSessionKind = z.enum(["chat", "workflow_run"])
@@ -199,6 +234,20 @@ export const zChatInputState = z.enum([
   "removed",
 ])
 
+export const zRecentChatInput = z.object({
+  author: z.string(),
+  prompt: z.string(),
+  created_at: z.iso.datetime({ offset: true }),
+})
+
+export const zRemoteChatState = z.object({
+  connected: z.boolean(),
+  active: z.boolean(),
+  last_updated: z.iso.datetime({ offset: true }).optional(),
+  stopped_at: z.iso.datetime({ offset: true }).optional(),
+  recent_inputs: z.array(zRecentChatInput).optional(),
+})
+
 export const zChatInputUpdate = z.object({
   revision: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
     error: "Invalid value: Expected int64 to be <= 9223372036854775807",
@@ -222,6 +271,7 @@ export const zEventTrailResult = z.enum(["succeeded", "denied", "failed"])
 export const zEventTrailTargetType = z.enum([
   "organization",
   "organization_membership",
+  "cluster",
   "workspace",
   "role",
   "sandbox",
@@ -243,6 +293,7 @@ export const zEventTrailField = z.object({
     "member_id",
     "name",
     "provisioning_attempt",
+    "resource_id",
     "role",
     "slug",
     "state",
@@ -497,6 +548,7 @@ export const zListAppTracesResponse = z.object({
  * Content fields contain serialized JSON, including the JSON literal null for absent values.
  */
 export const zAppOperationResponse = z.object({
+  gap: zCapturedContentGap.optional(),
   span: zAppSpan,
   payload: zAppPayload,
   tool_error: z.string(),
@@ -597,9 +649,240 @@ export const zChatInputs = z.object({
   items: z.array(zChatInput),
   stopping: z.boolean(),
   steps_active: z.boolean(),
+  remote: zRemoteChatState.optional(),
+})
+
+/**
+ * Active means the worker joined with a verified identity. It does not mean that the worker is connected now.
+ *
+ */
+export const zClusterEnrollmentState = z.enum([
+  "pending",
+  "expired",
+  "active",
+  "disconnected",
+  "rejected",
+])
+
+/**
+ * cluster_in_use means the cluster belongs to another installation. wrong_cluster means the installation belongs to another cluster.
+ *
+ */
+export const zClusterEnrollmentRejection = z.enum(["cluster_in_use", "wrong_cluster"])
+
+export const zClusterEnrollment = z.object({
+  id: z.uuid(),
+  state: zClusterEnrollmentState,
+  rejection: zClusterEnrollmentRejection.optional(),
+  created_at: z.iso.datetime({ offset: true }),
+  expires_at: z.iso.datetime({ offset: true }),
+  confirmed_at: z.iso.datetime({ offset: true }).optional(),
+  retired_at: z.iso.datetime({ offset: true }).optional(),
+})
+
+/**
+ * Absent unless the cluster is being, or was, deleted or abandoned.
+ */
+export const zClusterRemoval = z.object({
+  state: z.enum(["pending", "deleted", "abandoned"]),
+  requested_at: z.iso.datetime({ offset: true }),
+  finished_at: z.iso.datetime({ offset: true }).optional(),
+  message: z.string().optional(),
+})
+
+/**
+ * What still depends on the cluster. Returned when reading one cluster.
+ */
+export const zClusterDependencies = z.object({
+  workspaces: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+  deleting_workspaces: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+  agents: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+  pending_credentials: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+  pending_changes: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+})
+
+export const zClusterEncryptionKey = z.object({
+  fingerprint: z.string(),
+  created_at: z.iso.datetime({ offset: true }),
+  approved_at: z.iso.datetime({ offset: true }).optional(),
+  approved_by: zResourceActor.optional(),
+})
+
+/**
+ * Public keys that encrypt credentials for this cluster. Absent until it first connects.
+ */
+export const zClusterEncryptionKeys = z.object({
+  active: zClusterEncryptionKey.optional(),
+  pending: zClusterEncryptionKey.optional(),
+})
+
+export const zClusterEncryptionKeyRequest = z.object({
+  fingerprint: z.string().length(43),
+})
+
+export const zClusterCheck = z.object({
+  name: z.string(),
+  ready: z.boolean(),
+  message: z.string(),
+})
+
+export const zClusterReadiness = z.object({
+  state: z.enum(["ready", "not_ready", "unknown"]),
+  observed_at: z.iso.datetime({ offset: true }).optional(),
+  checks: z.array(zClusterCheck),
+})
+
+export const zClusterFeature = z.object({
+  name: z.string(),
+  label: z.string(),
+  state: z.enum(["available", "incompatible", "unknown"]),
+  guidance: z.string().optional(),
+})
+
+/**
+ * The worker's connection, with the readiness and features it last confirmed. They remain while the cluster is disconnected.
+ *
+ */
+export const zClusterConnection = z.object({
+  state: z.enum(["never_connected", "connected", "disconnected", "incompatible"]),
+  last_contact_at: z.iso.datetime({ offset: true }).optional(),
+  worker_version: z.string().optional(),
+  guidance: z.string().optional(),
+  update_notice: z.string().optional(),
+  readiness: zClusterReadiness,
+  features: z.array(zClusterFeature),
+})
+
+/**
+ * Whether new work can be placed on the cluster now.
+ */
+export const zClusterAvailability = z.object({
+  state: z.enum(["available", "full", "unavailable"]),
+  code: z
+    .enum([
+      "not_joined",
+      "disconnected",
+      "offline",
+      "incompatible",
+      "not_ready",
+      "agents",
+      "removed",
+    ])
+    .optional(),
+  message: z.string().optional(),
+})
+
+export const zClusterUsage = z.object({
+  limit: z.number(),
+  used: z.number(),
+})
+
+export const zClusterExhaustedLimit = z.object({
+  code: z.enum(["agents", "step_cpu", "step_memory", "subagent_steps", "script_steps"]),
+  message: z.string(),
+})
+
+/**
+ * The latest health of the place a Workspace runs. Each event replaces the one before it. Every member sees the same cause.
+ *
+ */
+export const zWatchWorkspaceHealthEvent = z.object({
+  placement: z.string(),
+  availability: zClusterAvailability,
+  confirmed_at: z.iso.datetime({ offset: true }).optional(),
+  unavailable_features: z.array(zClusterFeature),
+  capacity_confirmed_at: z.iso.datetime({ offset: true }).optional(),
+  exhausted: z.array(zClusterExhaustedLimit),
+})
+
+/**
+ * Limits set in the cluster's Helm values and what is taken out of them. Kept after the cluster disconnects.
+ *
+ */
+export const zClusterCapacity = z.object({
+  observed_at: z.iso.datetime({ offset: true }),
+  agents: z.object({
+    limit: z.int(),
+    allocated: z.int(),
+    awake: z.int(),
+  }),
+  steps: z.object({
+    running: z.int(),
+    queued: z.int(),
+    cpu: zClusterUsage,
+    memory: zClusterUsage,
+    subagents: zClusterUsage,
+    scripts: zClusterUsage,
+  }),
+  exhausted: z.array(zClusterExhaustedLimit),
+})
+
+export const zCluster = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  created_at: z.iso.datetime({ offset: true }),
+  placement_enabled: z.boolean(),
+  joined: z.boolean(),
+  enrollment: zClusterEnrollment.optional(),
+  connection: zClusterConnection,
+  availability: zClusterAvailability,
+  capacity: zClusterCapacity.optional(),
+  encryption_key: zClusterEncryptionKeys.optional(),
+  removal: zClusterRemoval.optional(),
+  dependencies: zClusterDependencies.optional(),
+})
+
+export const zListClustersResponse = z.object({
+  clusters: z.array(zCluster),
+})
+
+export const zWatchClustersEvent = z.object({
+  snapshot: z.boolean(),
+  clusters: z.array(zCluster),
+})
+
+export const zCreateClusterEnrollmentResponse = z.object({
+  cluster: zCluster,
+  invitation: z.string(),
 })
 
 export const zTenant = z.object({
+  byoc_enabled: z.boolean(),
   allow_claude_subscription: z.boolean().optional(),
   guardrail_connection_capabilities: zResourceCapabilities,
   guardrail_policy_capabilities: zResourceCapabilities,
@@ -639,6 +922,8 @@ export const zWorkspaceCapabilities = z.object({
 })
 
 export const zWorkspace = z.object({
+  installation_id: z.uuid().optional(),
+  placement: z.string(),
   type: zWorkspaceType,
   id: z.string(),
   name: z.string(),
@@ -682,6 +967,7 @@ export const zSelectedOrganizationResources = z.object({
 })
 
 export const zCreateWorkspaceRequest = z.object({
+  installation_id: z.uuid().optional(),
   type: zWorkspaceType.optional(),
   name: z
     .string()
@@ -697,7 +983,14 @@ export const zInheritedResourceConsumer = z.object({
   name: z.string(),
 })
 
-export const zResourceLifecycle = z.enum(["Accepted", "Ready", "NotReady", "Degraded", "Error"])
+export const zResourceLifecycle = z.enum([
+  "Accepted",
+  "Ready",
+  "NotReady",
+  "Degraded",
+  "Error",
+  "Unknown",
+])
 
 export const zWorkspaceInheritedResource = z.object({
   name: z.string(),
@@ -706,11 +999,14 @@ export const zWorkspaceInheritedResource = z.object({
   selected: z.boolean(),
   consumers: z.array(zInheritedResourceConsumer),
   disabled_reason: z.string().optional(),
+  display_name: z.string().optional(),
+  pending: z.boolean().optional(),
 })
 
 export const zListWorkspaceInheritedResourcesResponse = z.object({
   resource_type: zInheritedResourceType,
   resources: z.array(zWorkspaceInheritedResource),
+  unavailable: z.string().optional(),
 })
 
 export const zReplaceWorkspaceInheritedResourcesRequest = z.object({
@@ -772,20 +1068,6 @@ export const zChatSessionPreference = z.object({
 
 export const zResourceScope = z.enum(["Organisation", "Workspace"])
 
-export const zGuardrailConnection = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  description: z.string(),
-  provider: z.enum(["AccuKnox", "OpenAI", "Bedrock", "ModelArmor", "Webhook"]),
-  endpoint: z.string(),
-  region: z.string(),
-  scope: zResourceScope,
-  credentialsConfigured: z.boolean(),
-  canModify: z.boolean(),
-  canDelete: z.boolean(),
-  status: zGuardrailStatus,
-})
-
 export const zGuardrailResourceDiscoveryInput = z.object({
   scope: zResourceScope,
   kind: z.enum(["guardrails", "versions", "projects", "locations", "templates"]),
@@ -795,6 +1077,7 @@ export const zGuardrailResourceDiscoveryInput = z.object({
 })
 
 export const zDelegationMcp = z.object({
+  owner: zDelegationOwner.optional(),
   id: z.string().min(1),
   workspace_id: z.string().min(1),
   scope: zResourceScope,
@@ -889,6 +1172,7 @@ export const zGuardrailPolicy = z.object({
   canModify: z.boolean(),
   canDelete: z.boolean(),
   status: zGuardrailStatus,
+  revision: z.string(),
 })
 
 export const zGuardrailEffectiveInput = z.object({
@@ -908,6 +1192,7 @@ export const zGuardrailEffectiveCheck = z.object({
 export const zGuardrailEffective = z.object({
   revision: z.string(),
   checks: z.array(zGuardrailEffectiveCheck),
+  applied: z.boolean(),
 })
 
 export const zMascotBreed = z.enum(["mochi", "ziglet", "slinky", "mallow", "pip", "pi"])
@@ -1284,6 +1569,11 @@ export const zWorkflowRunNodePhase = z.enum([
 
 export const zWorkflowRunNodePatchPhase = z.enum(["Skipped", "Running", "Succeeded", "Failed"])
 
+/**
+ * Delivery to the original conversation, independent of the execution outcome.
+ */
+export const zWorkflowDeliveryStatus = z.enum(["Pending", "Enqueued", "Undeliverable", "Quiet"])
+
 export const zWorkflowRunStatus = z.enum([
   "Pending",
   "Running",
@@ -1518,6 +1808,13 @@ export const zReceiveStepsResponse = z.object({
   notified: z.array(zStepId),
 })
 
+export const zSkillState = z.object({
+  name: zSkillName,
+  revision: z.string(),
+  state: z.string(),
+  confirmed_at: z.iso.datetime({ offset: true }),
+})
+
 export const zToolName = z
   .string()
   .min(1)
@@ -1547,6 +1844,15 @@ export const zAgentTool = z.object({
 export const zWriteAgentToolRequest = z.object({
   resource_version: z.string().min(1),
   tool: zAgentTool,
+})
+
+/**
+ * Why the usage is not current. A monitoring gap says nothing about whether the agent or its cluster works.
+ *
+ */
+export const zAgentComputeGap = z.object({
+  code: z.enum(["offline", "incompatible", "not_configured", "unavailable"]),
+  message: z.string(),
 })
 
 export const zAgentComputePoint = z.object({
@@ -1635,6 +1941,7 @@ export const zListAgentAccessTargetsResponse = z.object({
 })
 
 export const zSkill = z.object({
+  revision: z.string(),
   name: zSkillName,
   scope: zResourceScope,
   created_by: zResourceActor,
@@ -1673,6 +1980,7 @@ export const zListMutableSkillsResponse = z.object({
 
 export const zImmutableSkillSummary = zSkillFileSummary.and(
   z.object({
+    revision: z.string(),
     description: z.string(),
     created_by: zResourceActor,
     last_modified_by: zResourceActor,
@@ -1689,6 +1997,7 @@ export const zImmutableSkillSummary = zSkillFileSummary.and(
 
 export const zListImmutableSkillSummariesResponse = z.object({
   skills: z.array(zImmutableSkillSummary),
+  summaries: z.array(zSkillState).optional(),
   next_page_token: z.string(),
 })
 
@@ -1794,6 +2103,8 @@ export const zAgentTools = z.object({
 })
 
 export const zAgentCompute = z.object({
+  observed_at: z.iso.datetime({ offset: true }).optional(),
+  gap: zAgentComputeGap.optional(),
   status: zAgentStatus,
   points: z.array(zAgentComputePoint),
 })
@@ -1802,6 +2113,27 @@ export const zAgentCompute = z.object({
  * How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting it. Present only while the status is WAKING.
  */
 export const zAgentWakeStage = z.enum(["SCHEDULING", "LOADING", "STARTING"])
+
+/**
+ * A later publication or deletion that did not take effect, or not yet.
+ */
+export const zWorkflowChange = z.object({
+  revision: z.uuid(),
+  action: z.enum(["publish", "delete"]),
+  state: z.enum(["pending", "rejected"]),
+  actor: zResourceActor,
+  at: z.iso.datetime({ offset: true }),
+})
+
+/**
+ * How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+ *
+ */
+export const zWorkflowPublication = z.object({
+  active_revision: z.uuid().optional(),
+  published_at: z.iso.datetime({ offset: true }).optional(),
+  change: zWorkflowChange.optional(),
+})
 
 export const zWorkflowLock = z.object({
   locked: z.boolean(),
@@ -1908,13 +2240,18 @@ export const zWorkflowRunSummary = z.object({
   workflow_name: zWorkflowName,
   trigger_type: zWorkflowRunTriggerType,
   schedule_name: zWorkflowScheduleName.optional(),
+  scheduled_for: z.iso.datetime({ offset: true }).optional(),
   webhook_api_key_id: zApiKeyId.optional(),
   stage_counts: zWorkflowRunStageCounts,
   timeout_seconds: z.int().gte(0).lte(604800),
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
+  delivery_status: zWorkflowDeliveryStatus.optional(),
   message: z.string(),
   quiet: z.boolean().optional(),
+  revision: z.string().optional(),
+  observed_at: z.iso.datetime({ offset: true }).optional(),
+  stop_requested: z.enum(["cancel", "delete"]).optional(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),
   completed_at: z.iso.datetime({ offset: true }).optional(),
@@ -1951,12 +2288,22 @@ export const zListWorkflowWebhookTriggersResponse = z.object({
   next_page_token: z.string(),
 })
 
+/**
+ * A requested change the schedule's cluster has not confirmed. Until then the schedule keeps running as last confirmed.
+ *
+ */
+export const zWorkflowSchedulePendingChange = z.object({
+  action: z.enum(["create", "edit", "suspend", "delete"]),
+  requested_at: z.iso.datetime({ offset: true }),
+})
+
 export const zWorkflowSummary = z.object({
   lock: zWorkflowLock,
   workflow_name: zWorkflowName,
   title: z.string(),
   summary: z.string(),
   updated_at: z.iso.datetime({ offset: true }),
+  publication: zWorkflowPublication.optional(),
 })
 
 export const zWorkspaceWorkflow = z.object({
@@ -2060,8 +2407,11 @@ export const zAgent = z.object({
   created_at: z.iso.datetime({ offset: true }),
   modified_at: z.iso.datetime({ offset: true }),
   skills: z.array(zResourceReference),
+  revision: z.string().optional(),
+  observed_at: z.iso.datetime({ offset: true }).optional(),
   status: zAgentStatus,
   status_since: z.iso.datetime({ offset: true }).optional(),
+  status_message: z.string().optional(),
   wake_stage: zAgentWakeStage.optional(),
   capabilities: zAgentCapabilities,
 })
@@ -2186,6 +2536,7 @@ export const zSpanDetail = zSpan
  * Captured native activity with serialized JSON payloads for display without numeric precision loss.
  */
 export const zSpanRecording = z.object({
+  gap: zCapturedContentGap.optional(),
   span: zSpan,
   payload: zAppPayload,
   tool_error: z.string(),
@@ -2267,6 +2618,34 @@ export const zMcpGraphResponse = z.object({
   edges: z.array(zMcpGraphEdge),
 })
 
+export const zObservabilityGapInterval = z.object({
+  started_at: z.iso.datetime({ offset: true }),
+  ended_at: z.iso.datetime({ offset: true }),
+  dropped: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+})
+
+/**
+ * Activity in the requested range that a cluster had no room to keep.
+ */
+export const zObservabilityGap = z.object({
+  dropped: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+  intervals: z.array(zObservabilityGapInterval).max(5),
+})
+
 export const zProcessObservabilityEvent = z.object({
   id: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
     error: "Invalid value: Expected int64 to be <= 9223372036854775807",
@@ -2283,6 +2662,7 @@ export const zProcessObservabilityEvent = z.object({
 export const zListProcessObservabilityResponse = z.object({
   events: z.array(zProcessObservabilityEvent),
   next_page_token: z.string(),
+  gap: zObservabilityGap.optional(),
 })
 
 export const zProcessObservabilityEventAggregated = z.object({
@@ -2300,6 +2680,7 @@ export const zProcessObservabilityEventAggregated = z.object({
 export const zListProcessObservabilitySummaryResponse = z.object({
   events: z.array(zProcessObservabilityEventAggregated),
   next_page_token: z.string(),
+  gap: zObservabilityGap.optional(),
 })
 
 export const zFileObservabilityEvent = z.object({
@@ -2318,6 +2699,7 @@ export const zFileObservabilityEvent = z.object({
 export const zListFileObservabilityResponse = z.object({
   events: z.array(zFileObservabilityEvent),
   next_page_token: z.string(),
+  gap: zObservabilityGap.optional(),
 })
 
 export const zFileObservabilityEventAggregated = z.object({
@@ -2335,6 +2717,7 @@ export const zFileObservabilityEventAggregated = z.object({
 export const zListFileObservabilitySummaryResponse = z.object({
   events: z.array(zFileObservabilityEventAggregated),
   next_page_token: z.string(),
+  gap: zObservabilityGap.optional(),
 })
 
 export const zNetworkObservabilityEvent = z.object({
@@ -2356,6 +2739,7 @@ export const zNetworkObservabilityEvent = z.object({
 export const zListNetworkObservabilityResponse = z.object({
   events: z.array(zNetworkObservabilityEvent),
   next_page_token: z.string(),
+  gap: zObservabilityGap.optional(),
 })
 
 export const zNetworkObservabilityEventAggregated = z.object({
@@ -2376,6 +2760,7 @@ export const zNetworkObservabilityEventAggregated = z.object({
 export const zListNetworkObservabilitySummaryResponse = z.object({
   events: z.array(zNetworkObservabilityEventAggregated),
   next_page_token: z.string(),
+  gap: zObservabilityGap.optional(),
 })
 
 export const zWatchAgentsRequest = z.object({
@@ -2473,6 +2858,9 @@ export const zWorkflowSchedule = z.object({
   failed_runs_history_limit: z.int().gte(1).lte(10),
   created_at: z.iso.datetime({ offset: true }),
   next_run_at: z.iso.datetime({ offset: true }).optional(),
+  revision: z.string().optional(),
+  observed_at: z.iso.datetime({ offset: true }).optional(),
+  pending_change: zWorkflowSchedulePendingChange.optional(),
 })
 
 export const zListWorkflowSchedulesResponse = z.object({
@@ -2498,12 +2886,14 @@ export const zWorkflowRunDetail = z.object({
   workflow_name: zWorkflowName,
   trigger_type: zWorkflowRunTriggerType,
   schedule_name: zWorkflowScheduleName.optional(),
+  scheduled_for: z.iso.datetime({ offset: true }).optional(),
   webhook_api_key_id: zApiKeyId.optional(),
   stage_counts: zWorkflowRunStageCounts,
   inputs: zJsonValue,
   timeout_seconds: z.int().gte(0).lte(604800),
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
+  delivery_status: zWorkflowDeliveryStatus.optional(),
   message: z.string(),
   canceled_by: zResourceActor.optional(),
   session_id: z.string().optional(),
@@ -2517,6 +2907,9 @@ export const zWorkflowRunDetail = z.object({
     })
     .optional(),
   orchestrator_tokens_pending: z.boolean().optional(),
+  revision: z.string().optional(),
+  observed_at: z.iso.datetime({ offset: true }).optional(),
+  stop_requested: z.enum(["cancel", "delete"]).optional(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),
   completed_at: z.iso.datetime({ offset: true }).optional(),
@@ -2599,6 +2992,7 @@ export const zWorkflow = z.object({
   summary: z.string(),
   inputs: zWorkflowInputs.optional(),
   arbitrary_json: zWorkflowArbitraryJson.optional(),
+  publication: zWorkflowPublication.optional(),
   nodes: z.array(zWorkflowNode),
   edges: z.array(zWorkflowEdge),
   created_at: z.iso.datetime({ offset: true }),
@@ -2615,6 +3009,7 @@ export const zSpanPayload = z.object({
 export const zSpanDetailResponse = z.object({
   span: zSpan,
   payload: zSpanPayload,
+  gap: zCapturedContentGap.optional(),
 })
 
 export const zWatchWorkflowRunsEvent = z.object({
@@ -2683,6 +3078,82 @@ export const zCreateSecretRequest = z.object({
     .optional(),
 })
 
+export const zCredentialPurpose = z.enum(["create", "replace"])
+
+export const zPrepareSecretCredentialRequest = z.object({
+  id: z.uuid(),
+  purpose: zCredentialPurpose,
+  key: zSecretKey,
+  hosts: z.array(zSecretHost).min(1).max(100).optional(),
+  expected_revision: z.uuid().optional(),
+  update_sandbox: z.boolean().optional(),
+})
+
+export const zSubmitCredentialRequest = z.object({
+  envelope: z
+    .string()
+    .min(1)
+    .max(1048576)
+    .regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/),
+})
+
+/**
+ * Queued values are encrypted in AgentZ. Stored values are in the cluster but not in use. The resource's own status reports whether an active value works.
+ *
+ */
+export const zCredentialState = z.enum([
+  "prepared",
+  "queued",
+  "stored",
+  "active",
+  "replaced",
+  "canceling",
+  "canceled",
+  "removing",
+  "removed",
+  "abandoned",
+])
+
+/**
+ * Stops delivery until the credential is canceled.
+ */
+export const zCredentialProblem = z.enum([
+  "invalid_envelope",
+  "invalid_credential",
+  "key_unavailable",
+  "resource_gone",
+  "conflict",
+  "access_withdrawn",
+])
+
+export const zCredential = z.object({
+  id: z.uuid(),
+  purpose: zCredentialPurpose,
+  state: zCredentialState,
+  problem: zCredentialProblem.optional(),
+  message: z.string(),
+  can_cancel: z.boolean(),
+  submitted_at: z.iso.datetime({ offset: true }).optional(),
+  stored_at: z.iso.datetime({ offset: true }).optional(),
+  activated_at: z.iso.datetime({ offset: true }).optional(),
+})
+
+export const zGuardrailConnection = z.object({
+  name: z.string(),
+  displayName: z.string(),
+  description: z.string(),
+  provider: z.enum(["AccuKnox", "OpenAI", "Bedrock", "ModelArmor", "Webhook"]),
+  endpoint: z.string(),
+  region: z.string(),
+  scope: zResourceScope,
+  credentialsConfigured: z.boolean(),
+  canModify: z.boolean(),
+  canDelete: z.boolean(),
+  status: zGuardrailStatus,
+  revision: z.string(),
+  credential: zCredential.optional(),
+})
+
 export const zSecretListItem = z.object({
   key: zSecretKey,
   created_by: zResourceActor,
@@ -2696,11 +3167,21 @@ export const zSecretListItem = z.object({
   created_at: z.iso.datetime({ offset: true }),
   last_refresh_time: z.iso.datetime({ offset: true }).optional(),
   token_expiry_time: z.iso.datetime({ offset: true }).optional(),
+  credential: zCredential.optional(),
 })
 
 export const zSecretWarning = z.object({
   code: z.enum(["InheritedSandboxNotUpdated"]),
   message: z.string(),
+})
+
+export const zPreparedCredential = z.object({
+  id: z.uuid(),
+  descriptor: z.string(),
+  encryption_key: zJsonObject,
+  fingerprint: z.string(),
+  cluster_name: z.string(),
+  warning: zSecretWarning.optional(),
 })
 
 export const zPutSecretsResponse = z.object({
@@ -2731,6 +3212,13 @@ export const zWatchSecretsEvent = z.object({
 export const zSandboxEnvironment = z.object({
   state: z.enum(["building", "ready", "failed"]),
   message: z.string(),
+})
+
+export const zSandboxSummary = z.object({
+  name: zSandboxName,
+  revision: z.string(),
+  state: z.string(),
+  confirmed_at: z.iso.datetime({ offset: true }),
 })
 
 export const zSandboxInferenceModelRef = z.object({
@@ -2811,6 +3299,7 @@ export const zInferenceModel = z.object({
 })
 
 export const zDelegationModel = z.object({
+  owner: zDelegationOwner.optional(),
   provider_kind: zInferenceProviderKind.optional(),
   model_info: zInferenceModel.optional(),
   api_compatibility: z.array(zDelegationApiCompatibility).optional(),
@@ -2939,22 +3428,95 @@ export const zInferenceProviderAzureCredentials = z.object({
   client_secret: z.string().max(49152).optional(),
 })
 
-export const zInferenceProviderOAuthCredentials = z.object({
-  access_token: z.string().min(1).max(49152),
-  refresh_token: z.string().min(1).max(49152).optional(),
-  id_token: z.string().min(1).max(49152).optional(),
-  expires_at: z.iso.datetime({ offset: true }).optional(),
+export const zSubscriptionKind = z.enum(["OpenAICodex", "ClaudeSubscription"])
+
+export const zStartInferenceProviderAuthorizationRequest = z.object({
+  id: z.uuid(),
+  kind: zSubscriptionKind,
 })
 
-export const zCreateInferenceProviderOAuthTicketRequest = z.object({
-  resource_version: z.string().min(1).optional(),
-  kind: z.enum(["OpenAICodex", "ClaudeSubscription"]),
+export const zStartInferenceProviderReauthorizationRequest = z.object({
+  id: z.uuid(),
+  kind: zSubscriptionKind,
+  resource_version: z.string().min(1),
+})
+
+/**
+ * The web app's OAuth callback address, at one of its allowed origins.
+ */
+export const zAuthorizationRedirectUrl = z.url().max(2048)
+
+/**
+ * An OAuth client that was registered by hand. Hosted takes its values here. For a customer cluster send an empty object, then encrypt client_id and client_secret with the returned key.
+ *
+ */
+export const zAuthorizationClient = z.object({
+  client_id: z.string().min(1).max(4096).optional(),
+})
+
+export const zStartMcpConnectionReauthorizationRequest = z.object({
+  id: z.uuid(),
+  revision: z.string().min(1),
+  client: zAuthorizationClient.optional(),
+  redirect_url: zAuthorizationRedirectUrl,
+})
+
+export const zOAuthSettings = z.object({
+  issuer: z.string().max(2048).optional(),
+  authorization_endpoint: z.string().max(2048).optional(),
+  token_endpoint: z.string().max(2048).optional(),
+  registration_endpoint: z.string().max(2048).optional(),
+  resource: z.string().max(2048).optional(),
+  scopes: z.array(z.string().min(1).max(512)).max(100).optional(),
+})
+
+export const zStartSecretAuthorizationRequest = z.object({
+  id: z.uuid(),
+  key: zSecretKey,
+  hosts: z.array(zSecretHost).min(1).max(100),
+  provider: z.string().min(1).optional(),
+  endpoint_url: z.url().max(2048),
+  auth: zOAuthSettings,
+  client: zAuthorizationClient.optional(),
+  update_sandbox: z.boolean().optional(),
+  redirect_url: zAuthorizationRedirectUrl,
+})
+
+export const zDiscoverAuthorizationRequest = z.object({
+  endpoint_url: z.url().max(2048),
+})
+
+export const zDiscoveredAuthorization = z.object({
+  oauth: zOAuthSettings,
+  supported_scopes: z.array(z.string()),
+})
+
+export const zCompleteAuthorizationRequest = z.object({
+  state: z.string().min(1).max(256),
+  issuer: z.string().max(2048).optional(),
+  error: z.string().min(1).max(256).optional(),
+})
+
+/**
+ * client_required waits for an encrypted client. failed is final, so start again.
+ *
+ */
+export const zAuthorizationState = z.enum(["client_required", "waiting", "completed", "failed"])
+
+export const zAuthorizationChallenge = z.object({
+  url: z.url(),
+  user_code: z.string().optional(),
+  interval_seconds: z
+    .int()
+    .min(-2147483648, { error: "Invalid value: Expected int32 to be >= -2147483648" })
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" })
+    .optional(),
 })
 
 export const zInferenceProviderReadFields = z.object({
   catalog_provider: z.string().min(1).max(128),
   display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
+  models: z.array(zInferenceModel).min(0).max(500),
 })
 
 export const zOpenAiInferenceProviderWrite = z.object({
@@ -3022,7 +3584,7 @@ export const zAzureInferenceProviderWrite = z.object({
 export const zOpenAiCompatibleInferenceProviderWrite = z.object({
   catalog_provider: z.string().min(1).max(128),
   display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
+  models: z.array(zInferenceModel).min(0).max(500),
   kind: z.enum(["OpenAICompatible"]),
   openai_compatible: zCompatibleProviderConfig,
 })
@@ -3030,7 +3592,7 @@ export const zOpenAiCompatibleInferenceProviderWrite = z.object({
 export const zAnthropicCompatibleInferenceProviderWrite = z.object({
   catalog_provider: z.string().min(1).max(128),
   display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
+  models: z.array(zInferenceModel).min(0).max(500),
   kind: z.enum(["AnthropicCompatible"]),
   anthropic_compatible: zCompatibleProviderConfig,
 })
@@ -3109,12 +3671,19 @@ export const zInferenceProviderReadDiscriminator = z.discriminatedUnion("kind", 
   zAnthropicCompatibleInferenceProviderRead.extend({ kind: z.literal("AnthropicCompatible") }),
 ])
 
+export const zPrepareInferenceProviderCredentialRequest = z.object({
+  id: z.uuid(),
+  resource_version: z.string().optional(),
+  provider: zInferenceProviderWriteDiscriminator,
+})
+
 export const zCreateInferenceProviderRequest = z.object({
   provider: zInferenceProviderWriteDiscriminator,
-  oauth_ticket: z.string().min(1).max(256).optional(),
+  oauth_ticket: z.uuid().optional(),
 })
 
 export const zUpdateInferenceProviderRequest = z.object({
+  oauth_ticket: z.uuid().optional(),
   resource_version: z.string().min(1),
   provider: zInferenceProviderWriteDiscriminator,
 })
@@ -3135,6 +3704,7 @@ export const zInferenceProvider = zInferenceProviderReadFields
       created_by: zResourceActor,
       last_modified_by: zResourceActor,
       resource_version: z.string(),
+      credential: zCredential.optional(),
       state: z.enum(["Accepted", "Ready", "Degraded"]),
       conditions: z.array(zInferenceProviderCondition),
       model_count: z.int().gte(0),
@@ -3272,11 +3842,16 @@ export const zInferenceModelSuggestion = zInferenceModel.and(
 
 export const zInferenceModelSuggestionsProvenance = z.enum(["live", "cache", "snapshot"])
 
-export const zCreateInferenceProviderOAuthTicketResponse = z.object({
-  ticket: z.string().min(1).max(256),
-  expires_at: z.iso.datetime({ offset: true }),
-  models: z.array(zInferenceModelSuggestion).max(500),
-  provenance: zInferenceModelSuggestionsProvenance,
+export const zAuthorization = z.object({
+  id: z.uuid(),
+  state: zAuthorizationState,
+  message: z.string(),
+  challenge: zAuthorizationChallenge.optional(),
+  prepared: zPreparedCredential.optional(),
+  credential: zCredential.optional(),
+  models: z.array(zInferenceModelSuggestion).max(500).optional(),
+  provenance: zInferenceModelSuggestionsProvenance.optional(),
+  warning: zSecretWarning.optional(),
 })
 
 export const zInferenceModelSuggestions = z.object({
@@ -3296,6 +3871,8 @@ export const zMcpConnectionRef = z.object({
 })
 
 export const zSandbox = z.object({
+  revision: z.string(),
+  state: z.enum(["saved", "applying", "ready", "failed"]),
   guardrails: zGuardrailAssignment.optional(),
   name: zSandboxName,
   scope: zResourceScope,
@@ -3330,6 +3907,7 @@ export const zSandbox = z.object({
 })
 
 export const zListSandboxesResponse = z.object({
+  summaries: z.array(zSandboxSummary).optional(),
   sandboxes: z.array(zSandbox),
   next_page_token: z.string(),
 })
@@ -3401,6 +3979,15 @@ export const zMcpConnectionOAuthAuth = z.object({
   location: zMcpConnectionAuthLocation.optional(),
 })
 
+export const zStartMcpConnectionAuthorizationRequest = z.object({
+  id: z.uuid(),
+  name: zMcpConnectionName,
+  endpoint: zMcpConnectionEndpoint,
+  auth: zMcpConnectionOAuthAuth,
+  client: zAuthorizationClient.optional(),
+  redirect_url: zAuthorizationRedirectUrl,
+})
+
 export const zMcpConnectionAuth = z.object({
   bearer: zMcpConnectionBearerAuth.optional(),
   oauth: zMcpConnectionOAuthAuth.optional(),
@@ -3409,6 +3996,7 @@ export const zMcpConnectionAuth = z.object({
 export const zMcpConnectionReason = z.enum([
   "Ready",
   "ProbePending",
+  "CredentialPending",
   "Unreachable",
   "InvalidCredentials",
   "ProtocolError",
@@ -3418,7 +4006,8 @@ export const zMcpConnectionReason = z.enum([
 export const zMcpConnectionLifecycle = z.enum(["Accepted", "Ready", "Error"])
 
 export const zMcpConnectionDetail = z.object({
-  resource_version: z.string(),
+  revision: z.string(),
+  credential: zCredential.optional(),
   can_reauthenticate: z.boolean(),
   can_delete: z.boolean(),
   name: zMcpConnectionName,
@@ -3436,6 +4025,8 @@ export const zMcpConnectionDetail = z.object({
 })
 
 export const zMcpConnectionSummary = z.object({
+  revision: z.string(),
+  credential: zCredential.optional(),
   can_delete: z.boolean(),
   name: zMcpConnectionName,
   scope: zResourceScope,
@@ -3453,17 +4044,36 @@ export const zMcpConnectionSummary = z.object({
   }),
 })
 
-export const zListMcpConnectionsResponse = z.object({
-  mcp_connections: z.array(zMcpConnectionSummary),
-  next_page_token: z.string(),
-})
-
 export const zWatchMcpConnectionsRequest = z.object({
   connections: z.array(zResourceReference).optional(),
 })
 
 export const zWatchMcpConnectionsEvent = z.object({
   mcp_connections: z.array(zMcpConnectionSummary),
+})
+
+export const zMcpConnectionConfirmation = z.object({
+  name: zMcpConnectionName,
+  state: zMcpConnectionLifecycle,
+  confirmed_at: z.iso.datetime({ offset: true }),
+})
+
+export const zListMcpConnectionsResponse = z.object({
+  summaries: z.array(zMcpConnectionConfirmation).optional(),
+  mcp_connections: z.array(zMcpConnectionSummary),
+  next_page_token: z.string(),
+})
+
+export const zPrepareMcpConnectionCredentialRequest = z.object({
+  id: z.uuid(),
+  name: zMcpConnectionName,
+  endpoint: zMcpConnectionEndpoint,
+  auth: zMcpConnectionBearerAuth,
+})
+
+export const zPrepareMcpConnectionReplacementRequest = z.object({
+  id: z.uuid(),
+  expected_revision: z.uuid(),
 })
 
 export const zMcpConnectionBearerCredentials = z.object({
@@ -3593,6 +4203,7 @@ export const zDashboardWidget = zDashboardWidgetDefinition.and(
 )
 
 export const zDashboard = z.object({
+  revision: z.uuid(),
   name: zDashboardName,
   title: z.string().min(1).max(80),
   agent_name: zAgentName,
@@ -4234,6 +4845,7 @@ export const zGuardrailEvent = z.object({
   evaluation: zGuardrailRuntimeEvaluation,
   trace_source: zGuardrailTraceSource.optional(),
   request_body: z.string().optional(),
+  request_gap: zCapturedContentGap.optional(),
 })
 
 export const zListGuardrailEventsResponse = z.object({
@@ -4794,10 +5406,48 @@ export const zWorkflowRunInputsWritable = zJsonValueWritable
 
 export const zJsonObjectWritable = z.record(z.string(), zJsonValueWritable)
 
-export const zCreateInferenceProviderOAuthTicketRequestWritable = z.object({
-  resource_version: z.string().min(1).optional(),
-  kind: z.enum(["OpenAICodex", "ClaudeSubscription"]),
-  credentials: zInferenceProviderOAuthCredentials,
+/**
+ * An OAuth client that was registered by hand. Hosted takes its values here. For a customer cluster send an empty object, then encrypt client_id and client_secret with the returned key.
+ *
+ */
+export const zAuthorizationClientWritable = z.object({
+  client_id: z.string().min(1).max(4096).optional(),
+  client_secret: z.string().min(1).max(4096).optional(),
+})
+
+export const zStartMcpConnectionAuthorizationRequestWritable = z.object({
+  id: z.uuid(),
+  name: zMcpConnectionName,
+  endpoint: zMcpConnectionEndpoint,
+  auth: zMcpConnectionOAuthAuth,
+  client: zAuthorizationClientWritable.optional(),
+  redirect_url: zAuthorizationRedirectUrl,
+})
+
+export const zStartMcpConnectionReauthorizationRequestWritable = z.object({
+  id: z.uuid(),
+  revision: z.string().min(1),
+  client: zAuthorizationClientWritable.optional(),
+  redirect_url: zAuthorizationRedirectUrl,
+})
+
+export const zStartSecretAuthorizationRequestWritable = z.object({
+  id: z.uuid(),
+  key: zSecretKey,
+  hosts: z.array(zSecretHost).min(1).max(100),
+  provider: z.string().min(1).optional(),
+  endpoint_url: z.url().max(2048),
+  auth: zOAuthSettings,
+  client: zAuthorizationClientWritable.optional(),
+  update_sandbox: z.boolean().optional(),
+  redirect_url: zAuthorizationRedirectUrl,
+})
+
+export const zCompleteAuthorizationRequestWritable = z.object({
+  state: z.string().min(1).max(256),
+  code: z.string().min(1).max(8192).optional(),
+  issuer: z.string().max(2048).optional(),
+  error: z.string().min(1).max(256).optional(),
 })
 
 export const zOpenAiInferenceProviderWriteWritable = z.object({
@@ -4857,7 +5507,7 @@ export const zAzureInferenceProviderWriteWritable = z.object({
 export const zOpenAiCompatibleInferenceProviderWriteWritable = z.object({
   catalog_provider: z.string().min(1).max(128),
   display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
+  models: z.array(zInferenceModel).min(0).max(500),
   kind: z.enum(["OpenAICompatible"]),
   openai_compatible: zCompatibleProviderConfig,
   credentials: zInferenceProviderApiKeyCredentials,
@@ -4866,7 +5516,7 @@ export const zOpenAiCompatibleInferenceProviderWriteWritable = z.object({
 export const zAnthropicCompatibleInferenceProviderWriteWritable = z.object({
   catalog_provider: z.string().min(1).max(128),
   display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
+  models: z.array(zInferenceModel).min(0).max(500),
   kind: z.enum(["AnthropicCompatible"]),
   anthropic_compatible: zCompatibleProviderConfig,
   credentials: zInferenceProviderApiKeyCredentials,
@@ -4887,22 +5537,76 @@ export const zInferenceProviderWriteDiscriminatorWritable = z.discriminatedUnion
   }),
 ])
 
+export const zPrepareInferenceProviderCredentialRequestWritable = z.object({
+  id: z.uuid(),
+  resource_version: z.string().optional(),
+  provider: zInferenceProviderWriteDiscriminatorWritable,
+})
+
 export const zCreateInferenceProviderRequestWritable = z.object({
   provider: zInferenceProviderWriteDiscriminatorWritable,
-  oauth_ticket: z.string().min(1).max(256).optional(),
+  oauth_ticket: z.uuid().optional(),
 })
 
 export const zUpdateInferenceProviderRequestWritable = z.object({
-  oauth_ticket: z.string().min(1).optional(),
+  oauth_ticket: z.uuid().optional(),
   resource_version: z.string().min(1),
   provider: zInferenceProviderWriteDiscriminatorWritable,
 })
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save.
+ */
+export const zConfigurationOperation = z.uuid()
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save.
+ */
+export const zAgentOperation = z.uuid()
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+ */
+export const zWorkflowScheduleOperation = z.uuid()
+
+/**
+ * The schedule's `revision` the edit was based on. Omit it to edit the current revision. Applies to schedules on customer clusters.
+ */
+export const zWorkflowScheduleRevision = z.string()
+
+/**
+ * Revision the edit was based on. Omit it to edit the current revision.
+ */
+export const zAgentRevision = z.string()
+
+/**
+ * Exact revision from the original live configuration, including quotes.
+ */
+export const zConfigurationRevision = z.string().min(1).max(512)
 
 /**
  * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
  *
  */
 export const zWorkspaceIdHeader = z.string().min(1).max(128)
+
+/**
+ * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+ *
+ */
+export const zInstallationIdHeader = z.uuid()
+
+export const zAuthorizationIdPath = z.uuid()
+
+/**
+ * Stable installation ID.
+ */
+export const zClusterIdPath = z.uuid()
+
+/**
+ * ID the client chose when preparing the credential.
+ */
+export const zCredentialIdPath = z.uuid()
 
 /**
  * Stable Workspace ID.
@@ -5144,6 +5848,11 @@ export const zFromDateQuery = z.iso.date()
  * Inclusive upper bound for MCP tool activity date.
  */
 export const zToDateQuery = z.iso.date()
+
+/**
+ * Definition revision returned by getDashboard.
+ */
+export const zDashboardRevisionQuery = z.uuid()
 
 /**
  * Dashboard name.
@@ -5415,6 +6124,71 @@ export const zGetTenantResponse = zTenant
 export const zEnsureTenantResponse = zTenant
 
 /**
+ * Registered clusters and their current enrollments.
+ */
+export const zListClustersResponse2 = zListClustersResponse
+
+/**
+ * Cluster snapshots and changes.
+ */
+export const zWatchClustersResponse = zWatchClustersEvent
+
+/**
+ * Deletion was requested.
+ */
+export const zDeleteClusterResponse = zCluster
+
+/**
+ * Registered cluster and its current enrollment.
+ */
+export const zGetClusterResponse = zCluster
+
+/**
+ * The cluster was abandoned.
+ */
+export const zAbandonClusterResponse = zCluster
+
+/**
+ * Organisation resources on this cluster.
+ */
+export const zListClusterInheritedResourcesResponse = zListWorkspaceInheritedResourcesResponse
+
+/**
+ * Features incompatible with this version of AgentZ.
+ */
+export const zListUnavailableClusterFeaturesResponse = z.array(zClusterFeature)
+
+/**
+ * Readiness reported by the worker for this request.
+ */
+export const zGetClusterReadinessResponse = zClusterReadiness
+
+/**
+ * Updated cluster.
+ */
+export const zSetClusterPlacementResponse = zCluster
+
+/**
+ * Invitation issued. Its secret value is returned only once.
+ */
+export const zCreateClusterEnrollmentResponse2 = zCreateClusterEnrollmentResponse
+
+/**
+ * Cluster access has ended.
+ */
+export const zDisconnectClusterResponse = zCluster
+
+/**
+ * Updated cluster.
+ */
+export const zApproveClusterEncryptionKeyResponse = zCluster
+
+/**
+ * The cluster was asked for a new key.
+ */
+export const zReplaceClusterEncryptionKeyResponse = zCluster
+
+/**
  * Accessible Workspaces and navigation capabilities.
  */
 export const zListWorkspacesResponse2 = zListWorkspacesResponse
@@ -5423,6 +6197,11 @@ export const zListWorkspacesResponse2 = zListWorkspacesResponse
  * Workspace creation was accepted for provisioning.
  */
 export const zCreateWorkspaceResponse = zWorkspace
+
+/**
+ * Workspace health changes.
+ */
+export const zWatchWorkspaceHealthResponse = zWatchWorkspaceHealthEvent
 
 /**
  * Eligible Workspace Admin candidates.
@@ -5639,10 +6418,7 @@ export const zPreviewImmutableSkillImportResponse = zImmutableSkillImportPreview
  */
 export const zImportImmutableSkillsResponse = zSkillImportResponse
 
-/**
- * Skills deleted.
- */
-export const zDeleteImmutableSkillsResponse = z.void()
+export const zDeleteImmutableSkillsResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Paginated immutable skills.
@@ -5664,10 +6440,7 @@ export const zListImmutableSkillSummariesResponse2 = zListImmutableSkillSummarie
  */
 export const zExportImmutableSkillsResponse = z.string()
 
-/**
- * Skill deleted.
- */
-export const zDeleteSkillResponse = z.void()
+export const zDeleteSkillResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Skill updated.
@@ -5759,6 +6532,36 @@ export const zWatchSecretsResponse = zWatchSecretsEvent
 export const zDeleteSecretResponse = z.void()
 
 /**
+ * What the person needs to approve access.
+ */
+export const zStartSecretAuthorizationResponse = zAuthorization
+
+/**
+ * Public OAuth settings.
+ */
+export const zDiscoverSecretAuthorizationResponse = zDiscoveredAuthorization
+
+/**
+ * The authorized descriptor and encryption key.
+ */
+export const zPrepareSecretCredentialResponse = zPreparedCredential
+
+/**
+ * Current progress.
+ */
+export const zGetSecretCredentialResponse = zCredential
+
+/**
+ * The encrypted value is saved.
+ */
+export const zSubmitSecretCredentialResponse = zCredential
+
+/**
+ * Cancellation is saved.
+ */
+export const zCancelSecretCredentialResponse = zCredential
+
+/**
  * Paginated sandboxes.
  */
 export const zListSandboxesResponse2 = zListSandboxesResponse
@@ -5767,6 +6570,46 @@ export const zListSandboxesResponse2 = zListSandboxesResponse
  * Sandbox created.
  */
 export const zCreateSandboxResponse = zSandbox
+
+/**
+ * The authorized descriptor and encryption key.
+ */
+export const zPrepareInferenceProviderCredentialResponse = zPreparedCredential
+
+/**
+ * Current progress.
+ */
+export const zGetInferenceProviderCredentialResponse = zCredential
+
+/**
+ * The encrypted value is saved.
+ */
+export const zSubmitInferenceProviderCredentialResponse = zCredential
+
+/**
+ * Cancellation is saved.
+ */
+export const zCancelInferenceProviderCredentialResponse = zCredential
+
+/**
+ * The authorized descriptor and encryption key.
+ */
+export const zPrepareInferenceProviderReplacementResponse = zPreparedCredential
+
+/**
+ * Current progress.
+ */
+export const zGetInferenceProviderReplacementResponse = zCredential
+
+/**
+ * The encrypted value is saved.
+ */
+export const zSubmitInferenceProviderReplacementResponse = zCredential
+
+/**
+ * Cancellation is saved.
+ */
+export const zCancelInferenceProviderReplacementResponse = zCredential
 
 /**
  * Paginated inference providers.
@@ -5779,21 +6622,16 @@ export const zListInferenceProvidersResponse2 = zListInferenceProvidersResponse
 export const zCreateInferenceProviderResponse = zInferenceProvider
 
 /**
- * Single-use provider ticket and non-secret model metadata.
+ * What the person needs to approve access.
  */
-export const zCreateInferenceProviderOAuthTicketResponse2 =
-  zCreateInferenceProviderOAuthTicketResponse
+export const zStartInferenceProviderAuthorizationResponse = zAuthorization
 
 /**
- * Single-use provider ticket and non-secret model metadata.
+ * What the person needs to approve access.
  */
-export const zReauthenticateInferenceProviderOAuthTicketResponse =
-  zCreateInferenceProviderOAuthTicketResponse
+export const zStartInferenceProviderReauthorizationResponse = zAuthorization
 
-/**
- * Provider deletion accepted.
- */
-export const zDeleteInferenceProviderResponse = z.void()
+export const zDeleteInferenceProviderResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Inference provider.
@@ -5850,10 +6688,7 @@ export const zListInferencePoolsResponse2 = zListInferencePoolsResponse
  */
 export const zCreateInferencePoolResponse = zInferencePool
 
-/**
- * Pool deletion accepted.
- */
-export const zDeleteInferencePoolResponse = z.void()
+export const zDeleteInferencePoolResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Inference Pool.
@@ -5875,15 +6710,37 @@ export const zGetInferencePoolUsageResponse = zInferencePoolUsage
  */
 export const zWatchInferencePoolsResponse = zWatchInferencePoolsEvent
 
-/**
- * Sandbox deleted.
- */
-export const zDeleteSandboxResponse = z.void()
+export const zDeleteSandboxResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Sandbox updated.
  */
 export const zUpdateSandboxResponse = zSandbox
+
+/**
+ * Result of the sign-in.
+ */
+export const zCompleteAuthorizationResponse = zAuthorization
+
+/**
+ * Current progress.
+ */
+export const zGetAuthorizationResponse = zAuthorization
+
+/**
+ * What the person needs to approve access.
+ */
+export const zSubmitAuthorizationClientResponse = zAuthorization
+
+/**
+ * Current progress.
+ */
+export const zPollAuthorizationResponse = zAuthorization
+
+/**
+ * The sign-in has ended.
+ */
+export const zCancelAuthorizationResponse = zAuthorization
 
 /**
  * Paginated MCPConnections.
@@ -5896,9 +6753,61 @@ export const zListMcpConnectionsResponse2 = zListMcpConnectionsResponse
 export const zCreateMcpConnectionResponse = zMcpConnectionDetail
 
 /**
- * MCPConnection deleted.
+ * What the person needs to approve access.
  */
-export const zDeleteMcpConnectionResponse = z.void()
+export const zStartMcpConnectionAuthorizationResponse = zAuthorization
+
+/**
+ * Public OAuth settings.
+ */
+export const zDiscoverMcpConnectionAuthorizationResponse = zDiscoveredAuthorization
+
+/**
+ * What the person needs to approve access.
+ */
+export const zStartMcpConnectionReauthorizationResponse = zAuthorization
+
+/**
+ * The authorized descriptor and encryption key.
+ */
+export const zPrepareMcpConnectionCredentialResponse = zPreparedCredential
+
+/**
+ * Current progress.
+ */
+export const zGetMcpConnectionCredentialResponse = zCredential
+
+/**
+ * The encrypted value is saved.
+ */
+export const zSubmitMcpConnectionCredentialResponse = zCredential
+
+/**
+ * Cancellation is saved.
+ */
+export const zCancelMcpConnectionCredentialResponse = zCredential
+
+/**
+ * The authorized descriptor and encryption key.
+ */
+export const zPrepareMcpConnectionReplacementResponse = zPreparedCredential
+
+/**
+ * Current progress.
+ */
+export const zGetMcpConnectionReplacementResponse = zCredential
+
+/**
+ * The encrypted value is saved.
+ */
+export const zSubmitMcpConnectionReplacementResponse = zCredential
+
+/**
+ * Cancellation is saved.
+ */
+export const zCancelMcpConnectionReplacementResponse = zCredential
+
+export const zDeleteMcpConnectionResponse = z.union([z.unknown(), z.void()])
 
 /**
  * MCPConnection.
@@ -5920,10 +6829,7 @@ export const zWatchMcpConnectionsResponse = zWatchMcpConnectionsEvent
  */
 export const zListWorkspaceWorkflowsResponse = z.array(zWorkspaceWorkflow)
 
-/**
- * Workflows deleted.
- */
-export const zDeleteWorkflowsResponse = z.void()
+export const zDeleteWorkflowsResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Workflow summaries for an agent.
@@ -5960,10 +6866,7 @@ export const zListWorkflowSchedulesResponse2 = zListWorkflowSchedulesResponse
  */
 export const zCreateWorkflowScheduleResponse = zWorkflowSchedule
 
-/**
- * Workflow schedule deleted.
- */
-export const zDeleteWorkflowScheduleResponse = z.void()
+export const zDeleteWorkflowScheduleResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Workflow schedule updated.
@@ -6025,10 +6928,7 @@ export const zStartWorkflowRunResponse = zWorkflowRunSummary
  */
 export const zWatchWorkflowRunsResponse = zWatchWorkflowRunsEvent
 
-/**
- * Workflow run deleted.
- */
-export const zDeleteWorkflowRunResponse = z.void()
+export const zDeleteWorkflowRunResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Workflow run details.
@@ -6040,10 +6940,7 @@ export const zGetWorkflowRunResponse = zWorkflowRunDetail
  */
 export const zGetWorkflowRunDefinitionResponse = zWorkflow
 
-/**
- * WorkflowRun canceled.
- */
-export const zCancelWorkflowRunResponse = z.void()
+export const zCancelWorkflowRunResponse = z.union([z.unknown(), z.void()])
 
 /**
  * The delivery binding or completion receipt is recorded.
@@ -6126,6 +7023,11 @@ export const zDeleteDashboardResponse = z.void()
 export const zGetDashboardResponse = zDashboard
 
 /**
+ * Dashboard saved.
+ */
+export const zUpdateDashboardResponse = zDashboard
+
+/**
  * Data accepted or an identical retry replayed.
  */
 export const zPublishDashboardDataResponse2 = zPublishDashboardDataResponse
@@ -6145,6 +7047,7 @@ export const zListDashboardTableRowsResponse = zDashboardTablePage
  */
 export const zListGuardrailConnectionsResponse = z.object({
   items: z.array(zGuardrailConnection),
+  summaries: z.array(zGuardrailSummary).optional(),
 })
 
 /**
@@ -6152,10 +7055,7 @@ export const zListGuardrailConnectionsResponse = z.object({
  */
 export const zCreateGuardrailConnectionResponse = zGuardrailConnection
 
-/**
- * Unreferenced resource deleted.
- */
-export const zDeleteGuardrailConnectionResponse = z.void()
+export const zDeleteGuardrailConnectionResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Resource detail.
@@ -6168,6 +7068,46 @@ export const zGetGuardrailConnectionResponse = zGuardrailConnection
 export const zUpdateGuardrailConnectionResponse = zGuardrailConnection
 
 /**
+ * The authorized descriptor and encryption key.
+ */
+export const zPrepareGuardrailConnectionCredentialResponse = zPreparedCredential
+
+/**
+ * Current progress.
+ */
+export const zGetGuardrailConnectionCredentialResponse = zCredential
+
+/**
+ * The encrypted value is saved.
+ */
+export const zSubmitGuardrailConnectionCredentialResponse = zCredential
+
+/**
+ * Cancellation is saved.
+ */
+export const zCancelGuardrailConnectionCredentialResponse = zCredential
+
+/**
+ * The authorized descriptor and encryption key.
+ */
+export const zPrepareGuardrailConnectionReplacementResponse = zPreparedCredential
+
+/**
+ * Current progress.
+ */
+export const zGetGuardrailConnectionReplacementResponse = zCredential
+
+/**
+ * The encrypted value is saved.
+ */
+export const zSubmitGuardrailConnectionReplacementResponse = zCredential
+
+/**
+ * Cancellation is saved.
+ */
+export const zCancelGuardrailConnectionReplacementResponse = zCredential
+
+/**
  * One page of non-secret provider resources.
  */
 export const zDiscoverGuardrailConnectionResourcesResponse = zGuardrailResourceDiscovery
@@ -6177,6 +7117,7 @@ export const zDiscoverGuardrailConnectionResourcesResponse = zGuardrailResourceD
  */
 export const zListGuardrailPoliciesResponse = z.object({
   items: z.array(zGuardrailPolicy),
+  summaries: z.array(zGuardrailSummary).optional(),
 })
 
 /**
@@ -6184,10 +7125,7 @@ export const zListGuardrailPoliciesResponse = z.object({
  */
 export const zCreateGuardrailPolicyResponse = zGuardrailPolicy
 
-/**
- * Unreferenced resource deleted.
- */
-export const zDeleteGuardrailPolicyResponse = z.void()
+export const zDeleteGuardrailPolicyResponse = z.union([z.unknown(), z.void()])
 
 /**
  * Resource detail.

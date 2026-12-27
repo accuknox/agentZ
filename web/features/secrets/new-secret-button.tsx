@@ -15,7 +15,7 @@ import dynamic from "next/dynamic"
 
 import * as React from "react"
 import { ChevronDown, FileKey2, KeyRound } from "lucide-react"
-import { Button } from "@/components/ui/button"
+import { FeatureButton, useUnsupported } from "@/components/cluster-features"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -24,6 +24,8 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { cn } from "@/lib/utils"
 import type { PutSecretFormAction } from "@/data/types"
+import type { GatewayScope } from "@/lib/gateway/call"
+import type { SecretSealing } from "./sealing"
 const OAuthSecretSheet = dynamic(() =>
   import("./oauth-secret-sheet").then((m) => m.OAuthSecretSheet)
 )
@@ -32,12 +34,18 @@ const SecretSheet = dynamic(() => import("./secret-sheet").then((m) => m.SecretS
 export function NewSecretButton({
   agentName,
   putSecretAction,
+  scope,
+  sealing,
   startOAuthAction,
 }: {
   agentName: string
   putSecretAction: PutSecretFormAction
+  scope: GatewayScope
+  /** Set for an agent on the organization's own cluster. */
+  sealing?: SecretSealing
   startOAuthAction: StartOAuthSecretAction
 }) {
+  const oauthUnsupported = useUnsupported("Authorizations")
   const [menuOpen, setMenuOpen] = React.useState(false)
   const [staticOpen, setStaticOpen] = React.useState(false)
   const [oauthOpen, setOAuthOpen] = React.useState(false)
@@ -46,7 +54,8 @@ export function NewSecretButton({
     <>
       <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
-          <Button
+          <FeatureButton
+            requires={["AgentSecrets", "Credentials"]}
             variant={menuOpen ? "outline-primary" : "default"}
             className="w-28 justify-between px-3"
             aria-label="Create secret"
@@ -59,7 +68,7 @@ export function NewSecretButton({
                 menuOpen && "rotate-180"
               )}
             />
-          </Button>
+          </FeatureButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={8} className="w-48 rounded-lg p-1">
           <DropdownMenuItem
@@ -71,6 +80,7 @@ export function NewSecretButton({
           </DropdownMenuItem>
           <DropdownMenuItem
             className="gap-2 rounded-md py-1.5 pr-8 pl-2 text-sm"
+            disabled={oauthUnsupported !== undefined}
             onSelect={() => setOAuthOpen(true)}
           >
             <FileKey2 className="size-4 text-muted-foreground" />
@@ -83,6 +93,7 @@ export function NewSecretButton({
           <SecretSheet
             agentName={agentName}
             putSecretAction={putSecretAction}
+            sealing={sealing}
             open
             onOpenChangeAction={setStaticOpen}
           />
@@ -94,6 +105,8 @@ export function NewSecretButton({
             agentName={agentName}
             open
             onOpenChangeAction={setOAuthOpen}
+            scope={scope}
+            sealing={sealing}
             startOAuthAction={startOAuthAction}
           />
         </React.Suspense>

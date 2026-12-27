@@ -1,6 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { createReadyGate, createSubmitHandler, followUpDelivery } from "./delivery"
+import {
+  createReadyGate,
+  createSubmitHandler,
+  followUpDelivery,
+  remoteChatNotice,
+} from "./delivery"
 import type { SendMessageInput } from "./use-opencode-send"
 
 test("follow-ups use the preferred delivery only while running, and blocked turns always queue", () => {
@@ -145,4 +150,24 @@ test("a failed wake rejects only the sends already waiting", async () => {
   const next = gate.wait()
   gate.settle({ model })
   assert.deepEqual(await next, { model })
+})
+
+test("disconnect distinguishes uncertain work, saved Stop and verified settlement", () => {
+  const remote = { connected: false, active: true, last_updated: "2026-02-25T01:02:03Z" }
+  assert.match(remoteChatNotice(remote, false, true) ?? "", /Last conversation update/)
+  assert.doesNotMatch(remoteChatNotice(remote, false, true) ?? "", /saved/)
+  assert.match(remoteChatNotice(remote, true, true) ?? "", /Work may continue/)
+  // An abandoned cluster is offline too, and it never returns.
+  assert.doesNotMatch(remoteChatNotice(remote, true, true) ?? "", /reconnect/)
+  const outdated = remoteChatNotice(remote, false, true, "This cluster is too old for chats.") ?? ""
+  assert.match(outdated, /^This cluster is too old for chats\. Your draft stays here\./)
+  assert.doesNotMatch(outdated, /disconnected/)
+  const connected = { ...remote, connected: true }
+  assert.match(remoteChatNotice(connected, true, false) ?? "", /Stopping/)
+  const stopped = { ...connected, stopped_at: remote.last_updated }
+  assert.equal(remoteChatNotice(stopped, false, false), undefined)
+  assert.match(
+    remoteChatNotice({ ...stopped, active: false }, false, false) ?? "",
+    /External actions/
+  )
 })

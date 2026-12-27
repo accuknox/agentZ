@@ -1,35 +1,24 @@
-diff --git a/dist/authorize-K1WHCNih.mjs b/dist/authorize-K1WHCNih.mjs
-index 892e39ff5f37078ee30b8c950be5f12adf96262e..745d9dd9f92023b70847566175af443d4dffdcc3 100644
---- a/dist/authorize-K1WHCNih.mjs
-+++ b/dist/authorize-K1WHCNih.mjs
-@@ -1682,7 +1682,7 @@ async function resolveClientRegistrationResources(ctx, opts, requestedResources)
- 	}
+diff --git a/dist/authorize-BnSO_Slc.mjs b/dist/authorize-BnSO_Slc.mjs
+--- a/dist/authorize-BnSO_Slc.mjs
++++ b/dist/authorize-BnSO_Slc.mjs
+@@ -4345,5 +4345,5 @@
  	return resources;
  }
 -function validateClientRedirectUri(redirectUri, applicationType) {
 +function validateClientRedirectUri(redirectUri, applicationType, allowHttpLoopback) {
  	let url;
  	try {
- 		url = new URL(redirectUri);
-@@ -1697,6 +1697,7 @@ function validateClientRedirectUri(redirectUri, applicationType) {
- 	const rawHttpHostname = getRawHttpHostname(redirectUri);
- 	const isAllowedNativeHttpLoopback = rawHttpHostname === "localhost" || rawHttpHostname === "127.0.0.1" || rawHttpHostname === "[::1]";
+@@ -4359,3 +4359,4 @@
  	if (applicationType === "web") {
 +		if (allowHttpLoopback && isHttp && /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?]|$)/i.test(redirectUri) && !/[#*\\\p{Cc}\s]/u.test(redirectUri)) return;
  		if (!isHttps || isRedirectLoopback) invalidRedirectUri(`web clients require https redirect URIs on non-loopback hosts: ${redirectUri}`);
  		return;
- 	}
-@@ -1775,7 +1776,7 @@ async function checkOAuthClient(client, opts, settings) {
- 		error: "invalid_redirect_uri",
+@@ -4436,3 +4437,3 @@
  		error_description: "Redirect URIs are required for authorization_code and implicit grant types"
  	});
 -	for (const uri of clientWithDefaults.redirect_uris ?? []) validateClientRedirectUri(uri, applicationType ?? (isClientMetadataDocument ? "native" : "web"));
 +	for (const uri of clientWithDefaults.redirect_uris ?? []) validateClientRedirectUri(uri, applicationType ?? (isClientMetadataDocument ? "native" : "web"), opts.allowPublicWebHttpLoopbackRedirects === true && tokenEndpointAuthMethod === "none");
- 	const supportedGrantTypes = new Set(getSupportedGrantTypes(opts));
- 	if (isClientMetadataDocument) {
- 		if (!grantTypes.some((grantType) => supportedGrantTypes.has(grantType))) throw new APIError("BAD_REQUEST", {
-@@ -5417,14 +5418,13 @@ function stripLoopbackRedirectPort(uri) {
- /**
+@@ -8163,12 +8164,11 @@
  * Finds the matching entry in a client's registered redirect URIs.
  *
 -* Registration limits loopback redirects to native-compatible HTTP forms.
@@ -45,9 +34,7 @@ index 892e39ff5f37078ee30b8c950be5f12adf96262e..745d9dd9f92023b70847566175af443d
 +	const registered = client.redirectUris;
  	if (!registered || !requested) return void 0;
  	let requestedUrl;
- 	try {
-@@ -5438,7 +5438,10 @@ function findRegisteredRedirectUri(registered, requested) {
- 	const hasFragment = requested.includes("#");
+@@ -8184,5 +8184,8 @@
  	const hasUserinfo = requestedUrl.username.length > 0 || requestedUrl.password.length > 0;
  	if (hasFragment || hasUserinfo) return;
 -	const requestedWithoutPort = stripLoopbackRedirectPort(requested);
@@ -57,88 +44,40 @@ index 892e39ff5f37078ee30b8c950be5f12adf96262e..745d9dd9f92023b70847566175af443d
 +	const requestedWithoutPort = client.applicationType === "web" ? void 0 : stripLoopbackRedirectPort(requested);
  	return registered.find((url) => {
  		if (url === requested) return true;
- 		if (!requestedWithoutPort) return false;
-@@ -5469,7 +5472,7 @@ async function resolveTrustedRedirectUri(ctx, opts, clientId, redirectUri) {
- 	}
+@@ -8215,5 +8218,5 @@
  	if (!client || client.disabled) return null;
  	const registeredUris = client.redirectUris ?? [];
 -	const matched = findRegisteredRedirectUri(registeredUris, redirectUri);
 +	const matched = findRegisteredRedirectUri(client, redirectUri, opts);
  	if (opts.validateRedirectUri) {
  		if (!isSafeCustomRedirectUri(redirectUri)) return null;
- 		try {
-@@ -5573,7 +5576,7 @@ async function authorizeEndpoint(ctx, opts, settings) {
- 	const registeredUris = client.redirectUris ?? [];
+@@ -8319,5 +8322,5 @@
  	let isValidRedirectUri = false;
  	if (query.redirect_uri) {
 -		const defaultResult = Boolean(findRegisteredRedirectUri(registeredUris, query.redirect_uri));
 +		const defaultResult = Boolean(findRegisteredRedirectUri(client, query.redirect_uri, opts));
  		if (opts.validateRedirectUri && isSafeCustomRedirectUri(query.redirect_uri)) try {
  			isValidRedirectUri = await opts.validateRedirectUri(query.redirect_uri, registeredUris, defaultResult);
- 		} catch {
-diff --git a/dist/oauth-C_7TvkRL.d.mts b/dist/oauth-C_7TvkRL.d.mts
-index 11279b41bb6ce329ef73263e935d2a257df9ac02..3b014108c9acdaa36eb19abe852967ed8760cbbb 100644
---- a/dist/oauth-C_7TvkRL.d.mts
-+++ b/dist/oauth-C_7TvkRL.d.mts
-@@ -614,12 +614,12 @@ declare const clientRegistrationRequestSchema: z.ZodObject<{
-  * unknown extension without unsafe casts or ad-hoc allowlists.
-  */
- declare const oauthClientMetadataSchema: z.ZodObject<{
-+  scope: z.ZodOptional<z.ZodString>;
-   contacts: z.ZodOptional<z.ZodArray<z.ZodString>>;
-   jwks: z.ZodOptional<z.ZodObject<{
-     keys: z.ZodArray<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
-   }, z.core.$strip>>;
-   resources: z.ZodOptional<z.ZodArray<z.ZodString>>;
--  scope: z.ZodOptional<z.ZodString>;
-   redirect_uris: z.ZodOptional<z.ZodArray<z.ZodURL>>;
-   client_name: z.ZodOptional<z.ZodString>;
-   client_uri: z.ZodOptional<z.ZodString>;
-@@ -1079,6 +1079,13 @@ interface OAuthOptions<Scopes extends readonly Scope[] = InternallySupportedScop
-    * Custom schema definitions
-    */
+diff --git a/dist/oauth-m0aNFIHP.d.mts b/dist/oauth-m0aNFIHP.d.mts
+--- a/dist/oauth-m0aNFIHP.d.mts
++++ b/dist/oauth-m0aNFIHP.d.mts
+@@ -1081,4 +1081,11 @@
    schema?: InferOptionSchema<typeof schema>;
-+  /**
+   /**
 +   * Allow public web clients to register HTTP callbacks on localhost,
 +   * 127.0.0.1, or [::1] for local development. Ports must match exactly.
 +   * Enable only on development authorization servers.
 +   * @default false
 +   */
 +  allowPublicWebHttpLoopbackRedirects?: boolean;
-   /**
++  /**
     * The scopes that the client is allowed to request.
     * Must contain "openid" to be considered an OIDC server,
 diff --git a/dist/index.mjs b/dist/index.mjs
 --- a/dist/index.mjs
 +++ b/dist/index.mjs
-@@ -52,7 +52,7 @@
- 	const body = ctx.body;
- 	const deviceCode = body?.device_code;
- 	if (!deviceCode) tokenError("BAD_REQUEST", "invalid_request", "device_code is required");
--	const { authorizationContext: { client, confirmation, scopes }, redemptionContext: resources, user } = await redeemDeviceCode({
-+	const { authorizationContext: { client, confirmation, scopes }, redemptionContext: { resources, referenceId, sessionId }, user } = await redeemDeviceCode({
- 		ctx,
- 		deviceCode,
- 		authorizeRedemption: async (record) => {
-@@ -86,7 +86,11 @@
- 				clientId: authorization.client.clientId,
- 				requestedScopes: authorization.scopes
- 			});
--			return resources;
-+			return {
-+				resources,
-+				referenceId: record.referenceId ?? void 0,
-+				sessionId: record.sessionId ?? void 0
-+			};
- 		}
- 	});
- 	return provider.issueTokens({
-@@ -94,6 +98,8 @@
- 		scopes,
- 		user,
- 		resources,
-+		referenceId: referenceId ?? void 0,
-+		sessionId: sessionId ?? void 0,
+@@ -97,2 +97,4 @@
++		referenceId: claimedDeviceCode.referenceId ?? void 0,
++		sessionId: claimedDeviceCode.sessionId ?? void 0,
  		confirmation
  	});
- }

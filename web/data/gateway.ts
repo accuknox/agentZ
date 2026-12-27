@@ -18,7 +18,7 @@ export function invalidForm(message: string, issues: z.core.$ZodIssue[]) {
 export async function gatewayAction<
   Input,
   Result extends GatewayResult<unknown>,
-  Scope extends { workspaceId?: string; organizationId?: string },
+  Scope extends { workspaceId?: string; organizationId?: string; installationId?: string },
 >(
   scope: Scope,
   schema: z.ZodType<Input>,
@@ -30,7 +30,7 @@ export async function gatewayAction<
   const parsed = schema.safeParse(input instanceof FormData ? Object.fromEntries(input) : input)
   if (!parsed.success) return { data: undefined, error: invalidForm(message, parsed.error.issues) }
   const { data, error } = await execute(
-    serverCall<Scope["workspaceId"]>(scope.workspaceId, scope.organizationId),
+    serverCall<Scope["workspaceId"]>(scope.workspaceId, scope.organizationId, scope.installationId),
     parsed.data
   )
   if (error) return { data: undefined, error }

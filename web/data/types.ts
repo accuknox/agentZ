@@ -11,6 +11,8 @@ import type {
   ProcessObservabilityEvent,
   FileObservabilityEvent,
   NetworkObservabilityEvent,
+  CapturedContentGap,
+  ObservabilityGap,
 } from "@/lib/gateway/client"
 
 export type WorkspacePath = `/orgs/${string}/workspaces/${string}`
@@ -79,7 +81,7 @@ export type TraceSessionFilterItem = {
 
 export type RuntimeTelemetryTab = "process" | "file" | "network"
 
-export type RuntimeTelemetryPage = { nextPageToken: string } & (
+export type RuntimeTelemetryPage = { nextPageToken: string; gap?: ObservabilityGap } & (
   | { tab: "process"; events: ProcessObservabilityEvent[] }
   | { tab: "file"; events: FileObservabilityEvent[] }
   | { tab: "network"; events: NetworkObservabilityEvent[] }
@@ -111,7 +113,11 @@ export type NetworkTelemetryRow = {
   lastSeen: string
 }
 
-export type TelemetrySummary = { chart: EventsChartData; nextPageToken: string } & (
+export type TelemetrySummary = {
+  chart: EventsChartData
+  nextPageToken: string
+  gap?: ObservabilityGap
+} & (
   | { tab: "process"; rows: ProcessTelemetryRow[] }
   | { tab: "file"; rows: FileTelemetryRow[] }
   | { tab: "network"; rows: NetworkTelemetryRow[] }
@@ -173,17 +179,13 @@ export type SpanDetailPayloadSection = {
 export type SpanDetailData = {
   span: SpanListItem
   payload: SpanDetailPayloadSection[]
+  gap?: CapturedContentGap
 }
 
 export type ListSandboxActionResponse = Page<"sandboxes", Sandbox>
 
 export type PutSecretFormState = FormState & {
   warning?: SecretWarning
-  status?: "oauth_pending"
-  oauth?: {
-    flowId: string
-    url: string
-  }
 }
 
 export type PutSecretFormAction = (

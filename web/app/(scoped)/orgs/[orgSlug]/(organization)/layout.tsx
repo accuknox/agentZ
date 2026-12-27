@@ -14,7 +14,11 @@ import { AppShell } from "@/components/layout/app-shell"
 import { AppSidebar } from "@/features/sidebar/sidebar"
 import { AppSidebarSkeleton } from "@/features/sidebar/sidebar-skeleton"
 import { ThemeSync } from "@/components/theme-sync"
+import { hasClusters } from "@/data/clusters"
 import { ensureActiveTenant, resolveOrganizationSlug } from "@/data/organizations"
+import { getOrganizationRemoval } from "@/data/retirement"
+import { OrganizationRemoval } from "@/features/organizations/organization-removal"
+import { RemovalPages } from "@/features/organizations/removal-pages"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 import { getWorkspaceDirectory } from "@/data/workspaces"
 import { RequestError } from "@/components/request-error"
@@ -78,11 +82,17 @@ async function loadOrganization(orgSlug: string) {
   // The directory also activates the organization. Avoid racing two session updates on a switch.
   if (result.organizationSession.activeOrganizationId !== result.organization.id)
     await tenantRequest
-  const [tenant, workspaceResult] = await Promise.all([
+  const removalRequest = getOrganizationRemoval(result.organization.id)
+  const [tenant, workspaceResult, registeredClusters, removal] = await Promise.all([
     tenantRequest,
-    getWorkspaceDirectory(result.organization.slug),
+    // The directory redirects to setup when the Tenant is not ready, which a deletion can cause.
+    removalRequest.then((removal) =>
+      removal ? undefined : getWorkspaceDirectory(result.organization.slug)
+    ),
+    result.organization.superadmin && hasClusters(result.organization.id),
+    removalRequest,
   ])
-  return { ...result, tenant, workspaceResult }
+  return { ...result, registeredClusters, removal, tenant, workspaceResult }
 }
 
 async function OrganizationSidebar({ params }: Pick<Props, "params">) {
@@ -108,10 +118,22 @@ async function OrganizationSidebar({ params }: Pick<Props, "params">) {
         }
       />
     )
-  const { tenant, workspaceResult } = result
-  if (!tenant || tenant.error || workspaceResult.error)
+  const { registeredClusters, removal, tenant, workspaceResult } = result
+  if (!tenant || tenant.error || workspaceResult?.error)
     return <AppSidebar {...common} scope={{ kind: "account" }} />
-  if (!tenant.data.ready || !workspaceResult.directory) return null
+  if (removal)
+    return (
+      <AppSidebar
+        {...common}
+        activeOrganizationId={result.organization.id}
+        scope={{
+          kind: "removing",
+          organization: result.organization,
+          showClusters: tenant.data.ready && registeredClusters,
+        }}
+      />
+    )
+  if (!tenant.data.ready || !workspaceResult?.directory) return null
   return (
     <AppSidebar
       {...common}
@@ -127,6 +149,7 @@ async function OrganizationSidebar({ params }: Pick<Props, "params">) {
         guardrailConnectionCapabilities: tenant.data.guardrail_connection_capabilities,
         guardrailEventCapabilities: tenant.data.guardrail_event_capabilities,
         organization: result.organization,
+        showClusters: tenant.data.byoc_enabled || registeredClusters,
         sandboxCapabilities: tenant.data.sandbox_capabilities,
         skillCapabilities: tenant.data.skill_capabilities,
         workspaces: workspaceResult.directory.workspaces,
@@ -159,11 +182,38 @@ async function OrganizationGate({ children, params }: Props) {
       </>
     )
   }
-  const { tenant, workspaceResult } = result
+  const { removal, tenant, workspaceResult } = result
+  if (removal) {
+    const outcomes = <OrganizationRemoval orgSlug={result.organization.slug} removal={removal} />
+    const progress = (
+      <div className="flex min-w-0 flex-1 flex-col gap-6">
+        <AdministrationPageHeader title={result.organization.name} />
+        {outcomes}
+      </div>
+    )
+    // The Tenant goes last. Its clusters can only be managed while it is ready.
+    return (
+      <>
+        <ThemeSync theme={result.preferences.theme} />
+        {removal.completedAt ? (
+          progress
+        ) : (
+          <RemovalPages progress={progress}>
+            {tenant?.data?.ready ? (
+              <>
+                {outcomes}
+                {children}
+              </>
+            ) : null}
+          </RemovalPages>
+        )}
+      </>
+    )
+  }
   if (!tenant) return <AdministrationState kind="forbidden" />
   if (!tenant.error && !tenant.data.ready)
     redirect(`/orgs/${result.organization.slug}/setting-up` as Route)
-  const error = tenant.error ?? workspaceResult.error
+  const error = tenant.error ?? workspaceResult?.error
   if (error)
     return (
       <>
@@ -176,7 +226,7 @@ async function OrganizationGate({ children, params }: Props) {
         />
       </>
     )
-  if (!workspaceResult.directory) return null
+  if (!workspaceResult?.directory) return null
   return (
     <>
       <ThemeSync theme={result.preferences.theme} />

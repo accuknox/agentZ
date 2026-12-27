@@ -180,3 +180,17 @@ export function formatDurationSeconds(durationSeconds: number) {
 
   return `${seconds}s`
 }
+
+const binaryUnits = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"]
+
+export function formatBinary(value: number, formatter: Intl.NumberFormat) {
+  let index = 0
+  while (value >= 1024 && index < binaryUnits.length - 1) {
+    value /= 1024
+    index++
+  }
+  return {
+    number: value > 0 && value < 0.001 ? "~0" : formatter.format(value),
+    unit: binaryUnits[index],
+  }
+}

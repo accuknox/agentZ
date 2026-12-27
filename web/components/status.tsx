@@ -3,6 +3,10 @@ import { Moon, type LucideIcon } from "lucide-react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type {
   AgentStatus,
+  CredentialState,
+  Cluster,
+  ClusterAvailability,
+  ClusterEnrollmentState,
   EvaluationExecution,
   GuardrailStatus,
   InferencePoolState,
@@ -137,6 +141,28 @@ export const statuses = {
     failed: { status: "failed", label: "Failed" },
     deleting: { status: "running", label: "Deleting" },
   } satisfies Record<WorkspaceState, StatusEntry>,
+  cluster: {
+    pending: { status: "queued", label: "Waiting for worker" },
+    expired: { status: "failed", label: "Invitation expired" },
+    rejected: { status: "failed", label: "Join rejected" },
+    not_joined: { status: "pending", label: "Setup incomplete" },
+    disconnected: { status: "canceled", label: "Disconnected" },
+    offline: { status: "failed", label: "Offline" },
+    incompatible: { status: "failed", label: "Incompatible" },
+    not_ready: { status: "pending", label: "Not ready" },
+    agents: { status: "unacked", label: "Full" },
+    available: { status: "succeeded", label: "Available" },
+    removed: { status: "canceled", label: "Deleting" },
+    deleted: { status: "canceled", label: "Deleted" },
+    abandoned: { status: "failed", label: "Abandoned" },
+  } satisfies Record<
+    | "deleted"
+    | "abandoned"
+    | Exclude<ClusterEnrollmentState, "active">
+    | NonNullable<ClusterAvailability["code"]>
+    | "available",
+    StatusEntry
+  >,
   guardrail: {
     Pending: { status: "pending", label: "Applying" },
     Ready: { status: "succeeded", label: "Configured" },
@@ -163,10 +189,22 @@ export const statuses = {
     ready: { status: "succeeded", label: "Ready" },
     degraded: { status: "failed", label: "Degraded" },
   } satisfies Record<SecretState, StatusEntry>,
+  credential: {
+    prepared: { status: "pending", label: "Preparing" },
+    queued: { status: "queued", label: "Waiting for cluster" },
+    stored: { status: "running", label: "Stored in cluster" },
+    active: { status: "succeeded", label: "In use" },
+    replaced: { status: "canceled", label: "Replaced" },
+    canceling: { status: "queued", label: "Canceling" },
+    canceled: { status: "canceled", label: "Canceled" },
+    removing: { status: "queued", label: "Removing" },
+    removed: { status: "canceled", label: "Removed" },
+    abandoned: { status: "failed", label: "Not verified" },
+  } satisfies Record<CredentialState, StatusEntry>,
   sandboxEnvironment: {
     building: { status: "running", label: "Building" },
     ready: { status: "succeeded", label: "Ready" },
-    failed: { status: "failed", label: "Failed" },
+    failed: { status: "failed", label: "Build failed" },
   } satisfies Record<SandboxEnvironment["state"], StatusEntry>,
   resource: {
     Accepted: { status: "pending", label: "Accepted" },
@@ -174,6 +212,7 @@ export const statuses = {
     NotReady: { status: "pending", label: "Not ready" },
     Degraded: { status: "failed", label: "Degraded" },
     Error: { status: "failed", label: "Error" },
+    Unknown: { status: "pending", label: "Unknown" },
   } satisfies Record<ResourceLifecycle, StatusEntry>,
   step: {
     Queued: { status: "queued", label: "Queued" },
@@ -199,6 +238,26 @@ export const statuses = {
       status: "canceled",
       label: "Paused",
       hint: "A paused schedule starts no runs on its own. You can still start one with Run.",
+    },
+    create: {
+      status: "queued",
+      label: "Creating",
+      hint: "The cluster has not confirmed this schedule yet. It starts no runs until then.",
+    },
+    edit: {
+      status: "queued",
+      label: "Saving",
+      hint: "The cluster has not confirmed the last change yet. Runs use the earlier settings until it does.",
+    },
+    suspend: {
+      status: "queued",
+      label: "Pausing",
+      hint: "The pause is saved, but the cluster has not applied it. The schedule can start runs until it does.",
+    },
+    delete: {
+      status: "queued",
+      label: "Deleting",
+      hint: "The deletion is saved, but the cluster has not applied it. The schedule can start runs until it does.",
     },
   },
   apiKey: {
@@ -254,6 +313,27 @@ export function Status({
       </TooltipContent>
     </Tooltip>
   )
+}
+
+/** clusterStatus shows a join in progress first, then whether the cluster can take new work. */
+export function clusterStatus({
+  availability: { code, message },
+  enrollment,
+  removal,
+}: Pick<Cluster, "availability" | "enrollment" | "removal">): StatusEntry & { message?: string } {
+  if (removal) {
+    return statuses.cluster[removal.state === "pending" ? "removed" : removal.state]
+  }
+  switch (enrollment?.state) {
+    case "pending":
+    case "expired":
+    case "rejected":
+      return statuses.cluster[enrollment.state]
+  }
+  return {
+    ...statuses.cluster[code ?? "available"],
+    message: code === "not_joined" ? undefined : message,
+  }
 }
 
 /** runStatus names the two ways a scheduled run ends that its phase alone hides. */

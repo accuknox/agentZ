@@ -9,7 +9,16 @@ import { resolveWorkspace } from "@/data/workspaces"
 import { delegationScopes, externalAgentInput } from "@/lib/validation/delegation"
 import { revokeOAuthApplication } from "@/data/delegations"
 import { invalidateResource } from "@/data/page-selection"
-import type { DelegationCatalog } from "@/lib/gateway/client"
+import type { DelegationCatalog, Workspace } from "@/lib/gateway/client"
+
+export const studioHostedOnly = "Copilot Studio is only available in Hosted workspaces."
+
+/** Copilot Studio agents recorded in a workspace on a cluster stay in Lens and are left out here. */
+function withoutPlacedStudio(workspace: Workspace) {
+  return workspace.installation_id
+    ? ne(schema.externalAgents.kind, "microsoft-copilot-studio")
+    : undefined
+}
 
 /** listExternalAgents lists workspace registrations and their approved resource grants. */
 export async function listExternalAgents(
@@ -65,12 +74,15 @@ export async function listExternalAgents(
           eq(schema.externalAgents.workspaceId, scope.workspace.id),
           administer ? undefined : eq(schema.externalAgents.userId, session.session.user.id),
           clientIds
-            ? inArray(schema.externalAgents.clientId, clientIds)
+            ? and(
+                inArray(schema.externalAgents.clientId, clientIds),
+                withoutPlacedStudio(scope.workspace)
+              )
             : ne(schema.externalAgents.kind, "microsoft-copilot-studio")
         )
       )
       .orderBy(asc(schema.externalAgents.createdAt), asc(schema.externalAgents.clientId)),
-    clientIds
+    clientIds || scope.workspace.installation_id
       ? []
       : getDB()
           .select({
@@ -232,7 +244,8 @@ export async function getExternalAgentGuardrails(
       and(
         eq(schema.externalAgents.clientId, clientId),
         eq(schema.externalAgents.organizationId, scope.scope.organization.id),
-        eq(schema.externalAgents.workspaceId, scope.workspace.id)
+        eq(schema.externalAgents.workspaceId, scope.workspace.id),
+        withoutPlacedStudio(scope.workspace)
       )
     )
   if (!agent) return
@@ -392,6 +405,13 @@ export async function changeExternalAgent(
   if (operation === "disconnect" && own) allowed = true
   if (!allowed || (!own && !administer))
     throw new Error("You do not have permission to manage this agent.")
+  // Disconnecting and deleting only remove access, so an agent added earlier can still be retired.
+  if (
+    scope.workspace.installation_id &&
+    agent.kind === "microsoft-copilot-studio" &&
+    (operation === "rename" || operation === "reconnect")
+  )
+    throw new Error(studioHostedOnly)
   if (operation === "reconnect" && agent.kind !== "microsoft-copilot-studio")
     throw new Error("Reconnect this agent through its normal sign-in flow.")
   if (operation === "rename") {

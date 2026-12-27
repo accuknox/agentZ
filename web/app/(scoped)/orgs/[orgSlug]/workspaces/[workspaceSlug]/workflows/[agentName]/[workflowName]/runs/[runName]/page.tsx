@@ -50,7 +50,9 @@ async function Run({ params }: Props) {
   if (run.error?.code === "not_found") return missingRoute()
   if (workflow.error) return <RequestError title="Could not load workflow" error={workflow.error} />
   if (run.error) return <RequestError title="Could not load workflow run" error={run.error} />
-  if (steps.error) return <RequestError title="Could not load run steps" error={steps.error} />
+  // A customer cluster keeps its steps, so an offline or pruned run shows without them.
+  if (steps.error && !run.workflowRun.revision)
+    return <RequestError title="Could not load run steps" error={steps.error} />
   const actionScope = { basePath: workspacePath, workspaceId }
   const { schedule_name, webhook_api_key_id } = run.workflowRun
   const keyLabel = webhook_api_key_id ? keys[webhook_api_key_id] : undefined
@@ -63,7 +65,8 @@ async function Run({ params }: Props) {
         workspaceId={workspaceId}
         workflow={workflow.workflow}
         initialRun={run.workflowRun}
-        initialSteps={steps.steps}
+        initialSteps={steps.steps ?? { batches: [], steps: [] }}
+        stepsUnavailable={steps.error !== undefined}
         trigger={schedule_name ?? keyLabel}
         cancelRunAction={cancelWorkflowRunAction.bind(
           null,

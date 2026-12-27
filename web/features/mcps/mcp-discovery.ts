@@ -1,4 +1,7 @@
 import { useOAuthDiscovery } from "@/components/oauth-fields"
+import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { browserCall, type GatewayScope } from "@/lib/gateway/call"
+import { discoverMcpConnectionAuthorization } from "@/lib/gateway/client"
 import { type McpFormInput, type McpFormValues } from "@/lib/validation/mcp"
 import * as React from "react"
 import { type UseFormReturn } from "react-hook-form"
@@ -20,7 +23,8 @@ export function useMcpDiscovery(
   { register, setValue, trigger }: DiscoveryForm,
   authMode: McpFormInput["auth_mode"],
   trimmedEndpointURL: string,
-  oauthDiscoveryState: McpFormInput["oauth_discovery_state"]
+  oauthDiscoveryState: McpFormInput["oauth_discovery_state"],
+  scope: GatewayScope
 ) {
   const {
     oauthQuery,
@@ -34,11 +38,23 @@ export function useMcpDiscovery(
     discoveryIconState,
     isDiscoveryPendingForCurrentURL,
     refreshDiscovery,
-  } = useOAuthDiscovery("mcp", trimmedEndpointURL, authMode === "oauth", () =>
-    trigger("endpoint_url")
+  } = useOAuthDiscovery(
+    "mcp",
+    trimmedEndpointURL,
+    authMode === "oauth",
+    {
+      key: [scope.organizationId, scope.workspaceId, scope.installationId],
+      discover: async (endpoint_url, signal) =>
+        discoverMcpConnectionAuthorization({
+          ...browserCall(scope, signal),
+          baseUrl: await getGatewayBaseURL(signal),
+          body: { endpoint_url },
+        }),
+    },
+    () => trigger("endpoint_url")
   )
   const oauthDiscoveryData = oauthQuery.data?.oauth
-  const discoveredDefaultScopes = oauthQuery.data?.default_scopes
+  const discoveredDefaultScopes = oauthQuery.data?.oauth.scopes
   const discoveredSupportedScopes = oauthQuery.data?.supported_scopes
   const discoveredAdditionalScopes = React.useMemo(() => {
     if (!discoveredSupportedScopes?.length) {
@@ -83,8 +99,8 @@ export function useMcpDiscovery(
       oauth_registration_endpoint: oauthDiscoveryData.registration_endpoint ?? "",
       oauth_resource: oauthDiscoveryData.resource ?? "",
       oauth_scopes: discoveredDefaultScopes?.join("\n") ?? "",
-      oauth_location_header_name: oauthDiscoveryData.location?.header?.name ?? "Authorization",
-      oauth_location_header_prefix: oauthDiscoveryData.location?.header?.prefix ?? "Bearer",
+      oauth_location_header_name: "Authorization",
+      oauth_location_header_prefix: "Bearer",
     } satisfies Record<OauthAdvancedFieldName, string>
 
     for (const fieldName of oauthAdvancedFields.map((field) => field.name)) {

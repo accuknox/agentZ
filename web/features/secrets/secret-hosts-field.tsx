@@ -11,9 +11,10 @@ import {
   InputGroupButton,
   InputGroupInput,
 } from "@/components/ui/input-group"
-import { secretHostSchema } from "@/lib/validation/secrets"
+import { customerSecretHostSchema, secretHostSchema } from "@/lib/validation/secrets"
 
 type SecretHostsFieldProps = {
+  allowPrivate?: boolean
   name: string
   value: string
   inputRef: React.Ref<HTMLInputElement>
@@ -25,6 +26,7 @@ type SecretHostsFieldProps = {
 }
 
 export function SecretHostsField({
+  allowPrivate,
   name,
   value,
   inputRef,
@@ -44,7 +46,9 @@ export function SecretHostsField({
     value: hosts,
     onChange: (next) => onChange([...next].sort().join("\n")),
     parse: (candidate) => {
-      const parsed = secretHostSchema.safeParse(candidate)
+      const parsed = (allowPrivate ? customerSecretHostSchema : secretHostSchema).safeParse(
+        candidate
+      )
       if (!parsed.success) {
         setDraftError(parsed.error.issues[0]?.message ?? "Host is invalid")
         return

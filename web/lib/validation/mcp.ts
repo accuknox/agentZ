@@ -1,7 +1,7 @@
 import { httpsURL } from "./https-url"
 import * as z from "zod"
-import type { JsonObject, McpConnectionAuthLocation } from "@/lib/gateway/client"
-import { zMcpConnectionName, zMcpConnectionOAuthCredentials } from "@/lib/gateway/client/zod.gen"
+import type { McpConnectionAuthLocation } from "@/lib/gateway/client"
+import { zMcpConnectionName } from "@/lib/gateway/client/zod.gen"
 
 const reservedHeaderNames = new Set([
   "authorization",
@@ -216,25 +216,3 @@ export const mcpFormSchema = formSchema.superRefine((value, ctx) => {
     value.oauth_location_header_prefix
   )
 })
-
-export function oauthCredentialsFromTokens(input: {
-  clientId?: string
-  clientSecret?: string
-  accessToken?: string
-  refreshToken?: string
-  expiresAt?: string
-  tokenType?: string
-  scopes?: string[]
-  registration?: JsonObject
-}) {
-  return zMcpConnectionOAuthCredentials.parse({
-    client_id: input.clientId,
-    client_secret: input.clientSecret,
-    access_token: input.accessToken,
-    refresh_token: input.refreshToken,
-    expires_at: input.expiresAt,
-    token_type: input.tokenType,
-    scopes: input.scopes,
-    registration: input.registration,
-  })
-}

@@ -5,6 +5,7 @@ import { Calendar, CircleAlert, Clock, ServerCrash } from "lucide-react"
 import { SheetContent, SheetHeader, SheetTitle, SheetDescription } from "@/components/ui/sheet"
 import dynamic from "next/dynamic"
 import { Skeleton } from "@/components/ui/skeleton"
+import { SegmentedMeter, type MeterSegment } from "@/components/interior/segmented-meter"
 import { formatCompactNumber } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
@@ -310,11 +311,7 @@ export function TraceInspectorDetail({
   )
 }
 
-export function TraceTokenMeter({
-  segments,
-}: {
-  segments: { label: string; value: number; colorClass: string; displayValue?: number }[]
-}) {
+export function TraceTokenMeter({ segments }: { segments: MeterSegment[] }) {
   const total = segments.reduce((sum, segment) => sum + segment.value, 0)
   if (total === 0) return null
   return (
@@ -322,25 +319,7 @@ export function TraceTokenMeter({
       <div className="mb-3 flex items-center justify-between gap-3 text-xs">
         <span className="font-medium text-foreground">{formatCompactNumber(total)} total</span>
       </div>
-      <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
-        {segments.map((segment) => (
-          <span
-            key={segment.label}
-            className={segment.colorClass}
-            style={{ width: `${(segment.value / total) * 100}%` }}
-          />
-        ))}
-      </div>
-      <div className="mt-3 flex flex-wrap gap-x-6 gap-y-2 text-xs text-muted-foreground">
-        {segments.map((segment) => (
-          <span key={segment.label} className="flex min-w-0 items-center gap-1.5">
-            <span className={cn("size-2 shrink-0 rounded-full", segment.colorClass)} />
-            <span>
-              {segment.label} {formatCompactNumber(segment.displayValue ?? segment.value)}
-            </span>
-          </span>
-        ))}
-      </div>
+      <SegmentedMeter segments={segments} format={formatCompactNumber} />
     </section>
   )
 }

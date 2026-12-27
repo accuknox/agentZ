@@ -377,6 +377,7 @@ const providerFormSchema = z
       }),
       z.object({
         ...providerFields,
+        models: z.array(inferenceModelInput).max(500),
         kind: z.literal("OpenAICompatible", {
           error: "Select OpenAI-compatible as the provider kind",
         }),
@@ -385,6 +386,7 @@ const providerFormSchema = z
       }),
       z.object({
         ...providerFields,
+        models: z.array(inferenceModelInput).max(500),
         kind: z.literal("AnthropicCompatible", {
           error: "Select Anthropic-compatible as the provider kind",
         }),

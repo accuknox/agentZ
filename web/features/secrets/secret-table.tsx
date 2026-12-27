@@ -12,6 +12,7 @@ import {
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { AdministrationState } from "@/components/administration"
+import type { SecretSealing } from "./sealing"
 import { SecretGrid, secretRowId } from "./secret-columns"
 import type { DeleteSecretFormAction } from "@/data/types"
 import { useServerSorting } from "@/lib/use-token-pagination"
@@ -38,6 +39,7 @@ export function SecretTable({
   canDelete,
   deleteSecretAction,
   page,
+  sealing,
   sortBy,
   sortOrder,
   workspaceId,
@@ -47,6 +49,8 @@ export function SecretTable({
   canDelete: boolean
   deleteSecretAction: DeleteSecretFormAction
   page?: { items: SecretListItem[]; nextPageToken: string }
+  /** Lets a person replace or cancel values on the organization's own cluster. */
+  sealing?: SecretSealing
   sortBy: SecretSortByQuery
   sortOrder: SortOrderQuery
   workspaceId: string
@@ -84,7 +88,9 @@ export function SecretTable({
   return (
     <SecretGrid
       key={JSON.stringify([workspaceId, agentName])}
+      agentName={agentName}
       deleteAction={canDelete ? deleteSecretAction.bind(null, agentName) : undefined}
+      sealing={sealing}
       sorting={sorting}
       onSortingChange={onSortingChange}
       emptyState={

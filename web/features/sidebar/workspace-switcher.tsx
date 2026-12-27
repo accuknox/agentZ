@@ -1,5 +1,6 @@
 "use client"
 
+import { workspacePlacement } from "@/features/workspaces/placement"
 import { resolveOrganizationDestinationAction } from "@/features/organizations/actions"
 import type { OrganizationSummary } from "@/data/organizations"
 import type { Route } from "next"
@@ -49,6 +50,9 @@ export function WorkspaceSwitcher({
   if (organization || organizations.length) {
     const active = scope.kind === "workspace" ? scope.workspace : undefined
     const label = active?.name ?? organization?.name ?? "Organizations"
+    let detail = "Organization"
+    if (active) detail = `${organization?.name} · ${workspacePlacement(active)}`
+    if (scope.kind === "no-access") detail = "No workspace access"
     const close = () => {
       setOpen(false)
       if (isMobile) {
@@ -101,13 +105,7 @@ export function WorkspaceSwitcher({
                   <span className="truncate font-medium" title={label}>
                     {label}
                   </span>
-                  <span className="truncate text-xs text-muted-foreground">
-                    {scope.kind === "no-access"
-                      ? "No workspace access"
-                      : active
-                        ? organization?.name
-                        : "Organization"}
-                  </span>
+                  <span className="truncate text-xs text-muted-foreground">{detail}</span>
                   <span className="sr-only">
                     {scoped ? "Choose workspace or organization" : "Choose organization"}
                   </span>
@@ -145,7 +143,7 @@ export function WorkspaceSwitcher({
               <WorkspaceList
                 workspaces={scoped ? scope.workspaces : []}
                 organizations={scoped && organizations.length < 2 ? [] : organizations}
-                organizationId={scoped || scope.kind === "no-access" ? organization?.id : undefined}
+                organizationId={"organization" in scope ? scope.organization.id : undefined}
                 onOrganization={(id) => {
                   close()
                   navigate(resolveOrganizationDestinationAction(id))

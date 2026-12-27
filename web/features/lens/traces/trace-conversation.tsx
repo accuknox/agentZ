@@ -5,6 +5,7 @@ import { infiniteQueryOptions, useInfiniteQuery } from "@tanstack/react-query"
 import { ArrowUpRight, Bot, MessageSquare, Wrench, CircleAlert } from "lucide-react"
 import { AgentIcon } from "@/components/agent-readiness"
 import { Transcript } from "@/features/transcript/transcript"
+import { ContentGapNotice } from "@/features/lens/content-gap"
 import { listTraceRecording } from "@/features/lens/queries"
 import { browserCall, unwrap } from "@/lib/gateway/call"
 import type { TraceListItem } from "@/data/types"
@@ -59,6 +60,7 @@ export function TraceConversation({
   )
   const pages = recording.data?.pages ?? []
   const steps = pages.flatMap((page) => page.steps)
+  const gaps = new Map(pages.flatMap((page) => page.gaps).map((gap) => [gap.code, gap]))
   const pageKeys = new Set(pages[pageIndex]?.steps.map((step) => step.key))
   const items = steps.map((step) => {
     let label = "Assistant"
@@ -101,6 +103,7 @@ export function TraceConversation({
   const navigation = items.filter((item) => pageKeys.has(item.step.key))
   const selected = navigation.find((item) => item.step.key === selectedKey) ?? navigation[0]
   const byKey = new Map(items.map((item) => [item.step.key, item]))
+  const uncaptured = !items.length && !recording.error && !gaps.size
 
   if (recording.isPending) return <TraceInspectorSkeleton conversation />
 
@@ -167,6 +170,13 @@ export function TraceConversation({
             </AlertDescription>
           </Alert>
         ) : null}
+        {gaps.size ? (
+          <div className="mb-4 flex flex-col gap-2">
+            {[...gaps.values()].map((gap) => (
+              <ContentGapNotice key={gap.code} gap={gap} onRetry={() => void recording.refetch()} />
+            ))}
+          </div>
+        ) : null}
         <div className="mx-auto w-full max-w-3xl min-w-0">
           {items.length ? (
             <Transcript
@@ -202,11 +212,12 @@ export function TraceConversation({
                 )
               }}
             />
-          ) : recording.error ? null : (
+          ) : null}
+          {uncaptured ? (
             <p className="text-sm text-muted-foreground">
               No conversation content was captured. Details are available in Spans.
             </p>
-          )}
+          ) : null}
         </div>
       </TraceInspectorDetail>
     </TraceInspectorLayout>

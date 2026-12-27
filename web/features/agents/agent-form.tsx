@@ -352,19 +352,32 @@ export default function AgentForm({
   })
   const [isPending, startTransition] = useTransition()
   const skills = resourceOptions([...immutableSkills, ...defaultValues.skills])
+  // The agent keeps updating behind the form. Save against what was opened.
+  const [revision] = useState(agent?.revision)
+  const attempt = useRef<{ draft: string; id: string } | null>(null)
 
   const submit = (values: AgentFormValues) => {
     startTransition(async () => {
+      // Retrying an unchanged draft resolves the first attempt.
+      const draft = JSON.stringify(values)
+      if (attempt.current?.draft !== draft) attempt.current = { draft, id: crypto.randomUUID() }
+      const { id } = attempt.current
       let result: FormState
       try {
         result = agent
-          ? await updateAgentFormAction(actionScope, agent.name, values)
-          : await createAgentFormAction(actionScope, values)
+          ? await updateAgentFormAction(actionScope, agent.name, values, id, revision)
+          : await createAgentFormAction(actionScope, values, id)
       } catch {
         result = {
-          error: { code: "network_error", message: "Could not save the agent. Try again." },
+          error: {
+            code: "network_error",
+            message: "Save unconfirmed. Try again to check whether it was saved.",
+          },
         }
       }
+      // Only an unconfirmed save may resolve to its first attempt.
+      const unconfirmed = ["network_error", "configuration_unavailable"]
+      if (result.error && !unconfirmed.includes(result.error.code)) attempt.current = null
       // A save can finish after dismissal and must not close a newly opened form.
       if (!active.current) return
       if (result.error) {

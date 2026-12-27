@@ -1,5 +1,6 @@
 "use client"
 
+import { workspacePlacement } from "@/features/workspaces/placement"
 import { Building2 } from "lucide-react"
 import type { Route } from "next"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
@@ -51,6 +52,9 @@ export function WorkspaceTable({
         cell: ({ row }) => (
           <>
             <span className="block truncate font-medium">{row.original.name}</span>
+            <span className="block truncate text-xs text-muted-foreground">
+              {workspacePlacement(row.original)}
+            </span>
             <span
               className={cn(
                 "block text-xs text-muted-foreground",

@@ -12,6 +12,7 @@ import {
 import { browserCall } from "@/lib/gateway/call"
 
 import { LoadingButton } from "@/components/interior/loading-button"
+import { useAttempt } from "@/hooks/use-attempt"
 import * as React from "react"
 import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
@@ -213,18 +214,23 @@ export function PoolSheet({
     void form.trigger("members")
   }
 
+  const operation = useAttempt()
   function save(input: InferencePoolWrite) {
     setSubmitError("")
     setSubmitDetails([])
     form.clearErrors()
     startTransition(async () => {
       const result = pool
-        ? await saveInferencePoolAction(scope, {
-            poolName: pool.id,
-            resourceVersion: pool.resource_version,
-            pool: input,
-          })
-        : await saveInferencePoolAction(scope, { pool: input })
+        ? await saveInferencePoolAction(
+            scope,
+            {
+              poolName: pool.id,
+              resourceVersion: pool.resource_version,
+              pool: input,
+            },
+            operation(input)
+          )
+        : await saveInferencePoolAction(scope, { pool: input }, operation(input))
       if (result.error) {
         const details: string[] = []
         const messages = new Map<keyof InferencePoolWrite, string[]>()

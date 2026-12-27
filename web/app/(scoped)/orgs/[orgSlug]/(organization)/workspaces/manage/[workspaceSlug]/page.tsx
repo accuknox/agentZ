@@ -1,3 +1,4 @@
+import { workspacePlacement } from "@/features/workspaces/placement"
 import { Skeleton } from "@/components/ui/skeleton"
 import { RequestError } from "@/components/request-error"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
@@ -60,6 +61,9 @@ async function ManageWorkspace({ params }: Props) {
       <RememberRoute />
       <section className="flex flex-col gap-4">
         <h2 className="px-4 text-lg font-medium md:px-6">Workspace Details</h2>
+        <p className="px-4 text-sm text-muted-foreground md:px-6">
+          Placement · {workspacePlacement(scope.workspace)}
+        </p>
         <WorkspaceGeneralForm
           name={scope.workspace.name}
           orgSlug={orgSlug}
@@ -90,7 +94,7 @@ async function WorkspaceDelete({ orgSlug, workspaceId }: { orgSlug: string; work
         fingerprint={impact.fingerprint}
         items={impact.items}
         submitLabel="Delete Workspace"
-        successMessage="Workspace deleted"
+        successMessage="Workspace deletion requested"
         title={`Delete ${impact.targetLabel}?`}
       />
     </section>

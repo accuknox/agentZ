@@ -62,6 +62,7 @@ async function NewWorkspaceContent({ params }: PageProps<"/orgs/[orgSlug]/worksp
       <RememberRoute />
       <WorkspaceForm
         candidates={result.candidates}
+        placements={result.placements}
         orgSlug={result.scope.organization.slug}
         resources={result.resources}
       />

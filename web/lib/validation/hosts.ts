@@ -9,7 +9,7 @@ export function parseHost(value: string, allowIP: boolean) {
     return `${address.toString()}/${bits}`
   }
   if (ipaddr.isValid(host)) {
-    return allowIP ? host : undefined
+    return allowIP ? ipaddr.parse(host).toString() : undefined
   }
   if (host.startsWith("**.")) {
     const domain = parseDomain(host.slice(3))
@@ -85,17 +85,26 @@ export function spansNonPublic(host: string) {
   )
 }
 
-export function tenantHostError(host: string): string | undefined {
+const serviceHost = /^[^.]+\.[^.]+\.svc\.cluster\.local$/
+
+/** Only a resource on a customer cluster may name a private destination. */
+export function tenantHostError(host: string, allowPrivate = false): string | undefined {
   if (ipaddr.isValid(host)) {
     const address = ipaddr.parse(host)
-    return tenantHostError(`${address.toString()}/${address.kind() === "ipv4" ? 32 : 128}`)
+    return tenantHostError(
+      `${address.toString()}/${address.kind() === "ipv4" ? 32 : 128}`,
+      allowPrivate
+    )
   }
   if (ipaddr.isValidCIDR(host)) {
     if (within(reservedRanges, host)) {
       return "Must not reach loopback, link-local, metadata, multicast, or other reserved addresses"
     }
-    return within(privateRanges, host) ? "Must not reach private networks" : undefined
+    return !allowPrivate && within(privateRanges, host)
+      ? "Must not reach private networks"
+      : undefined
   }
+  if (allowPrivate && serviceHost.test(host) && !host.startsWith("*")) return undefined
   const wildcard = host.startsWith("*.") || host.startsWith("**.")
   const labels = host.replace(/^\*{1,2}\./, "").split(".")
   const last = labels.at(-1)!
@@ -111,7 +120,9 @@ export function tenantHostError(host: string): string | undefined {
     labels.slice(-2).join(".") === "cluster.local" ||
     labels[2] === "svc"
   ) {
-    return "Must not be an internal service name"
+    return allowPrivate
+      ? "Name a service as name.namespace.svc.cluster.local"
+      : "Must not be an internal service name"
   }
   if (/^\d+$/.test(last)) return "Use a valid domain name"
   return undefined

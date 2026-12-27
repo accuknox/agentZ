@@ -255,10 +255,9 @@ export function AgentTools({
       {!config.applied || query.error ? (
         <Alert
           className={cn(
-            "mx-4 w-auto gap-x-3 rounded-lg border-2 border-dashed p-4 md:mx-6",
-            failed
-              ? "border-destructive bg-destructive/5"
-              : "border-primary bg-primary/5 text-primary"
+            "mx-4 w-auto gap-x-3 md:mx-6",
+            !failed &&
+              "rounded-lg border-2 border-dashed border-primary bg-primary/5 p-4 text-primary"
           )}
           variant={failed ? "destructive" : "default"}
         >

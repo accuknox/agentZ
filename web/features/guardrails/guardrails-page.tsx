@@ -25,13 +25,17 @@ import {
   type ResourceCapabilities,
 } from "@/lib/gateway/client"
 import { serverCall } from "@/data/gateway"
+import type { ResourceCluster } from "@/data/resource-target"
+import { ClusterSelect } from "@/components/cluster-select"
 import { zGuardrailRuntimeEvaluation } from "@/lib/gateway/client/zod.gen"
 import {
   GuardrailPolicyList,
   GuardrailConnectionList,
   GuardrailRolloutRefresh,
+  GuardrailSummaries,
   PolicyEditor,
 } from "./resource-list"
+import { pendingKeys } from "./pending"
 import { GuardrailOrganizationSettings } from "./settings"
 import { GuardrailEvents } from "./events"
 import { GuardrailEventFilters } from "./event-filters"
@@ -56,18 +60,24 @@ type ResourceProps = {
   policyCapabilities: ResourceCapabilities
   view: string[]
   searchParams: Record<string, string | string[] | undefined>
+  organizationId: string
   workspaceId?: string
+  /** The customer cluster that holds these resources. Unset for Hosted. */
+  cluster?: ResourceCluster
 }
 
 type GuardrailsPageProps = ResourceProps & {
   orgSlug: string
   canAdminister: boolean
+  /** The clusters an organization page can switch between. */
+  clusters?: ResourceCluster[]
   eventCapabilities: ResourceCapabilities
 }
 
 export function GuardrailsPage({
   orgSlug,
   canAdminister,
+  clusters = [],
   eventCapabilities,
   ...props
 }: GuardrailsPageProps) {
@@ -81,7 +91,7 @@ export function GuardrailsPage({
   if (!["policies", "providers", "events", "settings"].includes(section) || view.length > 2)
     notFound()
   if (section !== "policies" && view.length > 1) notFound()
-  const scope = { workspaceId }
+  const scope = guardrailScope(props)
 
   if (section === "events") {
     if (!eventCapabilities.read) return <AdministrationState kind="forbidden" />
@@ -131,11 +141,29 @@ export function GuardrailsPage({
   if (section === "providers")
     fallback = <GuardrailConnectionList canCreate={connectionCapabilities.create} scope={scope} />
   if (section === "settings") fallback = <GuardrailSettingsSkeleton />
+  // The baseline exists only on Hosted, so its settings have no cluster to choose.
+  const target = section === "settings" ? { ...props, cluster: undefined } : props
   return (
-    <Suspense fallback={fallback}>
-      <GuardrailResources {...props} section={section} />
-    </Suspense>
+    <>
+      {clusters.length > 0 && section !== "settings" ? (
+        <div className="flex justify-end px-4 md:px-6">
+          <ClusterSelect clusters={clusters} value={props.cluster?.id} />
+        </div>
+      ) : null}
+      <Suspense key={target.cluster?.id} fallback={fallback}>
+        <GuardrailResources {...target} section={section} />
+      </Suspense>
+    </>
   )
+}
+
+function guardrailScope({ cluster, organizationId, workspaceId }: ResourceProps) {
+  return {
+    organizationId,
+    workspaceId,
+    installationId: workspaceId ? undefined : cluster?.id,
+    cluster,
+  }
 }
 
 async function GuardrailEventsSection({
@@ -180,16 +208,18 @@ async function GuardrailEventsSection({
   )
 }
 
-async function GuardrailResources({
-  connectionCapabilities,
-  policyCapabilities,
-  basePath,
-  searchParams,
-  section,
-  view,
-  workspaceId,
-}: ResourceProps & { section: string }) {
-  const scope = { workspaceId }
+async function GuardrailResources(props: ResourceProps & { section: string }) {
+  const {
+    connectionCapabilities,
+    policyCapabilities,
+    basePath,
+    searchParams,
+    section,
+    view,
+    workspaceId,
+  } = props
+  const scope = guardrailScope(props)
+  const clusterName = props.cluster?.name
   const needsConnections =
     connectionCapabilities.read && (section === "providers" || section === "policies")
   const needsPolicies = section !== "providers"
@@ -197,13 +227,19 @@ async function GuardrailResources({
     section === "settings" ||
     (workspaceId !== undefined && section === "policies" && view[1] === undefined)
   const [connectionResult, policyResult, settingsResult] = await Promise.all([
-    needsConnections ? listGuardrailConnectionsQuery(workspaceId) : Promise.resolve(undefined),
-    needsPolicies ? listGuardrailPoliciesQuery(workspaceId) : Promise.resolve(undefined),
+    needsConnections ? listGuardrailConnectionsQuery(scope) : Promise.resolve(undefined),
+    needsPolicies ? listGuardrailPoliciesQuery(scope) : Promise.resolve(undefined),
     needsSettings ? getGuardrailSettingsQuery(workspaceId) : Promise.resolve(undefined),
   ])
   const error = connectionResult?.error ?? policyResult?.error ?? settingsResult?.error
   if (error) return <RequestError title="Could not load guardrails" error={error} />
+  const summaries =
+    section === "providers" ? connectionResult?.data?.summaries : policyResult?.data?.summaries
+  if (clusterName !== undefined && summaries)
+    return <GuardrailSummaries clusterName={clusterName} summaries={summaries} />
   const connections = connectionResult?.data?.items ?? []
+  // Policies can only use providers that the cluster has saved.
+  const savedConnections = connections.filter((item) => item.revision)
   const policies = policyResult?.data?.items ?? []
   const settings = settingsResult?.data
   let content: ReactNode = (
@@ -218,7 +254,7 @@ async function GuardrailResources({
       <GuardrailPolicyList
         canCreate={policyCapabilities.create}
         canCreateConnection={connectionCapabilities.create}
-        page={{ connections, policies }}
+        page={{ connections: savedConnections, policies }}
         scope={scope}
       />
     )
@@ -234,7 +270,7 @@ async function GuardrailResources({
           <PolicyEditor
             basePath={basePath}
             canCreateConnection={connectionCapabilities.create}
-            connections={connections}
+            connections={savedConnections}
             key={`${view[1]}/${policy?.scope ?? "new"}`}
             policy={policy}
             scope={scope}
@@ -260,9 +296,15 @@ async function GuardrailResources({
           </div>
         </div>
       ) : null}
+      {clusterName === undefined || section === "settings" ? null : (
+        <p className="px-4 text-sm text-muted-foreground md:px-6">
+          {clusterName} enforces the policies assigned to its sandboxes. The organization baseline
+          applies only to hosted workspaces.
+        </p>
+      )}
       <GuardrailRolloutRefresh
-        pendingConnections={connections.some((item) => item.status.state === "Pending")}
-        pendingPolicies={policies.some((item) => item.status.state === "Pending")}
+        pendingConnections={pendingKeys(connections)}
+        pendingPolicies={pendingKeys(policies)}
         scope={scope}
       />
       {content}

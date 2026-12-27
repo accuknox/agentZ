@@ -7,7 +7,8 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import { Controller, useForm } from "react-hook-form"
 import { KeyRound, CircleAlert } from "lucide-react"
 import type { PutSecretFormAction, PutSecretFormState } from "@/data/types"
-import { secretFormInputSchema } from "@/lib/validation/secrets"
+import { useSealedSubmission } from "@/features/credentials/use-sealed-submission"
+import { customerSecretFormInputSchema, secretFormInputSchema } from "@/lib/validation/secrets"
 import type * as z from "zod"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
@@ -23,6 +24,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { SecretHostsField } from "./secret-hosts-field"
+import type { SecretSealing } from "./sealing"
 
 type SecretFormInput = z.input<typeof secretFormInputSchema>
 type SecretFormValues = z.output<typeof secretFormInputSchema>
@@ -40,11 +42,14 @@ function isFormField(field: string): field is keyof SecretFormInput {
 export function SecretSheet({
   agentName,
   putSecretAction,
+  sealing,
   open,
   onOpenChangeAction,
 }: {
   agentName: string
   putSecretAction: PutSecretFormAction
+  /** Set for an agent on the organization's own cluster. */
+  sealing?: SecretSealing
   open: boolean
   onOpenChangeAction: (open: boolean) => void
 }) {
@@ -57,20 +62,57 @@ export function SecretSheet({
     reset,
     setError,
   } = useForm<SecretFormInput, undefined, SecretFormValues>({
-    resolver: zodResolver(secretFormInputSchema),
+    resolver: zodResolver(sealing ? customerSecretFormInputSchema : secretFormInputSchema),
     mode: "onSubmit",
     reValidateMode: "onChange",
     defaultValues: defaultFormValues,
   })
+  const saveSealed = useSealedSubmission({
+    prepare: (id, settings: { key: string; hosts: string[] }) =>
+      sealing
+        ? sealing.prepareAction(agentName, id, { purpose: "create", ...settings })
+        : Promise.reject(new Error("This agent does not use encrypted secrets")),
+    submit: (id, envelope) =>
+      sealing
+        ? sealing.submitAction(agentName, id, envelope)
+        : Promise.reject(new Error("This agent does not use encrypted secrets")),
+  })
+
+  async function save(
+    state: PutSecretFormState,
+    { key, hosts, value }: SecretFormValues
+  ): Promise<PutSecretFormState> {
+    if (sealing) {
+      const result = await saveSealed({
+        credential: { value },
+        expected: {
+          configuration: { agent: agentName, hosts, key },
+          installationId: sealing.installationId,
+          kind: "agent_secret",
+          purpose: "create",
+          workspaceId: sealing.workspaceId,
+        },
+        settings: { hosts, key },
+      })
+      return result.error ? { error: result.error } : { success: true, warning: result.warning }
+    }
+    const formData = new FormData()
+    formData.set("key", key)
+    formData.set("value", value)
+    formData.set("hosts", hosts.join("\n"))
+    return putSecretAction(agentName, state, formData)
+  }
+
   const [state, action, isPending] = React.useActionState(
-    async (state: PutSecretFormState, formData: FormData) => {
-      const result = await putSecretAction(agentName, state, formData)
+    async (state: PutSecretFormState, values: SecretFormValues) => {
+      const result = await save(state, values)
       if (result.success) {
         if (result.warning) {
           toast.warning(result.warning.message)
         } else {
-          toast.success("Secret created")
+          toast.success(sealing ? "Encrypted secret saved" : "Secret created")
         }
+        reset(defaultFormValues)
         onOpenChangeAction(false)
       }
       const messages = new Map<keyof SecretFormInput, string[]>()
@@ -92,13 +134,8 @@ export function SecretSheet({
   )
 
   function submitAction(values: SecretFormValues) {
-    const formData = new FormData()
-    formData.set("key", values.key)
-    formData.set("value", values.value)
-    formData.set("hosts", values.hosts.join("\n"))
-
     React.startTransition(() => {
-      action(formData)
+      action(values)
     })
   }
 
@@ -133,7 +170,9 @@ export function SecretSheet({
         <SheetHeader>
           <SheetTitle>New secret</SheetTitle>
           <SheetDescription>
-            Create a static secret. Its value becomes write-only after you save it.
+            {sealing
+              ? `Create a static secret for ${sealing.clusterName}. Your browser encrypts the value, and only that cluster can read it.`
+              : "Create a static secret. Its value becomes write-only after you save it."}
           </SheetDescription>
         </SheetHeader>
         <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col" noValidate>
@@ -158,6 +197,7 @@ export function SecretSheet({
                 control={control}
                 render={({ field, fieldState }) => (
                   <SecretHostsField
+                    allowPrivate={Boolean(sealing)}
                     name={field.name}
                     value={field.value}
                     inputRef={field.ref}

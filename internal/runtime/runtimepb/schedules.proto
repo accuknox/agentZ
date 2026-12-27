@@ -1,0 +1,82 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/agents.proto";
+import "internal/runtime/runtimepb/configuration.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service WorkflowSchedules {
+  option (contract) = 1;
+
+  rpc List(ListSchedulesRequest) returns (SchedulePage);
+  rpc Stage(ScheduleWrite) returns (ScheduleRecord);
+  rpc Save(ScheduleWrite) returns (ScheduleRecord);
+  rpc Resolve(ConfigurationChange) returns (ScheduleRecord);
+  // Restrict pauses or deletes a schedule whatever its current revision, and
+  // supersedes any edit still in flight.
+  rpc Restrict(ScheduleRestriction) returns (ScheduleRestricted) {
+    option (control) = true;
+  }
+}
+
+message ListSchedulesRequest {
+  ConfigurationScope scope = 1;
+  string name = 2;
+  string agent_name = 3;
+  string page_token = 4;
+}
+
+message SchedulePage {
+  repeated ScheduleRecord items = 1;
+  string next_page_token = 2;
+}
+
+message ScheduleWrite {
+  ConfigurationChange change = 1;
+  AgentRef agent = 2;
+  string workflow_name = 3;
+  // The UpdateWorkflowScheduleRequest fields to change. Its delivery is ignored.
+  bytes settings_json = 4;
+  // The agentz/v1alpha1.WorkflowDelivery the control plane authorized. Empty
+  // keeps the current one.
+  bytes delivery_json = 5;
+}
+
+message ScheduleRecord {
+  string name = 1;
+  string resource_id = 2;
+  string uid = 3;
+  int64 generation = 4;
+  string decision = 5;
+  google.protobuf.Timestamp created_at = 6;
+  bytes spec_json = 7;
+  bytes status_json = 8;
+  bool staged = 9;
+}
+
+message ScheduleRestriction {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    SUSPEND = 1;
+    DELETE = 2;
+  }
+  ConfigurationScope scope = 1;
+  string name = 2;
+  string resource_id = 3;
+  // Empty when the control plane never learned the schedule's UID.
+  string uid = 4;
+  Action action = 5;
+  // Orders restrictions of one schedule, so a delayed one cannot repeat.
+  int64 sequence = 6;
+}
+
+message ScheduleRestricted {
+  // No further run can start from the restricted schedule.
+  bool complete = 1;
+  // The schedule after a pause.
+  ScheduleRecord schedule = 2;
+}

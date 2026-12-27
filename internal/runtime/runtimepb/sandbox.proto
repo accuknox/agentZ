@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "internal/runtime/runtimepb/contract.proto";
+import "internal/runtime/runtimepb/configuration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service Sandboxes {
+  option (contract) = 1;
+
+  rpc List(ListSandboxRequest) returns (SandboxPage);
+  rpc Stage(SandboxWrite) returns (SandboxRecord);
+  rpc Save(SandboxWrite) returns (SandboxRecord);
+  rpc Resolve(ConfigurationChange) returns (SandboxRecord);
+  rpc Delete(ConfigurationChange) returns (SandboxDeletion);
+}
+
+message ListSandboxRequest {
+  ConfigurationScope scope = 1;
+  string name = 2;
+  string page_token = 3;
+}
+
+message SandboxPage {
+  repeated SandboxRecord items = 1;
+  string next_page_token = 2;
+}
+
+message SandboxWrite {
+  ConfigurationChange change = 1;
+  // agentz/v1alpha1.SandboxSpec only. The target derives all metadata and audit fields.
+  bytes spec_json = 2;
+  bool preserve_guardrails = 3;
+  repeated string add_hosts = 4;
+}
+
+message SandboxRecord {
+  string name = 1;
+  string resource_id = 2;
+  string uid = 3;
+  int64 generation = 4;
+  string decision = 5;
+  google.protobuf.Timestamp created_at = 6;
+  bytes spec_json = 7;
+  bytes status_json = 8;
+  bool referenced = 9;
+  bool staged = 10;
+}
+
+message SandboxDeletion {
+  bool complete = 1;
+}

@@ -1,0 +1,59 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/empty.proto";
+import "internal/runtime/runtimepb/agents.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+service Evaluations {
+  option (contract) = 1;
+
+  rpc Check(EvaluationCheck) returns (google.protobuf.Empty);
+  rpc Candidate(EvaluationCandidate) returns (stream CandidateEvidence) {
+    option (bulk) = true;
+  }
+  rpc Remove(EvaluationCleanup) returns (EvaluationRemoval);
+}
+
+message EvaluationCheck {
+  AgentRef agent = 1;
+  // A rejudgment needs only the judge, even after a workflow edit.
+  bytes workflow_json = 2;
+  repeated bytes models_json = 3;
+  bytes judge_json = 4;
+}
+
+message EvaluationCandidate {
+  AgentRef agent = 1;
+  string evaluation_id = 2;
+  string workflow_name = 3;
+  string name = 4;
+  string uid = 5;
+  bytes model_json = 6;
+  // Only the initial admission carries the frozen definition and inputs.
+  bytes workflow_json = 7;
+  bytes inputs_json = 8;
+  int32 timeout_seconds = 9;
+  string revision = 10;
+}
+
+message CandidateEvidence {
+  string uid = 1;
+  // Consecutive chunks of one EvaluationExecution.
+  bytes execution_json = 2;
+}
+
+message EvaluationCleanup {
+  AgentRef agent = 1;
+  string evaluation_id = 2;
+  string workflow_name = 3;
+  // A name with no UID covers a lost admission reply.
+  map<string, string> runs = 4;
+}
+
+message EvaluationRemoval {
+  bool complete = 1;
+}

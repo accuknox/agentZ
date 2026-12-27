@@ -1,0 +1,98 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/agents.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// AgentFiles acts on the home of a running agent. Each call sends one request
+// and then its body, and receives one response and then its body.
+service AgentFiles {
+  option (contract) = 1;
+
+  // Manage runs operations that move no file content.
+  rpc Manage(stream AgentFileInput) returns (stream Content);
+  // Transfer runs operations that do. Ending the call early discards a write.
+  rpc Transfer(stream AgentFileInput) returns (stream Content) {
+    option (bulk) = true;
+  }
+}
+
+enum AgentFileOperation {
+  AGENT_FILE_OPERATION_UNSPECIFIED = 0;
+  AGENT_FILE_OPERATION_STAT = 1;
+  AGENT_FILE_OPERATION_CREATE = 2;
+  AGENT_FILE_OPERATION_CREATE_DIRECTORY = 3;
+  AGENT_FILE_OPERATION_RENAME = 4;
+  AGENT_FILE_OPERATION_DELETE = 5;
+  AGENT_FILE_OPERATION_READ_TEXT = 6;
+  AGENT_FILE_OPERATION_WRITE_TEXT = 7;
+  AGENT_FILE_OPERATION_READ = 8;
+  AGENT_FILE_OPERATION_WRITE = 9;
+  AGENT_FILE_OPERATION_LIST_SKILLS = 10;
+  AGENT_FILE_OPERATION_DELETE_SKILLS = 11;
+  AGENT_FILE_OPERATION_EXPORT_SKILLS = 12;
+  AGENT_FILE_OPERATION_IMPORT_SKILLS = 13;
+}
+
+message AgentFileInput {
+  oneof kind {
+    AgentFileRequest request = 1;
+    bytes data = 2;
+  }
+}
+
+message AgentFileRequest {
+  AgentRef agent = 1;
+  AgentFileOperation operation = 2;
+  // path is relative to the agent's home. Operations with a JSON body, which
+  // is the public API's, name their paths there.
+  string path = 3;
+  // content_length is the exact size of the body, when known.
+  optional int64 content_length = 4;
+  // conditions applies to READ.
+  ReadConditions conditions = 5;
+  // page applies to LIST_SKILLS.
+  SkillPage page = 6;
+  // skill_decisions applies to IMPORT_SKILLS. It is a JSON array of
+  // internal/skill.Decision.
+  string skill_decisions = 7;
+}
+
+// ReadConditions holds the HTTP headers of the same names.
+message ReadConditions {
+  string range = 1;
+  string if_range = 2;
+  string if_match = 3;
+  string if_none_match = 4;
+}
+
+message SkillPage {
+  string limit = 1;
+  string page_token = 2;
+  string sort_by = 3;
+  string sort_order = 4;
+}
+
+// Content is a header followed by the body it describes.
+message Content {
+  oneof kind {
+    ContentHeader header = 1;
+    bytes data = 2;
+  }
+}
+
+// ContentHeader describes a body as HTTP does.
+message ContentHeader {
+  int32 status = 1;
+  string content_type = 2;
+  optional int64 content_length = 3;
+  string content_range = 4;
+  string etag = 5;
+  google.protobuf.Timestamp last_modified = 6;
+  string content_disposition = 7;
+  bool accepts_ranges = 8;
+}

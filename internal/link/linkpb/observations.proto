@@ -1,0 +1,95 @@
+syntax = "proto3";
+
+package agentz.link.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/link/linkpb";
+
+// ObservationReports is served by the observer. The connector relays its
+// pending reports and never stores them.
+service ObservationReports {
+  // Drain sends the oldest pending reports and waits for their receipt.
+  rpc Drain(stream ObservationReceipt) returns (stream ObservationBatch);
+}
+
+// ObservationBatch holds consecutive reports of one source.
+message ObservationBatch {
+  uint32 contract = 1;
+  // generation is the connector's session.
+  int64 generation = 2;
+  // source_id identifies one start of the observer, which numbers its reports
+  // from one and never reuses a number.
+  bytes source_id = 3;
+  int64 first_sequence = 4;
+  // Each report is an ObservationReport in its own Zstandard frame.
+  repeated bytes reports = 5;
+}
+
+// ObservationReceipt confirms that the control plane has stored every report
+// of a source up to and including through.
+message ObservationReceipt {
+  bytes source_id = 1;
+  int64 through = 2;
+}
+
+// ObservationReport is the searchable part of what one namespace produced.
+// Captured content stays on the cluster.
+message ObservationReport {
+  string namespace = 1;
+  google.protobuf.Timestamp captured_at = 2;
+  // Encoded OTLP ExportTraceServiceRequests, by the listener that took them.
+  bytes native_spans = 3;
+  bytes gateway_spans = 4;
+  repeated AgentActivity activity = 5;
+  repeated ObservationGap gaps = 6;
+}
+
+message AgentActivity {
+  string agent_name = 1;
+  string agent_uid = 2;
+  repeated ProcessEvent processes = 3;
+  repeated FileEvent files = 4;
+  repeated NetworkEvent networks = 5;
+}
+
+message ProcessEvent {
+  google.protobuf.Timestamp time = 1;
+  string pod_name = 2;
+  string process = 3;
+  string parent_process = 4;
+  string command = 5;
+  string action = 6;
+  string source = 7;
+}
+
+message FileEvent {
+  google.protobuf.Timestamp time = 1;
+  string pod_name = 2;
+  string path = 3;
+  string process = 4;
+  string command = 5;
+  string action = 6;
+  string source = 7;
+}
+
+message NetworkEvent {
+  google.protobuf.Timestamp time = 1;
+  string pod_name = 2;
+  string domain = 3;
+  string ip = 4;
+  int64 port = 5;
+  string protocol = 6;
+  string action = 7;
+  string source = 8;
+}
+
+// ObservationGap is an interval whose activity was dropped for lack of room.
+message ObservationGap {
+  string agent_name = 1;
+  string agent_uid = 2;
+  string kind = 3;
+  google.protobuf.Timestamp started_at = 4;
+  google.protobuf.Timestamp ended_at = 5;
+  int64 dropped = 6;
+}

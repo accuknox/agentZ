@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/configuration.proto";
+import "internal/runtime/runtimepb/contract.proto";
+import "internal/runtime/runtimepb/files.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// Skills manages immutable skills and the versions this cluster stores.
+service Skills {
+  option (contract) = 1;
+
+  rpc List(ListSkillRequest) returns (SkillList);
+  rpc Versions(SkillVersionsRequest) returns (SkillVersions);
+  // Stage reserves a new skill and stores the files that follow as its next
+  // version. Nothing uses either until Save.
+  rpc Stage(stream SkillInput) returns (SkillRecord) {
+    option (bulk) = true;
+  }
+  rpc Save(SkillWrite) returns (SkillRecord);
+  rpc Resolve(ConfigurationChange) returns (SkillRecord);
+  rpc Delete(ConfigurationChange) returns (SkillDeletion);
+  rpc Export(ExportSkillsRequest) returns (stream Content) {
+    option (bulk) = true;
+  }
+}
+
+message ListSkillRequest {
+  ConfigurationScope scope = 1;
+  // name and agent narrow the list when set.
+  string name = 2;
+  string agent = 3;
+  // inherited adds the organization skills that the workspace selects.
+  bool inherited = 4;
+  // files measures each skill's active version.
+  bool files = 5;
+  string page_token = 6;
+  // When set, only this range in ascending name and scope order needs files.
+  // The caller still needs all records for pagination.
+  uint64 file_offset = 7;
+  uint32 file_limit = 8;
+}
+
+message SkillList {
+  repeated SkillRecord items = 1;
+  string next_page_token = 2;
+}
+
+message SkillRecord {
+  string name = 1;
+  string resource_id = 2;
+  string uid = 3;
+  int64 generation = 4;
+  string decision = 5;
+  bool staged = 6;
+  google.protobuf.Timestamp created_at = 7;
+  // resource_scope is agentz/v1alpha1.ResourceScope.
+  string resource_scope = 8;
+  string description = 9;
+  int64 version = 10;
+  string created_by = 11;
+  string last_modified_by = 12;
+  // agents and sandboxes use the skill in the requested scope.
+  repeated string agents = 13;
+  repeated string sandboxes = 14;
+  SkillFiles files = 15;
+}
+
+message SkillFiles {
+  int32 count = 1;
+  int64 bytes = 2;
+  google.protobuf.Timestamp modified = 3;
+}
+
+message SkillVersionsRequest {
+  ConfigurationScope scope = 1;
+  SkillRef skill = 2;
+}
+
+message SkillRef {
+  string resource_scope = 1;
+  string name = 2;
+}
+
+message SkillVersions {
+  repeated int64 versions = 1;
+}
+
+message SkillWrite {
+  ConfigurationChange change = 1;
+  // description replaces the one in the version's SKILL.md.
+  optional string description = 2;
+  // version is an already stored version. Without it, the change stores files
+  // whose archive has this SHA-256 digest.
+  int64 version = 3;
+  string archive_digest = 4;
+}
+
+// SkillInput is one write followed by its archive.
+message SkillInput {
+  oneof kind {
+    SkillWrite write = 1;
+    bytes data = 2;
+  }
+}
+
+message SkillDeletion {
+  bool complete = 1;
+}
+
+message ExportSkillsRequest {
+  ConfigurationScope scope = 1;
+  repeated SkillRef skills = 2;
+}

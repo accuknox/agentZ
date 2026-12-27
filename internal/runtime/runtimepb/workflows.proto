@@ -1,0 +1,138 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/timestamp.proto";
+import "internal/runtime/runtimepb/agents.proto";
+import "internal/runtime/runtimepb/configuration.proto";
+import "internal/runtime/runtimepb/contract.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// Workflows publishes workflow revisions and runs them on the cluster that
+// hosts their agent.
+service Workflows {
+  option (contract) = 2;
+
+  // Stage reserves the name of a new workflow. No run can use it yet.
+  rpc Stage(WorkflowWrite) returns (WorkflowRecord);
+  // Publish makes a complete revision active, or changes nothing.
+  rpc Publish(WorkflowWrite) returns (WorkflowRecord);
+  // Resolve reports whether a publication took effect. One that did not never
+  // will.
+  rpc Resolve(ConfigurationChange) returns (WorkflowRecord);
+  // Delete is complete once the workflow, its schedules and its runs are gone.
+  rpc Delete(ConfigurationChange) returns (WorkflowDeletion);
+
+  // StartRun admits a run of the active revision. Repeating a request key
+  // returns the run its first attempt admitted.
+  rpc StartRun(StartRunRequest) returns (WorkflowRunRecord);
+  rpc ListRuns(ListRunsRequest) returns (stream WorkflowRunPage);
+  rpc GetRun(GetRunRequest) returns (WorkflowRunRecord);
+  rpc CancelRun(CancelRunRequest) returns (WorkflowRunRecord) {
+    option (control) = true;
+  }
+  // DeleteRun is complete once the run and what it created are gone.
+  rpc DeleteRun(WorkflowRunRef) returns (WorkflowDeletion);
+}
+
+// A change names its workflow "<agent>.<workflow>".
+message WorkflowWrite {
+  ConfigurationChange change = 1;
+  AgentRef agent = 2;
+  // The public API's Workflow.
+  bytes definition_json = 3;
+}
+
+message WorkflowRecord {
+  string name = 1;
+  string resource_id = 2;
+  string uid = 3;
+  int64 generation = 4;
+  string decision = 5;
+  bool staged = 6;
+  // revision is the operation that published the active definition.
+  string revision = 7;
+}
+
+message WorkflowDeletion {
+  bool complete = 1;
+}
+
+// WorkflowInvalid lists what a definition or its run inputs got wrong.
+message WorkflowInvalid {
+  message Field {
+    string field = 1;
+    string message = 2;
+  }
+  repeated Field fields = 1;
+}
+
+message StartRunRequest {
+  AgentRef agent = 1;
+  string workflow_name = 2;
+  string request_key = 3;
+  bytes inputs_json = 4;
+  int32 timeout_seconds = 5;
+  string webhook_api_key_id = 6;
+  // agentz/v1alpha1.WorkflowDelivery. Empty when no conversation waits for the
+  // result.
+  bytes delivery_json = 7;
+  // A schedule supplies the inputs, timeout and delivery of its own runs.
+  string schedule_name = 8;
+  string schedule_uid = 9;
+}
+
+// WorkflowRunRef names one run. A later run with the same name never matches.
+message WorkflowRunRef {
+  AgentRef agent = 1;
+  string workflow_name = 2;
+  string name = 3;
+  string uid = 4;
+}
+
+message ListRunsRequest {
+  // An agent without a name lists the runs of every agent in its workspace.
+  AgentRef agent = 1;
+  // after_version leaves out runs that have not changed since a page with this
+  // version.
+  string after_version = 2;
+}
+
+message WorkflowRunPage {
+  // Ordered by change, oldest first.
+  repeated WorkflowRunRecord items = 1;
+  string version = 2;
+  // A page without more ends the snapshot. UID-only pages repeat version.
+  bool more = 3;
+  // Only the union over a successfully completed stream names every live run.
+  repeated string live_uids = 4;
+}
+
+message GetRunRequest {
+  AgentRef agent = 1;
+  string workflow_name = 2;
+  string name = 3;
+  bool definition = 4;
+}
+
+message CancelRunRequest {
+  WorkflowRunRef run = 1;
+  string user_id = 2;
+  string message = 3;
+}
+
+message WorkflowRunRecord {
+  string name = 1;
+  string uid = 2;
+  google.protobuf.Timestamp created_at = 3;
+  // The public API's WorkflowRunDetail. A list leaves out inputs too large for
+  // a page.
+  bytes detail_json = 4;
+  // agentz/v1alpha1.WorkflowDelivery.
+  bytes delivery_json = 5;
+  string schedule_uid = 6;
+  // The frozen public API Workflow, when requested.
+  bytes definition_json = 7;
+  bool deleting = 8;
+}

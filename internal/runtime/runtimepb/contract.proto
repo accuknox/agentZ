@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package agentz.runtime.v1;
+
+import "google/protobuf/descriptor.proto";
+
+option go_package = "github.com/accuknox/agentz/internal/runtime/runtimepb";
+
+// ContractMismatch means the worker rejected the call before running its handler.
+message ContractMismatch {}
+
+extend google.protobuf.ServiceOptions {
+  // contract is the exact version a caller and the runtime must share. Raise it
+  // with any change an older peer would misread.
+  uint32 contract = 50101;
+}
+
+extend google.protobuf.MethodOptions {
+  // bulk moves a method off the connection that carries interactive calls.
+  bool bulk = 50101;
+  // control reserves capacity for a method that stops or restricts work.
+  bool control = 50102;
+}

@@ -22,6 +22,9 @@
           generators = {
             controller-gen = pkgs.kubernetes-controller-tools;
             oapi-codegen = nixpkgs-oapi-codegen.legacyPackages.${system}.oapi-codegen;
+            protobuf = pkgs.protobuf;
+            protoc-gen-go = pkgs.protoc-gen-go;
+            protoc-gen-go-grpc = pkgs.protoc-gen-go-grpc;
             sqlc = pkgs.sqlc;
             yamlfmt = pkgs.yamlfmt;
           };
@@ -57,7 +60,7 @@
             in
             {
               pname = "opencode";
-              version = "2.4.3";
+              version = (builtins.fromJSON (builtins.readFile ./opencode/config/package.json)).devDependencies."@opencode/plugin";
               src = pkgs.fetchurl {
                 url = "https://github.com/anomalyco/opencode/releases/download/v${finalAttrs.version}/opencode-linux-${release.arch}.tar.gz";
                 inherit (release) hash;
@@ -100,7 +103,7 @@
             };
             subPackages = [ "cmd/agentz" ];
             ldflags = [ "-s" "-w" ];
-            vendorHash = "sha256-VGUGsbMzxRkSDgRTQRjU67OUZwFrS0swAFgXyBc00t4=";
+            vendorHash = "sha256-KzICoNxlUHJ2YrP5wPlOSSd14Z18nhzbcWzBiEvxjNw=";
           };
           nodeModules = pkgs.stdenvNoCC.mkDerivation {
             pname = "opencode-config-node_modules";

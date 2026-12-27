@@ -51,6 +51,7 @@ CONTROLLER_GEN := $(NIX) run .\#controller-gen --
 OAPI_CODEGEN := $(NIX) run .\#oapi-codegen --
 SQLC := $(NIX) run .\#sqlc --
 YAMLFMT := $(NIX) run .\#yamlfmt --
+PROTOC := $(NIX) shell .\#protobuf .\#protoc-gen-go .\#protoc-gen-go-grpc --command protoc
 
 # Codex 0.177.4 protocol schemas, including experimental gateway OAuth.
 CODEX_SOURCE_URL := https://raw.githubusercontent.com/openai/codex/50c90d2e9294930c2a5ee77eb106498f1e2a096e/codex-rs
@@ -66,6 +67,10 @@ generate:
 	python3 hack/browser/seccomp.py
 	cd web && bun run gen:db-schema
 	$(SQLC) generate
+	$(PROTOC) -I . \
+		--go_out=. --go_opt=module=github.com/accuknox/agentz \
+		--go-grpc_out=. --go-grpc_opt=module=github.com/accuknox/agentz \
+		internal/link/linkpb/*.proto internal/runtime/runtimepb/*.proto
 	go run ./hack/inference/generate_providers.go
 	go run ./hack/openapi/generate_opencode_gateway.go
 	$(YAMLFMT) openapi/gateway.yaml
@@ -118,7 +123,7 @@ fmt-markdown lint-markdown:
 
 .PHONY: test
 test:
-	CGO_ENABLED=1 go test -race -shuffle=on $(GO_PKGS) -coverprofile cover.out
+	CGO_ENABLED=1 go test -race -shuffle=on $(GO_PKGS)
 	cd web && bun run test
 	cd opencode/config && bun run test
 	cd opencode/browser && bun run test

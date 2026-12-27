@@ -1,0 +1,40 @@
+{{- if .Values.manager.enabled }}
+{{- $namespace := include "manager.delegationNamespace" .Subcharts.manager }}
+{{- if $namespace }}
+{{- $account := include "worker.runtimeName" . }}
+{{- include "gateway.delegationResources" (dict "namespace" $namespace "account" $account "Values" .Subcharts.gateway.Values "Release" .Release) }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $account }}
+  namespace: {{ $namespace }}
+rules:
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get", "list", "patch", "create", "delete"]
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaybackends", "agentgatewaypolicies"]
+    verbs: ["get", "list", "patch", "create", "delete"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["get", "list", "patch", "create", "delete"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["externalsecrets"]
+    verbs: ["get", "list", "patch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $account }}
+  namespace: {{ $namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $account }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $account }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- end }}

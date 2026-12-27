@@ -1,0 +1,300 @@
+{{- $name := include "worker.preflightName" . }}
+{{- $namespace := .Values.preflight.namespace }}
+{{- $manager := .Values.manager }}
+{{- $registry := $manager.environments.registry }}
+{{- $pullSecrets := list }}
+{{- range $manager.imagePullSecrets }}
+{{- $pullSecrets = append $pullSecrets .name }}
+{{- end }}
+{{- with $registry.pullSecretName }}
+{{- $pullSecrets = append $pullSecrets . }}
+{{- end }}
+{{- $secrets := $pullSecrets }}
+{{- with $registry.authSecretName }}
+{{- $secrets = append $secrets . }}
+{{- end }}
+{{- $store := default (printf "%s-inference" .Release.Name) $manager.inference.externalSecrets.storeName | trunc 63 | trimSuffix "-" }}
+{{- $config := dict
+  "image" (include "worker.image" (dict "image" $manager.image "chart" .Chart))
+  "builderImage" (include "worker.image" (dict "image" $manager.environments.builder.image "chart" .Chart))
+  "releaseNamespace" .Release.Namespace
+  "releaseName" .Release.Name
+  "namespace" $namespace
+  "service" $name
+  "placement" (dict "nodeSelector" .Values.global.controlPlane.nodeSelector "tolerations" .Values.global.controlPlane.tolerations)
+  "workloadPlacement" .Values.tier.placement
+  "resources" .Values.preflight.resources
+  "pullSecrets" ($pullSecrets | uniq)
+  "controlPlane" (dict "invitationFile" "/run/agentz/invitation/invitation" "proxyURL" .Values.controlPlane.proxyURL)
+  "objectStore" (dict "endpoint" $manager.config.skillsS3Endpoint "region" $manager.config.skillsS3Region "bucket" $manager.config.skillsS3Bucket)
+  "registry" (dict "repository" (required "manager.environments.registry.repository is required" $registry.repository) "insecure" $registry.insecure "authSecret" $registry.authSecretName)
+  "nixCacheEndpoint" $manager.config.nixCacheEndpoint
+  "openBaoAddr" $manager.config.openBaoAddr
+  "clusterIssuer" $manager.config.tenantSinjectorClusterIssuerName
+  "agentGatewayRepository" .Values.preflight.agentGatewayRepository
+  "observerVolume" .Values.observer.volume
+  "privateDestinations" .Values.preflight.privateDestinations
+  "monitoring" .Values.preflight.monitoring
+}}
+{{- if $manager.enabled }}
+{{- $_ := set $config "installed" (dict "deployments" (list (include "manager.fullname" .Subcharts.manager) (include "worker.runtimeName" .) (include "worker.observerName" .)) "secretStore" $store) }}
+{{- end }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+    # Kueue and the AgentZ admission policies select Workspace namespaces by this label.
+    agentz.accuknox.com/workspace: {{ $namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+data:
+  preflight.yaml: |
+    {{- toYaml $config | nindent 4 }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+  {{- with .Values.preflight.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+---
+# The egress probe reaches the preflight pod here. Only one port is permitted.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: preflight
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: permitted
+      port: 8443
+    - name: denied
+      port: 8444
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["agentgateway"]
+    verbs: ["get"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gatewayclasses", "gateways"]
+    verbs: ["get", "list"]
+  - apiGroups: ["external-secrets.io"]
+    resources: ["clustersecretstores"]
+    resourceNames: [{{ $store | quote }}]
+    verbs: ["get"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues", "resourceflavors"]
+    verbs: ["create"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues", "resourceflavors"]
+    resourceNames: [{{ $namespace | quote }}]
+    verbs: ["get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+rules:
+  {{- with $secrets }}
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: {{ uniq . | toJson }}
+    verbs: ["get"]
+  {{- end }}
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims", "pods", "secrets"]
+    verbs: ["create", "delete", "deletecollection", "get", "list"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "get", "patch"]
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewayparameters"]
+    verbs: ["create", "delete", "deletecollection", "get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["create", "delete", "deletecollection", "get", "list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["create", "delete", "deletecollection", "get", "list"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["create", "delete", "deletecollection", "get", "list"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["create", "delete", "deletecollection", "get", "list", "patch"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["gateways"]
+    verbs: ["create", "delete", "deletecollection", "get", "list"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["localqueues", "workloads"]
+    verbs: ["create", "delete", "deletecollection", "get", "list"]
+  # Admission is checked with dry runs.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["secrets"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: environment-builder
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+  {{- with $manager.environments.builder.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+---
+# Step logs normally go to the local runtime, which may not be installed yet.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: artifact-repositories
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+data:
+  steps: |
+    archiveLogs: false
+---
+# Matches the executor identity the manager creates in each Workspace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentz-step-executor
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: agentz-step-executor.service-account-token
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+  annotations:
+    kubernetes.io/service-account.name: agentz-step-executor
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentz-step-executor
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+rules:
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentz-step-executor
+  namespace: {{ $namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentz-step-executor
+subjects:
+  - kind: ServiceAccount
+    name: agentz-step-executor
+    namespace: {{ $namespace }}

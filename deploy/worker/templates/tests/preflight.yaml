@@ -1,0 +1,77 @@
+{{- $name := include "worker.preflightName" . }}
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.preflightLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  restartPolicy: Never
+  serviceAccountName: {{ $name }}
+  enableServiceLinks: false
+  {{- with .Values.global.controlPlane.priorityClassName }}
+  priorityClassName: {{ . }}
+  {{- end }}
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: RuntimeDefault
+  {{- with .Values.manager.imagePullSecrets }}
+  imagePullSecrets:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  containers:
+    - name: preflight
+      image: {{ include "worker.image" (dict "image" .Values.manager.image "chart" .Chart) | quote }}
+      imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+      command: ["/agentz"]
+      args: ["preflight", "run", "--config=/etc/agentz/preflight.yaml"]
+      env:
+        - name: AGENTZ_SKILLS_S3_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.global.secretName }}
+              key: AGENTZ_SKILLS_S3_ACCESS_KEY_ID
+        - name: AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: {{ .Values.global.secretName }}
+              key: AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY
+      ports:
+        - containerPort: 8443
+        - containerPort: 8444
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        capabilities:
+          drop: [ALL]
+      resources:
+        {{- toYaml .Values.preflight.resources | nindent 8 }}
+      volumeMounts:
+        - name: config
+          mountPath: /etc/agentz
+          readOnly: true
+        - name: invitation
+          mountPath: /run/agentz/invitation
+          readOnly: true
+  volumes:
+    - name: config
+      configMap:
+        name: {{ $name }}
+    - name: invitation
+      secret:
+        secretName: {{ .Values.controlPlane.invitationSecretName }}
+  {{- with .Values.global.controlPlane.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with .Values.global.controlPlane.tolerations }}
+  tolerations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}

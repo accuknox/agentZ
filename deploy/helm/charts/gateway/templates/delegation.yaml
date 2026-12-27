@@ -5,7 +5,12 @@
 {{- $namespace = .Values.delegationOnly.namespace }}
 {{- end }}
 {{- if $namespace }}
-{{- $account := include "gateway.serviceAccountName" . }}
+{{- include "gateway.delegationResources" (dict "namespace" $namespace "account" (include "gateway.serviceAccountName" .) "Values" .Values "Release" .Release) }}
+{{- end }}
+
+{{- define "gateway.delegationResources" }}
+{{- $namespace := .namespace }}
+{{- $account := .account }}
 {{- $controlPlane := .Values.global.controlPlane | default dict }}
 apiVersion: v1
 kind: Namespace

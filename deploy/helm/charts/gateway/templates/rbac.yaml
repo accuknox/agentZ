@@ -14,7 +14,7 @@ rules:
     verbs: ["get", "list", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["tenants"]
-    verbs: ["create", "get", "list", "watch", "update", "patch"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["guardrailconnections", "guardrailpolicies"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

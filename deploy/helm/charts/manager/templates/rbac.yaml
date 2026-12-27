@@ -12,9 +12,19 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps", "persistentvolumeclaims", "pods", "secrets", "serviceaccounts", "services"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  # Tells an agent's original volume from a replacement with the same name.
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get"]
   - apiGroups: [""]
     resources: ["pods/status"]
     verbs: ["patch"]
+  {{- if .Values.config.worker }}
+  # Keeps sandboxes away from the Kubernetes API, wherever it is served.
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["create", "get", "list", "patch", "update", "watch"]
@@ -85,10 +95,12 @@ rules:
       - list-workflows
       - publish-dashboard-data
       - put-artifact
+      - query-dashboard
       - receive-steps
       - set-workflowrun-status
       - start-workflow-run
       - submit-steps
+      - update-dashboard
       - update-workflow-schedule
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["guardrailconnections", "inferencepools", "inferenceproviders", "mcpconnections", "sandboxes"]
@@ -121,6 +133,7 @@ rules:
       - guardrailpolicies/status
       - inferenceproviders/status
       - mcpconnections/status
+      - installations/status
       - sandboxes/status
       - secrets/status
       - tenants/status
@@ -139,13 +152,13 @@ rules:
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["tenants"]
-    verbs: ["get", "list", "patch", "update", "use", "watch"]
+    verbs: ["create", "get", "list", "patch", "update", "use", "watch"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["installations", "workflowdefinitions", "workspaces"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["workflowschedules"]
     verbs: ["create", "delete", "get", "list", "update", "watch"]
-  - apiGroups: ["agentz.accuknox.com"]
-    resources: ["workspaces"]
-    verbs: ["get", "list", "watch"]
   - apiGroups: ["gateway.networking.k8s.io"]
     resources: ["gateways", "httproutes", "referencegrants"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]

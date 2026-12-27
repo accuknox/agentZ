@@ -79,6 +79,50 @@
         "opencodePort": { "type": "integer", "minimum": 1, "maximum": 65535 }
       }
     },
+    "clusters": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "publicAddr": {
+          "type": "string",
+          "pattern": "^([a-zA-Z0-9.-]+:[0-9]+)?$"
+        },
+        "service": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "minLength": 1
+            },
+            "annotations": {
+              "type": "object"
+            }
+          }
+        },
+        "spire": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "serverAddr": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9.-]+:[0-9]+$"
+            },
+            "publicAddr": {
+              "type": "string",
+              "pattern": "^([a-zA-Z0-9.-]+:[0-9]+)?$"
+            },
+            "className": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    },
     "config": {
       "type": "object",
       "additionalProperties": false,

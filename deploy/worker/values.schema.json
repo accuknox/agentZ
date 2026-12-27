@@ -1,0 +1,215 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "controlPlane"
+  ],
+  "properties": {
+    "global": {
+      "type": "object"
+    },
+    "gateway": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "const": false
+        }
+      }
+    },
+    "manager": {
+      "type": "object"
+    },
+    "tier": {
+      "type": "object",
+      "properties": {
+        "agents": {
+          "type": "object",
+          "properties": {
+            "idleTimeout": {
+              "type": "string",
+              "pattern": "^([0-9]+(h|m|s))+$"
+            }
+          }
+        }
+      }
+    },
+    "controlPlane": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "invitationSecretName": {
+          "type": "string",
+          "minLength": 1
+        },
+        "proxyURL": {
+          "type": "string",
+          "pattern": "^(http://[^@/]+)?$"
+        }
+      },
+      "required": [
+        "invitationSecretName"
+      ]
+    },
+    "preflight": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 63
+        },
+        "serviceAccount": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "annotations": {
+              "type": "object"
+            }
+          }
+        },
+        "resources": {
+          "type": "object"
+        },
+        "agentGatewayRepository": {
+          "type": "string",
+          "minLength": 1
+        },
+        "privateDestinations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/address"
+          }
+        },
+        "monitoring": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hubbleRelay": {
+              "$ref": "#/definitions/optionalAddress"
+            },
+            "kubeArmorRelay": {
+              "$ref": "#/definitions/optionalAddress"
+            },
+            "prometheus": {
+              "$ref": "#/definitions/optionalAddress"
+            }
+          }
+        }
+      }
+    },
+    "updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "chart": {
+          "type": "string",
+          "pattern": "^(oci://[^@]+/agentz-worker)?$"
+        },
+        "insecure": {
+          "type": "boolean"
+        },
+        "pullSecretName": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resources": {
+          "type": "object"
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "filesPublicEndpoint": {
+          "type": "string",
+          "pattern": "^(https?://.+)?$"
+        },
+        "openBaoK8sAuthRole": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resources": {
+          "type": "object"
+        }
+      }
+    },
+    "observer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "volume": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "storageClassName": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "retention": {
+          "type": "string",
+          "pattern": "^([0-9]+(h|m|s))+$"
+        },
+        "resources": {
+          "type": "object"
+        }
+      }
+    },
+    "connector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "resources": {
+          "type": "object"
+        },
+        "identityVolume": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "storageClassName": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string"
+            }
+          }
+        },
+        "spireAgent": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": "object"
+            },
+            "resources": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "address": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9.-]+:[0-9]+$"
+    },
+    "optionalAddress": {
+      "type": "string",
+      "pattern": "^([a-zA-Z0-9.-]+:[0-9]+)?$"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{{- if .Values.manager.enabled }}
+apiVersion: agentz.accuknox.com/v1alpha1
+kind: Installation
+metadata:
+  name: agentz
+  labels:
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
+    app.kubernetes.io/part-of: agentz
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+  annotations:
+    # Records the cluster's identity, which must survive an uninstall.
+    helm.sh/resource-policy: keep
+spec:
+  tier:
+    {{- toYaml .Values.tier | nindent 4 }}
+{{- end }}

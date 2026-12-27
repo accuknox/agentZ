@@ -87,11 +87,6 @@ spec:
             {{- end }}
             - name: GATEWAY_JWT_AUDIENCE
               value: {{ .Values.env.gatewayJWTAudience | quote }}
-            - name: MCP_OAUTH_COOKIE_SECRET
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $secretName }}
-                  key: MCP_OAUTH_COOKIE_SECRET
             - name: ENABLE_EMAIL_PASSWORD_AUTH
               value: {{ .Values.env.enableEmailPasswordAuth | quote }}
             - name: ENABLE_ENTERPRISE_UPGRADE

@@ -1,0 +1,22 @@
+apiVersion: v2
+name: agentz-worker
+description: Runs General workspaces on a customer cluster.
+type: application
+kubeVersion: ">=1.36.0-0"
+version: 0.39.0
+appVersion: "0.39.0"
+annotations:
+  # Installed versions that automatic updates may replace with this release, such
+  # as ">=0.38.0 <0.39.0". Review it for every release. List a version only if both
+  # releases can run side by side, their CRDs are compatible, and the agent pods
+  # differ in nothing but images. Empty means every update needs an administrator.
+  agentz.accuknox.com/unattended-update-from: ""
+dependencies:
+- name: manager
+  version: 0.39.0
+  repository: file://../helm/charts/manager
+  condition: manager.enabled
+- name: gateway
+  version: 0.39.0
+  repository: file://../helm/charts/gateway
+  condition: manager.enabled

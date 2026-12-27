@@ -1,0 +1,333 @@
+{{- if .Values.manager.enabled }}
+{{- $name := include "worker.runtimeName" . }}
+{{- $delegations := include "manager.delegationNamespace" .Subcharts.manager }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["stepruns"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["sandboxes", "skills", "mcpconnections", "workflowschedules"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  # Publishes workflows and starts, cancels and removes their runs.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["workflowdefinitions"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["workflowruns"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["workflowruns/status"]
+    verbs: ["patch"]
+  # Lets a workflow hold back its own deletion until its runs are gone.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["agents/finalizers", "workflowdefinitions/finalizers", "workflowschedules/finalizers"]
+    verbs: ["update"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["guardrailpolicies", "guardrailconnections"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["workspaces"]
+    verbs: ["get", "list", "create", "update", "delete"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["installations", "tenants", "agents"]
+    verbs: ["get", "list", "watch"]
+  # Reserves, activates and removes Agent secrets, and adds their placeholders.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["secrets"]
+    verbs: ["get", "list", "watch", "create", "update", "delete"]
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["agents"]
+    verbs: ["update"]
+  # Publishes the encryption key's fingerprint.
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["installations/status"]
+    verbs: ["patch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["get", "list", "watch"]
+  {{- if $delegations }}
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["list"]
+  - apiGroups: ["agentgateway.dev"]
+    resources: ["agentgatewaybackends", "agentgatewaypolicies"]
+    verbs: ["list"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumnetworkpolicies"]
+    verbs: ["list"]
+  {{- end }}
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+# Finds the Kubernetes API's addresses, which provider sign-ins must not reach.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: default
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["kubernetes"]
+    verbs: ["get"]
+  - apiGroups: ["discovery.k8s.io"]
+    resources: ["endpointslices"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: default
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: runtime
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: grpc
+      port: 8090
+      targetPort: grpc
+    - name: tools
+      port: 8091
+      targetPort: tools
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: runtime
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: connector
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      ports:
+        - port: grpc
+    - from:
+        - podSelector:
+            matchLabels:
+              control-plane: controller-manager
+              app.kubernetes.io/instance: {{ .Release.Name }}
+        - namespaceSelector:
+            matchExpressions:
+              - {key: agentz.accuknox.com/workspace, operator: Exists}
+          podSelector:
+            matchExpressions:
+              - {key: agentz.accuknox.com/agent, operator: Exists}
+      ports:
+        - port: tools
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+    app.kubernetes.io/name: runtime
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: runtime
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "worker.labels" . | nindent 8 }}
+        app.kubernetes.io/name: runtime
+    spec:
+      serviceAccountName: {{ $name }}
+      enableServiceLinks: false
+      {{- with .Values.global.controlPlane.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.manager.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runtime
+          image: {{ include "worker.image" (dict "image" .Values.manager.image "chart" .Chart) | quote }}
+          imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+          command: ["/agentz"]
+          args:
+            - worker
+            - serve
+            - --manager-service-account={{ include "manager.serviceAccountName" .Subcharts.manager }}
+            {{- if $delegations }}
+            - --delegation-namespace={{ $delegations }}
+            - --runtime-service-account={{ $name }}
+            - --inference-secret-store-name={{ include "manager.inferenceSecretStoreName" .Subcharts.manager }}
+            {{- end }}
+            - --gateway-audience={{ .Values.manager.config.managerGatewayTokenAudience }}
+            - --skills-s3-endpoint={{ .Values.manager.config.skillsS3Endpoint }}
+            - --skills-s3-region={{ .Values.manager.config.skillsS3Region }}
+            - --skills-s3-bucket={{ .Values.manager.config.skillsS3Bucket }}
+            {{- with .Values.runtime.filesPublicEndpoint }}
+            - --files-public-endpoint={{ . }}
+            {{- end }}
+            - --caller-service-account={{ include "worker.connectorName" . }}
+            - --observer-addr={{ include "worker.observerName" . }}.{{ .Release.Namespace }}.svc.cluster.local:8092
+            - --openbao-addr={{ .Values.manager.config.openBaoAddr }}
+            {{- with .Values.preflight.monitoring.prometheus }}
+            - --prometheus-addr={{ . }}
+            {{- end }}
+            - --openbao-k8s-auth-role={{ .Values.runtime.openBaoK8sAuthRole }}
+            {{- if .Values.updates.enabled }}
+            - --automatic-updates
+            {{- end }}
+          env:
+            - name: AGENTZ_SKILLS_S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: AGENTZ_SKILLS_S3_ACCESS_KEY_ID
+            - name: AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.global.secretName }}
+                  key: AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - name: grpc
+              containerPort: 8090
+            - name: tools
+              containerPort: 8091
+          livenessProbe:
+            grpc: {port: 8090}
+          readinessProbe:
+            grpc: {port: 8090}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            {{- toYaml .Values.runtime.resources | nindent 12 }}
+          volumeMounts:
+            - name: observer
+              mountPath: /var/run/secrets/agentz/observer
+              readOnly: true
+      volumes:
+        - name: observer
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agentz-runtime
+                  path: token
+      {{- with .Values.global.controlPlane.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.global.controlPlane.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

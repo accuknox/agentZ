@@ -1,0 +1,233 @@
+{{- if .Values.manager.enabled }}
+{{- $name := include "worker.connectorName" . }}
+{{- $image := include "worker.image" (dict "image" .Values.manager.image "chart" .Chart) }}
+{{- $agent := .Values.connector.spireAgent }}
+{{- $security := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
+{{- /* SPIRE issues the cluster's identity only to this user. Nothing else in the pod may use it. */}}
+{{- $connectorUser := 10001 }}
+{{- $agentUser := 10002 }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["agentz.accuknox.com"]
+    resources: ["installations"]
+    resourceNames: ["agentz"]
+    verbs: ["get", "patch"]
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["kube-system"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+  annotations:
+    # A reinstalled worker keeps its identity.
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  {{- with .Values.connector.identityVolume.storageClassName }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.connector.identityVolume.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "worker.labels" . | nindent 4 }}
+    app.kubernetes.io/name: connector
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: connector
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        {{- include "worker.labels" . | nindent 8 }}
+        app.kubernetes.io/name: connector
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      # The SPIRE Agent reads the connector's user from its process.
+      shareProcessNamespace: true
+      {{- with .Values.global.controlPlane.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
+      {{- with .Values.manager.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: {{ $agentUser }}
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: enroll
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+          command: ["/agentz"]
+          args: ["worker", "enroll"]
+          securityContext:
+            {{- toYaml (merge (dict "runAsUser" $agentUser "runAsGroup" $agentUser) $security) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.connector.resources | nindent 12 }}
+          volumeMounts:
+            - name: invitation
+              mountPath: /run/agentz/invitation
+              readOnly: true
+            - name: kubernetes
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
+            - name: identity
+              mountPath: /var/lib/agentz/spire
+            - name: enrollment
+              mountPath: /run/agentz/enrollment
+      containers:
+        - name: spire-agent
+          image: "{{ $agent.image.repository }}:{{ $agent.image.tag }}"
+          imagePullPolicy: {{ $agent.image.pullPolicy }}
+          args: ["-config", "/run/agentz/enrollment/agent.conf"]
+          {{- with .Values.controlPlane.proxyURL }}
+          env:
+            - name: HTTPS_PROXY
+              value: {{ . | quote }}
+          {{- end }}
+          securityContext:
+            {{- toYaml (merge (dict "runAsUser" $agentUser "runAsGroup" $agentUser) $security) | nindent 12 }}
+          resources:
+            {{- toYaml $agent.resources | nindent 12 }}
+          volumeMounts:
+            - name: identity
+              mountPath: /var/lib/agentz/spire
+            - name: enrollment
+              mountPath: /run/agentz/enrollment
+              readOnly: true
+            - name: sockets
+              mountPath: /run/spire/sockets
+        - name: connector
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.manager.image.pullPolicy }}
+          command: ["/agentz"]
+          args:
+            - worker
+            - connect
+            - --runtime-addr={{ include "worker.runtimeName" . }}.{{ .Release.Namespace }}.svc.cluster.local:8090
+            - --observer-addr={{ include "worker.observerName" . }}.{{ .Release.Namespace }}.svc.cluster.local:8092
+            - --worker-version={{ .Chart.AppVersion }}
+          {{- with .Values.controlPlane.proxyURL }}
+          env:
+            - name: HTTPS_PROXY
+              value: {{ . | quote }}
+            - name: NO_PROXY
+              value: .svc.cluster.local
+          {{- end }}
+          ports:
+            - name: health
+              containerPort: 8081
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+          securityContext:
+            {{- toYaml (merge (dict "runAsUser" $connectorUser "runAsGroup" $connectorUser) $security) | nindent 12 }}
+          resources:
+            {{- toYaml .Values.connector.resources | nindent 12 }}
+          volumeMounts:
+            - name: enrollment
+              mountPath: /run/agentz/enrollment
+              readOnly: true
+            - name: sockets
+              mountPath: /run/spire/sockets
+              readOnly: true
+            - name: runtime
+              mountPath: /var/run/secrets/agentz/runtime
+              readOnly: true
+      volumes:
+        - name: invitation
+          secret:
+            secretName: {{ .Values.controlPlane.invitationSecretName }}
+        - name: identity
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+        - name: enrollment
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: sockets
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: runtime
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: agentz-runtime
+                  path: token
+        # Only enrollment calls the Kubernetes API.
+        - name: kubernetes
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+      {{- with .Values.global.controlPlane.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.global.controlPlane.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}

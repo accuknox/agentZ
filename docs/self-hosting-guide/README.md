@@ -60,9 +60,14 @@ rm cilium-linux-${CLI_ARCH}.tar.gz{,.sha256sum}
 ```
 cilium install --version 1.19.5 \
   --set ipam.operator.clusterPoolIPv4PodCIDRList=10.42.0.0/16 \
+  --set envoy.httpRetryCount=0 \
   --set operator.replicas=1
 cilium status --wait
 ```
+
+This disables automatic retries for traffic that passes through Cilium's HTTP proxy. A tool may
+already have changed data or a model request may already have incurred a charge when the response
+fails. Repeating that request can repeat the effect.
 
 Read more: <https://docs.cilium.io/en/stable/gettingstarted/k8s-install-default/>
 
@@ -273,7 +278,7 @@ path "kv/data/+/guardrail-connections/*" {
   capabilities = ["create", "read", "update", "delete"]
 }
 
-path "kv/data/+/inference-provider-oauth-tickets/*" {
+path "kv/data/+/oauth-flows/*" {
   capabilities = ["create", "read", "update", "delete"]
 }
 
@@ -281,7 +286,7 @@ path "kv/data/+/inference-subscriptions/*" {
   capabilities = ["create", "read", "update", "delete"]
 }
 
-path "kv/metadata/+/inference-provider-oauth-tickets/*" {
+path "kv/metadata/+/oauth-flows/*" {
   capabilities = ["create", "update", "delete"]
 }
 HCL
@@ -644,7 +649,6 @@ stringData:
   DATABASE_URL: "${DB_URL}?uselibpqcompat=true&sslmode=require"
   AGENTZ_POSTGRES_DSN: "${DB_URL}?sslmode=require"
   BETTER_AUTH_SECRET: "$(openssl rand -hex 32)"
-  MCP_OAUTH_COOKIE_SECRET: "$(openssl rand -hex 32)"
   AGENTZ_SKILLS_S3_ACCESS_KEY_ID: "${RUSTFS_ACCESS_KEY}"
   AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY: "${RUSTFS_SECRET_KEY}"
   ORGANIZATION_ASSETS_S3_ACCESS_KEY_ID: "${RUSTFS_ACCESS_KEY}"
@@ -749,3 +753,146 @@ helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheu
 
 In `agentz-values.yaml`, set `gateway.config.prometheusURL` to
 `http://kube-prometheus-stack-prometheus:9090` and rerun the [AgentZ Helm command](#install-agentz).
+
+## Let organizations connect their own clusters (optional)
+
+This experimental feature runs General workspaces on a customer's Kubernetes cluster. Customer
+clusters connect out to AgentZ and authenticate with
+[SPIRE](https://spiffe.io/docs/latest/spire-about/).
+
+1. Add DNS records that point to the host:
+
+| Type  | Name                          | Value                |
+| ----- | ----------------------------- | -------------------- |
+| CNAME | `spire.agentz.example.com`    | `agentz.example.com` |
+| CNAME | `clusters.agentz.example.com` | `agentz.example.com` |
+
+2. Create a database for SPIRE in the existing PostgreSQL cluster:
+
+```bash
+SPIRE_DB_PASSWORD=$(openssl rand -hex 32)
+kubectl create namespace spire
+for namespace in spire cnpg-system; do
+  kubectl create secret generic spire-db -n "$namespace" --type=kubernetes.io/basic-auth \
+    --from-literal=username=spire --from-literal=password="$SPIRE_DB_PASSWORD"
+done
+
+kubectl patch cluster agentz -n cnpg-system --type merge -p \
+  '{"spec":{"managed":{"roles":[{"name":"spire","login":true,"passwordSecret":{"name":"spire-db"}}]}}}'
+kubectl apply -f - <<'YAML'
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: spire
+  namespace: cnpg-system
+spec:
+  name: spire
+  owner: spire
+  cluster:
+    name: agentz
+YAML
+```
+
+3. Install SPIRE. You cannot change the trust domain after a customer cluster joins.
+
+```bash
+cat > spire-values.yaml <<YAML
+global:
+  spire:
+    clusterName: agentz
+    trustDomain: ${AGENTZ_HOST}
+spire-server:
+  # Must not be older than the SPIRE Agent in customer clusters.
+  image:
+    tag: 1.17.0
+  caTTL: 504h
+  # A customer cluster that is offline for longer needs a new invitation.
+  agentTTL: 72h
+  defaultX509SvidTTL: 1h
+  nodeAttestor:
+    joinToken:
+      enabled: true
+  dataStore:
+    sql:
+      databaseType: postgres
+      host: agentz-rw.cnpg-system.svc.cluster.local
+      options:
+      - sslmode: require
+      externalSecret:
+        enabled: true
+        name: spire-db
+        key: password
+spire-agent:
+  image:
+    tag: 1.17.0
+spiffe-oidc-discovery-provider:
+  enabled: false
+YAML
+
+helm upgrade --install spire-crds spire-crds --namespace spire --version 0.6.1 \
+  --repo https://spiffe.github.io/helm-charts-hardened/
+helm upgrade --install spire spire --namespace spire --version 0.31.2 \
+  --repo https://spiffe.github.io/helm-charts-hardened/ \
+  -f spire-values.yaml --wait --timeout 10m
+```
+
+4. In `agentz-values.yaml`, add the following under `gateway` and rerun the
+   [AgentZ Helm command](#install-agentz):
+
+```yaml
+clusters:
+  enabled: true
+  publicAddr: clusters.agentz.example.com:443
+  service:
+    type: ClusterIP
+  spire:
+    publicAddr: spire.agentz.example.com:443
+```
+
+5. Route both hosts through Traefik. Both ends verify each other's certificates, so nothing in
+   between may terminate TLS.
+
+```bash
+kubectl apply -f - <<YAML
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: clusters
+  namespace: agentz-system
+spec:
+  entryPoints: [websecure]
+  routes:
+  - match: HostSNI(\`clusters.${AGENTZ_HOST}\`)
+    services:
+    - name: gateway-clusters
+      port: 443
+  tls:
+    passthrough: true
+---
+apiVersion: traefik.io/v1alpha1
+kind: IngressRouteTCP
+metadata:
+  name: spire
+  namespace: spire
+spec:
+  entryPoints: [websecure]
+  routes:
+  - match: HostSNI(\`spire.${AGENTZ_HOST}\`)
+    services:
+    - name: spire-server
+      port: 443
+  tls:
+    passthrough: true
+YAML
+```
+
+6. Turn the feature on for an organization:
+
+```bash
+kubectl get tenants -o custom-columns=NAME:.metadata.name,ORGANIZATION:.spec.organizationID
+kubectl patch tenant TENANT_NAME --type merge -p '{"spec":{"experimental":{"byoc":true}}}'
+```
+
+A superadmin can then register a cluster in **Organization → Clusters**, and its administrator
+[connects it](worker.md). Turning the feature off stops new registrations. Clusters that have
+already joined stay available.

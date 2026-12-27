@@ -8,6 +8,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -37,6 +38,13 @@ func (r *StepRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if !conversation || run.Status.Active || r.Retention <= 0 || !run.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, nil
 	}
+	// A disconnected worker can finish all attempts before the control
+	// plane durably accepts their results.
+	for _, receipt := range run.Status.Receipts {
+		if receipt.State == "Sending" || receipt.State == "Pending" {
+			return ctrl.Result{}, nil
+		}
+	}
 	idle := run.CreationTimestamp
 	if run.Status.IdleSince != nil {
 		idle = *run.Status.IdleSince
@@ -46,6 +54,5 @@ func (r *StepRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	// The gateway marks the run active before admitting work. Never prune a
 	// run that changed between the cache read and this delete.
-	err := r.Delete(ctx, &run, client.Preconditions{UID: &run.UID, ResourceVersion: &run.ResourceVersion})
-	return ctrl.Result{}, client.IgnoreNotFound(err)
+	return ctrl.Result{}, configuration.Delete(ctx, r.Client, &run)
 }

@@ -13,3 +13,9 @@ path "{{ .InferenceDataPath }}" {
 path "{{ .InferenceMetadataPath }}" {
   capabilities = ["read", "list"]
 }
+
+{{- range .DiscoveryPaths }}
+path "{{ . }}" {
+  capabilities = ["read"]
+}
+{{- end }}

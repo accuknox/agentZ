@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -16,6 +19,8 @@ import (
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -33,6 +38,7 @@ func TestInferenceProviderContractErrorNamesField(t *testing.T) {
 		`"openai_compatible":{"base_url":"https://llm.example","auth_mode":"None","formats":[` + strings.TrimSuffix(formats, ",") + `]},` +
 		`"credentials":{}}}`
 	request := httptest.NewRequest(http.MethodPost, "/api/inference/provider", strings.NewReader(body))
+	request.Header.Set("Idempotency-Key", uuid.NewString())
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	(&Service{openAPI: spec}).routes().ServeHTTP(response, request)
@@ -60,7 +66,7 @@ func TestInferenceAPIVersionsIgnoreStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		pool := poolToAPI(&agentzv1alpha1.InferencePool{ObjectMeta: meta}, 0, resourceAccess{})
-		if provider.ResourceVersion != "uid:3" || pool.ResourceVersion != "uid:3" {
+		if provider.ResourceVersion != configuration.Revision(&meta) || pool.ResourceVersion != configuration.Revision(&meta) {
 			t.Fatalf("versions after resourceVersion %s: provider %q, pool %q", rv, provider.ResourceVersion, pool.ResourceVersion)
 		}
 	}
@@ -96,13 +102,16 @@ func TestUpdateInferenceSpecOnConflict(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		kube := &kubeClients{client: live, live: live}
-		err = updateInferenceSpec(t.Context(), kube, current, "uid:3", func(provider *agentzv1alpha1.InferenceProvider) {
-			provider.Spec.DisplayName = "edited"
-		})
+		err = configuration.Decide(t.Context(), configuration.Target{Reader: live, Writer: live}, current, &pb.ConfigurationChange{
+			Name:        "provider",
+			Uid:         "uid",
+			OperationId: "op",
+			Generation:  3,
+			Digest:      "intent",
+		}, func() error { current.Spec.DisplayName = "edited"; return nil })
 		switch {
 		case specChanged:
-			conflict := err != nil && mapKubeHTTPError("update provider", err).Status == http.StatusConflict
+			conflict := status.Code(err) == codes.Aborted
 			if !conflict || current.Spec.DisplayName != "concurrent edit" {
 				t.Fatalf("concurrent edit: name %q, err %v", current.Spec.DisplayName, err)
 			}
@@ -177,7 +186,12 @@ func TestProviderUsageKeepsScope(t *testing.T) {
 		db:   database{queries: &sandboxQueries{}},
 		kube: kubeClients{client: kube, cache: kube},
 	}
-	access := resourceAccess{namespace: testWorkspaceNS, workspaceID: testWorkspaceID}
+	access := resourceAccess{
+		userID:         testUserID,
+		organizationID: testOrganizationID,
+		namespace:      testWorkspaceNS,
+		workspaceID:    testWorkspaceID,
+	}
 
 	_, usage, apiErr := svc.providerAndUsage(t.Context(), access, "shared")
 	if apiErr != nil {

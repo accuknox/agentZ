@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -25,6 +26,7 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/accuknox/agentz/internal/agentexec"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -191,6 +193,19 @@ func TestWakeAgentEndpoint(t *testing.T) {
 	}
 }
 
+// TestWakeAgentRenewalFailure reports an unavailable Agent and allows an immediate retry.
+func TestWakeAgentRenewalFailure(t *testing.T) {
+	svc, _, _ := readinessService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	failNextLeaseUpdate(svc)
+	res := wakeEndpoint(t, svc)
+	if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), apiutil.AgentUnreachableCode) {
+		t.Fatalf("failed wake: %d %s", res.Code, res.Body)
+	}
+	if res := wakeEndpoint(t, svc); res.Code != http.StatusNoContent || !woken(t, svc) {
+		t.Fatalf("retry: %d %s", res.Code, res.Body)
+	}
+}
+
 // TestTryAgainAfterFailedWake records a request to retry the failed wake the
 // API server reports, even before the informer has seen it, and records it
 // once however often it is repeated.
@@ -256,17 +271,15 @@ func TestWakeRenewsOnceAMinuteAndOnlyForward(t *testing.T) {
 		t.Fatalf("Lease updates = %d, want 1 within a minute", leaseUpdates(svc))
 	}
 
-	value, _ := svc.agents.wakes.Load(types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName})
-	wake := value.(*agentWake)
-	wake.renewed = wake.renewed.Add(-time.Minute)
+	svc.agents.activity = agentexec.Activity{}
 	wakeAgent()
 	if leaseUpdates(svc) != 2 {
-		t.Fatalf("Lease updates = %d, want 2 after a minute", leaseUpdates(svc))
+		t.Fatalf("Lease updates = %d, want 2 after restart", leaseUpdates(svc))
 	}
 
 	ahead := time.Now().Add(time.Hour)
 	renew(t, svc, ahead)
-	wake.renewed = wake.renewed.Add(-time.Minute)
+	svc.agents.activity = agentexec.Activity{}
 	wakeAgent()
 	if !renewedAt(t, svc).Equal(ahead) {
 		t.Fatal("moved the Lease backward")
@@ -451,6 +464,16 @@ func TestAgentActivity(t *testing.T) {
 	}
 }
 
+type chatWorkspaceReads struct {
+	gatewaydb.Querier
+	reads int
+}
+
+func (q *chatWorkspaceReads) GatewayGetWorkspace(ctx context.Context, arg gatewaydb.GatewayGetWorkspaceParams) (gatewaydb.Workspace, error) {
+	q.reads++
+	return q.Querier.GatewayGetWorkspace(ctx, arg)
+}
+
 // TestQueuedPromptWaitsForAgent queues a prompt without reaching the Agent,
 // wakes it, keeps the prompt until the Agent is ready, then delivers it and
 // marks the turn busy for GetAgentActivity. The queue worker retries a wake
@@ -492,7 +515,13 @@ func TestQueuedPromptWaitsForAgent(t *testing.T) {
 			}
 			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", bytes.NewReader(body))
 			res := httptest.NewRecorder()
+			workspaces := &chatWorkspaceReads{Querier: svc.db.queries}
+			svc.db.queries = workspaces
 			svc.SubmitChatInput(res, req, readinessAgentName, readinessSessionID)
+			svc.db.queries = workspaces.Querier
+			if workspaces.reads != 1 {
+				t.Errorf("submission read the workspace %d times, want once", workspaces.reads)
+			}
 			if res.Code != http.StatusAccepted {
 				t.Fatalf("submit status = %d, want %d: %s", res.Code, http.StatusAccepted, res.Body)
 			}
@@ -500,7 +529,7 @@ func TestQueuedPromptWaitsForAgent(t *testing.T) {
 				t.Fatal("admission reached the Agent or did not wake it")
 			}
 
-			svc.agents.wakes.Clear()
+			svc.agents.activity = agentexec.Activity{}
 			renew(t, svc, time.Now().Add(-time.Hour))
 			if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
 				t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)
@@ -512,10 +541,29 @@ func TestQueuedPromptWaitsForAgent(t *testing.T) {
 				t.Fatal("the queue worker did not wake the Agent for a waiting prompt")
 			}
 
-			if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
+			replacement := readinessAgent(agentzv1alpha1.ConditionTypeReady)
+			replacement.UID = "replacement"
+			if err := agents.Update(replacement); err != nil {
 				t.Fatal(err)
 			}
 			markAsleep(t, svc, false)
+			if err := svc.deliverChatInput(ctx, queries.input); !errors.Is(err, agentexec.ErrConflict) {
+				t.Fatalf("delivery to a replacement Agent: %v", err)
+			}
+			if upstream.prompt.Load() != nil || queries.input.State != string(gatewayapi.ChatInputStateQueued) {
+				t.Fatal("the replacement Agent received the original Agent's input")
+			}
+			if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
+				t.Fatal(err)
+			}
+			stale := queries.input
+			stale.ID = uuid.New()
+			if err := svc.deliverChatInput(ctx, stale); err != nil {
+				t.Fatal(err)
+			}
+			if upstream.prompt.Load() != nil {
+				t.Fatal("a different queue head with the same revision was dispatched")
+			}
 			if err := svc.deliverChatInput(ctx, queries.input); err != nil {
 				t.Fatalf("deliverChatInput() error = %v", err)
 			}
@@ -527,6 +575,58 @@ func TestQueuedPromptWaitsForAgent(t *testing.T) {
 				t.Fatal("delivery did not mark the turn busy, so the Agent could sleep mid-turn")
 			}
 		})
+	}
+}
+
+func TestPendingPromptAfterRevocation(t *testing.T) {
+	upstream := newReadinessUpstream(t)
+	svc, queries, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	queries.permissions = nil
+	ctx := readinessUserContext(t.Context())
+	pending := gatewaydb.ChatInput{
+		ID:             uuid.New(),
+		WorkspaceID:    testWorkspaceID,
+		OrganizationID: testOrganizationID,
+		AuthorID:       testUserID,
+		AgentName:      readinessAgentName,
+		SessionID:      readinessSessionID,
+		Revision:       1,
+		State:          "queued",
+		Origin:         gatewaydb.ChatInputOriginUser,
+		Delivery:       "queue",
+	}
+	queries.input = pending
+	const draft = `{"text":"keep this edit"}`
+	queries.input.Content = []byte(draft)
+	queries.input.Revision++
+	if err := svc.deliverChatInput(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
+	if queries.input.State != "queued" || queries.input.Revision != 2 {
+		t.Fatal("stale poll overwrote an edit")
+	}
+	pending.Revision = 2
+	if err := svc.deliverChatInput(ctx, pending); err != nil {
+		t.Fatal(err)
+	}
+	unexpected := queries.input.State != "failed" || queries.input.Error != authorLostAccess ||
+		string(queries.input.Content) != draft || upstream.hits.Load() != 0
+	if unexpected {
+		t.Fatal("revoked author must retain the draft without delivery")
+	}
+
+	queries.input.State = "sending"
+	queries.input.MessageID = "msg_inflight"
+	queries.input.Error = ""
+	if err := svc.deliverChatInput(ctx, queries.input); err != nil {
+		t.Fatal(err)
+	}
+	failed := queries.input
+	if err := svc.deliverChatInput(ctx, failed); err != nil {
+		t.Fatal(err)
+	}
+	if failed.State != "failed" || failed.MessageID == "" || failed.Error != authorLostAccess || queries.input.Revision != failed.Revision {
+		t.Fatal("polling a revoked in-flight prompt must leave the failure and its revision intact")
 	}
 }
 
@@ -613,9 +713,11 @@ func TestUnwatchedTurnSettles(t *testing.T) {
 			readiness.busy = true
 			svc.db.queries = &statusQueries{readinessQueries: readiness}
 			ctx := context.WithValue(t.Context(), gatewayLockKey{}, gatewaydb.New(readinessLocks{}))
-			if err := svc.confirmChatStatuses(ctx); err != nil {
+			var checks chatStatusChecks
+			if err := svc.confirmChatStatuses(ctx, &checks); err != nil {
 				t.Fatalf("confirmChatStatuses() error = %v", err)
 			}
+			checks.wg.Wait()
 			if readiness.busy != tc.busy {
 				t.Fatalf("busy = %t, want %t", readiness.busy, tc.busy)
 			}
@@ -624,6 +726,63 @@ func TestUnwatchedTurnSettles(t *testing.T) {
 			}
 		})
 	}
+}
+
+type stalledStatusQueries struct {
+	gatewaydb.Querier
+	agents  []gatewaydb.GatewayUnconfirmedRunningAgentsRow
+	started chan string
+}
+
+func (q *stalledStatusQueries) GatewayUnconfirmedRunningAgents(context.Context, pgtype.Timestamptz) ([]gatewaydb.GatewayUnconfirmedRunningAgentsRow, error) {
+	return q.agents, nil
+}
+
+func (q *stalledStatusQueries) GatewayGetChatSession(ctx context.Context, arg gatewaydb.GatewayGetChatSessionParams) (gatewaydb.ChatSession, error) {
+	q.started <- arg.WorkspaceID
+	if arg.WorkspaceID == "slow" {
+		<-ctx.Done()
+	}
+	return gatewaydb.ChatSession{}, errAgentNotFound
+}
+
+type sweepTarget struct {
+	ws     string
+	agents int
+}
+
+func TestStatusSweepIsolatesInstallations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := &stalledStatusQueries{started: make(chan string, 20)}
+		targets := []sweepTarget{{"slow", 8}, {"healthy", 1}}
+		for _, target := range targets {
+			id := pgtype.UUID{Bytes: uuid.New(), Valid: true}
+			for i := range target.agents {
+				q.agents = append(q.agents, gatewaydb.GatewayUnconfirmedRunningAgentsRow{
+					WorkspaceID:    target.ws,
+					InstallationID: id,
+					AgentName:      string(rune('a' + i)),
+					Sessions:       []string{"session"},
+				})
+			}
+		}
+		s := &Service{db: database{queries: q}}
+		go s.runChatStatuses(ctx)
+		synctest.Wait()
+		counts := map[string]int{}
+		for sweep := 1; sweep <= 2; sweep++ {
+			time.Sleep(runningConfirmAfter)
+			synctest.Wait()
+			for len(q.started) > 0 {
+				counts[<-q.started]++
+			}
+			if counts["healthy"] != sweep || counts["slow"] != 1+(sweep-1)*6 {
+				t.Fatalf("sweep %d started %v", sweep, counts)
+			}
+		}
+	})
 }
 
 // externalCall sends a request through the OpenCode proxy as an OpenCode API key.

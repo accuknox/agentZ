@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -83,7 +84,13 @@ func (v *Validator) ValidateDelete(ctx context.Context, pool *agentzv1alpha1.Inf
 }
 
 func (v *Validator) validate(ctx context.Context, pool *agentzv1alpha1.InferencePool) error {
-	_, issues, err := inference.ResolvePool(ctx, v.client, pool)
+	reader := scope.Snapshot(v.client)
+	if _, err := scope.Namespace(ctx, reader, pool.Namespace, agentzv1alpha1.ResourceScopeWorkspace); err != nil {
+		return apierrors.NewForbidden(
+			agentzv1alpha1.Resource("inferencepools"), pool.Name, fmt.Errorf("pools require a workspace: %w", err),
+		)
+	}
+	_, issues, err := inference.ResolvePool(ctx, reader, pool)
 	if err != nil {
 		return err
 	}

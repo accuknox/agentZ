@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -45,6 +46,10 @@ const (
 	maxBodyBytes    = 8 << 20
 	maxContentBytes = 1 << 20
 	maxTextRunes    = 200_000
+
+	// uploadsDir holds raw uploads until they are complete.
+	uploadsDir   = ".agentz/uploads"
+	uploadPrefix = "upload-"
 )
 
 var (
@@ -83,6 +88,9 @@ func Serve(ctx context.Context, cfg Config) error {
 	defer stop()
 
 	s := &service{root: root}
+	if err := s.removeAbandonedUploads(); err != nil {
+		slog.ErrorContext(ctx, "remove abandoned uploads", slog.Any("err", err))
+	}
 	srv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           s.routes(),
@@ -348,7 +356,44 @@ func (s *service) readRaw(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", mediaType(name))
-	http.ServeContent(w, r, path.Base(name), info.ModTime(), f)
+	w.Header().Set("ETag", identity(info))
+	http.ServeContent(w, r, path.Base(name), info.ModTime(), unchangedFile{File: f, identity: identity(info)})
+}
+
+var errFileChanged = errors.New("file changed while it was read")
+
+// unchangedFile fails a read once its file is written to, so that a response
+// never mixes two versions. The reader sees a truncated body.
+type unchangedFile struct {
+	*os.File
+	identity string
+}
+
+func (f unchangedFile) Read(p []byte) (int, error) {
+	n, err := f.File.Read(p)
+	info, statErr := f.Stat()
+	if statErr != nil {
+		return 0, statErr
+	}
+	if identity(info) != f.identity {
+		return 0, errFileChanged
+	}
+	return n, err
+}
+
+// removeAbandonedUploads deletes what uploads left behind when the previous
+// server was killed.
+func (s *service) removeAbandonedUploads() error {
+	entries, err := fs.ReadDir(s.root.FS(), uploadsDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	for _, entry := range entries {
+		if entry.Type().IsRegular() && strings.HasPrefix(entry.Name(), uploadPrefix) {
+			err = errors.Join(err, s.root.Remove(path.Join(uploadsDir, entry.Name())))
+		}
+	}
+	return err
 }
 
 func (s *service) writeRaw(w http.ResponseWriter, r *http.Request) {
@@ -358,31 +403,20 @@ func (s *service) writeRaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	parent := path.Dir(name)
-	if parent != "." {
-		if err := s.root.MkdirAll(parent, 0o700); err != nil {
-			writeFailure(w, r, pathFailure(err))
-			return
-		}
-	}
-
-	tmp := path.Join(parent, "."+path.Base(name)+".agentz-"+rand.Text())
-	f, err := s.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		writeFailure(w, r, pathFailure(err))
+	if err := s.root.MkdirAll(uploadsDir, 0o700); err != nil {
+		writeFailure(w, r, internalFailure("create upload directory", err))
 		return
 	}
-	removeTmp := true
+	tmp := path.Join(uploadsDir, uploadPrefix+rand.Text())
+	f, err := s.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		writeFailure(w, r, internalFailure("create upload", err))
+		return
+	}
 	defer func() {
-		if !removeTmp {
-			return
-		}
 		err := s.root.Remove(tmp)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			slog.ErrorContext(r.Context(), "remove temporary raw file", slog.String("path", name), slog.Any("err", err))
+			slog.ErrorContext(r.Context(), "remove upload", slog.String("path", name), slog.Any("err", err))
 		}
 	}()
 
@@ -395,14 +429,22 @@ func (s *service) writeRaw(w http.ResponseWriter, r *http.Request) {
 			writeFailure(w, r, requestTooLarge())
 			return
 		}
-		writeFailure(w, r, internalFailure("write temporary raw file", err))
+		writeFailure(w, r, internalFailure("write upload", err))
 		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if parent := path.Dir(name); parent != "." {
+		if err := s.root.MkdirAll(parent, 0o700); err != nil {
+			writeFailure(w, r, pathFailure(err))
+			return
+		}
 	}
 	if err := s.root.Rename(tmp, name); err != nil {
 		writeFailure(w, r, pathFailure(err))
 		return
 	}
-	removeTmp = false
 
 	meta, err := s.metadata(name)
 	if err != nil {

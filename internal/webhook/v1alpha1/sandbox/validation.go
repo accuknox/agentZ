@@ -22,6 +22,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -29,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/skill"
@@ -41,14 +44,15 @@ import (
 //
 // +kubebuilder:object:generate=false
 type Validator struct {
-	client client.Reader
+	client  client.Reader
+	allowed networkpolicy.Destinations
 }
 
 var _ admission.Validator[*agentzv1alpha1.Sandbox] = &Validator{}
 
 // NewValidator builds a Sandbox validator.
-func NewValidator(c client.Reader) *Validator {
-	return &Validator{client: c}
+func NewValidator(c client.Reader, allowed networkpolicy.Destinations) *Validator {
+	return &Validator{client: c, allowed: allowed}
 }
 
 // ValidateCreate validates Sandbox creation.
@@ -81,7 +85,7 @@ func (v *Validator) ValidateDelete(ctx context.Context, sandbox *agentzv1alpha1.
 }
 
 func (v *Validator) validateSandbox(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
-	fields := validateAllowedHostFields(sandbox)
+	fields := validateAllowedHostFields(sandbox, v.allowed)
 	fields = append(fields, skill.ValidateReferences(ctx, v.client, sandbox.Namespace, sandbox.Spec.Skills)...)
 	fields = append(fields, v.validateMCPConnectionRefs(ctx, sandbox)...)
 	fields = append(fields, v.validateInference(ctx, sandbox)...)
@@ -157,8 +161,8 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 			fields = append(fields, field.InternalError(modelsPath, err))
 			continue
 		}
-		if !pool.DeletionTimestamp.IsZero() {
-			fields = append(fields, field.Forbidden(modelsPath, fmt.Sprintf("pool %q is terminating", poolID)))
+		if !configuration.Live(pool) {
+			fields = append(fields, field.Forbidden(modelsPath, fmt.Sprintf("pool %q is not active", poolID)))
 		}
 		contract := pool.Status.Contract
 		if contract == nil {
@@ -195,8 +199,8 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 			fields = append(fields, field.InternalError(modelsPath, err))
 			continue
 		}
-		if !provider.DeletionTimestamp.IsZero() {
-			fields = append(fields, field.Forbidden(modelsPath, fmt.Sprintf("provider %q is terminating", ref.Name)))
+		if !configuration.Live(provider) {
+			fields = append(fields, field.Forbidden(modelsPath, fmt.Sprintf("provider %q is not active", ref.Name)))
 			continue
 		}
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
@@ -214,7 +218,11 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 				fields = append(fields, field.NotFound(path.Child("models"), ref.Name+"/"+modelID))
 				continue
 			}
-			selected := agentzv1alpha1.InferenceModelRef{Scope: ref.Scope, Provider: ref.Name, Model: modelID}
+			selected := agentzv1alpha1.InferenceModelRef{
+				Scope:    ref.Scope,
+				Provider: ref.Name,
+				Model:    modelID,
+			}
 			if inference.ChatModel(model) {
 				acceptsImages := inference.AcceptsImages(model.Capabilities, model.Modalities)
 				fields = append(fields, validateAttachmentModel(path, sandbox, selected, acceptsImages)...)
@@ -244,11 +252,11 @@ func validateAttachmentModel(path *field.Path, sandbox *agentzv1alpha1.Sandbox, 
 	return field.ErrorList{field.Invalid(path.Child("attachmentModel"), selected, "must accept image attachments")}
 }
 
-func validateAllowedHostFields(sandbox *agentzv1alpha1.Sandbox) field.ErrorList {
+func validateAllowedHostFields(sandbox *agentzv1alpha1.Sandbox, allowed networkpolicy.Destinations) field.ErrorList {
 	fields := field.ErrorList{}
 	path := field.NewPath("spec").Child("allowedHosts")
 	for i, entry := range sandbox.Spec.AllowedHosts {
-		if _, err := sandboxutil.ParseHost(entry); err != nil {
+		if _, err := sandboxutil.ParseHost(entry, allowed); err != nil {
 			fields = append(fields, field.Invalid(path.Index(i), entry, err.Error()))
 		}
 	}

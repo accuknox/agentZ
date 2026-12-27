@@ -1,0 +1,351 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: installations.agentz.accuknox.com
+spec:
+  group: agentz.accuknox.com
+  names:
+    kind: Installation
+    listKind: InstallationList
+    plural: installations
+    singular: installation
+  scope: Cluster
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.identity.installationID
+      name: Installation
+      type: string
+    - jsonPath: .spec.tier.agents.count
+      name: Agent Limit
+      type: integer
+    - jsonPath: .status.conditions[?(@.type=="TierApplied")].status
+      name: Applied
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Installation records which installation owns this cluster.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: InstallationSpec configures this cluster's installation.
+            properties:
+              identity:
+                description: Identity is set when the cluster first joins and never changes.
+                properties:
+                  installationID:
+                    description: InstallationID is the ID reserved in the control plane.
+                    format: uuid
+                    maxLength: 36
+                    type: string
+                  organizationID:
+                    description: OrganizationID is the organization that registered the installation.
+                    maxLength: 128
+                    minLength: 1
+                    type: string
+                required:
+                - installationID
+                - organizationID
+                type: object
+              tier:
+                description: Tier is the custom tier of the organization's Tenant on this cluster.
+                properties:
+                  agents:
+                    description: AgentTier counts and sizes a Tenant's Agents.
+                    properties:
+                      count:
+                        description: Count is the maximum number of Agents across the Organisation.
+                        format: int32
+                        minimum: 1
+                        type: integer
+                      idleTimeout:
+                        description: |-
+                          IdleTimeout is how long an idle Agent stays awake, at least 2m. Empty
+                          means always on.
+                        type: string
+                      limit:
+                        description: Limit is each Agent pod's memory limit. Agents get no CPU limit.
+                        properties:
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        required:
+                        - memory
+                        type: object
+                      priorityClassName:
+                        description: PriorityClassName is set on Agent pods. Empty leaves it unset.
+                        type: string
+                      request:
+                        description: Request is each Agent pod's CPU and memory request.
+                        properties:
+                          cpu:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: CPU is measured in Kubernetes CPU units.
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: Memory is measured in bytes using Kubernetes quantity syntax.
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        required:
+                        - cpu
+                        - memory
+                        type: object
+                    required:
+                    - count
+                    - limit
+                    - request
+                    type: object
+                  placement:
+                    description: |-
+                      Placement pins every pod the Tenant owns to matching nodes, with no
+                      fallback to other nodes.
+                    properties:
+                      nodeSelector:
+                        additionalProperties:
+                          type: string
+                        type: object
+                      tolerations:
+                        items:
+                          description: |-
+                            The pod this Toleration is attached to tolerates any taint that matches
+                            the triple <key,value,effect> using the matching operator <operator>.
+                          properties:
+                            effect:
+                              description: |-
+                                Effect indicates the taint effect to match. Empty means match all taint effects.
+                                When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                              type: string
+                            key:
+                              description: |-
+                                Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                                If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                              type: string
+                            operator:
+                              description: |-
+                                Operator represents a key's relationship to the value.
+                                Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                                Exists is equivalent to wildcard for value, so that a pod can
+                                tolerate all taints of a particular category.
+                                Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                              type: string
+                            tolerationSeconds:
+                              description: |-
+                                TolerationSeconds represents the period of time the toleration (which must be
+                                of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                                it is not set, which means tolerate the taint forever (do not evict). Zero and
+                                negative values will be treated as 0 (evict immediately) by the system.
+                              format: int64
+                              type: integer
+                            value:
+                              description: |-
+                                Value is the taint value the toleration matches to.
+                                If the operator is Exists, the value should be empty, otherwise just a regular string.
+                              type: string
+                          type: object
+                        type: array
+                    type: object
+                  steps:
+                    description: StepTier pools and sizes a Tenant's workflow step pods.
+                    properties:
+                      limit:
+                        description: Limit is each step pod's memory limit. Steps get no CPU limit.
+                        properties:
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        required:
+                        - memory
+                        type: object
+                      priorityClassName:
+                        description: PriorityClassName is set on step pods. Empty leaves it unset.
+                        type: string
+                      quota:
+                        description: |-
+                          StepQuota is the pool Kueue admits workflow step pods against. Steps queue
+                          when the pool is exhausted and are never preempted.
+                        properties:
+                          resources:
+                            description: Resources is the aggregate CPU and memory requested by running steps.
+                            properties:
+                              cpu:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: CPU is measured in Kubernetes CPU units.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                              memory:
+                                anyOf:
+                                - type: integer
+                                - type: string
+                                description: Memory is measured in bytes using Kubernetes quantity syntax.
+                                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                                x-kubernetes-int-or-string: true
+                            required:
+                            - cpu
+                            - memory
+                            type: object
+                          scriptPods:
+                            description: ScriptPods is the maximum number of running script steps.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                          subAgentSessions:
+                            description: SubAgentSessions is the maximum number of running sub-agent steps.
+                            format: int32
+                            minimum: 0
+                            type: integer
+                        required:
+                        - resources
+                        - scriptPods
+                        - subAgentSessions
+                        type: object
+                      request:
+                        description: Request is each step pod's CPU and memory request.
+                        properties:
+                          cpu:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: CPU is measured in Kubernetes CPU units.
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                          memory:
+                            anyOf:
+                            - type: integer
+                            - type: string
+                            description: Memory is measured in bytes using Kubernetes quantity syntax.
+                            pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                            x-kubernetes-int-or-string: true
+                        required:
+                        - cpu
+                        - memory
+                        type: object
+                    required:
+                    - limit
+                    - quota
+                    - request
+                    type: object
+                required:
+                - agents
+                - steps
+                type: object
+            required:
+            - tier
+            type: object
+            x-kubernetes-validations:
+            - message: a cluster cannot move to another installation
+              rule: '!has(oldSelf.identity) || (has(self.identity) && self.identity == oldSelf.identity)'
+            - message: the agent limit can only be increased
+              rule: self.tier.agents.count >= oldSelf.tier.agents.count
+          status:
+            description: InstallationStatus defines the observed state of Installation.
+            properties:
+              conditions:
+                description: Conditions represent the current state of the Installation.
+                items:
+                  description: Condition contains details for one aspect of the current state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              encryptionKey:
+                description: |-
+                  EncryptionKey is the fingerprint of the key that encrypts credentials
+                  for this cluster. Compare it with the one AgentZ shows before approving.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: the installation must be named agentz
+          rule: self.metadata.name == 'agentz'
+    served: true
+    storage: true
+    subresources:
+      status: {}

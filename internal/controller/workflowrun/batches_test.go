@@ -6,6 +6,7 @@ import (
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -13,6 +14,7 @@ import (
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -33,17 +35,14 @@ func (h *harness) gatedStepBatch(owner *agentzv1alpha1.StepRun, node, key string
 	ctx := h.t.Context()
 	b := steps.Batch{Key: key, Rationale: key}
 	for _, task := range tasks {
-		b.Steps = append(b.Steps, steps.Step{
-			Name:    task,
-			Node:    node,
-			Kind:    agentzv1alpha1.StepKindScript,
-			Timeout: 60,
-			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
-		})
+		b.Steps = append(b.Steps, scriptStep(task, node))
 	}
 	wf := steps.Compile(owner, "acme", b, scriptTemplate, "")
 	wf.Status.Phase = wfv1.WorkflowRunning
 	if err := h.r.Create(ctx, wf); err != nil {
+		h.t.Fatal(err)
+	}
+	if err := steps.Release(ctx, h.r.Client, wf); err != nil {
 		h.t.Fatal(err)
 	}
 	for _, task := range tasks {
@@ -52,24 +51,31 @@ func (h *harness) gatedStepBatch(owner *agentzv1alpha1.StepRun, node, key string
 				Name:      wf.Name + "-script-" + task,
 				Namespace: testNamespace,
 				UID:       types.UID(wf.Name + task),
-				Labels:    map[string]string{agentzv1alpha1.ArgoWorkflowLabel: wf.Name},
+				Labels: map[string]string{
+					agentzv1alpha1.ArgoWorkflowLabel: wf.Name,
+					agentzv1alpha1.StepRunUIDLabel:   string(owner.UID),
+					agentzv1alpha1.StepKindTaintKey:  string(agentzv1alpha1.StepKindScript),
+					agentzv1alpha1.TenantNameLabel:   "acme",
+				},
 			},
 			Spec: corev1.PodSpec{
 				SchedulingGates: []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}},
 			},
 			Status: corev1.PodStatus{Phase: corev1.PodPending},
 		}
-		workload := &kueue.Workload{ObjectMeta: metav1.ObjectMeta{
-			Name:      "pod-" + pod.Name,
-			Namespace: testNamespace,
-			OwnerReferences: []metav1.OwnerReference{{
-				APIVersion: "v1",
-				Kind:       "Pod",
-				Name:       pod.Name,
-				UID:        pod.UID,
-				Controller: new(true),
-			}},
-		}}
+		workload := &kueue.Workload{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "pod-" + pod.Name,
+				Namespace: testNamespace,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "v1",
+					Kind:       "Pod",
+					Name:       pod.Name,
+					UID:        pod.UID,
+					Controller: new(true),
+				}},
+			},
+		}
 		for _, obj := range []client.Object{pod, workload} {
 			if err := h.r.Create(ctx, obj); err != nil {
 				h.t.Fatal(err)
@@ -77,6 +83,16 @@ func (h *harness) gatedStepBatch(owner *agentzv1alpha1.StepRun, node, key string
 		}
 	}
 	return client.ObjectKeyFromObject(wf)
+}
+
+func scriptStep(name, node string) steps.Step {
+	return steps.Step{
+		Name:    name,
+		Node:    node,
+		Kind:    agentzv1alpha1.StepKindScript,
+		Timeout: 60,
+		Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
+	}
 }
 
 // argoAndKueue finish a stopped batch. Its workloads go with its pods and
@@ -95,6 +111,66 @@ func (h *harness) argoAndKueue(key client.ObjectKey) {
 	wf.Status.Phase = wfv1.WorkflowFailed
 	if err := h.r.Update(ctx, wf); err != nil {
 		h.t.Fatal(err)
+	}
+}
+
+// queuedSince has Argo start a gated step's node and create its pod at since.
+func (h *harness) queuedSince(key client.ObjectKey, task string, since metav1.Time) {
+	h.t.Helper()
+	ctx := h.t.Context()
+	wf, id := &wfv1.Workflow{}, key.Name+"-"+task
+	if err := h.r.Get(ctx, key, wf); err != nil {
+		h.t.Fatal(err)
+	}
+	if wf.Status.Nodes == nil {
+		wf.Status.Nodes = wfv1.Nodes{}
+	}
+	wf.CreationTimestamp = since
+	wf.Status.Nodes[id] = wfv1.NodeStatus{
+		ID:        id,
+		Name:      key.Name + "." + task,
+		Type:      wfv1.NodeTypePod,
+		Phase:     wfv1.NodePending,
+		StartedAt: since,
+	}
+	if err := h.r.Update(ctx, wf); err != nil {
+		h.t.Fatal(err)
+	}
+	pod := &corev1.Pod{}
+	podKey := client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-script-" + task}
+	if err := h.r.Get(ctx, podKey, pod); err != nil {
+		h.t.Fatal(err)
+	}
+	pod.CreationTimestamp = since
+	pod.Annotations = map[string]string{agentzv1alpha1.ArgoNodeIDAnnotation: id}
+	if err := h.r.Update(ctx, pod); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// admit has Kueue give a gated step capacity at the given time.
+func (h *harness) admit(key client.ObjectKey, task string, at metav1.Time) {
+	h.t.Helper()
+	ctx := h.t.Context()
+	pod, workload := &corev1.Pod{}, &kueue.Workload{}
+	podKey := client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-script-" + task}
+	if err := h.r.Get(ctx, podKey, pod); err != nil {
+		h.t.Fatal(err)
+	}
+	pod.Spec.SchedulingGates = nil
+	if err := h.r.Get(ctx, client.ObjectKey{Namespace: key.Namespace, Name: "pod-" + pod.Name}, workload); err != nil {
+		h.t.Fatal(err)
+	}
+	workload.Status.Conditions = []metav1.Condition{{
+		Type:               kueue.WorkloadAdmitted,
+		Status:             metav1.ConditionTrue,
+		Reason:             "Admitted",
+		LastTransitionTime: at,
+	}}
+	for _, obj := range []client.Object{pod, workload} {
+		if err := h.r.Update(ctx, obj); err != nil {
+			h.t.Fatal(err)
+		}
 	}
 }
 
@@ -287,6 +363,95 @@ func TestBatchCleanupWaitsForItsWorkloads(t *testing.T) {
 	}
 }
 
+type finishedStepCase struct {
+	reported bool
+	want     gatewayapi.StepStatus
+}
+
+// TestCanceledBatchWithFinishedStep cancels a batch after a step's pod
+// succeeded and before Argo noticed. Argo never records the step while its pod
+// exists if the step could not finish reporting its result.
+func TestCanceledBatchWithFinishedStep(t *testing.T) {
+	t.Parallel()
+	cases := map[string]finishedStepCase{
+		"reported":      {reported: true, want: gatewayapi.StepStatusSucceeded},
+		"never reports": {want: gatewayapi.StepStatusCanceled},
+	}
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+			run := h.start()
+			key := h.gatedBatch("fetch", "done", "queued")
+			ctx := t.Context()
+			finished := metav1.NewTime(time.Now().Add(-7 * time.Second).Truncate(time.Second))
+			h.queuedSince(key, "done", metav1.NewTime(finished.Add(-time.Minute)))
+			pod := &corev1.Pod{}
+			podKey := client.ObjectKey{Namespace: key.Namespace, Name: key.Name + "-script-done"}
+			if err := h.r.Get(ctx, podKey, pod); err != nil {
+				t.Fatal(err)
+			}
+			pod.Status = corev1.PodStatus{
+				Phase: corev1.PodSucceeded,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name: "main",
+					State: corev1.ContainerState{
+						Terminated: &corev1.ContainerStateTerminated{
+							StartedAt:  metav1.NewTime(finished.Add(-20 * time.Second)),
+							FinishedAt: finished,
+						},
+					},
+				}},
+			}
+			if err := h.r.Status().Update(ctx, pod); err != nil {
+				t.Fatal(err)
+			}
+			run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+			if err := h.r.Status().Update(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			result, wf := h.reconcileBatch(key)
+			if pods := h.pods(); len(pods) != 1 || pods[0].Name != podKey.Name || result.RequeueAfter == 0 {
+				t.Fatalf("pods left for Argo: %d, %+v", len(pods), result)
+			}
+
+			node := wf.Status.Nodes[key.Name+"-done"]
+			node.Phase, node.FinishedAt = wfv1.NodeSucceeded, finished
+			if !tt.reported {
+				wf.Annotations["agentz.accuknox.com/cancel-requested-at"] = time.Now().Add(-30 * time.Second).UTC().Format(time.RFC3339)
+				if err := h.r.Update(ctx, wf); err != nil {
+					t.Fatal(err)
+				}
+				// Neither another request nor a restarted controller waits again.
+				if err := steps.Cancel(ctx, h.r.Client, wf); err != nil {
+					t.Fatal(err)
+				}
+				if _, wf = h.reconcileBatch(key); len(h.pods()) != 0 {
+					t.Fatal("a step Argo cannot record holds up the cancellation")
+				}
+				node.Phase, node.FinishedAt = wfv1.NodeError, metav1.Now()
+			}
+			wf.Status.Nodes[node.ID] = node
+			if err := h.r.Update(ctx, wf); err != nil {
+				t.Fatal(err)
+			}
+			h.argoAndKueue(key)
+			h.reconcileBatch(key)
+			if _, wf = h.reconcileBatch(key); !steps.Canceled(wf) || len(h.pods()) != 0 {
+				t.Fatalf("batch not cleaned up: %v, %d pods", wf.Annotations, len(h.pods()))
+			}
+			status, err := steps.Status([]wfv1.Workflow{*wf}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := []gatewayapi.StepStatus{status.Steps[0].Status, status.Steps[1].Status}
+			if got[0] != tt.want || got[1] != gatewayapi.StepStatusCanceled {
+				t.Fatalf("finished and queued steps = %v, want %s and Canceled", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestInadmissibleStepFails fails a step Kueue can never admit and leaves one
 // that waits for quota.
 func TestInadmissibleStepFails(t *testing.T) {
@@ -315,11 +480,38 @@ func TestInadmissibleStepFails(t *testing.T) {
 	condition("big", kueue.WorkloadQuotaReservedReasonExceedsMaxQuota, exceeds)
 	waiting := "insufficient unused quota for cpu in flavor agentz-step"
 	condition("waiting", kueue.WorkloadQuotaReservedReasonWaitingForQuota, waiting)
+	quota := func(flavor kueue.ResourceFlavorReference, name corev1.ResourceName, limit string) kueue.ResourceGroup {
+		return kueue.ResourceGroup{
+			Flavors: []kueue.FlavorQuotas{{
+				Name:      flavor,
+				Resources: []kueue.ResourceQuota{{Name: name, NominalQuota: resource.MustParse(limit)}},
+			}},
+		}
+	}
+	queue := &kueue.ClusterQueue{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}
+	queue.Spec.ResourceGroups = []kueue.ResourceGroup{
+		quota(agentzv1alpha1.StepComputeFlavor, corev1.ResourceCPU, "8"),
+		quota(agentzv1alpha1.StepFlavorPrefix+"script", corev1.ResourcePods, "2"),
+	}
+	if err := h.r.Create(t.Context(), queue); err != nil {
+		t.Fatal(err)
+	}
+	for _, pod := range h.pods() {
+		pod.Spec.Containers = []corev1.Container{{
+			Name: "main",
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("24")},
+			},
+		}}
+		if err := h.r.Update(t.Context(), &pod); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h.reconcileBatch(key)
 	for _, pod := range h.pods() {
 		switch pod.Name {
 		case key.Name + "-script-big":
-			want := "this step can never be admitted: " + exceeds
+			want := "Insufficient CPU to start this step. Requested 24 CPU. All steps together can use 8 CPU. Ask an administrator to raise the limit."
 			failed := pod.Status.Phase == corev1.PodFailed && pod.Status.Reason == steps.InadmissibleReason
 			if !failed || pod.Status.Message != want {
 				t.Fatalf("inadmissible pod = %s %s %q", pod.Status.Phase, pod.Status.Reason, pod.Status.Message)
@@ -328,6 +520,49 @@ func TestInadmissibleStepFails(t *testing.T) {
 			if pod.Status.Phase != corev1.PodPending {
 				t.Fatalf("a step waiting for quota was failed: %s", pod.Status.Message)
 			}
+		}
+	}
+}
+
+// TestUnschedulableStepReturnsItsCapacity fails an admitted step no node took in
+// time and explains what it requested.
+func TestUnschedulableStepReturnsItsCapacity(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.start()
+	key := h.gatedBatch("fetch", "late", "recent")
+	h.queuedSince(key, "late", metav1.NewTime(time.Now().Add(-time.Hour)))
+	h.queuedSince(key, "recent", metav1.NewTime(time.Now().Add(-time.Hour)))
+	h.admit(key, "late", metav1.NewTime(time.Now().Add(-resources.UnschedulableLimit)))
+	h.admit(key, "recent", metav1.Now())
+	for _, pod := range h.pods() {
+		pod.Spec.Containers = []corev1.Container{{
+			Name: "main",
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("4Gi")},
+			},
+		}}
+		pod.Status.Conditions = []corev1.PodCondition{{
+			Type:    corev1.PodScheduled,
+			Status:  corev1.ConditionFalse,
+			Reason:  corev1.PodReasonUnschedulable,
+			Message: "0/3 nodes are available: 3 Insufficient memory.",
+		}}
+		status := pod.Status
+		if err := h.r.Update(t.Context(), &pod); err != nil {
+			t.Fatal(err)
+		}
+		pod.Status = status
+		if err := h.r.Status().Update(t.Context(), &pod); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.reconcileBatch(key)
+	const cause = "Insufficient memory to start this step. Requested 4 GiB. Ask an administrator to add capacity."
+	for _, pod := range h.pods() {
+		late := pod.Name == key.Name+"-script-late"
+		if late != (pod.Status.Phase == corev1.PodFailed) || late != (pod.Status.Message == cause) {
+			t.Fatalf("%s = %s %q", pod.Name, pod.Status.Phase, pod.Status.Message)
 		}
 	}
 }
@@ -418,14 +653,72 @@ func TestDeletedPodKeepsItsStepTimes(t *testing.T) {
 	if err != nil || pod.DeletionTimestamp == nil {
 		t.Fatalf("cancellation did not delete the pod: %v", err)
 	}
-	main(corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
-		ExitCode:   143,
-		StartedAt:  started,
-		FinishedAt: finished,
-	}})
+	main(corev1.ContainerState{
+		Terminated: &corev1.ContainerStateTerminated{
+			ExitCode:   143,
+			StartedAt:  started,
+			FinishedAt: finished,
+		},
+	})
 	h.reconcileBatch(key)
 	got = step(node(wfv1.NodeFailed))
 	if got.CompletedAt == nil || !got.CompletedAt.Equal(finished.Time) {
 		t.Fatalf("canceled step completed at %v, want %v", got.CompletedAt, finished)
+	}
+}
+
+type heldBatchCase struct {
+	registered bool
+	ended      bool
+	age        time.Duration
+	released   bool
+	canceled   bool
+}
+
+// TestHeldBatchRecovery restarts the manager between a batch's creation and its
+// release. Only a batch its run registered while Running ever starts.
+func TestHeldBatchRecovery(t *testing.T) {
+	t.Parallel()
+	cases := map[string]heldBatchCase{
+		"registered before the crash":    {registered: true, released: true},
+		"submission still in flight":     {},
+		"abandoned before registration":  {age: time.Hour, canceled: true},
+		"registered on a run that ended": {registered: true, ended: true, canceled: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+			h.start()
+			run := &agentzv1alpha1.WorkflowRun{}
+			if err := h.r.Get(t.Context(), h.key, run); err != nil {
+				t.Fatal(err)
+			}
+			b := steps.Batch{Key: "fetch", Steps: []steps.Step{scriptStep("a", "collect")}}
+			wf := steps.Compile(h.stepRun(run), "acme", b, scriptTemplate, "")
+			wf.UID, wf.CreationTimestamp = "batch-uid", metav1.NewTime(time.Now().Add(-tc.age))
+			if err := h.r.Create(t.Context(), wf); err != nil {
+				t.Fatal(err)
+			}
+			if tc.registered {
+				run.Status.Batches = []types.UID{wf.UID}
+			}
+			if tc.ended {
+				run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseCanceled
+			}
+			if err := h.r.Status().Update(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				_, wf = h.reconcileBatch(client.ObjectKeyFromObject(wf))
+			}
+			released := !steps.Held(wf) && !steps.Canceled(wf)
+			if released != tc.released || steps.Settled(wf) != tc.canceled {
+				t.Fatalf("released=%v canceled=%v, want %v %v", released, steps.Settled(wf), tc.released, tc.canceled)
+			}
+			if !released && wf.Labels[agentzv1alpha1.ArgoInstanceIDLabel] != "" {
+				t.Fatal("Argo can run a batch that was never released")
+			}
+		})
 	}
 }

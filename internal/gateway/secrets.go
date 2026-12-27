@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -13,9 +12,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	baoapi "github.com/openbao/openbao/api/v2"
 	"golang.org/x/oauth2"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -27,6 +26,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/oauth"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	"github.com/accuknox/agentz/internal/sinjector"
@@ -41,6 +41,10 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, name gateway
 	claims, apiErr := externalWorkspaceClaims(r.Context())
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	if onCustomerCluster(r.Context()) {
+		apiutil.WriteError(w, r, errEncryptionRequired)
 		return
 	}
 	tenant, err := tenantObject(r.Context())
@@ -81,22 +85,13 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, name gateway
 		}
 	}
 
-	if err := s.putAgentSecretRuntime(r.Context(), ns, name, secret.Spec.Key, record); err != nil {
+	if err := s.putAgentSecretRuntime(r.Context(), secret, record); err != nil {
 		apiutil.WriteError(w, r, mapOpenBaoError(err))
 		return
 	}
 
-	if err := s.kube.client.Create(r.Context(), secret); err != nil {
-		_ = s.deleteAgentSecretRuntime(r.Context(), ns, name, secret.Spec.Key)
-		apiutil.WriteError(w, r, mapKubeHTTPError("create secret", err))
-		return
-	}
-
-	err = s.syncAgentEnv(r.Context(), name, claims.UserID, []string{secret.Spec.Key}, nil)
-	if err != nil {
-		_ = s.kube.client.Delete(r.Context(), secret, ctrlclient.Preconditions{UID: &secret.UID})
-		_ = s.deleteAgentSecretRuntime(r.Context(), ns, name, secret.Spec.Key)
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+	if apiErr := s.createAgentSecret(r.Context(), name, secret); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
@@ -111,6 +106,34 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, name gateway
 	})
 }
 
+// createAgentSecret uses a value that is already stored under the secret's
+// revision, and removes it if the secret cannot be created.
+func (s *Service) createAgentSecret(ctx context.Context, name string, secret *agentzv1alpha1.Secret) *apiutil.APIError {
+	if err := s.kube.client.Create(ctx, secret); err != nil {
+		_ = s.deleteAgentSecretRuntime(ctx, secret)
+		return mapKubeHTTPError("create secret", err)
+	}
+	err := s.syncAgentEnv(ctx, name, secret.Spec.CreatedByUserID, []string{secret.Spec.Key}, nil)
+	if err != nil {
+		_ = s.kube.client.Delete(ctx, secret, ctrlclient.Preconditions{UID: &secret.UID})
+		_ = s.deleteAgentSecretRuntime(ctx, secret)
+		return apiutil.RequestFailed(err)
+	}
+	return nil
+}
+
+func (s *Service) secretKeyFree(ctx context.Context, ns, name, key string) *apiutil.APIError {
+	items, err := listAgentSecrets(ctx, s.kube.authorityReader(), ns, name)
+	if err != nil {
+		return apiutil.RequestFailed(err)
+	}
+	if slices.ContainsFunc(items, func(item agentzv1alpha1.Secret) bool { return strings.EqualFold(item.Spec.Key, key) }) {
+		field := gatewayapi.FieldError{Field: "key", Message: "secret key already exists"}
+		return apiutil.Conflict("secret already exists", errBadRequest, field)
+	}
+	return nil
+}
+
 // updateSecretSandboxHosts widens the Agent's Workspace Sandbox, which other
 // Agents share, so the caller needs the Sandbox update permission too.
 func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName string, claims gatewayClaims, secretHosts []string) (*gatewayapi.SecretWarning, *apiutil.APIError) {
@@ -123,7 +146,7 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName stri
 
 	addHosts := make([]string, 0, len(secretHosts))
 	for _, host := range secretHosts {
-		parsed, err := sinjector.SandboxHost(host)
+		parsed, err := sinjector.SandboxHost(host, networkpolicy.Destinations{})
 		if err != nil {
 			message := fmt.Sprintf("host %q cannot be added to sandbox: %v", host, err)
 			return nil, invalidRequest(gatewayapi.FieldError{Field: "hosts", Message: message})
@@ -132,14 +155,7 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName stri
 	}
 
 	if agt.Spec.SandboxRef.Scope == agentzv1alpha1.ResourceScopeOrganisation {
-		return &gatewayapi.SecretWarning{
-			Code: gatewayapi.InheritedSandboxNotUpdated,
-			Message: fmt.Sprintf(
-				"Secret created without changing inherited Organisation sandbox %q. "+
-					"Ask an Organisation admin to verify that it allows the secret hosts.",
-				sandboxName,
-			),
-		}, nil
+		return inheritedSandboxWarning(sandboxName), nil
 	}
 
 	var authorized bool
@@ -184,6 +200,17 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName stri
 	}
 
 	return nil, nil
+}
+
+func inheritedSandboxWarning(sandbox string) *gatewayapi.SecretWarning {
+	return &gatewayapi.SecretWarning{
+		Code: gatewayapi.InheritedSandboxNotUpdated,
+		Message: fmt.Sprintf(
+			"Secret created without changing inherited Organisation sandbox %q. "+
+				"Ask an Organisation admin to verify that it allows the secret hosts.",
+			sandbox,
+		),
+	}
 }
 
 func agentSecretLock(namespace, name string) string {
@@ -237,6 +264,15 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, name gate
 		return
 	}
 
+	if onCustomerCluster(r.Context()) {
+		if apiErr := s.deleteCustomerSecrets(r.Context(), name, req.Keys); apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
 	ns, release, apiErr := s.secretAgent(r.Context(), name, true)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -276,6 +312,10 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, name gate
 
 	removeKeys := make([]string, len(selected))
 	for i, secret := range selected {
+		if err := s.bindSignedInSecret(r.Context(), secret); err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+			return
+		}
 		err := s.kube.client.Delete(r.Context(), secret, ctrlclient.Preconditions{UID: &secret.UID})
 		if err != nil && !apierrors.IsNotFound(err) {
 			apiutil.WriteError(w, r, mapKubeHTTPError("delete secret", err))
@@ -292,8 +332,30 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, name gate
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// bindSignedInSecret records which secret an unfinished sign-in had created, in
+// case the reply was lost. The sign-in cannot create it again after that.
+func (s *Service) bindSignedInSecret(ctx context.Context, secret *agentzv1alpha1.Secret) error {
+	id, err := uuid.Parse(secret.Spec.Revision)
+	if err != nil {
+		return nil
+	}
+	_, err = s.db.queries.BindConfiguration(ctx, gatewaydb.BindConfigurationParams{
+		OperationID: id,
+		Uid:         string(secret.UID),
+		Generation:  secret.Generation,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
 // ListSecrets handles GET /api/secret/{agentName}.
 func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath, params gatewayapi.ListSecretsParams) {
+	if onCustomerCluster(r.Context()) {
+		s.listCustomerSecrets(w, r, name, params)
+		return
+	}
 	ns, _, apiErr := s.secretAgent(r.Context(), name, false)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -352,7 +414,15 @@ func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, name gatew
 // WatchSecrets handles POST /api/secret/{agentName}/watch.
 func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, name gatewayapi.AgentNamePath) {
 	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
-		ns, _, apiErr := s.secretAgent(r.Context(), name, false)
+		customer := onCustomerCluster(r.Context())
+		var ns string
+		var scope credentialScope
+		var apiErr *apiutil.APIError
+		if customer {
+			scope, apiErr = s.agentSecretScope(r.Context(), name)
+		} else {
+			ns, _, apiErr = s.secretAgent(r.Context(), name, false)
+		}
 		if apiErr != nil {
 			return nil, apiErr
 		}
@@ -372,6 +442,9 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, name gate
 				return nil, invalidRequest(gatewayapi.FieldError{Field: field, Message: message})
 			}
 			keys[strings.ToLower(key)] = struct{}{}
+		}
+		if customer {
+			return s.watchCustomerSecrets(scope, name, keys), nil
 		}
 		watched := func(secret *agentzv1alpha1.Secret) bool {
 			_, ok := keys[strings.ToLower(secret.Spec.Key)]
@@ -415,15 +488,8 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, name gate
 
 func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agentzv1alpha1.Tenant, agtName string, req gatewayapi.CreateSecretRequest) (*agentzv1alpha1.Secret, secretstore.Record, *apiutil.APIError) {
 	key := strings.TrimSpace(req.Key)
-	items, err := listAgentSecrets(ctx, s.kube.authorityReader(), ns, agtName)
-	if err != nil {
-		return nil, nil, apiutil.RequestFailed(err)
-	}
-	for _, item := range items {
-		if strings.EqualFold(item.Spec.Key, key) {
-			field := gatewayapi.FieldError{Field: "key", Message: "secret key already exists"}
-			return nil, nil, apiutil.Conflict("secret already exists", errBadRequest, field)
-		}
+	if apiErr := s.secretKeyFree(ctx, ns, agtName, key); apiErr != nil {
+		return nil, nil, apiErr
 	}
 
 	spec := agentzv1alpha1.SecretSpec{
@@ -432,15 +498,8 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 		Hosts:    make([]string, 0, len(req.Hosts)),
 	}
 	spec.Hosts = append(spec.Hosts, req.Hosts...)
-	// Admission stops at the first bad host, but the caller gets them all at once.
-	var hostErrors []gatewayapi.FieldError
-	for _, host := range req.Hosts {
-		if _, err := sinjector.ParseSecretHosts([]string{host}); err != nil {
-			hostErrors = append(hostErrors, gatewayapi.FieldError{Field: "hosts", Message: err.Error()})
-		}
-	}
-	if len(hostErrors) > 0 {
-		return nil, nil, invalidRequest(hostErrors...)
+	if apiErr := validSecretHosts(req.Hosts, networkpolicy.Destinations{}); apiErr != nil {
+		return nil, nil, apiErr
 	}
 
 	now := time.Now().UTC()
@@ -453,7 +512,7 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 			return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "value", Message: "required"})
 		}
 		spec.Type = agentzv1alpha1.SecretTypeStatic
-		secretwebhook.ApplyDefaults(&spec)
+		secretwebhook.ApplyDefaults(&spec, networkpolicy.Destinations{})
 		record = secretstore.StaticRecord{
 			Type:       agentzv1alpha1.SecretTypeStatic,
 			Hosts:      append([]string{}, spec.Hosts...),
@@ -474,7 +533,7 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 		spec.OAuth.TokenEndpoint = strings.TrimSpace(req.Oauth.TokenEndpoint)
 		spec.OAuth.RegistrationEndpoint = strings.TrimSpace(ptr.Deref(req.Oauth.RegistrationEndpoint, ""))
 		spec.OAuth.Resource = strings.TrimSpace(ptr.Deref(req.Oauth.Resource, ""))
-		secretwebhook.ApplyDefaults(&spec)
+		secretwebhook.ApplyDefaults(&spec, networkpolicy.Destinations{})
 
 		runtimeRecord := secretstore.OAuthRecord{
 			Type:       agentzv1alpha1.SecretTypeOAuth,
@@ -529,13 +588,22 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 		return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "type", Message: "must be static or oauth"})
 	}
 
-	secret := &agentzv1alpha1.Secret{
+	spec.Revision = uuid.NewString()
+	secret := hostedSecret(ns, secretName, tenant, spec)
+	if err := secretwebhook.Validate(secret, networkpolicy.Destinations{}); err != nil {
+		return nil, nil, mapKubeHTTPError("create secret", err)
+	}
+	return secret, record, nil
+}
+
+func hostedSecret(ns, name string, tenant *agentzv1alpha1.Tenant, spec agentzv1alpha1.SecretSpec) *agentzv1alpha1.Secret {
+	return &agentzv1alpha1.Secret{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
 			Kind:       "Secret",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:       secretName,
+			Name:       name,
 			Namespace:  ns,
 			Finalizers: []string{agentzv1alpha1.SecretFinalizer},
 			OwnerReferences: []metav1.OwnerReference{{
@@ -547,10 +615,20 @@ func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agen
 		},
 		Spec: spec,
 	}
-	if err := secretwebhook.Validate(secret); err != nil {
-		return nil, nil, mapKubeHTTPError("create secret", err)
+}
+
+// validSecretHosts reports every bad host. Admission stops at the first.
+func validSecretHosts(hosts []string, allowed networkpolicy.Destinations) *apiutil.APIError {
+	var hostErrors []gatewayapi.FieldError
+	for _, host := range hosts {
+		if _, err := sinjector.ParseSecretHosts([]string{host}, allowed); err != nil {
+			hostErrors = append(hostErrors, gatewayapi.FieldError{Field: "hosts", Message: err.Error()})
+		}
 	}
-	return secret, record, nil
+	if len(hostErrors) > 0 {
+		return invalidRequest(hostErrors...)
+	}
+	return nil
 }
 
 func listAgentSecrets(ctx context.Context, reader ctrlclient.Reader, namespace, agentName string) ([]agentzv1alpha1.Secret, error) {
@@ -594,6 +672,14 @@ func (s *Service) secretListItem(secret agentzv1alpha1.Secret, actors map[string
 }
 
 func secretLifecycle(secret agentzv1alpha1.Secret) (gatewayapi.SecretState, string, string) {
+	reason := secretstore.ActiveReason(secret.Status)
+	if reason == agentzv1alpha1.SecretReasonTokenHostNotAllowed && secret.Spec.OAuth != nil {
+		state := gatewayapi.SecretStateReady
+		if secret.Status.State == agentzv1alpha1.SecretStateDegraded {
+			state = gatewayapi.SecretStateDegraded
+		}
+		return state, reason, secretstore.TokenHostMessage(secret.Spec.OAuth.TokenEndpoint)
+	}
 	switch secret.Status.State {
 	case agentzv1alpha1.SecretStateReady:
 		return gatewayapi.SecretStateReady, agentzv1alpha1.SecretReasonReady, "Ready"
@@ -609,83 +695,34 @@ func secretLifecycle(secret agentzv1alpha1.Secret) (gatewayapi.SecretState, stri
 	}
 }
 
-func (s *Service) putAgentSecretRuntime(ctx context.Context, namespace, agentName, key string, record secretstore.Record) error {
+func (s *Service) putAgentSecretRuntime(ctx context.Context, secret *agentzv1alpha1.Secret, record secretstore.Record) error {
 	data, err := secretstore.RecordData(record)
 	if err != nil {
 		return err
 	}
-	_, err = s.baoKV.Put(ctx, secretstore.SecretPath(namespace, agentName, key), data)
+	_, err = s.baoKV.Put(ctx, secretstore.SecretPath(secret, secret.Spec.Revision), data, baoapi.WithCheckAndSet(0))
 	return err
 }
 
-func (s *Service) deleteAgentSecretRuntime(ctx context.Context, namespace, agentName, key string) error {
-	err := s.baoKV.DeleteMetadata(ctx, secretstore.SecretPath(namespace, agentName, key))
+func (s *Service) deleteAgentSecretRuntime(ctx context.Context, secret *agentzv1alpha1.Secret) error {
+	err := s.baoKV.DeleteMetadata(ctx, secretstore.SecretPath(secret, secret.Spec.Revision))
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
 		return nil
 	}
 	return err
 }
 
-// syncAgentEnv updates the Agent CR spec.env by adding placeholder entries
-// for secrets in add and removing entries whose Name matches keys in remove.
+// syncAgentEnv changes the placeholders of the caller's Agent.
 func (s *Service) syncAgentEnv(ctx context.Context, agentName, userID string, add, remove []string) error {
-	if len(add) == 0 && len(remove) == 0 {
-		return nil
-	}
 	ns, err := tenantNamespace(ctx)
 	if err != nil {
 		return err
 	}
-
-	removeSet := make(map[string]struct{}, len(remove))
-	for _, key := range remove {
-		removeSet[strings.TrimSpace(key)] = struct{}{}
-	}
-
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		agt := &agentzv1alpha1.Agent{}
-		err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: agentName}, agt)
-		if err != nil {
-			return err
-		}
-
-		addSet := make(map[string]string, len(add))
-		for _, key := range add {
-			name := strings.TrimSpace(key)
-			addSet[name] = sinjector.PlaceholderPrefix + name
-		}
-		env := make([]corev1.EnvVar, 0, len(agt.Spec.Env)+len(addSet))
-		var changed bool
-		for _, item := range agt.Spec.Env {
-			if _, ok := removeSet[item.Name]; ok {
-				changed = true
-				continue
-			}
-			value, ok := addSet[item.Name]
-			if !ok {
-				env = append(env, item)
-				continue
-			}
-			delete(addSet, item.Name)
-			if item.Value == value && item.ValueFrom == nil {
-				env = append(env, item)
-				continue
-			}
-			changed = true
-			env = append(env, corev1.EnvVar{Name: item.Name, Value: value})
-		}
-
-		for _, key := range slices.Sorted(maps.Keys(addSet)) {
-			changed = true
-			env = append(env, corev1.EnvVar{Name: key, Value: addSet[key]})
-		}
-		if !changed {
-			return nil
-		}
-
-		agt.Spec.Env = env
-		agt.Spec.LastModifiedByUserID = userID
-		return s.kube.client.Update(ctx, agt)
+	return secretstore.SyncAgentEnv(ctx, s.kube.authorityReader(), s.kube.client, secretstore.AgentEnvChange{
+		Agent:  types.NamespacedName{Namespace: ns, Name: agentName},
+		Actor:  userID,
+		Add:    add,
+		Remove: remove,
 	})
 }
 

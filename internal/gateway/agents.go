@@ -3,10 +3,10 @@ package gateway
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -16,25 +16,26 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"k8s.io/client-go/util/retry"
 	"k8s.io/utils/ptr"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/runtime"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/tool"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// resolveAgentAccess authorizes operation on an agent. An agent on a customer
+// cluster has an installationID, and is refused unless ctx allows placed agents.
 func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
 	access := resourceAccess{
 		operation:   operation,
@@ -54,6 +55,11 @@ func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation
 		access.organizationID = auth.organizationID
 		access.workspaceID = auth.workspaceID
 		access.namespace = auth.tenantNamespace
+		access.installationID = auth.installationID
+		access.owner.UID = auth.workspaceUID
+		if access.installationID != "" && !allowsPlacedAgents(ctx) {
+			return access, errPlacedAgentUnsupported
+		}
 		access.authorized = true
 		return access, nil
 	}
@@ -85,7 +91,21 @@ func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation
 		return access, resourceForbidden(errors.New("effective Agent permission is missing"))
 	}
 
-	namespace, owner, apiErr := s.resolveResourceScope(ctx, claims.OrganizationID, claims.WorkspaceID, "Agent")
+	row, apiErr := s.configurationPlacement(ctx, &access)
+	if apiErr != nil {
+		return access, apiErr
+	}
+	access.workspaceType = row.Type
+	if access.installationID != "" {
+		if !allowsPlacedAgents(ctx) {
+			return access, errPlacedAgentUnsupported
+		}
+		access.namespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, access.workspaceID)
+		access.authorized = true
+		return access, nil
+	}
+
+	namespace, owner, apiErr := s.workspaceScope(ctx, row, "Agent")
 	if apiErr != nil {
 		return access, apiErr
 	}
@@ -129,8 +149,11 @@ func requireAgentBoundAccess(s *Service) func(http.Handler) http.Handler {
 				apiutil.WriteError(w, r, apiutil.RequestFailed(errors.New("missing request authentication")))
 				return
 			}
+			auth.organizationID = access.organizationID
 			auth.workspaceID = access.workspaceID
 			auth.tenantNamespace = access.namespace
+			auth.installationID = access.installationID
+			auth.workspaceUID = access.owner.UID
 			ctx := context.WithValue(r.Context(), authContextKey{}, auth)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
@@ -138,13 +161,10 @@ func requireAgentBoundAccess(s *Service) func(http.Handler) http.Handler {
 }
 
 func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAccess, name string, operation authorization.Operation) (bool, error) {
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
+	scope := access.scope()
 	switch operation {
 	case authorization.OperationCreateAgent:
-		return access.effective.Allows(scope, operation), nil
+		return access.allows(operation), nil
 	case authorization.OperationListAgents, authorization.OperationWatchAgents:
 		return access.effective.HasAccess(scope), nil
 	}
@@ -152,7 +172,7 @@ func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAcce
 		return false, nil
 	}
 	if operation == authorization.OperationUseSharedAgent {
-		return s.resolveAgentUseAccess(ctx, access, name)
+		return resolveAgentUseAccess(ctx, s.db.queries, access, name)
 	}
 	capabilities, err := s.agentCapabilityProjections(ctx, access, name)
 	if err != nil {
@@ -250,6 +270,7 @@ func (s *Service) ListAgents(w http.ResponseWriter, r *http.Request, params gate
 
 	items, next, err := s.listAgentItems(
 		r.Context(),
+		access,
 		gatewaydb.GatewayListAgentsByNameParams{
 			TenantNamespace: ns,
 			Column2:         agentNames,
@@ -267,381 +288,6 @@ func (s *Service) ListAgents(w http.ResponseWriter, r *http.Request, params gate
 	}
 
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListAgentsResponse{Agents: items, NextPageToken: next})
-}
-
-// CreateAgent handles POST /api/agent.
-func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
-	access, apiErr := s.resolveAgentAccess(r.Context(), "", authorization.OperationCreateAgent)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	ns := access.namespace
-
-	var req gatewayapi.CreateAgentRequest
-	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-
-	auth, _ := requestAuthState(r.Context())
-	codingMemoryEnabled := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && req.Memory != nil && req.Memory.Enabled
-	if codingMemoryEnabled {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "memory is disabled in coding workspaces", nil))
-		return
-	}
-
-	name, fields := validateCreateAgentRequest(req)
-	envFields, err := s.validateAgentSandbox(r.Context(), ns, req.Sandbox)
-	fields = append(fields, envFields...)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	skills, skillFields, err := s.validateSkillRefs(r.Context(), ns, ptr.Deref(req.Skills, nil))
-	fields = append(fields, skillFields...)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	if len(fields) > 0 {
-		apiutil.WriteError(w, r, invalidRequest(fields...))
-		return
-	}
-
-	tx, err := s.db.pool.Begin(r.Context())
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin Agent creation: %w", err)))
-		return
-	}
-	defer tx.Rollback(r.Context())
-
-	q := gatewaydb.New(tx)
-	_, err = q.GatewayLockOrganization(r.Context(), access.organizationID)
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("lock Agent quota", err))
-		return
-	}
-	_, err = q.GatewayLockActiveWorkspace(r.Context(), gatewaydb.GatewayLockActiveWorkspaceParams{
-		ID:             access.workspaceID,
-		OrganizationID: access.organizationID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent creation requires an active Workspace")))
-		return
-	}
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("lock Agent Workspace: %w", err)))
-		return
-	}
-	_, err = q.GatewayLockActiveOrganizationMember(r.Context(), gatewaydb.GatewayLockActiveOrganizationMemberParams{
-		UserID:         access.userID,
-		OrganizationID: access.organizationID,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent creation requires active membership")))
-		return
-	}
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("lock Agent creator membership: %w", err)))
-		return
-	}
-	effective, err := authorization.New(q).Resolve(r.Context(), authorization.Subject{
-		UserID:         access.userID,
-		OrganizationID: access.organizationID,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("recheck Agent creation authority: %w", err)))
-		return
-	}
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
-	if !effective.Allows(scope, authorization.OperationCreateAgent) {
-		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent creation authority was revoked")))
-		return
-	}
-
-	agt := s.agentFromCreateRequest(req, ns, access.owner, name)
-	row, err := q.GatewayCreateAgent(r.Context(), gatewaydb.GatewayCreateAgentParams{
-		TenantNamespace: ns,
-		AgentName:       name,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("create agent", err))
-		return
-	}
-
-	_, err = q.GatewayCreateAgentOwner(r.Context(), gatewaydb.GatewayCreateAgentOwnerParams{
-		AgentName:      name,
-		CreatorUserID:  access.userID,
-		OwnerUserID:    access.userID,
-		WorkspaceID:    access.workspaceID,
-		OrganizationID: access.organizationID,
-	})
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("create agent owner", err))
-		return
-	}
-
-	agt.Spec.ResourceAudit = agentzv1alpha1.ResourceAudit{
-		CreatedByUserID:      access.userID,
-		LastModifiedByUserID: access.userID,
-	}
-	err = s.kube.client.Create(r.Context(), agt)
-	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("create agent", err))
-		return
-	}
-	err = q.GatewaySetAgentUID(r.Context(), gatewaydb.GatewaySetAgentUIDParams{
-		TenantNamespace: ns,
-		AgentName:       name,
-		Uid:             string(agt.UID),
-	})
-	if err == nil {
-		err = createAgentEventTrail(r.Context(), q, agentEvent{
-			access: access,
-			name:   name,
-			action: "agent.create",
-			after: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: name},
-				{Field: gatewayapi.EventTrailFieldUserID, Value: access.userID},
-			},
-		})
-	}
-	if err == nil {
-		if commitErr := tx.Commit(r.Context()); commitErr != nil {
-			err = fmt.Errorf("commit Agent creation: %w", commitErr)
-		}
-	}
-	if err != nil {
-		deleteErr := s.kube.client.Delete(r.Context(), agt, client.Preconditions{UID: &agt.UID})
-		if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
-			err = fmt.Errorf("%w, and rolling back the Kubernetes Agent failed: %v", err, deleteErr)
-		}
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-
-	actors, err := s.resourceActors(r.Context(), agt.Spec.CreatedByUserID, agt.Spec.LastModifiedByUserID)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	capabilities, err := s.agentCapabilityProjections(r.Context(), access, name)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.Agent{
-		Appearance:       agt.Spec.Appearance,
-		Name:             row.AgentName,
-		Sandbox:          req.Sandbox,
-		Opencode:         agentOpencodeConfig(agt),
-		Capabilities:     capabilities[name],
-		AutoArchiveHours: agt.Spec.AutoArchiveHours,
-		Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
-		Memory:           gatewayapi.AgentMemoryConfig{Enabled: agt.Spec.Memory.Enabled},
-		Skills:           skills,
-		CreatedAt:        row.CreatedAt,
-		ModifiedAt:       row.UpdatedAt,
-		LastActivity:     row.UpdatedAt,
-		Status:           gatewayapi.PROGRESSING,
-		CreatedBy:        actors[agt.Spec.CreatedByUserID],
-		LastModifiedBy:   actors[agt.Spec.LastModifiedByUserID],
-	})
-}
-
-// UpdateAgent handles PUT /api/agent/{agentName}.
-func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	var req gatewayapi.UpdateAgentRequest
-	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-
-	name, apiErr := validAgentName(agentName, "agentName")
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	access, apiErr := s.resolveAgentAccess(r.Context(), name, authorization.OperationUpdateAgent)
-	if apiErr != nil {
-		s.rejectResource(w, r, access, name, apiErr)
-		return
-	}
-	ns := access.namespace
-
-	auth, _ := requestAuthState(r.Context())
-	codingMemoryEnabled := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && req.Memory != nil && req.Memory.Enabled
-	if codingMemoryEnabled {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "memory is disabled in coding workspaces", nil))
-		return
-	}
-
-	if req.Sandbox != nil {
-		envFields, err := s.validateAgentSandbox(r.Context(), ns, *req.Sandbox)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		if len(envFields) > 0 {
-			apiutil.WriteError(w, r, invalidRequest(envFields...))
-			return
-		}
-	}
-	if req.Skills != nil {
-		_, skillFields, err := s.validateSkillRefs(r.Context(), ns, *req.Skills)
-		if err != nil {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
-		}
-		if len(skillFields) > 0 {
-			apiutil.WriteError(w, r, invalidRequest(skillFields...))
-			return
-		}
-	}
-	empty := req.Appearance == nil && req.Env == nil &&
-		req.Sandbox == nil && req.Opencode == nil &&
-		req.Memory == nil && req.Browser == nil && req.Skills == nil && req.AutoArchiveHours == nil
-	if empty {
-		field := gatewayapi.FieldError{
-			Field:   "body",
-			Message: "must include at least one mutable field",
-		}
-		apiutil.WriteError(w, r, invalidRequest(field))
-		return
-	}
-
-	updated, row, apiErr := s.applyAgentUpdate(r.Context(), access, name, req)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	// SQL settings can commit after the Kubernetes informer event.
-	s.kube.resolver.agents.publish(updated, false)
-
-	status := agentStatus(updated)
-	since, stage := agentStatusDetail(updated, status)
-	actors, err := s.resourceActors(r.Context(), updated.Spec.CreatedByUserID, updated.Spec.LastModifiedByUserID)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	capabilities, err := s.agentCapabilityProjections(r.Context(), access, name)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.Agent{
-		Appearance:       updated.Spec.Appearance,
-		Name:             row.AgentName,
-		Sandbox:          resourceReferenceFromCRD(updated.Spec.SandboxRef),
-		Opencode:         agentOpencodeConfig(updated),
-		Capabilities:     capabilities[name],
-		AutoArchiveHours: updated.Spec.AutoArchiveHours,
-		Browser:          gatewayapi.AgentBrowserConfig{Enabled: updated.Spec.Browser.Enabled},
-		Memory:           gatewayapi.AgentMemoryConfig{Enabled: updated.Spec.Memory.Enabled},
-		CreatedAt:        row.CreatedAt,
-		ModifiedAt:       row.UpdatedAt,
-		LastActivity:     row.UpdatedAt,
-		Status:           status,
-		StatusSince:      since,
-		WakeStage:        stage,
-		Skills:           resourceReferencesFromCRD(updated.Spec.Skills),
-		CreatedBy:        actors[updated.Spec.CreatedByUserID],
-		LastModifiedBy:   actors[updated.Spec.LastModifiedByUserID],
-	})
-}
-
-// applyAgentUpdate holds the Agent row across the Kubernetes write, so only a
-// failure after that write needs compensation.
-func (s *Service) applyAgentUpdate(ctx context.Context, access resourceAccess, name string, req gatewayapi.UpdateAgentRequest) (*agentzv1alpha1.Agent, gatewaydb.Agent, *apiutil.APIError) {
-	tx, err := s.db.workflows.Begin(ctx)
-	if err != nil {
-		return nil, gatewaydb.Agent{}, apiutil.RequestFailed(fmt.Errorf("begin Agent update: %w", err))
-	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-
-	row, err := gatewaydb.New(tx).GatewayTouchAgent(ctx, gatewaydb.GatewayTouchAgentParams{
-		TenantNamespace: access.namespace,
-		AgentName:       name,
-		UpdatedAt:       time.Now().UTC(),
-	})
-	if err != nil {
-		return nil, row, mapGatewayStoreError("update agent", err)
-	}
-
-	var before, updated *agentzv1alpha1.Agent
-	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		agt := &agentzv1alpha1.Agent{}
-		err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: access.namespace, Name: name}, agt)
-		if err != nil {
-			return err
-		}
-		before = agt.DeepCopy()
-		applyUpdateAgentRequest(agt, req)
-		agt.Spec.LastModifiedByUserID = access.userID
-		updated = agt
-		return s.kube.client.Update(ctx, agt)
-	})
-	if err != nil {
-		return nil, row, mapKubeHTTPError("update agent", err)
-	}
-
-	err = commitAgentUpdate(ctx, tx, agentEvent{
-		access: access,
-		name:   name,
-		action: "agent.modify",
-		before: agentConfigurationEventTrailFields(name, before),
-		after:  agentConfigurationEventTrailFields(name, updated),
-	}, req.AutoArchiveHours != nil)
-	if err != nil {
-		s.restoreAgentSpec(ctx, before, updated)
-		return nil, row, apiutil.RequestFailed(err)
-	}
-	return updated, row, nil
-}
-
-func commitAgentUpdate(ctx context.Context, tx pgx.Tx, event agentEvent, policyChanged bool) error {
-	q := gatewaydb.New(tx)
-	if policyChanged {
-		if err := q.GatewayNotifyChatSessionPolicy(ctx); err != nil {
-			return fmt.Errorf("notify session policy: %w", err)
-		}
-	}
-	if err := createAgentEventTrail(ctx, q, event); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit Agent update: %w", err)
-	}
-	return nil
-}
-
-// restoreAgentSpec compensates an Agent update whose SQL record failed. It
-// outlives the request, and leaves the Agent alone once another writer changed
-// its spec. Generation, unlike resourceVersion, ignores controller status writes.
-func (s *Service) restoreAgentSpec(ctx context.Context, before, updated *agentzv1alpha1.Agent) {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	key := client.ObjectKeyFromObject(updated)
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current := &agentzv1alpha1.Agent{}
-		if err := s.kube.authorityReader().Get(ctx, key, current); err != nil {
-			return err
-		}
-		if current.Generation != updated.Generation {
-			slog.WarnContext(ctx, "Agent changed after a failed update, keeping the newer spec", "agent", key)
-			return nil
-		}
-		current.Spec = before.Spec
-		return s.kube.client.Update(ctx, current)
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "failed to restore Agent after a failed update", "agent", key, "error", err)
-	}
 }
 
 // GetAgentOwner handles GET /api/agent/{agentName}/owner.
@@ -686,16 +332,12 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		return
 	}
 
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
 	owner, err := s.isAgentOwner(r.Context(), access, agentName)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve Agent owner: %w", err)))
 		return
 	}
-	if !owner && !access.effective.CanAdminister(scope) {
+	if !owner && !access.effective.CanAdminister(access.scope()) {
 		denied := errors.New("agent ownership transfer requires owner or administrator authority")
 		apiutil.WriteError(w, r, resourceForbidden(denied))
 		return
@@ -741,8 +383,8 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("resolve new Agent owner permissions: %w", err)))
 		return
 	}
-	hasWorkspace := effective.HasAccess(scope)
-	canCreate := effective.Allows(scope, authorization.OperationCreateAgent)
+	hasWorkspace := effective.HasAccess(access.scope())
+	canCreate := effective.Allows(access.scope(), authorization.OperationCreateAgent)
 	if !hasWorkspace || !canCreate {
 		denied := errors.New("new owner requires independent Workspace access and Agent Author")
 		apiutil.WriteError(w, r, resourceForbidden(denied))
@@ -762,7 +404,7 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("get Agent owner before transfer: %w", err)))
 		return
 	}
-	if previous.OwnerUserID != access.userID && !access.effective.CanAdminister(scope) {
+	if previous.OwnerUserID != access.userID && !access.effective.CanAdminister(access.scope()) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent ownership changed before transfer")))
 		return
 	}
@@ -1155,56 +797,67 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 			return len(agentNames) == 0 || slices.Contains(agentNames, agt.Name)
 		}, wake)
 		var sent sentItems[gatewayapi.Agent]
-		return &stream{update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
-			relist := sent == nil
-			var deleted []gatewayapi.Agent
-			for _, c := range agents.take() {
-				if !c.deleted {
-					relist = true
-					continue
+		return &stream{
+			update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+				placed := access.installationID != ""
+				relist := sent == nil || placed
+				var deleted []gatewayapi.Agent
+				for _, c := range agents.take() {
+					if !c.deleted {
+						relist = true
+						continue
+					}
+					if item, ok := sent.forget(c.object.Name); ok {
+						item.Status = gatewayapi.DELETED
+						deleted = append(deleted, item)
+					}
 				}
-				if item, ok := sent.forget(c.object.Name); ok {
-					item.Status = gatewayapi.DELETED
-					deleted = append(deleted, item)
+				if len(deleted) > 0 {
+					err := out.send("DELETE", gatewayapi.WatchAgentsEvent{Agents: deleted})
+					if err != nil {
+						return 0, err
+					}
 				}
-			}
-			if len(deleted) > 0 {
-				err := out.send("DELETE", gatewayapi.WatchAgentsEvent{Agents: deleted})
+				if !relist {
+					return 0, nil
+				}
+				capabilities, err := s.agentCapabilityProjections(ctx, access, "")
 				if err != nil {
 					return 0, err
 				}
-			}
-			if !relist {
-				return 0, nil
-			}
-			capabilities, err := s.agentCapabilityProjections(ctx, access, "")
-			if err != nil {
-				return 0, err
-			}
-			names := usableAgentNames(slices.Clone(agentNames), capabilities)
-			var items []gatewayapi.Agent
-			if len(names) > 0 {
-				items, _, err = s.listAgentItems(ctx, gatewaydb.GatewayListAgentsByNameParams{
-					TenantNamespace: access.namespace,
-					Column2:         names,
-					SortBy:          string(gatewayapi.ListAgentsParamsSortByResourceSortCreatedAt),
-					SortDesc:        true,
-					PageSize:        int32(len(names) + 1),
-				}, capabilities, 0)
-				if err != nil {
-					return 0, err
+				names := usableAgentNames(slices.Clone(agentNames), capabilities)
+				var items []gatewayapi.Agent
+				if len(names) > 0 {
+					items, _, err = s.listAgentItems(ctx, access, gatewaydb.GatewayListAgentsByNameParams{
+						TenantNamespace: access.namespace,
+						Column2:         names,
+						SortBy:          string(gatewayapi.ListAgentsParamsSortByResourceSortCreatedAt),
+						SortDesc:        true,
+						PageSize:        int32(len(names) + 1),
+					}, capabilities, 0)
+					if err != nil {
+						return 0, err
+					}
 				}
-			}
-			return 0, sent.sendChanges(out, items,
-				func(item gatewayapi.Agent) string { return item.Name },
-				func(rows []gatewayapi.Agent) any { return gatewayapi.WatchAgentsEvent{Agents: rows} },
-			)
-		}}, nil
+				// Customer clusters do not push agent changes.
+				var poll time.Duration
+				if placed {
+					poll = placedAgentPoll
+					if !placedAgentsSettled(items) {
+						poll = placedAgentWakePoll
+					}
+				}
+				return poll, sent.sendChanges(out, items,
+					func(item gatewayapi.Agent) string { return item.Name },
+					func(rows []gatewayapi.Agent) any { return gatewayapi.WatchAgentsEvent{Agents: rows} },
+				)
+			},
+		}, nil
 	})
 }
 
-func (s *Service) resolveAgentUseAccess(ctx context.Context, access resourceAccess, name string) (bool, error) {
-	rows, err := s.agentRelationships(ctx, access, name)
+func resolveAgentUseAccess(ctx context.Context, q gatewaydb.Querier, access resourceAccess, name string) (bool, error) {
+	rows, err := agentRelationships(ctx, q, access, name)
 	if err != nil || len(rows) == 0 {
 		return false, err
 	}
@@ -1217,15 +870,11 @@ func (s *Service) resolveAgentUseAccess(ctx context.Context, access resourceAcce
 			agent.ShareGrants = append(agent.ShareGrants, row.Capability.AgentShareCapability)
 		}
 	}
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
-	return access.effective.CanUseAgent(scope, agent)
+	return access.effective.CanUseAgent(access.scope(), agent)
 }
 
-func (s *Service) agentRelationships(ctx context.Context, access resourceAccess, agentName string) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
-	rows, err := s.db.queries.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
+func agentRelationships(ctx context.Context, q gatewaydb.Querier, access resourceAccess, agentName string) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
+	rows, err := q.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
 		IncludeDeleting: access.operation == authorization.OperationDeleteAgent,
 		UserID:          pgtype.Text{String: access.userID, Valid: true},
 		OrganizationID:  access.organizationID,
@@ -1239,11 +888,8 @@ func (s *Service) agentRelationships(ctx context.Context, access resourceAccess,
 }
 
 func (s *Service) agentCapabilityProjections(ctx context.Context, access resourceAccess, agentName string) (map[string]gatewayapi.AgentCapabilities, error) {
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
-	rows, err := s.agentRelationships(ctx, access, agentName)
+	scope := access.scope()
+	rows, err := agentRelationships(ctx, s.db.queries, access, agentName)
 	if err != nil {
 		return nil, err
 	}
@@ -1271,7 +917,7 @@ func (s *Service) agentCapabilityProjections(ctx context.Context, access resourc
 			ReadSecrets:     capabilities.ReadSecrets,
 			Share:           capabilities.Share,
 			Use:             capabilities.Use,
-			Compute:         s.compute != nil && capabilities.Use,
+			Compute:         capabilities.Use && (s.compute != nil || access.installationID != ""),
 			WriteSecrets:    capabilities.WriteSecrets,
 		}
 	}
@@ -1351,11 +997,7 @@ func (s *Service) recipientCanUseAgent(ctx context.Context, recipient agentShare
 }
 
 func (s *Service) resolveAgentShareAuthority(ctx context.Context, access resourceAccess, agentName string) (agentShareAuthority, error) {
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
-	if access.effective.CanAdminister(scope) {
+	if access.effective.CanAdminister(access.scope()) {
 		return agentShareAll, nil
 	}
 	owner, err := s.isAgentOwner(ctx, access, agentName)
@@ -1363,7 +1005,7 @@ func (s *Service) resolveAgentShareAuthority(ctx context.Context, access resourc
 		return agentShareDenied, fmt.Errorf("resolve Agent owner: %w", err)
 	}
 	if owner {
-		if access.effective.Allows(scope, authorization.OperationShareAuthoredAgent) {
+		if access.allows(authorization.OperationShareAuthoredAgent) {
 			return agentShareAll, nil
 		}
 		return agentShareDenied, nil
@@ -1524,10 +1166,7 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("recheck Agent Share authority: %w", err)
 	}
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
+	scope := access.scope()
 	relationships, err := q.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
 		UserID:         pgtype.Text{String: access.userID, Valid: true},
 		OrganizationID: access.organizationID,
@@ -1726,6 +1365,14 @@ func createAgentEventTrail(ctx context.Context, q gatewaydb.Querier, event agent
 	return recordChange(ctx, q, params, event.before, event.after)
 }
 
+// agentIdentity tells an agent apart from a later one with the same name.
+func agentIdentity(row gatewaydb.Agent) gatewayapi.EventTrailField {
+	return gatewayapi.EventTrailField{
+		Field: gatewayapi.EventTrailFieldResourceID,
+		Value: cmp.Or(row.ResourceID, row.KubernetesUid),
+	}
+}
+
 func agentConfigurationEventTrailFields(agentName string, agent *agentzv1alpha1.Agent) []gatewayapi.EventTrailField {
 	if agent == nil {
 		return []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: agentName}}
@@ -1784,7 +1431,15 @@ func agentShareNotFound(id string) *apiutil.APIError {
 	return apiutil.NotFound("Agent Share not found", fmt.Errorf("agent Share %q not found", id))
 }
 
-func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAgentsByNameParams, caps map[string]gatewayapi.AgentCapabilities, offset int) ([]gatewayapi.Agent, string, error) {
+func (s *Service) listAgentItems(ctx context.Context, access resourceAccess, q gatewaydb.GatewayListAgentsByNameParams, caps map[string]gatewayapi.AgentCapabilities, offset int) ([]gatewayapi.Agent, string, error) {
+	var live map[string]*agentzv1alpha1.Agent
+	if access.installationID != "" {
+		var err error
+		live, err = s.livePlacedAgents(ctx, access)
+		if err != nil {
+			slog.DebugContext(ctx, "list agents as last confirmed", "workspace", access.workspaceID, "err", err)
+		}
+	}
 	rows, err := s.db.queries.GatewayListAgentsByName(ctx, q)
 	if err != nil {
 		return nil, "", err
@@ -1797,45 +1452,25 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 		rows = rows[:limit]
 	}
 
-	agents := make(map[string]*agentzv1alpha1.Agent, len(rows))
-	userIDs := make([]string, 0, len(rows)*2)
-	for _, row := range rows {
-		agt, err := s.kube.resolver.getAgent(ctx, q.TenantNamespace, row.AgentName)
-		if err != nil {
-			return nil, "", fmt.Errorf("resolve agent %q: %w", row.AgentName, err)
-		}
-		agents[row.AgentName] = agt
-		userIDs = append(userIDs, agt.Spec.CreatedByUserID, agt.Spec.LastModifiedByUserID)
-	}
-	actors, err := s.resourceActors(ctx, userIDs...)
-	if err != nil {
-		return nil, "", err
-	}
-
 	items := make([]gatewayapi.Agent, 0, len(rows))
 	for _, row := range rows {
-		agt := agents[row.AgentName]
-		status := agentStatus(agt)
-		since, stage := agentStatusDetail(agt, status)
-		items = append(items, gatewayapi.Agent{
-			Appearance:       agt.Spec.Appearance,
-			Name:             row.AgentName,
-			Sandbox:          resourceReferenceFromCRD(agt.Spec.SandboxRef),
-			Opencode:         agentOpencodeConfig(agt),
-			Capabilities:     caps[row.AgentName],
-			AutoArchiveHours: agt.Spec.AutoArchiveHours,
-			Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
-			Memory:           gatewayapi.AgentMemoryConfig{Enabled: agt.Spec.Memory.Enabled},
-			LastActivity:     row.UpdatedAt,
-			CreatedAt:        row.CreatedAt,
-			ModifiedAt:       row.UpdatedAt,
-			Status:           status,
-			StatusSince:      since,
-			WakeStage:        stage,
-			Skills:           resourceReferencesFromCRD(agt.Spec.Skills),
-			CreatedBy:        actors[agt.Spec.CreatedByUserID],
-			LastModifiedBy:   actors[agt.Spec.LastModifiedByUserID],
-		})
+		agt := live[row.KubernetesUid]
+		if access.installationID == "" {
+			agt, err = s.kube.resolver.getAgent(ctx, q.TenantNamespace, row.AgentName)
+			creating := errors.Is(err, errAgentNotFound) && row.ResourceID != "" && row.KubernetesUid == ""
+			if err != nil && !creating {
+				return nil, "", fmt.Errorf("resolve agent %q: %w", row.AgentName, err)
+			}
+		}
+		item, err := agentView(row, agt)
+		if err != nil {
+			return nil, "", err
+		}
+		item.Capabilities = caps[row.AgentName]
+		items = append(items, item)
+	}
+	if err := s.nameAgentActors(ctx, items); err != nil {
+		return nil, "", err
 	}
 	return items, next, nil
 }
@@ -1866,7 +1501,10 @@ func (s *Service) validateAgentSandbox(ctx context.Context, namespace string, re
 	}
 	var fields []gatewayapi.FieldError
 	if len(ref.Name) > 32 {
-		fields = append(fields, gatewayapi.FieldError{Field: "sandbox", Message: "must be at most 32 characters"})
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "sandbox",
+			Message: "must be at most 32 characters",
+		})
 	}
 	if errs := validation.IsDNS1123Label(ref.Name); len(errs) > 0 {
 		fields = append(fields, gatewayapi.FieldError{Field: "sandbox", Message: "must be a valid DNS label"})
@@ -1898,76 +1536,6 @@ func (s *Service) validateAgentSandbox(ctx context.Context, namespace string, re
 	return nil, nil
 }
 
-func (s *Service) agentFromCreateRequest(req gatewayapi.CreateAgentRequest, namespace string, owner metav1.OwnerReference, name string) *agentzv1alpha1.Agent {
-	env := []corev1.EnvVar{}
-	if req.Env != nil {
-		env = envVarsFromMap(*req.Env)
-	}
-	agt := &agentzv1alpha1.Agent{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
-			Kind:       "Agent",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            name,
-			Namespace:       namespace,
-			Labels:          map[string]string{labelManagedBy: "agentz-agent-gateway"},
-			OwnerReferences: []metav1.OwnerReference{owner},
-		},
-		Spec: agentzv1alpha1.AgentSpec{
-			Appearance: req.Appearance,
-			Env:        env,
-			Telemetry:  agentzv1alpha1.TelemetryConfig{Enabled: true},
-			SandboxRef: agentzv1alpha1.ResourceReference{
-				Scope: agentzv1alpha1.ResourceScope(req.Sandbox.Scope),
-				Name:  req.Sandbox.Name,
-			},
-		},
-	}
-	if req.AutoArchiveHours != nil {
-		agt.Spec.AutoArchiveHours = *req.AutoArchiveHours
-	}
-	if req.Skills != nil {
-		agt.Spec.Skills = resourceReferencesToCRD(*req.Skills)
-	}
-	if req.Browser != nil {
-		agt.Spec.Browser.Enabled = req.Browser.Enabled
-	}
-	if req.Memory != nil {
-		agt.Spec.Memory.Enabled = req.Memory.Enabled
-	}
-	applyOpencodeRequest(&agt.Spec, req.Opencode)
-	return agt
-}
-
-func applyUpdateAgentRequest(agt *agentzv1alpha1.Agent, req gatewayapi.UpdateAgentRequest) {
-	if req.Appearance != nil {
-		agt.Spec.Appearance = req.Appearance
-	}
-	if req.Env != nil {
-		agt.Spec.Env = envVarsFromMap(*req.Env)
-	}
-	if req.Sandbox != nil {
-		agt.Spec.SandboxRef = agentzv1alpha1.ResourceReference{
-			Scope: agentzv1alpha1.ResourceScope(req.Sandbox.Scope),
-			Name:  req.Sandbox.Name,
-		}
-	}
-	if req.AutoArchiveHours != nil {
-		agt.Spec.AutoArchiveHours = *req.AutoArchiveHours
-	}
-	if req.Skills != nil {
-		agt.Spec.Skills = resourceReferencesToCRD(*req.Skills)
-	}
-	if req.Browser != nil {
-		agt.Spec.Browser.Enabled = req.Browser.Enabled
-	}
-	if req.Memory != nil {
-		agt.Spec.Memory.Enabled = req.Memory.Enabled
-	}
-	applyOpencodeRequest(&agt.Spec, req.Opencode)
-}
-
 func resourceReferenceFromCRD(ref agentzv1alpha1.ResourceReference) gatewayapi.ResourceReference {
 	return gatewayapi.ResourceReference{
 		Scope: gatewayapi.ResourceScope(ref.Scope),
@@ -1994,39 +1562,16 @@ func resourceReferencesToCRD(refs []gatewayapi.ResourceReference) []agentzv1alph
 	return out
 }
 
-func envVarsFromMap(items map[string]string) []corev1.EnvVar {
-	env := make([]corev1.EnvVar, 0, len(items))
-	for _, key := range slices.Sorted(maps.Keys(items)) {
-		env = append(env, corev1.EnvVar{Name: key, Value: items[key]})
-	}
-	return env
-}
-
-func agentOpencodeConfig(agt *agentzv1alpha1.Agent) *gatewayapi.AgentOpencodeConfig {
-	return &gatewayapi.AgentOpencodeConfig{
-		Instruction:              &agt.Spec.Instruction,
-		OverrideBaseInstructions: &agt.Spec.OverrideBaseInstructions,
-	}
-}
-
-func applyOpencodeRequest(spec *agentzv1alpha1.AgentSpec, cfg *gatewayapi.AgentOpencodeConfig) {
-	if cfg == nil {
-		return
-	}
-	if cfg.Instruction != nil {
-		spec.Instruction = *cfg.Instruction
-	}
-	if cfg.OverrideBaseInstructions != nil {
-		spec.OverrideBaseInstructions = *cfg.OverrideBaseInstructions
-	}
-}
-
 // ListAgentModelCatalog exposes branding for models available through the agent,
 // without requiring permission to list or administer their providers.
 func (s *Service) ListAgentModelCatalog(w http.ResponseWriter, r *http.Request, agentName string) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	if access.installationID != "" {
+		s.placedAgentModels(w, r, access, agentName)
 		return
 	}
 	agt, err := s.kube.resolver.getAgent(r.Context(), access.namespace, agentName)
@@ -2039,75 +1584,12 @@ func (s *Service) ListAgentModelCatalog(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	catalog, err := agentModelCatalog(r.Context(), s.kube.client, sandbox)
+	catalog, err := runtime.AgentModelCatalog(r.Context(), s.kube.client, sandbox)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, catalog)
-}
-
-func agentModelCatalog(ctx context.Context, reader client.Reader, sandbox *agentzv1alpha1.Sandbox) ([]gatewayapi.AgentModelCatalogEntry, error) {
-	catalog := make([]gatewayapi.AgentModelCatalogEntry, 0, len(sandbox.Spec.Inference.Models))
-	providers := make(map[client.ObjectKey]string)
-	for _, model := range sandbox.Spec.Inference.Models {
-		members := []agentzv1alpha1.InferencePoolMember{{
-			Scope:    model.Scope,
-			Provider: model.Provider,
-			Model:    model.Model,
-		}}
-		memberNamespace := sandbox.Namespace
-		if model.Provider == agentzv1alpha1.InferencePoolProvider {
-			namespace, err := scope.Namespace(ctx, reader, sandbox.Namespace, model.Scope)
-			if err != nil {
-				return nil, err
-			}
-			var pool agentzv1alpha1.InferencePool
-			key := client.ObjectKey{Namespace: namespace, Name: model.Model}
-			if err := reader.Get(ctx, key, &pool); err != nil {
-				return nil, err
-			}
-			members = pool.Spec.Members
-			memberNamespace = pool.Namespace
-		}
-		entry := gatewayapi.AgentModelCatalogEntry{
-			ProviderId: model.Provider,
-			ModelId:    model.Model,
-			Providers:  []string{},
-		}
-		for _, member := range members {
-			namespace, err := scope.SelectedNamespace(ctx, reader, memberNamespace, scope.Selection{
-				Scope: member.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-				Name:  member.Provider,
-			})
-			if err != nil {
-				return nil, err
-			}
-			key := client.ObjectKey{Namespace: namespace, Name: member.Provider}
-			brand, found := providers[key]
-			if !found {
-				var provider agentzv1alpha1.InferenceProvider
-				if err := reader.Get(ctx, key, &provider); err != nil {
-					return nil, err
-				}
-				switch provider.Spec.Kind {
-				case agentzv1alpha1.InferenceProviderKindOpenAICodex:
-					brand = "codex"
-				case agentzv1alpha1.InferenceProviderKindClaudeSubscription:
-					brand = "claude"
-				default:
-					brand = provider.Spec.CatalogProvider
-				}
-				providers[key] = brand
-			}
-			if !slices.Contains(entry.Providers, brand) {
-				entry.Providers = append(entry.Providers, brand)
-			}
-		}
-		catalog = append(catalog, entry)
-	}
-	return catalog, nil
 }
 
 // ListAgentTools reads live definitions and rollout state so pending tool
@@ -2149,130 +1631,124 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	agt := &agentzv1alpha1.Agent{}
-	err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: access.namespace, Name: name}, agt)
-	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("get agent", err))
+	if r.Method != http.MethodGet {
+		s.changeAgentTool(w, r, access, name, toolName, version)
 		return
 	}
-	if !agt.DeletionTimestamp.IsZero() {
-		apiutil.WriteError(w, r, apiutil.Conflict("agent is being deleted", nil))
+	agt, apiErr := s.readAgentTools(ctx, access, name)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	idx := slices.IndexFunc(agt.Spec.Tools, func(t agentzv1alpha1.AgentTool) bool {
-		return t.Name == toolName
-	})
-	if r.Method != http.MethodPost && toolName != "" && idx < 0 {
-		apiutil.WriteError(w, r, apiutil.NotFound("tool not found", nil))
-		return
-	}
-	if r.Method == http.MethodGet {
-		if toolName != "" {
-			apiutil.WriteJSON(w, http.StatusOK, agt.Spec.Tools[idx])
-			return
-		}
+	if toolName == "" {
 		apiutil.WriteJSON(w, http.StatusOK, agentToolsResponse(agt))
 		return
 	}
+	for _, item := range agt.Spec.Tools {
+		if item.Name == toolName {
+			apiutil.WriteJSON(w, http.StatusOK, item)
+			return
+		}
+	}
+	apiutil.WriteError(w, r, apiutil.NotFound("tool not found", nil))
+}
 
-	before := agt.DeepCopy()
-	action := "agent.tool.delete"
-	switch r.Method {
-	case http.MethodDelete:
-		agt.Spec.Tools = slices.Delete(agt.Spec.Tools, idx, idx+1)
-	default:
-		var req gatewayapi.WriteAgentToolRequest
+func (s *Service) changeAgentTool(w http.ResponseWriter, r *http.Request, access resourceAccess, name, toolName, version string) {
+	ctx := r.Context()
+	change := &pb.AgentToolChange{Name: toolName, Create: r.Method == http.MethodPost}
+	var req gatewayapi.WriteAgentToolRequest
+	if r.Method != http.MethodDelete {
 		if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}
 		version = req.ResourceVersion
-		switch r.Method {
-		case http.MethodPost:
-			toolName = req.Tool.Name
-			duplicate := slices.ContainsFunc(agt.Spec.Tools, func(t agentzv1alpha1.AgentTool) bool {
-				return t.Name == toolName
-			})
-			if duplicate {
-				apiutil.WriteError(w, r, apiutil.Conflict("tool name is already in use", nil))
-				return
-			}
-			agt.Spec.Tools = append(agt.Spec.Tools, req.Tool)
-			action = "agent.tool.create"
-		default:
-			if req.Tool.Name != toolName {
-				apiutil.WriteError(w, r, apiutil.BadRequest("tool names cannot be changed", nil))
-				return
-			}
-			agt.Spec.Tools[idx] = req.Tool
-			action = "agent.tool.replace"
+		if change.Create {
+			change.Name = req.Tool.Name
+		} else if req.Tool.Name != toolName {
+			apiutil.WriteError(w, r, apiutil.BadRequest("tool names cannot be changed", nil))
+			return
 		}
-		invalid := tool.Validate(agt.Spec.Tools, field.NewPath("tools"))
-		if len(invalid) > 0 {
-			fields := make([]gatewayapi.FieldError, 0, len(invalid))
-			for _, e := range invalid {
-				fields = append(fields, gatewayapi.FieldError{Field: e.Field, Message: e.Detail})
-			}
-			apiutil.WriteError(w, r, apiutil.BadRequest("tool validation failed", nil, fields...))
+		var err error
+		if change.ToolJson, err = json.Marshal(req.Tool); err != nil {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 	}
-	if version == "" || version != agt.ResourceVersion {
-		apiutil.WriteError(w, r, apiutil.Conflict("agent changed. Refresh the tools before saving again", nil))
+	before, apiErr := s.readAgentTools(ctx, access, name)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-
-	tx, err := s.db.pool.Begin(ctx)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("begin tool update: %w", err)))
-		return
-	}
-	defer tx.Rollback(ctx)
-	q := gatewaydb.New(tx)
-	agt.Spec.LastModifiedByUserID = access.userID
-	if err := s.kube.client.Update(ctx, agt); err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("update tool", err))
-		return
-	}
-	_, err = q.GatewayTouchAgent(ctx, gatewaydb.GatewayTouchAgentParams{
-		TenantNamespace: access.namespace,
-		AgentName:       name,
-		UpdatedAt:       time.Now().UTC(),
-	})
-	if err == nil {
-		err = createAgentEventTrail(ctx, q, agentEvent{
-			access: access,
-			name:   name,
-			action: action,
-			before: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: toolName},
-				{Field: gatewayapi.EventTrailFieldState, Value: before.ResourceVersion},
-			},
-			after: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: toolName},
-				{Field: gatewayapi.EventTrailFieldState, Value: agt.ResourceVersion},
-			},
-		})
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
-	}
-	if err != nil {
-		// Roll back only our version. A concurrent edit or controller status
-		// write must never be overwritten to compensate for an audit failure.
-		before.ResourceVersion = agt.ResourceVersion
-		rollbackErr := s.kube.client.Update(ctx, before)
-		if rollbackErr != nil {
-			slog.ErrorContext(ctx, "tool update rollback failed", "agent", name, "error", rollbackErr)
+	// The version names the exact configuration the caller reviewed, so the same
+	// request always means the same change and can be repeated.
+	intent := strings.Join(
+		[]string{access.workspaceID, name, access.userID, version, r.Method, change.Name, string(change.ToolJson)},
+		"\x00",
+	)
+	id := uuid.NewSHA1(uuid.NameSpaceOID, []byte(intent))
+	_, err := s.db.queries.ConfigurationAttempt(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		if apiErr := checkAgentTool(before, change, req.Tool, version); apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
 		}
-		apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, rollbackErr)))
+	} else if err != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	status := http.StatusOK
-	if r.Method == http.MethodPost {
-		status = http.StatusCreated
+	write := &pb.AgentWrite{Tool: change}
+	row, fresh, apiErr := s.reserveConfiguration(ctx, access, agentConfiguration, name, "edit", id, version, write)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
 	}
-	apiutil.WriteJSON(w, status, agentToolsResponse(agt))
+	_, agt, apiErr := s.submitAgent(ctx, access, row, fresh, write, before)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	if access.installationID == "" {
+		s.kube.resolver.agents.publish(agt, false)
+	}
+	if agt, apiErr = s.readAgentTools(ctx, access, name); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	code := http.StatusOK
+	if change.Create {
+		code = http.StatusCreated
+	}
+	apiutil.WriteJSON(w, code, agentToolsResponse(agt))
+}
+
+func checkAgentTool(agt *agentzv1alpha1.Agent, change *pb.AgentToolChange, definition agentzv1alpha1.AgentTool, version string) *apiutil.APIError {
+	index := slices.IndexFunc(agt.Spec.Tools, func(t agentzv1alpha1.AgentTool) bool { return t.Name == change.Name })
+	switch {
+	case !change.Create && index < 0:
+		return apiutil.NotFound("tool not found", nil)
+	case change.Create && index >= 0:
+		return apiutil.Conflict("tool name is already in use", nil)
+	case version != configuration.Revision(agt):
+		return apiutil.Conflict("agent changed. Refresh the tools before saving again", nil)
+	case len(change.ToolJson) == 0:
+		return nil
+	}
+	tools := slices.Clone(agt.Spec.Tools)
+	if change.Create {
+		tools = append(tools, definition)
+	} else {
+		tools[index] = definition
+	}
+	invalid := tool.Validate(tools, field.NewPath("tools"))
+	if len(invalid) == 0 {
+		return nil
+	}
+	fields := make([]gatewayapi.FieldError, 0, len(invalid))
+	for _, e := range invalid {
+		fields = append(fields, gatewayapi.FieldError{Field: e.Field, Message: e.Detail})
+	}
+	return apiutil.BadRequest("tool validation failed", nil, fields...)
 }
 
 func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
@@ -2288,7 +1764,7 @@ func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
 	// A sleeping Agent's Deployment already carries the tools for its next start.
 	return gatewayapi.AgentTools{
 		Tools:           tools,
-		ResourceVersion: agt.ResourceVersion,
+		ResourceVersion: configuration.Revision(agt),
 		Applied:         status == gatewayapi.IDLE || status == gatewayapi.SLEEPING,
 		Status:          status,
 		Message:         agentToolsMessages[status],

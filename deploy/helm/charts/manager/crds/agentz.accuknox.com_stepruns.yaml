@@ -85,6 +85,29 @@ spec:
               idleSince:
                 format: date-time
                 type: string
+              receipts:
+                additionalProperties:
+                  description: |-
+                    ChatStepReceipt tracks an inline tool receipt or the continuing input
+                    that owns a finished attempt on a worker.
+                  properties:
+                    call:
+                      type: string
+                    message:
+                      type: string
+                    state:
+                      enum:
+                      - Receiving
+                      - Received
+                      - Pending
+                      - Sending
+                      - Queued
+                      - Suppressed
+                      type: string
+                  required:
+                  - state
+                  type: object
+                type: object
             type: object
         required:
         - spec

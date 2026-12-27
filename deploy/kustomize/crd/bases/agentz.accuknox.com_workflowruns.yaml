@@ -74,12 +74,24 @@ spec:
               delivery:
                 description: Delivery keeps this run bound to its original conversation.
                 properties:
+                  actorID:
+                    description: ActorID identifies the user who authorized delivery on a worker.
+                    type: string
+                  agentUID:
+                    type: string
                   generation:
                     description: Generation prevents delivery after conversation deletion.
                     format: int64
                     type: integer
+                  sessionCreatedAt:
+                    description: SessionCreatedAt is the original chat row's creation time in Unix microseconds.
+                    format: int64
+                    type: integer
                   sessionID:
                     description: SessionID is the subscribed conversation root.
+                    type: string
+                  workspaceUID:
+                    description: WorkspaceUID and AgentUID bind the worker objects at subscription time.
                     type: string
                 required:
                 - generation
@@ -104,6 +116,11 @@ spec:
                 - modelID
                 - providerID
                 type: object
+              revision:
+                description: |-
+                  Revision names the published revision Definition was frozen from. It is
+                  empty for workflows the control plane runs itself.
+                type: string
               scheduleRef:
                 description: ScheduleRef points back to the owning WorkflowSchedule when created by cron.
                 properties:
@@ -141,6 +158,18 @@ spec:
           status:
             description: status defines the observed state of WorkflowRun.
             properties:
+              batches:
+                description: |-
+                  Batches are the UIDs of the step batches admitted while the run was
+                  Running. No other batch of the run ever starts.
+                items:
+                  description: |-
+                    UID is a type that holds unique ID values, including UUIDs.  Because we
+                    don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                    intent and helps make sure that UIDs and names do not get conflated.
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               canceledBy:
                 description: CanceledBy is the ID of the user who canceled the run.
                 type: string
@@ -324,17 +353,6 @@ spec:
                 - Succeeded
                 - Failed
                 - Canceled
-                type: string
-              queued:
-                description: |-
-                  Queued is the earlier time every outstanding step spent waiting in the
-                  queue. The timeout excludes it.
-                type: string
-              queuedSince:
-                description: |-
-                  QueuedSince is when every outstanding step last began waiting in the
-                  queue. The timeout excludes the time since then.
-                format: date-time
                 type: string
               quiet:
                 description: |-

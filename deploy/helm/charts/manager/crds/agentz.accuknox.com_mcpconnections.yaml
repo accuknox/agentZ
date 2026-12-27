@@ -374,7 +374,9 @@ spec:
                   upstream tool catalog successfully.
                 type: boolean
               tools:
-                description: Tools lists the most recently discovered upstream MCP tools.
+                description: |-
+                  Tools lists the upstream MCP tools found by the last successful
+                  discovery. A failed one keeps them.
                 items:
                   description: MCPConnectionTool describes one discovered upstream MCP tool.
                   properties:

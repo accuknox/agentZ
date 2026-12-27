@@ -197,3 +197,14 @@ CREATE TRIGGER dashboard_account_deleted_data
 BEFORE DELETE ON dashboards
 FOR EACH ROW
 EXECUTE FUNCTION dashboard_account_deleted_data();
+
+CREATE TABLE dashboard_definition_receipts (
+  tenant_namespace TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  request_hash BYTEA NOT NULL,
+  revision UUID NOT NULL,
+  PRIMARY KEY (tenant_namespace, agent_name, idempotency_key),
+  FOREIGN KEY (tenant_namespace, agent_name)
+    REFERENCES agents(tenant_namespace, agent_name) ON DELETE CASCADE
+);

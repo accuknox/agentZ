@@ -44,6 +44,7 @@ func TestSessionPermissions(t *testing.T) {
 		{"unattended workflow deletion", "delete_workflows", allow},
 		{"unattended schedule deletion", "delete_workflow_schedule", allow},
 		{"unattended dashboard deletion", "dashboard.delete", allow},
+		{"unattended dashboard update", "dashboard.update", allow},
 		{"single connection alias", "gateway_create_issue", allow},
 		{"no unqualified grant", "github_create_issue", ""},
 		{"other MCP tool untouched", "gateway_github_list_issues", ""},

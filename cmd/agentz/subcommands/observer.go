@@ -66,8 +66,7 @@ var observerServeCmd = &cli.Command{
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
-		return observer.Serve(ctx, observer.Config{
-			PostgresDSN:             c.String("postgres-dsn"),
+		return observer.Serve(ctx, c.String("postgres-dsn"), observer.Config{
 			KubeArmorRelayAddr:      c.String("kubearmor-relay-addr"),
 			HubbleRelayAddr:         c.String("hubble-relay-addr"),
 			OTLPTraceGRPCAddr:       c.String("otlp-trace-grpc-addr"),

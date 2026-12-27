@@ -18,12 +18,12 @@ package workflowschedule
 
 import (
 	"context"
+	"reflect"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -31,16 +31,13 @@ import (
 // Validator validates WorkflowSchedule resources.
 //
 // +kubebuilder:object:generate=false
-type Validator struct {
-	gatewayClient *gatewayapi.ClientWithResponses
-	tokenPath     string
-}
+type Validator struct{ definitions workflow.Definitions }
 
 var _ admission.Validator[*agentzv1alpha1.WorkflowSchedule] = &Validator{}
 
 // NewValidator builds a WorkflowSchedule validator.
-func NewValidator(gatewayClient *gatewayapi.ClientWithResponses, tokenPath string) *Validator {
-	return &Validator{gatewayClient: gatewayClient, tokenPath: tokenPath}
+func NewValidator(definitions workflow.Definitions) *Validator {
+	return &Validator{definitions: definitions}
 }
 
 // +kubebuilder:webhook:path=/validate-agentz-accuknox-com-v1alpha1-workflowschedule,mutating=false,failurePolicy=fail,sideEffects=None,groups=agentz.accuknox.com,resources=workflowschedules,verbs=create;update,versions=v1alpha1,name=vworkflowschedule-v1alpha1.kb.io,admissionReviewVersions=v1
@@ -51,7 +48,11 @@ func (v *Validator) ValidateCreate(ctx context.Context, schedule *agentzv1alpha1
 }
 
 // ValidateUpdate validates WorkflowSchedule updates.
-func (v *Validator) ValidateUpdate(ctx context.Context, _, newSchedule *agentzv1alpha1.WorkflowSchedule) (admission.Warnings, error) {
+func (v *Validator) ValidateUpdate(ctx context.Context, oldSchedule, newSchedule *agentzv1alpha1.WorkflowSchedule) (admission.Warnings, error) {
+	// Foreground deletion can finalize a schedule after its workflow is gone.
+	if !newSchedule.DeletionTimestamp.IsZero() && reflect.DeepEqual(oldSchedule.Spec, newSchedule.Spec) {
+		return nil, nil
+	}
 	return nil, v.validateSchedule(ctx, newSchedule)
 }
 
@@ -76,12 +77,12 @@ func (v *Validator) validateSchedule(ctx context.Context, schedule *agentzv1alph
 		return apierrors.NewInvalid(gk, schedule.Name, fields)
 	}
 	inputsPath := specPath.Child("inputs")
-	definition, err := workflow.Load(
-		ctx, v.gatewayClient, v.tokenPath, schedule.Namespace, gk, schedule.Name,
+	definition, err := v.definitions.Load(
+		ctx, schedule.Namespace, gk, schedule.Name,
 		schedule.Spec.AgentName, schedule.Spec.WorkflowName, inputsPath,
 	)
 	if err != nil {
 		return err
 	}
-	return workflow.ValidateWorkflowInputs(definition, gk, schedule.Name, schedule.Spec.Inputs.Raw, inputsPath)
+	return workflow.ValidateWorkflowInputs(definition.Workflow, gk, schedule.Name, schedule.Spec.Inputs.Raw, inputsPath)
 }

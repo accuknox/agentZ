@@ -1,10 +1,12 @@
 package workflow
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -19,11 +21,13 @@ func TestActiveScheduledRun(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	schedule := &agentzv1alpha1.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{
-		Name:      "nightly",
-		Namespace: "workspace",
-		UID:       "schedule-uid",
-	}}
+	schedule := &agentzv1alpha1.WorkflowSchedule{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nightly",
+			Namespace: "workspace",
+			UID:       "schedule-uid",
+		},
+	}
 	next := ScheduledRun(schedule, "nightly-next")
 	previous := ScheduledRun(schedule, "nightly-previous")
 	previous.Status.Phase = agentzv1alpha1.WorkflowRunPhaseRunning
@@ -53,10 +57,12 @@ func TestWaitForRun(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	schedule := &agentzv1alpha1.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{
-		Name:      "nightly",
-		Namespace: "workspace",
-	}}
+	schedule := &agentzv1alpha1.WorkflowSchedule{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nightly",
+			Namespace: "workspace",
+		},
+	}
 	ended := ScheduledRun(schedule, "nightly-ended")
 	ended.Status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(ended).Build()
@@ -80,12 +86,14 @@ func TestSkipStreakGetsOneNotice(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	schedule := &agentzv1alpha1.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{
-		Name:       "nightly",
-		Namespace:  "workspace",
-		UID:        "schedule-uid",
-		Generation: 1,
-	}}
+	schedule := &agentzv1alpha1.WorkflowSchedule{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "nightly",
+			Namespace:  "workspace",
+			UID:        "schedule-uid",
+			Generation: 1,
+		},
+	}
 	schedule.Spec.Delivery = &agentzv1alpha1.WorkflowDelivery{SessionID: "ses"}
 	previous := ScheduledRun(schedule, "nightly-1")
 	previous.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
@@ -125,11 +133,13 @@ func TestSkipRecordIsNotTheRunStillGoing(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	schedule := &agentzv1alpha1.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{
-		Name:      "nightly",
-		Namespace: "workspace",
-		UID:       "schedule-uid",
-	}}
+	schedule := &agentzv1alpha1.WorkflowSchedule{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "nightly",
+			Namespace: "workspace",
+			UID:       "schedule-uid",
+		},
+	}
 	record := ScheduledRun(schedule, "nightly-1")
 	record.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] = "still going"
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(record).Build()
@@ -172,5 +182,91 @@ func TestWorkKeyFollowsTheWork(t *testing.T) {
 	inputs := WorkKey(definition, []byte(`{"repo":"golang/tools","limit":5}`))
 	if key == prompt || key == inputs {
 		t.Fatal("key ignores a changed prompt or inputs")
+	}
+}
+
+type runTickCase struct {
+	name    string
+	change  func(*agentzv1alpha1.WorkflowSchedule)
+	uid     string
+	started bool
+}
+
+// TestRunTick covers the schedule changing between a tick's Job and its run.
+func TestRunTick(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	const job = "nightly-29712345"
+	cases := []runTickCase{
+		{
+			name:    "unchanged",
+			change:  func(*agentzv1alpha1.WorkflowSchedule) {},
+			uid:     "uid",
+			started: true,
+		},
+		{
+			name:   "paused",
+			change: func(s *agentzv1alpha1.WorkflowSchedule) { s.Spec.Suspend = true },
+			uid:    "uid",
+		},
+		{
+			name: "made one-off",
+			change: func(s *agentzv1alpha1.WorkflowSchedule) {
+				s.Spec.RunAt = new(metav1.NewTime(time.Now().Add(time.Hour)))
+			},
+			uid: "uid",
+		},
+		{
+			name: "being deleted",
+			change: func(s *agentzv1alpha1.WorkflowSchedule) {
+				s.DeletionTimestamp = new(metav1.Now())
+				s.Finalizers = []string{"test/hold"}
+			},
+			uid: "uid",
+		},
+		{
+			name:   "replaced",
+			change: func(*agentzv1alpha1.WorkflowSchedule) {},
+			uid:    "earlier-uid",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			schedule := &agentzv1alpha1.WorkflowSchedule{
+				ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "workspace", UID: "uid"},
+			}
+			schedule.Spec = NewScheduleSpec("helper", "digest", nil)
+			schedule.Spec.Schedule = "* * * * *"
+			schedule.Spec.TimeoutSeconds = 60
+			tc.change(schedule)
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(schedule).Build()
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+			err := runTick(ctx, c, Config{
+				Namespace:    "workspace",
+				JobName:      job,
+				ScheduleName: "nightly",
+				ScheduleUID:  tc.uid,
+			})
+			run := &agentzv1alpha1.WorkflowRun{}
+			getErr := c.Get(t.Context(), client.ObjectKey{Namespace: "workspace", Name: job}, run)
+			if !tc.started {
+				if err != nil || !apierrors.IsNotFound(getErr) {
+					t.Fatalf("tick = %v, run = %v, want no run", err, getErr)
+				}
+				return
+			}
+			if getErr != nil || run.Spec.TimeoutSeconds != 60 || run.Spec.AgentName != "helper" {
+				t.Fatalf("run = %+v, %v", run.Spec, getErr)
+			}
+			want := time.Unix(29712345*60, 0).UTC().Format(time.RFC3339)
+			if got := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationScheduledFor]; got != want {
+				t.Fatalf("scheduled for %q, want %q", got, want)
+			}
+		})
 	}
 }

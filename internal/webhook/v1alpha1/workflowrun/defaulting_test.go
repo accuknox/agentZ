@@ -133,7 +133,7 @@ func testDefaulter(t *testing.T, handler http.HandlerFunc) *Defaulter {
 	if err := os.WriteFile(tokenPath, []byte("token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return NewDefaulter(client, tokenPath)
+	return NewDefaulter(workflow.GatewayDefinitions{Client: client, TokenPath: tokenPath})
 }
 
 func requestContext(t *testing.T, operation admissionv1.Operation) context.Context {

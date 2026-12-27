@@ -135,7 +135,7 @@ async function readRecords(ctx: Plugin.Context, context: ToolContext, jsonFile: 
 export default (ctx: Plugin.Context) =>
   ({
     name: "publish_dashboard_data",
-    description: `Publish one widget update of 1-100 precomputed records, within the gateway's request-byte limit. Give the widget's current data_revision from get_dashboard. Every record of a temporal widget needs recorded_at, and records of a latest widget omit it.`,
+    description: `Publish one precomputed widget update. Requires an AgentZ connection. Read the dashboard first and copy the widget's current data_revision. Pass a few records inline. Pass records already on disk, or too many to keep in context, as {"json_file":"path"} without reading the file first. Each call takes 1-100 records within the gateway's request-byte limit. Every record of a temporal widget needs recorded_at, and records of a latest widget must omit it.`,
     input,
     options: { codemode: false },
     async execute({ dashboard_name, widget_name, data_revision, records }, context) {

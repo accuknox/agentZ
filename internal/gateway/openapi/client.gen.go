@@ -167,6 +167,9 @@ type ClientInterface interface {
 
 	SessionGenerate(ctx context.Context, agentName string, sessionID OpencodeSessionID, body SessionGenerateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// SessionInboxList request
+	SessionInboxList(ctx context.Context, agentName string, sessionID OpencodeSessionID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// SessionInterrupt request
 	SessionInterrupt(ctx context.Context, agentName string, sessionID OpencodeSessionID, params *SessionInterruptParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -532,6 +535,18 @@ func (c *Client) SessionGenerateWithBody(ctx context.Context, agentName string, 
 
 func (c *Client) SessionGenerate(ctx context.Context, agentName string, sessionID OpencodeSessionID, body SessionGenerateJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewSessionGenerateRequest(c.Server, agentName, sessionID, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) SessionInboxList(ctx context.Context, agentName string, sessionID OpencodeSessionID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewSessionInboxListRequest(c.Server, agentName, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1912,6 +1927,47 @@ func NewSessionGenerateRequestWithBody(server string, agentName string, sessionI
 	return req, nil
 }
 
+// NewSessionInboxListRequest generates requests for SessionInboxList
+func NewSessionInboxListRequest(server string, agentName string, sessionID OpencodeSessionID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "agentName", runtime.ParamLocationPath, agentName)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "sessionID", runtime.ParamLocationPath, sessionID)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/opencode/%s/api/session/%s/inbox", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewSessionInterruptRequest generates requests for SessionInterrupt
 func NewSessionInterruptRequest(server string, agentName string, sessionID OpencodeSessionID, params *SessionInterruptParams) (*http.Request, error) {
 	var err error
@@ -2594,6 +2650,9 @@ type ClientWithResponsesInterface interface {
 
 	SessionGenerateWithResponse(ctx context.Context, agentName string, sessionID OpencodeSessionID, body SessionGenerateJSONRequestBody, reqEditors ...RequestEditorFn) (*SessionGenerateResp, error)
 
+	// SessionInboxListWithResponse request
+	SessionInboxListWithResponse(ctx context.Context, agentName string, sessionID OpencodeSessionID, reqEditors ...RequestEditorFn) (*SessionInboxListResp, error)
+
 	// SessionInterruptWithResponse request
 	SessionInterruptWithResponse(ctx context.Context, agentName string, sessionID OpencodeSessionID, params *SessionInterruptParams, reqEditors ...RequestEditorFn) (*SessionInterruptResp, error)
 
@@ -2714,7 +2773,10 @@ type WakeAgentResp struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	JSON403      *Forbidden
+	JSON404      *NotFound
+	JSON409      *Conflict
 	JSON500      *InternalError
+	JSON503      *ServiceUnavailable
 }
 
 // Status returns HTTPResponse.Status
@@ -3212,6 +3274,34 @@ func (r SessionGenerateResp) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r SessionGenerateResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type SessionInboxListResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *struct {
+		Data []OpencodeSessionInboxInfo `json:"data"`
+	}
+	JSON400 *OpencodeInvalidRequestErrorEncoded
+	JSON401 *OpencodeUnauthorizedErrorEncoded
+	JSON404 *OpencodeSessionNotFoundErrorEncoded
+	JSON409 *Conflict
+}
+
+// Status returns HTTPResponse.Status
+func (r SessionInboxListResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r SessionInboxListResp) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -3740,6 +3830,15 @@ func (c *ClientWithResponses) SessionGenerateWithResponse(ctx context.Context, a
 	return ParseSessionGenerateResp(rsp)
 }
 
+// SessionInboxListWithResponse request returning *SessionInboxListResp
+func (c *ClientWithResponses) SessionInboxListWithResponse(ctx context.Context, agentName string, sessionID OpencodeSessionID, reqEditors ...RequestEditorFn) (*SessionInboxListResp, error) {
+	rsp, err := c.SessionInboxList(ctx, agentName, sessionID, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseSessionInboxListResp(rsp)
+}
+
 // SessionInterruptWithResponse request returning *SessionInterruptResp
 func (c *ClientWithResponses) SessionInterruptWithResponse(ctx context.Context, agentName string, sessionID OpencodeSessionID, params *SessionInterruptParams, reqEditors ...RequestEditorFn) (*SessionInterruptResp, error) {
 	rsp, err := c.SessionInterrupt(ctx, agentName, sessionID, params, reqEditors...)
@@ -4038,12 +4137,33 @@ func ParseWakeAgentResp(rsp *http.Response) (*WakeAgentResp, error) {
 		}
 		response.JSON403 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
 		var dest InternalError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
 		response.JSON500 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest ServiceUnavailable
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
 
 	}
 
@@ -4967,6 +5087,62 @@ func ParseSessionGenerateResp(rsp *http.Response) (*SessionGenerateResp, error) 
 			return nil, err
 		}
 		response.JSON503 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseSessionInboxListResp parses an HTTP response from a SessionInboxListWithResponse call
+func ParseSessionInboxListResp(rsp *http.Response) (*SessionInboxListResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &SessionInboxListResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Data []OpencodeSessionInboxInfo `json:"data"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest OpencodeInvalidRequestErrorEncoded
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest OpencodeUnauthorizedErrorEncoded
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest OpencodeSessionNotFoundErrorEncoded
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest Conflict
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	}
 

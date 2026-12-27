@@ -26,6 +26,14 @@ const (
 	AgentAccessTargetKindUser AgentAccessTargetKind = "user"
 )
 
+// Defines values for AgentComputeGapCode.
+const (
+	ComputeGapIncompatible  AgentComputeGapCode = "incompatible"
+	ComputeGapNotConfigured AgentComputeGapCode = "not_configured"
+	ComputeGapOffline       AgentComputeGapCode = "offline"
+	ComputeGapUnavailable   AgentComputeGapCode = "unavailable"
+)
+
 // Defines values for AgentFileConflictCode.
 const (
 	FileVersionConflict AgentFileConflictCode = "file_version_conflict"
@@ -82,6 +90,14 @@ const (
 // Defines values for AnthropicInferenceProviderWriteKind.
 const (
 	AnthropicInferenceProviderWriteKindAnthropic AnthropicInferenceProviderWriteKind = "Anthropic"
+)
+
+// Defines values for AuthorizationState.
+const (
+	AuthorizationClientRequired AuthorizationState = "client_required"
+	AuthorizationCompleted      AuthorizationState = "completed"
+	AuthorizationFailed         AuthorizationState = "failed"
+	AuthorizationWaiting        AuthorizationState = "waiting"
 )
 
 // Defines values for AzureInferenceProviderReadKind.
@@ -243,6 +259,16 @@ const (
 	BrowserViewerStateTypeState BrowserViewerStateType = "state"
 )
 
+// Defines values for CapturedContentGapCode.
+const (
+	ContentGapExpired      CapturedContentGapCode = "expired"
+	ContentGapIncompatible CapturedContentGapCode = "incompatible"
+	ContentGapMissing      CapturedContentGapCode = "missing"
+	ContentGapOffline      CapturedContentGapCode = "offline"
+	ContentGapTooLarge     CapturedContentGapCode = "too_large"
+	ContentGapUnavailable  CapturedContentGapCode = "unavailable"
+)
+
 // Defines values for ChatBackgroundOutcome.
 const (
 	ChatBackgroundOutcomeCanceled ChatBackgroundOutcome = "canceled"
@@ -334,6 +360,77 @@ const (
 	ClaudeSubscriptionInferenceProviderWriteKindClaudeSubscription ClaudeSubscriptionInferenceProviderWriteKind = "ClaudeSubscription"
 )
 
+// Defines values for ClusterAvailabilityCode.
+const (
+	ClusterCauseAgents       ClusterAvailabilityCode = "agents"
+	ClusterCauseDisconnected ClusterAvailabilityCode = "disconnected"
+	ClusterCauseIncompatible ClusterAvailabilityCode = "incompatible"
+	ClusterCauseNotJoined    ClusterAvailabilityCode = "not_joined"
+	ClusterCauseNotReady     ClusterAvailabilityCode = "not_ready"
+	ClusterCauseOffline      ClusterAvailabilityCode = "offline"
+	ClusterCauseRemoved      ClusterAvailabilityCode = "removed"
+)
+
+// Defines values for ClusterAvailabilityState.
+const (
+	ClusterAvailable   ClusterAvailabilityState = "available"
+	ClusterFull        ClusterAvailabilityState = "full"
+	ClusterUnavailable ClusterAvailabilityState = "unavailable"
+)
+
+// Defines values for ClusterConnectionState.
+const (
+	ClusterConnectionConnected      ClusterConnectionState = "connected"
+	ClusterConnectionDisconnected   ClusterConnectionState = "disconnected"
+	ClusterConnectionIncompatible   ClusterConnectionState = "incompatible"
+	ClusterConnectionNeverConnected ClusterConnectionState = "never_connected"
+)
+
+// Defines values for ClusterEnrollmentRejection.
+const (
+	ClusterEnrollmentClusterInUse ClusterEnrollmentRejection = "cluster_in_use"
+	ClusterEnrollmentWrongCluster ClusterEnrollmentRejection = "wrong_cluster"
+)
+
+// Defines values for ClusterEnrollmentState.
+const (
+	ClusterEnrollmentActive       ClusterEnrollmentState = "active"
+	ClusterEnrollmentDisconnected ClusterEnrollmentState = "disconnected"
+	ClusterEnrollmentExpired      ClusterEnrollmentState = "expired"
+	ClusterEnrollmentPending      ClusterEnrollmentState = "pending"
+	ClusterEnrollmentRejected     ClusterEnrollmentState = "rejected"
+)
+
+// Defines values for ClusterExhaustedLimitCode.
+const (
+	ClusterExhaustedAgents        ClusterExhaustedLimitCode = "agents"
+	ClusterExhaustedScriptSteps   ClusterExhaustedLimitCode = "script_steps"
+	ClusterExhaustedStepCPU       ClusterExhaustedLimitCode = "step_cpu"
+	ClusterExhaustedStepMemory    ClusterExhaustedLimitCode = "step_memory"
+	ClusterExhaustedSubagentSteps ClusterExhaustedLimitCode = "subagent_steps"
+)
+
+// Defines values for ClusterFeatureState.
+const (
+	ClusterFeatureAvailable    ClusterFeatureState = "available"
+	ClusterFeatureIncompatible ClusterFeatureState = "incompatible"
+	ClusterFeatureUnknown      ClusterFeatureState = "unknown"
+)
+
+// Defines values for ClusterReadinessState.
+const (
+	ClusterNotReady         ClusterReadinessState = "not_ready"
+	ClusterReadinessUnknown ClusterReadinessState = "unknown"
+	ClusterReady            ClusterReadinessState = "ready"
+)
+
+// Defines values for ClusterRemovalState.
+const (
+	ClusterRemovalAbandoned ClusterRemovalState = "abandoned"
+	ClusterRemovalDeleted   ClusterRemovalState = "deleted"
+	ClusterRemovalPending   ClusterRemovalState = "pending"
+)
+
 // Defines values for CodingAction.
 const (
 	CodingActionCommit       CodingAction = "commit"
@@ -409,15 +506,39 @@ const (
 	CopilotStudioIntegrationInputFailureModeOpen   CopilotStudioIntegrationInputFailureMode = "open"
 )
 
-// Defines values for CreateInferenceProviderOAuthTicketRequestKind.
-const (
-	CreateInferenceProviderOAuthTicketRequestKindClaudeSubscription CreateInferenceProviderOAuthTicketRequestKind = "ClaudeSubscription"
-	CreateInferenceProviderOAuthTicketRequestKindOpenAICodex        CreateInferenceProviderOAuthTicketRequestKind = "OpenAICodex"
-)
-
 // Defines values for CreateSkillImportDecisionAction.
 const (
 	Create CreateSkillImportDecisionAction = "create"
+)
+
+// Defines values for CredentialProblem.
+const (
+	CredentialAccessWithdrawn CredentialProblem = "access_withdrawn"
+	CredentialConflict        CredentialProblem = "conflict"
+	CredentialInvalidEnvelope CredentialProblem = "invalid_envelope"
+	CredentialInvalidValue    CredentialProblem = "invalid_credential"
+	CredentialKeyUnavailable  CredentialProblem = "key_unavailable"
+	CredentialResourceGone    CredentialProblem = "resource_gone"
+)
+
+// Defines values for CredentialPurpose.
+const (
+	CredentialPurposeCreate  CredentialPurpose = "create"
+	CredentialPurposeReplace CredentialPurpose = "replace"
+)
+
+// Defines values for CredentialState.
+const (
+	CredentialAbandoned CredentialState = "abandoned"
+	CredentialActive    CredentialState = "active"
+	CredentialCanceled  CredentialState = "canceled"
+	CredentialCanceling CredentialState = "canceling"
+	CredentialPrepared  CredentialState = "prepared"
+	CredentialQueued    CredentialState = "queued"
+	CredentialRemoved   CredentialState = "removed"
+	CredentialRemoving  CredentialState = "removing"
+	CredentialReplaced  CredentialState = "replaced"
+	CredentialStored    CredentialState = "stored"
 )
 
 // Defines values for DashboardAggregation.
@@ -512,6 +633,7 @@ const (
 	EventTrailFieldMemberID            EventTrailFieldField = "member_id"
 	EventTrailFieldName                EventTrailFieldField = "name"
 	EventTrailFieldProvisioningAttempt EventTrailFieldField = "provisioning_attempt"
+	EventTrailFieldResourceID          EventTrailFieldField = "resource_id"
 	EventTrailFieldRole                EventTrailFieldField = "role"
 	EventTrailFieldSlug                EventTrailFieldField = "slug"
 	EventTrailFieldState               EventTrailFieldField = "state"
@@ -540,6 +662,7 @@ const (
 // Defines values for EventTrailTargetType.
 const (
 	EventTrailTargetAgent                    EventTrailTargetType = "agent"
+	EventTrailTargetCluster                  EventTrailTargetType = "cluster"
 	EventTrailTargetExternalAccessGuardrails EventTrailTargetType = "external_access_guardrails"
 	EventTrailTargetGuardrailConnection      EventTrailTargetType = "guardrail_connection"
 	EventTrailTargetGuardrailPolicy          EventTrailTargetType = "guardrail_policy"
@@ -803,6 +926,7 @@ const (
 
 // Defines values for MCPConnectionReason.
 const (
+	MCPConnectionReasonCredentialPending  MCPConnectionReason = "CredentialPending"
 	MCPConnectionReasonInternalError      MCPConnectionReason = "InternalError"
 	MCPConnectionReasonInvalidCredentials MCPConnectionReason = "InvalidCredentials"
 	MCPConnectionReasonProbePending       MCPConnectionReason = "ProbePending"
@@ -1087,7 +1211,7 @@ const (
 
 // Defines values for OpencodeConnectionCredentialInfoType.
 const (
-	Credential OpencodeConnectionCredentialInfoType = "credential"
+	OpencodeConnectionCredentialInfoTypeCredential OpencodeConnectionCredentialInfoType = "credential"
 )
 
 // Defines values for OpencodeConnectionEnvInfoType.
@@ -3218,6 +3342,15 @@ const (
 	Overwrite OverwriteSkillImportDecisionAction = "overwrite"
 )
 
+// Defines values for PrepareGuardrailConnectionCredentialRequestProvider.
+const (
+	AccuKnox   PrepareGuardrailConnectionCredentialRequestProvider = "AccuKnox"
+	Bedrock    PrepareGuardrailConnectionCredentialRequestProvider = "Bedrock"
+	ModelArmor PrepareGuardrailConnectionCredentialRequestProvider = "ModelArmor"
+	OpenAI     PrepareGuardrailConnectionCredentialRequestProvider = "OpenAI"
+	Webhook    PrepareGuardrailConnectionCredentialRequestProvider = "Webhook"
+)
+
 // Defines values for RenameSkillImportDecisionAction.
 const (
 	Rename RenameSkillImportDecisionAction = "rename"
@@ -3230,6 +3363,7 @@ const (
 	ResourceLifecycleError    ResourceLifecycle = "Error"
 	ResourceLifecycleNotReady ResourceLifecycle = "NotReady"
 	ResourceLifecycleReady    ResourceLifecycle = "Ready"
+	ResourceLifecycleUnknown  ResourceLifecycle = "Unknown"
 )
 
 // Defines values for ResourceScope.
@@ -3242,6 +3376,14 @@ const (
 const (
 	RunStepDispositionBlocked RunStepDisposition = "blocked"
 	RunStepDispositionOmitted RunStepDisposition = "omitted"
+)
+
+// Defines values for SandboxState.
+const (
+	SandboxApplying SandboxState = "applying"
+	SandboxFailed   SandboxState = "failed"
+	SandboxReady    SandboxState = "ready"
+	SandboxSaved    SandboxState = "saved"
 )
 
 // Defines values for SandboxEnvironmentState.
@@ -3296,6 +3438,12 @@ const (
 	StepStatusSucceeded StepStatus = "Succeeded"
 )
 
+// Defines values for SubscriptionKind.
+const (
+	SubscriptionKindClaudeSubscription SubscriptionKind = "ClaudeSubscription"
+	SubscriptionKindOpenAICodex        SubscriptionKind = "OpenAICodex"
+)
+
 // Defines values for TenantPhase.
 const (
 	BOOTSTRAPPING TenantPhase = "BOOTSTRAPPING"
@@ -3317,6 +3465,26 @@ const (
 // Defines values for VertexAIInferenceProviderWriteKind.
 const (
 	VertexAIInferenceProviderWriteKindVertexAI VertexAIInferenceProviderWriteKind = "VertexAI"
+)
+
+// Defines values for WorkflowChangeAction.
+const (
+	WorkflowChangeDelete  WorkflowChangeAction = "delete"
+	WorkflowChangePublish WorkflowChangeAction = "publish"
+)
+
+// Defines values for WorkflowChangeState.
+const (
+	WorkflowChangePending  WorkflowChangeState = "pending"
+	WorkflowChangeRejected WorkflowChangeState = "rejected"
+)
+
+// Defines values for WorkflowDeliveryStatus.
+const (
+	WorkflowDeliveryStatusEnqueued      WorkflowDeliveryStatus = "Enqueued"
+	WorkflowDeliveryStatusPending       WorkflowDeliveryStatus = "Pending"
+	WorkflowDeliveryStatusQuiet         WorkflowDeliveryStatus = "Quiet"
+	WorkflowDeliveryStatusUndeliverable WorkflowDeliveryStatus = "Undeliverable"
 )
 
 // Defines values for WorkflowEvaluationScoringVersion.
@@ -3347,6 +3515,12 @@ const (
 	Integer WorkflowInputType = "integer"
 	Number  WorkflowInputType = "number"
 	String  WorkflowInputType = "string"
+)
+
+// Defines values for WorkflowRunDetailStopRequested.
+const (
+	WorkflowRunDetailStopCancel WorkflowRunDetailStopRequested = "cancel"
+	WorkflowRunDetailStopDelete WorkflowRunDetailStopRequested = "delete"
 )
 
 // Defines values for WorkflowRunNodePatchPhase.
@@ -3390,6 +3564,12 @@ const (
 	WorkflowRunStatusUnacked   WorkflowRunStatus = "Unacked"
 )
 
+// Defines values for WorkflowRunSummaryStopRequested.
+const (
+	WorkflowRunSummaryStopCancel WorkflowRunSummaryStopRequested = "cancel"
+	WorkflowRunSummaryStopDelete WorkflowRunSummaryStopRequested = "delete"
+)
+
 // Defines values for WorkflowRunTerminalPhase.
 const (
 	WorkflowRunTerminalPhaseFailed    WorkflowRunTerminalPhase = "Failed"
@@ -3402,6 +3582,14 @@ const (
 	WorkflowRunTriggerTypeManual     WorkflowRunTriggerType = "Manual"
 	WorkflowRunTriggerTypeSchedule   WorkflowRunTriggerType = "Schedule"
 	WorkflowRunTriggerTypeWebhook    WorkflowRunTriggerType = "Webhook"
+)
+
+// Defines values for WorkflowSchedulePendingChangeAction.
+const (
+	ScheduleChangeCreate  WorkflowSchedulePendingChangeAction = "create"
+	ScheduleChangeDelete  WorkflowSchedulePendingChangeAction = "delete"
+	ScheduleChangeEdit    WorkflowSchedulePendingChangeAction = "edit"
+	ScheduleChangeSuspend WorkflowSchedulePendingChangeAction = "suspend"
 )
 
 // Defines values for WorkspaceState.
@@ -3694,20 +3882,29 @@ type Agent struct {
 	Appearance *AgentAppearance `json:"appearance,omitempty"`
 
 	// AutoArchiveHours Idle hours before archival. Zero disables automatic archival.
-	AutoArchiveHours int32                `json:"auto_archive_hours"`
-	Browser          AgentBrowserConfig   `json:"browser"`
-	Capabilities     AgentCapabilities    `json:"capabilities"`
-	CreatedAt        time.Time            `json:"created_at"`
-	CreatedBy        ResourceActor        `json:"created_by"`
-	LastActivity     time.Time            `json:"last_activity"`
-	LastModifiedBy   ResourceActor        `json:"last_modified_by"`
-	Memory           AgentMemoryConfig    `json:"memory"`
-	ModifiedAt       time.Time            `json:"modified_at"`
-	Name             AgentName            `json:"name"`
-	Opencode         *AgentOpencodeConfig `json:"opencode,omitempty"`
-	Sandbox          ResourceReference    `json:"sandbox"`
-	Skills           []ResourceReference  `json:"skills"`
-	Status           AgentStatus          `json:"status"`
+	AutoArchiveHours int32              `json:"auto_archive_hours"`
+	Browser          AgentBrowserConfig `json:"browser"`
+	Capabilities     AgentCapabilities  `json:"capabilities"`
+	CreatedAt        time.Time          `json:"created_at"`
+	CreatedBy        ResourceActor      `json:"created_by"`
+	LastActivity     time.Time          `json:"last_activity"`
+	LastModifiedBy   ResourceActor      `json:"last_modified_by"`
+	Memory           AgentMemoryConfig  `json:"memory"`
+	ModifiedAt       time.Time          `json:"modified_at"`
+	Name             AgentName          `json:"name"`
+
+	// ObservedAt Set when the agent's cluster cannot be reached. The agent is shown as its cluster last confirmed it, without its instructions.
+	ObservedAt *time.Time           `json:"observed_at,omitempty"`
+	Opencode   *AgentOpencodeConfig `json:"opencode,omitempty"`
+
+	// Revision Send as If-Match to edit this revision. Omitted while the agent's cluster cannot be reached.
+	Revision *string             `json:"revision,omitempty"`
+	Sandbox  ResourceReference   `json:"sandbox"`
+	Skills   []ResourceReference `json:"skills"`
+	Status   AgentStatus         `json:"status"`
+
+	// StatusMessage Why the agent could not wake, in the same words for everyone who can see it.
+	StatusMessage *string `json:"status_message,omitempty"`
 
 	// StatusSince When the current WAKING, PROGRESSING or DEGRADED status began. Omitted for other statuses and when unknown.
 	StatusSince *time.Time `json:"status_since,omitempty"`
@@ -3760,9 +3957,25 @@ type AgentCapabilities struct {
 
 // AgentCompute defines model for AgentCompute.
 type AgentCompute struct {
-	Points []AgentComputePoint `json:"points"`
-	Status AgentStatus         `json:"status"`
+	// Gap Why the usage is not current. A monitoring gap says nothing about whether the agent or its cluster works.
+	Gap *AgentComputeGap `json:"gap,omitempty"`
+
+	// ObservedAt When the points were last confirmed. Absent if they never were.
+	ObservedAt *time.Time          `json:"observed_at,omitempty"`
+	Points     []AgentComputePoint `json:"points"`
+	Status     AgentStatus         `json:"status"`
 }
+
+// AgentComputeGap Why the usage is not current. A monitoring gap says nothing about whether the agent or its cluster works.
+type AgentComputeGap struct {
+	Code AgentComputeGapCode `json:"code"`
+
+	// Message Show it as is.
+	Message string `json:"message"`
+}
+
+// AgentComputeGapCode defines model for AgentComputeGap.Code.
+type AgentComputeGapCode string
 
 // AgentComputePoint defines model for AgentComputePoint.
 type AgentComputePoint struct {
@@ -3964,6 +4177,9 @@ type AppMCPGraphResponse struct {
 
 // AppOperationResponse Content fields contain serialized JSON, including the JSON literal null for absent values.
 type AppOperationResponse struct {
+	// Gap Why some captured content was not returned. Without a gap, a null value means that nothing was captured.
+	Gap *CapturedContentGap `json:"gap,omitempty"`
+
 	// Payload Serialized JSON documents preserve numeric precision when displayed by browser clients.
 	Payload   AppPayload `json:"payload"`
 	Span      AppSpan    `json:"span"`
@@ -4086,7 +4302,7 @@ type ArtifactURL struct {
 	// Type A directory is stored and downloaded as one gzip-compressed tar archive.
 	Type StepOutputType `json:"type"`
 
-	// Url Presigned URL for one object. Download with GET, upload with PUT.
+	// Url URL for one file, usable without other credentials. Download with GET, upload with PUT. Resolve a relative URL against the gateway.
 	Url string `json:"url"`
 }
 
@@ -4098,6 +4314,40 @@ type ArtifactUploadRequest struct {
 	// Size Exact size in bytes, at most 5 GiB. The upload must send this Content-Length.
 	Size int64 `json:"size"`
 }
+
+// Authorization defines model for Authorization.
+type Authorization struct {
+	Challenge  *AuthorizationChallenge              `json:"challenge,omitempty"`
+	Credential *Credential                          `json:"credential,omitempty"`
+	Id         openapi_types.UUID                   `json:"id"`
+	Message    string                               `json:"message"`
+	Models     *[]InferenceModelSuggestion          `json:"models,omitempty"`
+	Prepared   *PreparedCredential                  `json:"prepared,omitempty"`
+	Provenance *InferenceModelSuggestionsProvenance `json:"provenance,omitempty"`
+
+	// State client_required waits for an encrypted client. failed is final, so start again.
+	State   AuthorizationState `json:"state"`
+	Warning *SecretWarning     `json:"warning,omitempty"`
+}
+
+// AuthorizationChallenge defines model for AuthorizationChallenge.
+type AuthorizationChallenge struct {
+	IntervalSeconds *int32  `json:"interval_seconds,omitempty"`
+	Url             string  `json:"url"`
+	UserCode        *string `json:"user_code,omitempty"`
+}
+
+// AuthorizationClient An OAuth client that was registered by hand. Hosted takes its values here. For a customer cluster send an empty object, then encrypt client_id and client_secret with the returned key.
+type AuthorizationClient struct {
+	ClientId     *string `json:"client_id,omitempty"`
+	ClientSecret *string `json:"client_secret,omitempty"`
+}
+
+// AuthorizationRedirectURL The web app's OAuth callback address, at one of its allowed origins.
+type AuthorizationRedirectURL = string
+
+// AuthorizationState client_required waits for an encrypted client. failed is final, so start again.
+type AuthorizationState string
 
 // AzureInferenceProviderRead defines model for AzureInferenceProviderRead.
 type AzureInferenceProviderRead struct {
@@ -4373,6 +4623,20 @@ type CancelStepBatchResponse struct {
 	Steps []StepID `json:"steps"`
 }
 
+// CapturedContentGap Why some captured content was not returned. Without a gap, a null value means that nothing was captured.
+type CapturedContentGap struct {
+	Code CapturedContentGapCode `json:"code"`
+
+	// Message Show it as is.
+	Message string `json:"message"`
+
+	// SyncedAt When an offline cluster captured the newest activity shown here.
+	SyncedAt *time.Time `json:"synced_at,omitempty"`
+}
+
+// CapturedContentGapCode defines model for CapturedContentGap.Code.
+type CapturedContentGapCode string
+
 // ChatAttachment defines model for ChatAttachment.
 type ChatAttachment struct {
 	Filename  string `json:"filename"`
@@ -4468,9 +4732,10 @@ type ChatInputUpdateAction string
 
 // ChatInputs defines model for ChatInputs.
 type ChatInputs struct {
-	Items       []ChatInput `json:"items"`
-	StepsActive bool        `json:"steps_active"`
-	Stopping    bool        `json:"stopping"`
+	Items       []ChatInput      `json:"items"`
+	Remote      *RemoteChatState `json:"remote,omitempty"`
+	StepsActive bool             `json:"steps_active"`
+	Stopping    bool             `json:"stopping"`
 }
 
 // ChatSession defines model for ChatSession.
@@ -4574,6 +4839,222 @@ type ClaudeSubscriptionInferenceProviderWriteCatalogProvider string
 
 // ClaudeSubscriptionInferenceProviderWriteKind defines model for ClaudeSubscriptionInferenceProviderWrite.Kind.
 type ClaudeSubscriptionInferenceProviderWriteKind string
+
+// Cluster defines model for Cluster.
+type Cluster struct {
+	// Availability Whether new work can be placed on the cluster now.
+	Availability ClusterAvailability `json:"availability"`
+
+	// Capacity Limits set in the cluster's Helm values and what is taken out of them. Kept after the cluster disconnects.
+	Capacity *ClusterCapacity `json:"capacity,omitempty"`
+
+	// Connection The worker's connection, with the readiness and features it last confirmed. They remain while the cluster is disconnected.
+	Connection ClusterConnection `json:"connection"`
+	CreatedAt  time.Time         `json:"created_at"`
+
+	// Dependencies What still depends on the cluster. Returned when reading one cluster.
+	Dependencies *ClusterDependencies `json:"dependencies,omitempty"`
+
+	// EncryptionKey Public keys that encrypt credentials for this cluster. Absent until it first connects.
+	EncryptionKey *ClusterEncryptionKeys `json:"encryption_key,omitempty"`
+	Enrollment    *ClusterEnrollment     `json:"enrollment,omitempty"`
+	Id            openapi_types.UUID     `json:"id"`
+
+	// Joined Whether a cluster has ever joined this installation.
+	Joined           bool   `json:"joined"`
+	Name             string `json:"name"`
+	PlacementEnabled bool   `json:"placement_enabled"`
+
+	// Removal Absent unless the cluster is being, or was, deleted or abandoned.
+	Removal *ClusterRemoval `json:"removal,omitempty"`
+}
+
+// ClusterAvailability Whether new work can be placed on the cluster now.
+type ClusterAvailability struct {
+	// Code Absent when the cluster is available.
+	Code *ClusterAvailabilityCode `json:"code,omitempty"`
+
+	// Message Explains the cause. Show it as is.
+	Message *string `json:"message,omitempty"`
+
+	// State Full means the cluster is ready and every agent slot is in use. Workspaces can still be created there.
+	State ClusterAvailabilityState `json:"state"`
+}
+
+// ClusterAvailabilityCode Absent when the cluster is available.
+type ClusterAvailabilityCode string
+
+// ClusterAvailabilityState Full means the cluster is ready and every agent slot is in use. Workspaces can still be created there.
+type ClusterAvailabilityState string
+
+// ClusterCapacity Limits set in the cluster's Helm values and what is taken out of them. Kept after the cluster disconnects.
+type ClusterCapacity struct {
+	Agents struct {
+		// Allocated Includes sleeping and terminating agents.
+		Allocated int `json:"allocated"`
+		Awake     int `json:"awake"`
+		Limit     int `json:"limit"`
+	} `json:"agents"`
+
+	// Exhausted Limits that are fully used.
+	Exhausted []ClusterExhaustedLimit `json:"exhausted"`
+
+	// ObservedAt When the worker measured these values.
+	ObservedAt time.Time `json:"observed_at"`
+	Steps      struct {
+		Cpu       ClusterUsage `json:"cpu"`
+		Memory    ClusterUsage `json:"memory"`
+		Queued    int          `json:"queued"`
+		Running   int          `json:"running"`
+		Scripts   ClusterUsage `json:"scripts"`
+		Subagents ClusterUsage `json:"subagents"`
+	} `json:"steps"`
+}
+
+// ClusterCheck defines model for ClusterCheck.
+type ClusterCheck struct {
+	// Message Explains a failure. Show it as is.
+	Message string `json:"message"`
+	Name    string `json:"name"`
+	Ready   bool   `json:"ready"`
+}
+
+// ClusterConnection The worker's connection, with the readiness and features it last confirmed. They remain while the cluster is disconnected.
+type ClusterConnection struct {
+	Features []ClusterFeature `json:"features"`
+
+	// Guidance How to resolve an incompatible connection. Show it as is.
+	Guidance      *string          `json:"guidance,omitempty"`
+	LastContactAt *time.Time       `json:"last_contact_at,omitempty"`
+	Readiness     ClusterReadiness `json:"readiness"`
+
+	// State Incompatible means the worker reached AgentZ but their versions cannot talk to each other. Work inside a disconnected cluster can continue.
+	State ClusterConnectionState `json:"state"`
+
+	// UpdateNotice Why an update that the cluster's administrator authorized is not installed. The cluster keeps working. Show it as is.
+	UpdateNotice  *string `json:"update_notice,omitempty"`
+	WorkerVersion *string `json:"worker_version,omitempty"`
+}
+
+// ClusterConnectionState Incompatible means the worker reached AgentZ but their versions cannot talk to each other. Work inside a disconnected cluster can continue.
+type ClusterConnectionState string
+
+// ClusterDependencies What still depends on the cluster. Returned when reading one cluster.
+type ClusterDependencies struct {
+	Agents int64 `json:"agents"`
+
+	// DeletingWorkspaces Workspaces whose removal the cluster has not confirmed.
+	DeletingWorkspaces int64 `json:"deleting_workspaces"`
+	PendingChanges     int64 `json:"pending_changes"`
+	PendingCredentials int64 `json:"pending_credentials"`
+	Workspaces         int64 `json:"workspaces"`
+}
+
+// ClusterEncryptionKey defines model for ClusterEncryptionKey.
+type ClusterEncryptionKey struct {
+	ApprovedAt  *time.Time     `json:"approved_at,omitempty"`
+	ApprovedBy  *ResourceActor `json:"approved_by,omitempty"`
+	CreatedAt   time.Time      `json:"created_at"`
+	Fingerprint string         `json:"fingerprint"`
+}
+
+// ClusterEncryptionKeyRequest defines model for ClusterEncryptionKeyRequest.
+type ClusterEncryptionKeyRequest struct {
+	// Fingerprint The key shown to the person who made the request.
+	Fingerprint string `json:"fingerprint"`
+}
+
+// ClusterEncryptionKeys Public keys that encrypt credentials for this cluster. Absent until it first connects.
+type ClusterEncryptionKeys struct {
+	Active  *ClusterEncryptionKey `json:"active,omitempty"`
+	Pending *ClusterEncryptionKey `json:"pending,omitempty"`
+}
+
+// ClusterEnrollment defines model for ClusterEnrollment.
+type ClusterEnrollment struct {
+	// ConfirmedAt When the worker first joined with this enrollment.
+	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+
+	// ExpiresAt When an unused invitation stops working.
+	ExpiresAt time.Time          `json:"expires_at"`
+	Id        openapi_types.UUID `json:"id"`
+
+	// Rejection cluster_in_use means the cluster belongs to another installation. wrong_cluster means the installation belongs to another cluster.
+	Rejection *ClusterEnrollmentRejection `json:"rejection,omitempty"`
+
+	// RetiredAt When this enrollment lost access.
+	RetiredAt *time.Time `json:"retired_at,omitempty"`
+
+	// State Active means the worker joined with a verified identity. It does not mean that the worker is connected now.
+	State ClusterEnrollmentState `json:"state"`
+}
+
+// ClusterEnrollmentRejection cluster_in_use means the cluster belongs to another installation. wrong_cluster means the installation belongs to another cluster.
+type ClusterEnrollmentRejection string
+
+// ClusterEnrollmentState Active means the worker joined with a verified identity. It does not mean that the worker is connected now.
+type ClusterEnrollmentState string
+
+// ClusterExhaustedLimit defines model for ClusterExhaustedLimit.
+type ClusterExhaustedLimit struct {
+	Code ClusterExhaustedLimitCode `json:"code"`
+
+	// Message Show it as is.
+	Message string `json:"message"`
+}
+
+// ClusterExhaustedLimitCode defines model for ClusterExhaustedLimit.Code.
+type ClusterExhaustedLimitCode string
+
+// ClusterFeature defines model for ClusterFeature.
+type ClusterFeature struct {
+	// Guidance How to make the feature available. Show it as is.
+	Guidance *string `json:"guidance,omitempty"`
+
+	// Label What to call this feature. Show it as is.
+	Label string `json:"label"`
+
+	// Name Stable identifier. Never show it.
+	Name string `json:"name"`
+
+	// State Whether the worker supports the version of this feature that AgentZ uses. It does not say whether the worker is connected.
+	State ClusterFeatureState `json:"state"`
+}
+
+// ClusterFeatureState Whether the worker supports the version of this feature that AgentZ uses. It does not say whether the worker is connected.
+type ClusterFeatureState string
+
+// ClusterReadiness defines model for ClusterReadiness.
+type ClusterReadiness struct {
+	Checks     []ClusterCheck        `json:"checks"`
+	ObservedAt *time.Time            `json:"observed_at,omitempty"`
+	State      ClusterReadinessState `json:"state"`
+}
+
+// ClusterReadinessState defines model for ClusterReadiness.State.
+type ClusterReadinessState string
+
+// ClusterRemoval Absent unless the cluster is being, or was, deleted or abandoned.
+type ClusterRemoval struct {
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+
+	// Message Explains what a pending removal waits for. Show it as is.
+	Message     *string   `json:"message,omitempty"`
+	RequestedAt time.Time `json:"requested_at"`
+
+	// State Deleted means the cluster confirmed removal or AgentZ deleted a registration that never joined. Abandoned means cleanup could not be verified, so data and work may remain there.
+	State ClusterRemovalState `json:"state"`
+}
+
+// ClusterRemovalState Deleted means the cluster confirmed removal or AgentZ deleted a registration that never joined. Abandoned means cleanup could not be verified, so data and work may remain there.
+type ClusterRemovalState string
+
+// ClusterUsage defines model for ClusterUsage.
+type ClusterUsage struct {
+	Limit float64 `json:"limit"`
+	Used  float64 `json:"used"`
+}
 
 // CodingAction defines model for CodingAction.
 type CodingAction string
@@ -4833,6 +5314,14 @@ type CompatibleProviderConfig struct {
 // CompatibleProviderConfigAuthMode defines model for CompatibleProviderConfig.AuthMode.
 type CompatibleProviderConfigAuthMode string
 
+// CompleteAuthorizationRequest defines model for CompleteAuthorizationRequest.
+type CompleteAuthorizationRequest struct {
+	Code   *string `json:"code,omitempty"`
+	Error  *string `json:"error,omitempty"`
+	Issuer *string `json:"issuer,omitempty"`
+	State  string  `json:"state"`
+}
+
 // CopilotStudioAgentSummary defines model for CopilotStudioAgentSummary.
 type CopilotStudioAgentSummary struct {
 	AgentId      string     `json:"agent_id"`
@@ -4975,6 +5464,14 @@ type CreateAgentRequest struct {
 	Skills           *[]ResourceReference `json:"skills,omitempty"`
 }
 
+// CreateClusterEnrollmentResponse defines model for CreateClusterEnrollmentResponse.
+type CreateClusterEnrollmentResponse struct {
+	Cluster Cluster `json:"cluster"`
+
+	// Invitation Single-use secret for the worker installation.
+	Invitation string `json:"invitation"`
+}
+
 // CreateCodingProjectRequest defines model for CreateCodingProjectRequest.
 type CreateCodingProjectRequest struct {
 	Name         string `json:"name"`
@@ -4991,27 +5488,10 @@ type CreateDashboardRequest struct {
 // CreateInferencePoolRequest defines model for CreateInferencePoolRequest.
 type CreateInferencePoolRequest = InferencePoolWrite
 
-// CreateInferenceProviderOAuthTicketRequest defines model for CreateInferenceProviderOAuthTicketRequest.
-type CreateInferenceProviderOAuthTicketRequest struct {
-	Credentials     InferenceProviderOAuthCredentials             `json:"credentials"`
-	Kind            CreateInferenceProviderOAuthTicketRequestKind `json:"kind"`
-	ResourceVersion *string                                       `json:"resource_version,omitempty"`
-}
-
-// CreateInferenceProviderOAuthTicketRequestKind defines model for CreateInferenceProviderOAuthTicketRequest.Kind.
-type CreateInferenceProviderOAuthTicketRequestKind string
-
-// CreateInferenceProviderOAuthTicketResponse defines model for CreateInferenceProviderOAuthTicketResponse.
-type CreateInferenceProviderOAuthTicketResponse struct {
-	ExpiresAt  time.Time                           `json:"expires_at"`
-	Models     []InferenceModelSuggestion          `json:"models"`
-	Provenance InferenceModelSuggestionsProvenance `json:"provenance"`
-	Ticket     string                              `json:"ticket"`
-}
-
 // CreateInferenceProviderRequest defines model for CreateInferenceProviderRequest.
 type CreateInferenceProviderRequest struct {
-	OauthTicket *string                             `json:"oauth_ticket,omitempty"`
+	// OauthTicket ID of the completed subscription sign-in.
+	OauthTicket *openapi_types.UUID                 `json:"oauth_ticket,omitempty"`
 	Provider    InferenceProviderWriteDiscriminator `json:"provider"`
 }
 
@@ -5123,19 +5603,53 @@ type CreateWorkflowScheduleRequest struct {
 
 // CreateWorkspaceRequest defines model for CreateWorkspaceRequest.
 type CreateWorkspaceRequest struct {
-	AdminMemberIds                []string                      `json:"admin_member_ids"`
+	AdminMemberIds []string `json:"admin_member_ids"`
+
+	// InstallationId Customer installation for a General workspace. Omit for Hosted.
+	InstallationId                *openapi_types.UUID           `json:"installation_id,omitempty"`
 	Name                          string                        `json:"name"`
 	SelectedOrganizationResources SelectedOrganizationResources `json:"selected_organization_resources"`
 	Type                          *WorkspaceType                `json:"type,omitempty"`
 }
 
+// Credential defines model for Credential.
+type Credential struct {
+	ActivatedAt *time.Time         `json:"activated_at,omitempty"`
+	CanCancel   bool               `json:"can_cancel"`
+	Id          openapi_types.UUID `json:"id"`
+
+	// Message Explanation to show as is.
+	Message string `json:"message"`
+
+	// Problem Stops delivery until the credential is canceled.
+	Problem *CredentialProblem `json:"problem,omitempty"`
+	Purpose CredentialPurpose  `json:"purpose"`
+
+	// State Queued values are encrypted in AgentZ. Stored values are in the cluster but not in use. The resource's own status reports whether an active value works.
+	State CredentialState `json:"state"`
+
+	// StoredAt When AgentZ recorded that the cluster stored the value.
+	StoredAt    *time.Time `json:"stored_at,omitempty"`
+	SubmittedAt *time.Time `json:"submitted_at,omitempty"`
+}
+
+// CredentialProblem Stops delivery until the credential is canceled.
+type CredentialProblem string
+
+// CredentialPurpose defines model for CredentialPurpose.
+type CredentialPurpose string
+
+// CredentialState Queued values are encrypted in AgentZ. Stored values are in the cluster but not in use. The resource's own status reports whether an active value works.
+type CredentialState string
+
 // Dashboard defines model for Dashboard.
 type Dashboard struct {
-	AgentName AgentName         `json:"agent_name"`
-	CreatedAt time.Time         `json:"created_at"`
-	Name      DashboardName     `json:"name"`
-	Title     string            `json:"title"`
-	Widgets   []DashboardWidget `json:"widgets"`
+	AgentName AgentName          `json:"agent_name"`
+	CreatedAt time.Time          `json:"created_at"`
+	Name      DashboardName      `json:"name"`
+	Revision  openapi_types.UUID `json:"revision"`
+	Title     string             `json:"title"`
+	Widgets   []DashboardWidget  `json:"widgets"`
 }
 
 // DashboardAggregation defines model for DashboardAggregation.
@@ -5350,13 +5864,14 @@ type DelegationCatalog struct {
 
 // DelegationMCP defines model for DelegationMCP.
 type DelegationMCP struct {
-	Connection  string        `json:"connection"`
-	Id          string        `json:"id"`
-	Prompts     []string      `json:"prompts"`
-	Resources   []string      `json:"resources"`
-	Scope       ResourceScope `json:"scope"`
-	Tools       []string      `json:"tools"`
-	WorkspaceId string        `json:"workspace_id"`
+	Connection  string           `json:"connection"`
+	Id          string           `json:"id"`
+	Owner       *DelegationOwner `json:"owner,omitempty"`
+	Prompts     []string         `json:"prompts"`
+	Resources   []string         `json:"resources"`
+	Scope       ResourceScope    `json:"scope"`
+	Tools       []string         `json:"tools"`
+	WorkspaceId string           `json:"workspace_id"`
 }
 
 // DelegationModel defines model for DelegationModel.
@@ -5366,11 +5881,18 @@ type DelegationModel struct {
 	Model               string                        `json:"model"`
 	ModelDisplayName    string                        `json:"model_display_name"`
 	ModelInfo           *InferenceModel               `json:"model_info,omitempty"`
+	Owner               *DelegationOwner              `json:"owner,omitempty"`
 	Provider            string                        `json:"provider"`
 	ProviderDisplayName string                        `json:"provider_display_name"`
 	ProviderKind        *InferenceProviderKind        `json:"provider_kind,omitempty"`
 	Scope               ResourceScope                 `json:"scope"`
 	WorkspaceId         string                        `json:"workspace_id"`
+}
+
+// DelegationOwner defines model for DelegationOwner.
+type DelegationOwner struct {
+	Generation int64  `json:"generation"`
+	Uid        string `json:"uid"`
 }
 
 // DeleteSecretsRequest defines model for DeleteSecretsRequest.
@@ -5386,6 +5908,17 @@ type DeleteSkillsRequest struct {
 // DeleteWorkflowsRequest defines model for DeleteWorkflowsRequest.
 type DeleteWorkflowsRequest struct {
 	WorkflowNames []WorkflowName `json:"workflow_names"`
+}
+
+// DiscoverAuthorizationRequest defines model for DiscoverAuthorizationRequest.
+type DiscoverAuthorizationRequest struct {
+	EndpointUrl string `json:"endpoint_url"`
+}
+
+// DiscoveredAuthorization defines model for DiscoveredAuthorization.
+type DiscoveredAuthorization struct {
+	Oauth           OAuthSettings `json:"oauth"`
+	SupportedScopes []string      `json:"supported_scopes"`
 }
 
 // Error defines model for Error.
@@ -5649,6 +6182,7 @@ type GuardrailCheck = agentzv1alpha1.GuardrailCheck
 type GuardrailConnection struct {
 	CanDelete             bool                        `json:"canDelete"`
 	CanModify             bool                        `json:"canModify"`
+	Credential            *Credential                 `json:"credential,omitempty"`
 	CredentialsConfigured bool                        `json:"credentialsConfigured"`
 	Description           string                      `json:"description"`
 	DisplayName           string                      `json:"displayName"`
@@ -5656,8 +6190,11 @@ type GuardrailConnection struct {
 	Name                  string                      `json:"name"`
 	Provider              GuardrailConnectionProvider `json:"provider"`
 	Region                string                      `json:"region"`
-	Scope                 ResourceScope               `json:"scope"`
-	Status                GuardrailStatus             `json:"status"`
+
+	// Revision Send as If-Match to edit or delete this configuration.
+	Revision string          `json:"revision"`
+	Scope    ResourceScope   `json:"scope"`
+	Status   GuardrailStatus `json:"status"`
 }
 
 // GuardrailConnectionProvider defines model for GuardrailConnection.Provider.
@@ -5723,6 +6260,8 @@ type GuardrailDiscoveredResource struct {
 
 // GuardrailEffective defines model for GuardrailEffective.
 type GuardrailEffective struct {
+	// Applied The sandbox's model gateway enforces this revision now.
+	Applied  bool                      `json:"applied"`
 	Checks   []GuardrailEffectiveCheck `json:"checks"`
 	Revision string                    `json:"revision"`
 }
@@ -5788,12 +6327,15 @@ type GuardrailEvent struct {
 
 	// RequestBody Complete JSON request captured before gateway checks. Returned only on event detail with authorized Lens access.
 	RequestBody *string `json:"request_body,omitempty"`
-	Revision    string  `json:"revision"`
-	SandboxName string  `json:"sandbox_name"`
-	SessionId   string  `json:"session_id"`
-	SpanId      string  `json:"span_id"`
-	SubjectName string  `json:"subject_name"`
-	TraceId     string  `json:"trace_id"`
+
+	// RequestGap Why some captured content was not returned. Without a gap, a null value means that nothing was captured.
+	RequestGap  *CapturedContentGap `json:"request_gap,omitempty"`
+	Revision    string              `json:"revision"`
+	SandboxName string              `json:"sandbox_name"`
+	SessionId   string              `json:"session_id"`
+	SpanId      string              `json:"span_id"`
+	SubjectName string              `json:"subject_name"`
+	TraceId     string              `json:"trace_id"`
 
 	// TraceSource Authorized Lens model operation correlated with this evaluation.
 	TraceSource *GuardrailTraceSource `json:"trace_source,omitempty"`
@@ -5828,8 +6370,11 @@ type GuardrailPolicy struct {
 	DisplayName string           `json:"displayName"`
 	Mandatory   bool             `json:"mandatory"`
 	Name        string           `json:"name"`
-	Scope       ResourceScope    `json:"scope"`
-	Status      GuardrailStatus  `json:"status"`
+
+	// Revision Send as If-Match to edit or delete this configuration.
+	Revision string          `json:"revision"`
+	Scope    ResourceScope   `json:"scope"`
+	Status   GuardrailStatus `json:"status"`
 }
 
 // GuardrailPolicyInput defines model for GuardrailPolicyInput.
@@ -5911,6 +6456,14 @@ type GuardrailStatus struct {
 // GuardrailStatusState defines model for GuardrailStatus.State.
 type GuardrailStatusState string
 
+// GuardrailSummary defines model for GuardrailSummary.
+type GuardrailSummary struct {
+	ConfirmedAt time.Time `json:"confirmed_at"`
+	Name        string    `json:"name"`
+	Revision    string    `json:"revision"`
+	State       string    `json:"state"`
+}
+
 // GuardrailTraceSource Authorized Lens model operation correlated with this evaluation.
 type GuardrailTraceSource struct {
 	AgentName string `json:"agent_name"`
@@ -5955,7 +6508,10 @@ type ImmutableSkillSummary struct {
 	ModifiedAt     *time.Time    `json:"modified_at"`
 
 	// Name Immutable Skill resource name.
-	Name      SkillName     `json:"name"`
+	Name SkillName `json:"name"`
+
+	// Revision Opaque precondition for edits and deletion.
+	Revision  string        `json:"revision"`
 	Sandboxes []SandboxName `json:"sandboxes"`
 	Scope     ResourceScope `json:"scope"`
 	SizeBytes int64         `json:"size_bytes"`
@@ -6117,13 +6673,16 @@ type InferenceProvider struct {
 	Conditions      []InferenceProviderCondition `json:"conditions"`
 	CreatedAt       time.Time                    `json:"created_at"`
 	CreatedBy       ResourceActor                `json:"created_by"`
+	Credential      *Credential                  `json:"credential,omitempty"`
 	DisplayName     string                       `json:"display_name"`
 
 	// Id Stable tenant-scoped inference provider ID.
-	Id              InferenceProviderName  `json:"id"`
-	LastModifiedBy  ResourceActor          `json:"last_modified_by"`
-	ModelCount      int                    `json:"model_count"`
-	Models          []InferenceModel       `json:"models"`
+	Id             InferenceProviderName `json:"id"`
+	LastModifiedBy ResourceActor         `json:"last_modified_by"`
+	ModelCount     int                   `json:"model_count"`
+	Models         []InferenceModel      `json:"models"`
+
+	// ResourceVersion Precondition for an edit or deletion. Empty until the cluster has created the provider.
 	ResourceVersion string                 `json:"resource_version"`
 	Scope           ResourceScope          `json:"scope"`
 	State           InferenceProviderState `json:"state"`
@@ -6203,14 +6762,6 @@ type InferenceProviderKind string
 
 // InferenceProviderName Stable tenant-scoped inference provider ID.
 type InferenceProviderName = string
-
-// InferenceProviderOAuthCredentials defines model for InferenceProviderOAuthCredentials.
-type InferenceProviderOAuthCredentials struct {
-	AccessToken  *string    `json:"access_token,omitempty"`
-	ExpiresAt    *time.Time `json:"expires_at,omitempty"`
-	IdToken      *string    `json:"id_token,omitempty"`
-	RefreshToken *string    `json:"refresh_token,omitempty"`
-}
 
 // InferenceProviderReadDiscriminator defines model for InferenceProviderReadDiscriminator.
 type InferenceProviderReadDiscriminator struct {
@@ -6339,6 +6890,11 @@ type ListChatSessionsResponse struct {
 	SnoozedCount       int64                    `json:"snoozed_count"`
 }
 
+// ListClustersResponse defines model for ListClustersResponse.
+type ListClustersResponse struct {
+	Clusters []Cluster `json:"clusters"`
+}
+
 // ListCopilotStudioAgentsResponse defines model for ListCopilotStudioAgentsResponse.
 type ListCopilotStudioAgentsResponse struct {
 	Agents        []CopilotStudioAgentSummary `json:"agents"`
@@ -6379,14 +6935,20 @@ type ListEventTrailEventsResponse struct {
 
 // ListFileObservabilityResponse defines model for ListFileObservabilityResponse.
 type ListFileObservabilityResponse struct {
-	Events        []FileObservabilityEvent `json:"events"`
-	NextPageToken string                   `json:"next_page_token"`
+	Events []FileObservabilityEvent `json:"events"`
+
+	// Gap Activity in the requested range that a cluster had no room to keep.
+	Gap           *ObservabilityGap `json:"gap,omitempty"`
+	NextPageToken string            `json:"next_page_token"`
 }
 
 // ListFileObservabilitySummaryResponse defines model for ListFileObservabilitySummaryResponse.
 type ListFileObservabilitySummaryResponse struct {
-	Events        []FileObservabilityEventAggregated `json:"events"`
-	NextPageToken string                             `json:"next_page_token"`
+	Events []FileObservabilityEventAggregated `json:"events"`
+
+	// Gap Activity in the requested range that a cluster had no room to keep.
+	Gap           *ObservabilityGap `json:"gap,omitempty"`
+	NextPageToken string            `json:"next_page_token"`
 }
 
 // ListGuardrailEventsResponse defines model for ListGuardrailEventsResponse.
@@ -6399,6 +6961,9 @@ type ListGuardrailEventsResponse struct {
 type ListImmutableSkillSummariesResponse struct {
 	NextPageToken string                  `json:"next_page_token"`
 	Skills        []ImmutableSkillSummary `json:"skills"`
+
+	// Summaries Last confirmed state. Returned with no skills while the cluster cannot be read.
+	Summaries *[]SkillState `json:"summaries,omitempty"`
 }
 
 // ListInferencePoolsResponse defines model for ListInferencePoolsResponse.
@@ -6422,6 +6987,9 @@ type ListLensAppsResponse struct {
 type ListMCPConnectionsResponse struct {
 	McpConnections []MCPConnectionSummary `json:"mcp_connections"`
 	NextPageToken  string                 `json:"next_page_token"`
+
+	// Summaries Last confirmed state when live configuration is unavailable.
+	Summaries *[]MCPConnectionConfirmation `json:"summaries,omitempty"`
 }
 
 // ListMutableSkillsResponse defines model for ListMutableSkillsResponse.
@@ -6432,32 +7000,47 @@ type ListMutableSkillsResponse struct {
 
 // ListNetworkObservabilityResponse defines model for ListNetworkObservabilityResponse.
 type ListNetworkObservabilityResponse struct {
-	Events        []NetworkObservabilityEvent `json:"events"`
-	NextPageToken string                      `json:"next_page_token"`
+	Events []NetworkObservabilityEvent `json:"events"`
+
+	// Gap Activity in the requested range that a cluster had no room to keep.
+	Gap           *ObservabilityGap `json:"gap,omitempty"`
+	NextPageToken string            `json:"next_page_token"`
 }
 
 // ListNetworkObservabilitySummaryResponse defines model for ListNetworkObservabilitySummaryResponse.
 type ListNetworkObservabilitySummaryResponse struct {
-	Events        []NetworkObservabilityEventAggregated `json:"events"`
-	NextPageToken string                                `json:"next_page_token"`
+	Events []NetworkObservabilityEventAggregated `json:"events"`
+
+	// Gap Activity in the requested range that a cluster had no room to keep.
+	Gap           *ObservabilityGap `json:"gap,omitempty"`
+	NextPageToken string            `json:"next_page_token"`
 }
 
 // ListProcessObservabilityResponse defines model for ListProcessObservabilityResponse.
 type ListProcessObservabilityResponse struct {
-	Events        []ProcessObservabilityEvent `json:"events"`
-	NextPageToken string                      `json:"next_page_token"`
+	Events []ProcessObservabilityEvent `json:"events"`
+
+	// Gap Activity in the requested range that a cluster had no room to keep.
+	Gap           *ObservabilityGap `json:"gap,omitempty"`
+	NextPageToken string            `json:"next_page_token"`
 }
 
 // ListProcessObservabilitySummaryResponse defines model for ListProcessObservabilitySummaryResponse.
 type ListProcessObservabilitySummaryResponse struct {
-	Events        []ProcessObservabilityEventAggregated `json:"events"`
-	NextPageToken string                                `json:"next_page_token"`
+	Events []ProcessObservabilityEventAggregated `json:"events"`
+
+	// Gap Activity in the requested range that a cluster had no room to keep.
+	Gap           *ObservabilityGap `json:"gap,omitempty"`
+	NextPageToken string            `json:"next_page_token"`
 }
 
 // ListSandboxesResponse defines model for ListSandboxesResponse.
 type ListSandboxesResponse struct {
 	NextPageToken string    `json:"next_page_token"`
 	Sandboxes     []Sandbox `json:"sandboxes"`
+
+	// Summaries Last confirmed state when live configuration is unavailable.
+	Summaries *[]SandboxSummary `json:"summaries,omitempty"`
 }
 
 // ListSecretsResponse defines model for ListSecretsResponse.
@@ -6509,6 +7092,9 @@ type ListWorkflowWebhookTriggersResponse struct {
 type ListWorkspaceInheritedResourcesResponse struct {
 	ResourceType InheritedResourceType        `json:"resource_type"`
 	Resources    []WorkspaceInheritedResource `json:"resources"`
+
+	// Unavailable Why the Workspace's cluster could not be read. The response then lists only the resources already selected, with unknown status.
+	Unavailable *string `json:"unavailable,omitempty"`
 }
 
 // ListWorkspaceMemberCandidatesResponse defines model for ListWorkspaceMemberCandidatesResponse.
@@ -6547,6 +7133,15 @@ type MCPConnectionBearerCredentials struct {
 	Token string `json:"token"`
 }
 
+// MCPConnectionConfirmation defines model for MCPConnectionConfirmation.
+type MCPConnectionConfirmation struct {
+	ConfirmedAt time.Time `json:"confirmed_at"`
+
+	// Name MCPConnection resource name.
+	Name  MCPConnectionName      `json:"name"`
+	State MCPConnectionLifecycle `json:"state"`
+}
+
 // MCPConnectionCookieLocation defines model for MCPConnectionCookieLocation.
 type MCPConnectionCookieLocation struct {
 	Name string `json:"name"`
@@ -6567,18 +7162,23 @@ type MCPConnectionDetail struct {
 	CanReauthenticate bool                  `json:"can_reauthenticate"`
 	CreatedAt         time.Time             `json:"created_at"`
 	CreatedBy         ResourceActor         `json:"created_by"`
+	Credential        *Credential           `json:"credential,omitempty"`
 	Endpoint          MCPConnectionEndpoint `json:"endpoint"`
 	LastModifiedBy    ResourceActor         `json:"last_modified_by"`
 	Message           string                `json:"message"`
 
 	// Name MCPConnection resource name.
-	Name             MCPConnectionName      `json:"name"`
-	Reason           MCPConnectionReason    `json:"reason"`
-	ResourceVersion  string                 `json:"resource_version"`
+	Name   MCPConnectionName   `json:"name"`
+	Reason MCPConnectionReason `json:"reason"`
+
+	// Revision Opaque precondition for deletion and new credentials.
+	Revision         string                 `json:"revision"`
 	Scope            ResourceScope          `json:"scope"`
 	Status           MCPConnectionLifecycle `json:"status"`
 	ToolCatalogReady bool                   `json:"tool_catalog_ready"`
-	Tools            []MCPConnectionTool    `json:"tools"`
+
+	// Tools Tools found by the last successful discovery. While tool_catalog_ready is false they may be out of date, and an empty list does not mean the server has none.
+	Tools []MCPConnectionTool `json:"tools"`
 }
 
 // MCPConnectionEndpoint defines model for MCPConnectionEndpoint.
@@ -6649,17 +7249,23 @@ type MCPConnectionSummary struct {
 	CanDelete      bool          `json:"can_delete"`
 	CreatedAt      time.Time     `json:"created_at"`
 	CreatedBy      ResourceActor `json:"created_by"`
+	Credential     *Credential   `json:"credential,omitempty"`
 	EndpointUrl    string        `json:"endpoint_url"`
 	LastModifiedBy ResourceActor `json:"last_modified_by"`
 	Message        string        `json:"message"`
 
 	// Name MCPConnection resource name.
-	Name             MCPConnectionName      `json:"name"`
-	Reason           MCPConnectionReason    `json:"reason"`
+	Name   MCPConnectionName   `json:"name"`
+	Reason MCPConnectionReason `json:"reason"`
+
+	// Revision Opaque precondition for deletion. Empty until the cluster has created the connection.
+	Revision         string                 `json:"revision"`
 	Scope            ResourceScope          `json:"scope"`
 	Status           MCPConnectionLifecycle `json:"status"`
 	ToolCatalogReady bool                   `json:"tool_catalog_ready"`
-	ToolCount        int64                  `json:"tool_count"`
+
+	// ToolCount Tools found by the last successful discovery.
+	ToolCount int64 `json:"tool_count"`
 }
 
 // MCPConnectionTool defines model for MCPConnectionTool.
@@ -6777,8 +7383,34 @@ type NetworkObservabilityEventAggregated struct {
 	Protocol          string              `json:"protocol"`
 }
 
+// OAuthSettings defines model for OAuthSettings.
+type OAuthSettings struct {
+	AuthorizationEndpoint *string   `json:"authorization_endpoint,omitempty"`
+	Issuer                *string   `json:"issuer,omitempty"`
+	RegistrationEndpoint  *string   `json:"registration_endpoint,omitempty"`
+	Resource              *string   `json:"resource,omitempty"`
+	Scopes                *[]string `json:"scopes,omitempty"`
+	TokenEndpoint         *string   `json:"token_endpoint,omitempty"`
+}
+
 // ObservabilityAction defines model for ObservabilityAction.
 type ObservabilityAction string
+
+// ObservabilityGap Activity in the requested range that a cluster had no room to keep.
+type ObservabilityGap struct {
+	// Dropped Events dropped in every interval that overlaps the range.
+	Dropped int64 `json:"dropped"`
+
+	// Intervals The latest intervals first. Older ones count only toward the total.
+	Intervals []ObservabilityGapInterval `json:"intervals"`
+}
+
+// ObservabilityGapInterval defines model for ObservabilityGapInterval.
+type ObservabilityGapInterval struct {
+	Dropped   int64     `json:"dropped"`
+	EndedAt   time.Time `json:"ended_at"`
+	StartedAt time.Time `json:"started_at"`
+}
 
 // OpenAICodexInferenceProviderRead defines model for OpenAICodexInferenceProviderRead.
 type OpenAICodexInferenceProviderRead struct {
@@ -7363,6 +7995,7 @@ type OpencodeConfigInfoEncoded struct {
 		} `json:"policies,omitempty"`
 		PortableShellScanner *bool                                                 `json:"portable_shell_scanner,omitempty"`
 		ProjectOverlay       *bool                                                 `json:"project_overlay,omitempty"`
+		RecommendedApi       *bool                                                 `json:"recommended_api,omitempty"`
 		SqliteFts            *bool                                                 `json:"sqlite_fts,omitempty"`
 		SubagentDepth        *int                                                  `json:"subagent_depth,omitempty"`
 		Todo                 *bool                                                 `json:"todo,omitempty"`
@@ -14249,6 +14882,79 @@ type PrepareCodingCheckoutRequest struct {
 	WorktreeId   *string `json:"worktree_id,omitempty"`
 }
 
+// PrepareGuardrailConnectionCredentialRequest defines model for PrepareGuardrailConnectionCredentialRequest.
+type PrepareGuardrailConnectionCredentialRequest struct {
+	Description *string                                             `json:"description,omitempty"`
+	DisplayName string                                              `json:"displayName"`
+	Endpoint    *string                                             `json:"endpoint,omitempty"`
+	Id          openapi_types.UUID                                  `json:"id"`
+	Name        string                                              `json:"name"`
+	Provider    PrepareGuardrailConnectionCredentialRequestProvider `json:"provider"`
+	Region      *string                                             `json:"region,omitempty"`
+}
+
+// PrepareGuardrailConnectionCredentialRequestProvider defines model for PrepareGuardrailConnectionCredentialRequest.Provider.
+type PrepareGuardrailConnectionCredentialRequestProvider string
+
+// PrepareInferenceProviderCredentialRequest defines model for PrepareInferenceProviderCredentialRequest.
+type PrepareInferenceProviderCredentialRequest struct {
+	Id       openapi_types.UUID                  `json:"id"`
+	Provider InferenceProviderWriteDiscriminator `json:"provider"`
+
+	// ResourceVersion Required when replacing credentials on an existing provider.
+	ResourceVersion *string `json:"resource_version,omitempty"`
+}
+
+// PrepareMCPConnectionCredentialRequest defines model for PrepareMCPConnectionCredentialRequest.
+type PrepareMCPConnectionCredentialRequest struct {
+	Auth     MCPConnectionBearerAuth `json:"auth"`
+	Endpoint MCPConnectionEndpoint   `json:"endpoint"`
+	Id       openapi_types.UUID      `json:"id"`
+
+	// Name MCPConnection resource name.
+	Name MCPConnectionName `json:"name"`
+}
+
+// PrepareMCPConnectionReplacementRequest defines model for PrepareMCPConnectionReplacementRequest.
+type PrepareMCPConnectionReplacementRequest struct {
+	// ExpectedRevision ID of the credential to replace, from the connection's credential. The request is refused if another one is in use by now.
+	ExpectedRevision openapi_types.UUID `json:"expected_revision"`
+	Id               openapi_types.UUID `json:"id"`
+}
+
+// PrepareSecretCredentialRequest defines model for PrepareSecretCredentialRequest.
+type PrepareSecretCredentialRequest struct {
+	// ExpectedRevision Required for a new value. ID of the credential to replace, from the secret's credential. The request is refused if another one is in use by now.
+	ExpectedRevision *openapi_types.UUID `json:"expected_revision,omitempty"`
+
+	// Hosts Required for a new secret. A new value keeps the existing hosts.
+	Hosts *[]SecretHost `json:"hosts,omitempty"`
+
+	// Id New ID for this value. Reuse it only to repeat this request.
+	Id openapi_types.UUID `json:"id"`
+
+	// Key Secret key name. Must be a valid environment variable name.
+	Key     SecretKey         `json:"key"`
+	Purpose CredentialPurpose `json:"purpose"`
+
+	// UpdateSandbox Also allow the hosts in the agent's Workspace sandbox.
+	UpdateSandbox *bool `json:"update_sandbox,omitempty"`
+}
+
+// PreparedCredential defines model for PreparedCredential.
+type PreparedCredential struct {
+	ClusterName string `json:"cluster_name"`
+
+	// Descriptor Exact JSON bytes that authorize this credential. Check them, then include them unchanged in the encrypted value.
+	Descriptor    []byte     `json:"descriptor"`
+	EncryptionKey JSONObject `json:"encryption_key"`
+
+	// Fingerprint RFC 7638 SHA-256 thumbprint of encryption_key.
+	Fingerprint string             `json:"fingerprint"`
+	Id          openapi_types.UUID `json:"id"`
+	Warning     *SecretWarning     `json:"warning,omitempty"`
+}
+
 // ProcessObservabilityEvent defines model for ProcessObservabilityEvent.
 type ProcessObservabilityEvent struct {
 	Action            ObservabilityAction `json:"action"`
@@ -14320,6 +15026,24 @@ type ReceiveStepsResponse struct {
 
 	// Steps The listed steps that exist.
 	Steps []RunStep `json:"steps"`
+}
+
+// RecentChatInput defines model for RecentChatInput.
+type RecentChatInput struct {
+	Author    string    `json:"author"`
+	CreatedAt time.Time `json:"created_at"`
+	Prompt    string    `json:"prompt"`
+}
+
+// RemoteChatState defines model for RemoteChatState.
+type RemoteChatState struct {
+	Active      bool       `json:"active"`
+	Connected   bool       `json:"connected"`
+	LastUpdated *time.Time `json:"last_updated,omitempty"`
+
+	// RecentInputs Most recent delivered prompts, newest first. Only available while disconnected.
+	RecentInputs *[]RecentChatInput `json:"recent_inputs,omitempty"`
+	StoppedAt    *time.Time         `json:"stopped_at,omitempty"`
 }
 
 // RenameAgentEntryRequest defines model for RenameAgentEntryRequest.
@@ -14418,7 +15142,7 @@ type RunStep struct {
 	// QueuePosition Position in the Organisation's quota queue while waiting for quota. Position 1 is admitted next.
 	QueuePosition *int `json:"queue_position,omitempty"`
 
-	// Reason Why the step is queued, failed or canceled, or why a succeeded step shows no result.
+	// Reason Why the step is queued, has no machine to start on, failed or was canceled, or why a succeeded step shows no result.
 	Reason *string `json:"reason,omitempty"`
 
 	// Result Preview of $AGENTZ_RESULT, up to 8 KiB. A larger result is available as the result artifact. A sub-agent's result is its final answer.
@@ -14468,11 +15192,18 @@ type Sandbox struct {
 	} `json:"metadata"`
 
 	// Name Sandbox resource name.
-	Name     SandboxName         `json:"name"`
-	Packages []string            `json:"packages"`
+	Name     SandboxName `json:"name"`
+	Packages []string    `json:"packages"`
+
+	// Revision Opaque precondition for edits and deletion.
+	Revision string              `json:"revision"`
 	Scope    ResourceScope       `json:"scope"`
 	Skills   []ResourceReference `json:"skills"`
+	State    SandboxState        `json:"state"`
 }
+
+// SandboxState defines model for Sandbox.State.
+type SandboxState string
 
 // SandboxEnvironment The environment built from the Sandbox's packages.
 type SandboxEnvironment struct {
@@ -14506,6 +15237,16 @@ type SandboxInferenceModelRef struct {
 // SandboxName Sandbox resource name.
 type SandboxName = string
 
+// SandboxSummary defines model for SandboxSummary.
+type SandboxSummary struct {
+	ConfirmedAt time.Time `json:"confirmed_at"`
+
+	// Name Sandbox resource name.
+	Name     SandboxName `json:"name"`
+	Revision string      `json:"revision"`
+	State    string      `json:"state"`
+}
+
 // SecretHost Allowed request host. Use an exact public hostname, wildcard hostname with a leading "*." or "**.", exact public IPv4/IPv6 address, or public IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain. Private, reserved and internal destinations are rejected.
 type SecretHost = string
 
@@ -14514,9 +15255,10 @@ type SecretKey = string
 
 // SecretListItem defines model for SecretListItem.
 type SecretListItem struct {
-	CreatedAt time.Time     `json:"created_at"`
-	CreatedBy ResourceActor `json:"created_by"`
-	Hosts     []SecretHost  `json:"hosts"`
+	CreatedAt  time.Time     `json:"created_at"`
+	CreatedBy  ResourceActor `json:"created_by"`
+	Credential *Credential   `json:"credential,omitempty"`
+	Hosts      []SecretHost  `json:"hosts"`
 
 	// Key Secret key name. Must be a valid environment variable name.
 	Key             SecretKey     `json:"key"`
@@ -14599,7 +15341,10 @@ type Skill struct {
 	LastModifiedBy ResourceActor `json:"last_modified_by"`
 
 	// Name Immutable Skill resource name.
-	Name      SkillName     `json:"name"`
+	Name SkillName `json:"name"`
+
+	// Revision Opaque precondition for edits and deletion.
+	Revision  string        `json:"revision"`
 	Sandboxes []SandboxName `json:"sandboxes"`
 	Scope     ResourceScope `json:"scope"`
 	Version   int64         `json:"version"`
@@ -14645,6 +15390,16 @@ type SkillReferences struct {
 	Sandboxes []SandboxName `json:"sandboxes"`
 }
 
+// SkillState defines model for SkillState.
+type SkillState struct {
+	ConfirmedAt time.Time `json:"confirmed_at"`
+
+	// Name Immutable Skill resource name.
+	Name     SkillName `json:"name"`
+	Revision string    `json:"revision"`
+	State    string    `json:"state"`
+}
+
 // Span defines model for Span.
 type Span struct {
 	AgentName         AgentName `json:"agent_name"`
@@ -14686,8 +15441,10 @@ type SpanDetail = Span
 
 // SpanDetailResponse defines model for SpanDetailResponse.
 type SpanDetailResponse struct {
-	Payload SpanPayload `json:"payload"`
-	Span    SpanDetail  `json:"span"`
+	// Gap Why some captured content was not returned. Without a gap, a null value means that nothing was captured.
+	Gap     *CapturedContentGap `json:"gap,omitempty"`
+	Payload SpanPayload         `json:"payload"`
+	Span    SpanDetail          `json:"span"`
 }
 
 // SpanID Lowercase hexadecimal OTLP span ID.
@@ -14703,10 +15460,76 @@ type SpanPayload struct {
 
 // SpanRecording Captured native activity with serialized JSON payloads for display without numeric precision loss.
 type SpanRecording struct {
+	// Gap Why some captured content was not returned. Without a gap, a null value means that nothing was captured.
+	Gap *CapturedContentGap `json:"gap,omitempty"`
+
 	// Payload Serialized JSON documents preserve numeric precision when displayed by browser clients.
 	Payload   AppPayload `json:"payload"`
 	Span      Span       `json:"span"`
 	ToolError string     `json:"tool_error"`
+}
+
+// StartInferenceProviderAuthorizationRequest defines model for StartInferenceProviderAuthorizationRequest.
+type StartInferenceProviderAuthorizationRequest struct {
+	Id   openapi_types.UUID `json:"id"`
+	Kind SubscriptionKind   `json:"kind"`
+}
+
+// StartInferenceProviderReauthorizationRequest defines model for StartInferenceProviderReauthorizationRequest.
+type StartInferenceProviderReauthorizationRequest struct {
+	Id              openapi_types.UUID `json:"id"`
+	Kind            SubscriptionKind   `json:"kind"`
+	ResourceVersion string             `json:"resource_version"`
+}
+
+// StartMCPConnectionAuthorizationRequest defines model for StartMCPConnectionAuthorizationRequest.
+type StartMCPConnectionAuthorizationRequest struct {
+	Auth MCPConnectionOAuthAuth `json:"auth"`
+
+	// Client An OAuth client that was registered by hand. Hosted takes its values here. For a customer cluster send an empty object, then encrypt client_id and client_secret with the returned key.
+	Client   *AuthorizationClient  `json:"client,omitempty"`
+	Endpoint MCPConnectionEndpoint `json:"endpoint"`
+
+	// Id New ID for this sign-in. Reuse it only to repeat this request.
+	Id openapi_types.UUID `json:"id"`
+
+	// Name MCPConnection resource name.
+	Name MCPConnectionName `json:"name"`
+
+	// RedirectUrl The web app's OAuth callback address, at one of its allowed origins.
+	RedirectUrl AuthorizationRedirectURL `json:"redirect_url"`
+}
+
+// StartMCPConnectionReauthorizationRequest defines model for StartMCPConnectionReauthorizationRequest.
+type StartMCPConnectionReauthorizationRequest struct {
+	// Client An OAuth client that was registered by hand. Hosted takes its values here. For a customer cluster send an empty object, then encrypt client_id and client_secret with the returned key.
+	Client *AuthorizationClient `json:"client,omitempty"`
+	Id     openapi_types.UUID   `json:"id"`
+
+	// RedirectUrl The web app's OAuth callback address, at one of its allowed origins.
+	RedirectUrl AuthorizationRedirectURL `json:"redirect_url"`
+	Revision    string                   `json:"revision"`
+}
+
+// StartSecretAuthorizationRequest defines model for StartSecretAuthorizationRequest.
+type StartSecretAuthorizationRequest struct {
+	Auth OAuthSettings `json:"auth"`
+
+	// Client An OAuth client that was registered by hand. Hosted takes its values here. For a customer cluster send an empty object, then encrypt client_id and client_secret with the returned key.
+	Client      *AuthorizationClient `json:"client,omitempty"`
+	EndpointUrl string               `json:"endpoint_url"`
+	Hosts       []SecretHost         `json:"hosts"`
+	Id          openapi_types.UUID   `json:"id"`
+
+	// Key Secret key name. Must be a valid environment variable name.
+	Key      SecretKey `json:"key"`
+	Provider *string   `json:"provider,omitempty"`
+
+	// RedirectUrl The web app's OAuth callback address, at one of its allowed origins.
+	RedirectUrl AuthorizationRedirectURL `json:"redirect_url"`
+
+	// UpdateSandbox Also allow the hosts in the agent's Workspace sandbox.
+	UpdateSandbox *bool `json:"update_sandbox,omitempty"`
 }
 
 // StartWorkflowRunRequest defines model for StartWorkflowRunRequest.
@@ -14811,6 +15634,12 @@ type StepSubagent struct {
 // StepUploadDigest SHA-256 of the file bytes in lowercase hexadecimal.
 type StepUploadDigest = string
 
+// SubmitCredentialRequest defines model for SubmitCredentialRequest.
+type SubmitCredentialRequest struct {
+	// Envelope Compact JWE with RSA-OAEP-256 and A256GCM.
+	Envelope string `json:"envelope"`
+}
+
 // SubmitStepsRequest defines model for SubmitStepsRequest.
 type SubmitStepsRequest struct {
 	// BatchKey Caller-chosen idempotency key, unique per batch within the run.
@@ -14842,10 +15671,16 @@ type SubmittedStep struct {
 	Reused bool     `json:"reused"`
 }
 
+// SubscriptionKind defines model for SubscriptionKind.
+type SubscriptionKind string
+
 // Tenant defines model for Tenant.
 type Tenant struct {
 	// AllowClaudeSubscription Whether external Claude Code and Desktop agents may use Claude subscriptions.
-	AllowClaudeSubscription         *bool                `json:"allow_claude_subscription,omitempty"`
+	AllowClaudeSubscription *bool `json:"allow_claude_subscription,omitempty"`
+
+	// ByocEnabled Whether the organization can register clusters and place new General workspaces on them.
+	ByocEnabled                     bool                 `json:"byoc_enabled"`
 	GuardrailConnectionCapabilities ResourceCapabilities `json:"guardrail_connection_capabilities"`
 	GuardrailEventCapabilities      ResourceCapabilities `json:"guardrail_event_capabilities"`
 	GuardrailPolicyCapabilities     ResourceCapabilities `json:"guardrail_policy_capabilities"`
@@ -14941,7 +15776,8 @@ type UpdateInferencePoolRequest struct {
 
 // UpdateInferenceProviderRequest defines model for UpdateInferenceProviderRequest.
 type UpdateInferenceProviderRequest struct {
-	OauthTicket     *string                             `json:"oauth_ticket,omitempty"`
+	// OauthTicket ID of the completed subscription sign-in.
+	OauthTicket     *openapi_types.UUID                 `json:"oauth_ticket,omitempty"`
 	Provider        InferenceProviderWriteDiscriminator `json:"provider"`
 	ResourceVersion string                              `json:"resource_version"`
 }
@@ -15041,6 +15877,14 @@ type WatchChatSessionsEvent struct {
 	Revision string `json:"revision"`
 }
 
+// WatchClustersEvent defines model for WatchClustersEvent.
+type WatchClustersEvent struct {
+	Clusters []Cluster `json:"clusters"`
+
+	// Snapshot Replace all previous rows when true, otherwise update the listed IDs.
+	Snapshot bool `json:"snapshot"`
+}
+
 // WatchExternalAgentsEvent defines model for WatchExternalAgentsEvent.
 type WatchExternalAgentsEvent struct {
 	Revision string `json:"revision"`
@@ -15106,6 +15950,23 @@ type WatchWorkflowRunsRequest struct {
 	RunNames *[]WorkflowRunName `json:"run_names,omitempty"`
 }
 
+// WatchWorkspaceHealthEvent The latest health of the place a Workspace runs. Each event replaces the one before it. Every member sees the same cause.
+type WatchWorkspaceHealthEvent struct {
+	// Availability Whether new work can be placed on the cluster now.
+	Availability        ClusterAvailability `json:"availability"`
+	CapacityConfirmedAt *time.Time          `json:"capacity_confirmed_at,omitempty"`
+
+	// ConfirmedAt When the cluster last confirmed its state. Absent for hosted Workspaces.
+	ConfirmedAt *time.Time `json:"confirmed_at,omitempty"`
+
+	// Exhausted Limits that are fully used.
+	Exhausted []ClusterExhaustedLimit `json:"exhausted"`
+	Placement string                  `json:"placement"`
+
+	// UnavailableFeatures Features this cluster's version of AgentZ cannot serve. Others keep working.
+	UnavailableFeatures []ClusterFeature `json:"unavailable_features"`
+}
+
 // Workflow defines model for Workflow.
 type Workflow struct {
 	AgentName AgentName `json:"agent_name"`
@@ -15117,9 +15978,12 @@ type Workflow struct {
 	Inputs        *WorkflowInputs        `json:"inputs,omitempty"`
 	Lock          WorkflowLock           `json:"lock"`
 	Nodes         []WorkflowNode         `json:"nodes"`
-	Summary       string                 `json:"summary"`
-	Title         string                 `json:"title"`
-	UpdatedAt     time.Time              `json:"updated_at"`
+
+	// Publication How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+	Publication *WorkflowPublication `json:"publication,omitempty"`
+	Summary     string               `json:"summary"`
+	Title       string               `json:"title"`
+	UpdatedAt   time.Time            `json:"updated_at"`
 
 	// WorkflowName Workflow name scoped to an agent.
 	WorkflowName WorkflowName `json:"workflow_name"`
@@ -15131,10 +15995,28 @@ type WorkflowArbitraryJSON struct {
 	Description    *string    `json:"description,omitempty"`
 }
 
+// WorkflowChange A later publication or deletion that did not take effect, or not yet.
+type WorkflowChange struct {
+	Action   WorkflowChangeAction `json:"action"`
+	Actor    ResourceActor        `json:"actor"`
+	At       time.Time            `json:"at"`
+	Revision openapi_types.UUID   `json:"revision"`
+	State    WorkflowChangeState  `json:"state"`
+}
+
+// WorkflowChangeAction defines model for WorkflowChange.Action.
+type WorkflowChangeAction string
+
+// WorkflowChangeState defines model for WorkflowChange.State.
+type WorkflowChangeState string
+
 // WorkflowDelivery defines model for WorkflowDelivery.
 type WorkflowDelivery struct {
 	SessionId string `json:"session_id"`
 }
+
+// WorkflowDeliveryStatus Delivery to the original conversation, independent of the execution outcome.
+type WorkflowDeliveryStatus string
 
 // WorkflowEdge defines model for WorkflowEdge.
 type WorkflowEdge struct {
@@ -15272,15 +16154,28 @@ type WorkflowNode struct {
 // WorkflowNodeName Stable workflow node identifier.
 type WorkflowNodeName = string
 
+// WorkflowPublication How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+type WorkflowPublication struct {
+	// ActiveRevision Absent until the cluster confirms the first revision.
+	ActiveRevision *openapi_types.UUID `json:"active_revision,omitempty"`
+
+	// Change A later publication or deletion that did not take effect, or not yet.
+	Change      *WorkflowChange `json:"change,omitempty"`
+	PublishedAt *time.Time      `json:"published_at,omitempty"`
+}
+
 // WorkflowRunDetail defines model for WorkflowRunDetail.
 type WorkflowRunDetail struct {
-	AgentName       AgentName      `json:"agent_name"`
-	CanceledBy      *ResourceActor `json:"canceled_by,omitempty"`
-	CompletedAt     *time.Time     `json:"completed_at,omitempty"`
-	CreatedAt       time.Time      `json:"created_at"`
-	DurationSeconds *int64         `json:"duration_seconds,omitempty"`
-	Inputs          *JSONValue     `json:"inputs"`
-	Message         string         `json:"message"`
+	AgentName   AgentName      `json:"agent_name"`
+	CanceledBy  *ResourceActor `json:"canceled_by,omitempty"`
+	CompletedAt *time.Time     `json:"completed_at,omitempty"`
+	CreatedAt   time.Time      `json:"created_at"`
+
+	// DeliveryStatus Delivery to the original conversation, independent of the execution outcome.
+	DeliveryStatus  *WorkflowDeliveryStatus `json:"delivery_status,omitempty"`
+	DurationSeconds *int64                  `json:"duration_seconds,omitempty"`
+	Inputs          *JSONValue              `json:"inputs"`
+	Message         string                  `json:"message"`
 
 	// Name WorkflowRun resource name.
 	Name         WorkflowRunName         `json:"name"`
@@ -15288,6 +16183,9 @@ type WorkflowRunDetail struct {
 
 	// Observation What the run found, for its schedule's next run to compare against.
 	Observation *string `json:"observation,omitempty"`
+
+	// ObservedAt When the cluster last confirmed this state. Present while the cluster cannot be reached.
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
 
 	// OrchestratorTokens Tokens the run's session and the native sub-agent sessions it started used, recorded once they settle after the run ends. Absent before then, when the provider reported no usage, and when they did not settle in time. Steps report their own tokens.
 	OrchestratorTokens *int64 `json:"orchestrator_tokens,omitempty"`
@@ -15301,16 +16199,25 @@ type WorkflowRunDetail struct {
 	// Reason Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
 	Reason WorkflowRunReason `json:"reason"`
 
+	// Revision Published revision the run executes. Present for runs on a customer cluster.
+	Revision *string `json:"revision,omitempty"`
+
 	// ScheduleName WorkflowSchedule resource name.
 	ScheduleName *WorkflowScheduleName `json:"schedule_name,omitempty"`
-	SessionId    *string               `json:"session_id,omitempty"`
+
+	// ScheduledFor The occurrence this run or skip belongs to. Absent for runs started by hand.
+	ScheduledFor *time.Time `json:"scheduled_for,omitempty"`
+	SessionId    *string    `json:"session_id,omitempty"`
 
 	// StageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
-	StageCounts    WorkflowRunStageCounts `json:"stage_counts"`
-	StartedAt      *time.Time             `json:"started_at,omitempty"`
-	Status         WorkflowRunStatus      `json:"status"`
-	TimeoutSeconds int32                  `json:"timeout_seconds"`
-	TriggerType    WorkflowRunTriggerType `json:"trigger_type"`
+	StageCounts WorkflowRunStageCounts `json:"stage_counts"`
+	StartedAt   *time.Time             `json:"started_at,omitempty"`
+	Status      WorkflowRunStatus      `json:"status"`
+
+	// StopRequested A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
+	StopRequested  *WorkflowRunDetailStopRequested `json:"stop_requested,omitempty"`
+	TimeoutSeconds int32                           `json:"timeout_seconds"`
+	TriggerType    WorkflowRunTriggerType          `json:"trigger_type"`
 
 	// WebhookApiKeyId Better Auth API key identifier.
 	WebhookApiKeyId *APIKeyID `json:"webhook_api_key_id,omitempty"`
@@ -15318,6 +16225,9 @@ type WorkflowRunDetail struct {
 	// WorkflowName Workflow name scoped to an agent.
 	WorkflowName WorkflowName `json:"workflow_name"`
 }
+
+// WorkflowRunDetailStopRequested A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
+type WorkflowRunDetailStopRequested string
 
 // WorkflowRunInputs defines model for WorkflowRunInputs.
 type WorkflowRunInputs = JSONValue
@@ -15361,13 +16271,19 @@ type WorkflowRunStatus string
 
 // WorkflowRunSummary defines model for WorkflowRunSummary.
 type WorkflowRunSummary struct {
-	CompletedAt     *time.Time `json:"completed_at,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-	DurationSeconds *int64     `json:"duration_seconds,omitempty"`
-	Message         string     `json:"message"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+
+	// DeliveryStatus Delivery to the original conversation, independent of the execution outcome.
+	DeliveryStatus  *WorkflowDeliveryStatus `json:"delivery_status,omitempty"`
+	DurationSeconds *int64                  `json:"duration_seconds,omitempty"`
+	Message         string                  `json:"message"`
 
 	// Name WorkflowRun resource name.
 	Name WorkflowRunName `json:"name"`
+
+	// ObservedAt When the cluster last confirmed this state. Present while the cluster cannot be reached.
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
 
 	// Quiet The run found nothing to report, so its result was not delivered.
 	Quiet *bool `json:"quiet,omitempty"`
@@ -15375,15 +16291,24 @@ type WorkflowRunSummary struct {
 	// Reason Why the run is in its current status. `message` explains it in words. Skipped marks a scheduled run that never started, such as a tick missed while the previous run was still going.
 	Reason WorkflowRunReason `json:"reason"`
 
+	// Revision Published revision the run executes. Present for runs on a customer cluster.
+	Revision *string `json:"revision,omitempty"`
+
 	// ScheduleName WorkflowSchedule resource name.
 	ScheduleName *WorkflowScheduleName `json:"schedule_name,omitempty"`
 
+	// ScheduledFor The occurrence this run or skip belongs to. Absent for runs started by hand.
+	ScheduledFor *time.Time `json:"scheduled_for,omitempty"`
+
 	// StageCounts Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
-	StageCounts    WorkflowRunStageCounts `json:"stage_counts"`
-	StartedAt      *time.Time             `json:"started_at,omitempty"`
-	Status         WorkflowRunStatus      `json:"status"`
-	TimeoutSeconds int32                  `json:"timeout_seconds"`
-	TriggerType    WorkflowRunTriggerType `json:"trigger_type"`
+	StageCounts WorkflowRunStageCounts `json:"stage_counts"`
+	StartedAt   *time.Time             `json:"started_at,omitempty"`
+	Status      WorkflowRunStatus      `json:"status"`
+
+	// StopRequested A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
+	StopRequested  *WorkflowRunSummaryStopRequested `json:"stop_requested,omitempty"`
+	TimeoutSeconds int32                            `json:"timeout_seconds"`
+	TriggerType    WorkflowRunTriggerType           `json:"trigger_type"`
 
 	// WebhookApiKeyId Better Auth API key identifier.
 	WebhookApiKeyId *APIKeyID `json:"webhook_api_key_id,omitempty"`
@@ -15391,6 +16316,9 @@ type WorkflowRunSummary struct {
 	// WorkflowName Workflow name scoped to an agent.
 	WorkflowName WorkflowName `json:"workflow_name"`
 }
+
+// WorkflowRunSummaryStopRequested A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
+type WorkflowRunSummaryStopRequested string
 
 // WorkflowRunTerminalPhase defines model for WorkflowRunTerminalPhase.
 type WorkflowRunTerminalPhase string
@@ -15412,6 +16340,15 @@ type WorkflowSchedule struct {
 	// NextRunAt Next time the schedule fires. Absent while suspended and after a one-off schedule ran.
 	NextRunAt *time.Time `json:"next_run_at,omitempty"`
 
+	// ObservedAt When the schedule's cluster last confirmed these values. Present only while the cluster cannot be reached, and then inputs are null.
+	ObservedAt *time.Time `json:"observed_at,omitempty"`
+
+	// PendingChange A requested change the schedule's cluster has not confirmed. Until then the schedule keeps running as last confirmed.
+	PendingChange *WorkflowSchedulePendingChange `json:"pending_change,omitempty"`
+
+	// Revision Send as If-Match to edit this revision. Omitted while the schedule's cluster cannot be reached.
+	Revision *string `json:"revision,omitempty"`
+
 	// RunAt When a one-off schedule runs. Absent for a recurring schedule.
 	RunAt *time.Time `json:"run_at,omitempty"`
 
@@ -15429,12 +16366,24 @@ type WorkflowSchedule struct {
 // WorkflowScheduleName WorkflowSchedule resource name.
 type WorkflowScheduleName = string
 
+// WorkflowSchedulePendingChange A requested change the schedule's cluster has not confirmed. Until then the schedule keeps running as last confirmed.
+type WorkflowSchedulePendingChange struct {
+	Action      WorkflowSchedulePendingChangeAction `json:"action"`
+	RequestedAt time.Time                           `json:"requested_at"`
+}
+
+// WorkflowSchedulePendingChangeAction defines model for WorkflowSchedulePendingChange.Action.
+type WorkflowSchedulePendingChangeAction string
+
 // WorkflowSummary defines model for WorkflowSummary.
 type WorkflowSummary struct {
-	Lock      WorkflowLock `json:"lock"`
-	Summary   string       `json:"summary"`
-	Title     string       `json:"title"`
-	UpdatedAt time.Time    `json:"updated_at"`
+	Lock WorkflowLock `json:"lock"`
+
+	// Publication How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+	Publication *WorkflowPublication `json:"publication,omitempty"`
+	Summary     string               `json:"summary"`
+	Title       string               `json:"title"`
+	UpdatedAt   time.Time            `json:"updated_at"`
 
 	// WorkflowName Workflow name scoped to an agent.
 	WorkflowName WorkflowName `json:"workflow_name"`
@@ -15452,17 +16401,23 @@ type WorkflowWebhookTrigger struct {
 
 // Workspace defines model for Workspace.
 type Workspace struct {
-	Capabilities        WorkspaceCapabilities `json:"capabilities"`
-	CreatedAt           time.Time             `json:"created_at"`
-	FailureReason       *string               `json:"failure_reason,omitempty"`
-	Id                  string                `json:"id"`
-	Name                string                `json:"name"`
-	ProvisioningAttempt int64                 `json:"provisioning_attempt"`
-	Slug                string                `json:"slug"`
-	State               WorkspaceState        `json:"state"`
-	Type                WorkspaceType         `json:"type"`
-	UpdatedAt           time.Time             `json:"updated_at"`
-	WorkspaceAdminCount int64                 `json:"workspace_admin_count"`
+	Capabilities  WorkspaceCapabilities `json:"capabilities"`
+	CreatedAt     time.Time             `json:"created_at"`
+	FailureReason *string               `json:"failure_reason,omitempty"`
+	Id            string                `json:"id"`
+
+	// InstallationId Customer installation for a General workspace. Omit for Hosted.
+	InstallationId *openapi_types.UUID `json:"installation_id,omitempty"`
+	Name           string              `json:"name"`
+
+	// Placement Hosted or the name of the installation.
+	Placement           string         `json:"placement"`
+	ProvisioningAttempt int64          `json:"provisioning_attempt"`
+	Slug                string         `json:"slug"`
+	State               WorkspaceState `json:"state"`
+	Type                WorkspaceType  `json:"type"`
+	UpdatedAt           time.Time      `json:"updated_at"`
+	WorkspaceAdminCount int64          `json:"workspace_admin_count"`
 }
 
 // WorkspaceCapabilities defines model for WorkspaceCapabilities.
@@ -15486,10 +16441,16 @@ type WorkspaceCapabilities struct {
 type WorkspaceInheritedResource struct {
 	Consumers      []InheritedResourceConsumer `json:"consumers"`
 	DisabledReason *string                     `json:"disabled_reason,omitempty"`
-	Message        *string                     `json:"message,omitempty"`
-	Name           string                      `json:"name"`
-	Selected       bool                        `json:"selected"`
-	Status         ResourceLifecycle           `json:"status"`
+
+	// DisplayName Name to show for a resource on a customer cluster.
+	DisplayName *string `json:"display_name,omitempty"`
+	Message     *string `json:"message,omitempty"`
+	Name        string  `json:"name"`
+
+	// Pending True until the Workspace's cluster confirms this selection.
+	Pending  *bool             `json:"pending,omitempty"`
+	Selected bool              `json:"selected"`
+	Status   ResourceLifecycle `json:"status"`
 }
 
 // WorkspaceMemberCandidate defines model for WorkspaceMemberCandidate.
@@ -15543,11 +16504,20 @@ type AgentNamePath = AgentName
 // AgentNameQueryOptional defines model for AgentNameQueryOptional.
 type AgentNameQueryOptional = AgentName
 
+// AgentOperation defines model for AgentOperation.
+type AgentOperation = openapi_types.UUID
+
+// AgentRevision defines model for AgentRevision.
+type AgentRevision = string
+
 // AgentShareIDPath defines model for AgentShareIDPath.
 type AgentShareIDPath = string
 
 // AppUserIDQuery defines model for AppUserIDQuery.
 type AppUserIDQuery = string
+
+// AuthorizationIDPath defines model for AuthorizationIDPath.
+type AuthorizationIDPath = openapi_types.UUID
 
 // ChatSessionActiveAgentQuery defines model for ChatSessionActiveAgentQuery.
 type ChatSessionActiveAgentQuery = AgentName
@@ -15576,8 +16546,23 @@ type ChatSessionSearchQuery = string
 // ChatSessionTimeZoneQuery defines model for ChatSessionTimeZoneQuery.
 type ChatSessionTimeZoneQuery = string
 
+// ClusterIDPath defines model for ClusterIDPath.
+type ClusterIDPath = openapi_types.UUID
+
+// ConfigurationOperation defines model for ConfigurationOperation.
+type ConfigurationOperation = openapi_types.UUID
+
+// ConfigurationRevision defines model for ConfigurationRevision.
+type ConfigurationRevision = string
+
+// CredentialIDPath defines model for CredentialIDPath.
+type CredentialIDPath = openapi_types.UUID
+
 // DashboardNamePath defines model for DashboardNamePath.
 type DashboardNamePath = DashboardName
+
+// DashboardRevisionQuery defines model for DashboardRevisionQuery.
+type DashboardRevisionQuery = openapi_types.UUID
 
 // DashboardWidgetNamePath defines model for DashboardWidgetNamePath.
 type DashboardWidgetNamePath = DashboardWidgetName
@@ -15626,6 +16611,9 @@ type InheritedResourceSortOrderQuery string
 
 // InheritedResourceTypePath defines model for InheritedResourceTypePath.
 type InheritedResourceTypePath = InheritedResourceType
+
+// InstallationIDHeader defines model for InstallationIDHeader.
+type InstallationIDHeader = openapi_types.UUID
 
 // LimitQuery defines model for LimitQuery.
 type LimitQuery = int32
@@ -15687,6 +16675,12 @@ type ToDateQuery = openapi_types.Date
 // UpdateSandboxQuery defines model for UpdateSandboxQuery.
 type UpdateSandboxQuery = bool
 
+// WorkflowScheduleOperation defines model for WorkflowScheduleOperation.
+type WorkflowScheduleOperation = openapi_types.UUID
+
+// WorkflowScheduleRevision defines model for WorkflowScheduleRevision.
+type WorkflowScheduleRevision = string
+
 // WorkflowScheduleSortByQuery defines model for WorkflowScheduleSortByQuery.
 type WorkflowScheduleSortByQuery string
 
@@ -15722,6 +16716,9 @@ type NotFound = Error
 
 // PayloadTooLarge defines model for PayloadTooLarge.
 type PayloadTooLarge = Error
+
+// ServiceUnavailable defines model for ServiceUnavailable.
+type ServiceUnavailable = Error
 
 // TooManyRequests defines model for TooManyRequests.
 type TooManyRequests = Error
@@ -15759,6 +16756,12 @@ type ListAgentsParamsSortBy string
 // ListAgentsParamsSortOrder defines parameters for ListAgents.
 type ListAgentsParamsSortOrder string
 
+// CreateAgentParams defines parameters for CreateAgent.
+type CreateAgentParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
+}
+
 // ImportMutableSkillsMultipartBody defines parameters for ImportMutableSkills.
 type ImportMutableSkillsMultipartBody struct {
 	Agents []AgentName `json:"agents"`
@@ -15790,6 +16793,15 @@ type PreviewMutableSkillImportParams struct {
 type DeleteAgentParams struct {
 	// CreatedAt Creation time of the Agent selected for deletion.
 	CreatedAt time.Time `form:"created_at" json:"created_at"`
+}
+
+// UpdateAgentParams defines parameters for UpdateAgent.
+type UpdateAgentParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
+
+	// IfMatch Revision the edit was based on. Omit it to edit the current revision.
+	IfMatch *AgentRevision `json:"If-Match,omitempty"`
 }
 
 // StreamBrowserParams defines parameters for StreamBrowser.
@@ -15847,10 +16859,16 @@ type ListAgentDashboardsParams struct {
 type CreateDashboardParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// IdempotencyKey Stable identifier of one call, reused when the call is retried.
+	IdempotencyKey IdempotencyKeyHeader `json:"Idempotency-Key"`
 }
 
 // DeleteDashboardParams defines parameters for DeleteDashboard.
 type DeleteDashboardParams struct {
+	// Revision Definition revision returned by getDashboard.
+	Revision DashboardRevisionQuery `form:"revision" json:"revision"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
 }
@@ -15861,8 +16879,23 @@ type GetDashboardParams struct {
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
 }
 
+// UpdateDashboardParams defines parameters for UpdateDashboard.
+type UpdateDashboardParams struct {
+	// Revision Definition revision returned by getDashboard.
+	Revision DashboardRevisionQuery `form:"revision" json:"revision"`
+
+	// IdempotencyKey Stable identifier of one call, reused when the call is retried.
+	IdempotencyKey IdempotencyKeyHeader `json:"Idempotency-Key"`
+
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+}
+
 // QueryDashboardParams defines parameters for QueryDashboard.
 type QueryDashboardParams struct {
+	// Revision Return data only for this dashboard revision.
+	Revision *openapi_types.UUID `form:"revision,omitempty" json:"revision,omitempty"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
 }
@@ -15878,6 +16911,9 @@ type PublishDashboardDataParams struct {
 
 // ListDashboardTableRowsParams defines parameters for ListDashboardTableRows.
 type ListDashboardTableRowsParams struct {
+	// Revision Return data only for this dashboard revision.
+	Revision *openapi_types.UUID `form:"revision,omitempty" json:"revision,omitempty"`
+
 	// EventTimeAfter Inclusive lower bound for event time.
 	EventTimeAfter *EventTimeAfterQuery `form:"event_time_after,omitempty" json:"event_time_after,omitempty"`
 
@@ -15907,7 +16943,9 @@ type ReadAgentFileParams struct {
 // ReadAgentFileRawParams defines parameters for ReadAgentFileRaw.
 type ReadAgentFileRawParams struct {
 	// Path Path relative to the agent workspace root.
-	Path FilePathQuery `form:"path" json:"path"`
+	Path    FilePathQuery `form:"path" json:"path"`
+	Range   *string       `json:"Range,omitempty"`
+	IfMatch *string       `json:"If-Match,omitempty"`
 }
 
 // WriteAgentFileRawParams defines parameters for WriteAgentFileRaw.
@@ -16076,6 +17114,16 @@ type ListChatSessionsParams struct {
 	IncludeFilterOptions *ChatSessionIncludeFilterOptionsQuery `form:"include_filter_options,omitempty" json:"include_filter_options,omitempty"`
 }
 
+// WatchClustersParams defines parameters for WatchClusters.
+type WatchClustersParams struct {
+	ClusterId *openapi_types.UUID `form:"cluster_id,omitempty" json:"cluster_id,omitempty"`
+}
+
+// SetClusterPlacementJSONBody defines parameters for SetClusterPlacement.
+type SetClusterPlacementJSONBody struct {
+	Enabled bool `json:"enabled"`
+}
+
 // RenameCodingProjectJSONBody defines parameters for RenameCodingProject.
 type RenameCodingProjectJSONBody struct {
 	Name string `json:"name"`
@@ -16163,6 +17211,12 @@ type GetDelegationCatalogParams struct {
 	// IncludeUnavailable Include unhealthy resources when rechecking an existing grant's permissions. New consent must use the healthy catalog.
 	IncludeUnavailable *bool `form:"include_unavailable,omitempty" json:"include_unavailable,omitempty"`
 
+	// RefreshGrantId Restrict a refresh check to the approved Copilot export grant. Requires client_id.
+	RefreshGrantId *string `form:"refresh_grant_id,omitempty" json:"refresh_grant_id,omitempty"`
+
+	// ClientId Registered client that owns the grant being refreshed.
+	ClientId *string `form:"client_id,omitempty" json:"client_id,omitempty"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
 }
@@ -16187,44 +17241,158 @@ type WatchExternalAgentsParams struct {
 
 // ListGuardrailConnectionsParams defines parameters for ListGuardrailConnections.
 type ListGuardrailConnectionsParams struct {
+	// AllowSummary Return dated summaries if the live configuration cannot be read.
+	AllowSummary *bool `form:"allow_summary,omitempty" json:"allow_summary,omitempty"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // CreateGuardrailConnectionParams defines parameters for CreateGuardrailConnection.
 type CreateGuardrailConnectionParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// PrepareGuardrailConnectionCredentialParams defines parameters for PrepareGuardrailConnectionCredential.
+type PrepareGuardrailConnectionCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// GetGuardrailConnectionCredentialParams defines parameters for GetGuardrailConnectionCredential.
+type GetGuardrailConnectionCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// SubmitGuardrailConnectionCredentialParams defines parameters for SubmitGuardrailConnectionCredential.
+type SubmitGuardrailConnectionCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// CancelGuardrailConnectionCredentialParams defines parameters for CancelGuardrailConnectionCredential.
+type CancelGuardrailConnectionCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // DeleteGuardrailConnectionParams defines parameters for DeleteGuardrailConnection.
 type DeleteGuardrailConnectionParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // GetGuardrailConnectionParams defines parameters for GetGuardrailConnection.
 type GetGuardrailConnectionParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // UpdateGuardrailConnectionParams defines parameters for UpdateGuardrailConnection.
 type UpdateGuardrailConnectionParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// PrepareGuardrailConnectionReplacementParams defines parameters for PrepareGuardrailConnectionReplacement.
+type PrepareGuardrailConnectionReplacementParams struct {
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// GetGuardrailConnectionReplacementParams defines parameters for GetGuardrailConnectionReplacement.
+type GetGuardrailConnectionReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// SubmitGuardrailConnectionReplacementParams defines parameters for SubmitGuardrailConnectionReplacement.
+type SubmitGuardrailConnectionReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// CancelGuardrailConnectionReplacementParams defines parameters for CancelGuardrailConnectionReplacement.
+type CancelGuardrailConnectionReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // DiscoverGuardrailConnectionResourcesParams defines parameters for DiscoverGuardrailConnectionResources.
 type DiscoverGuardrailConnectionResourcesParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // GetEffectiveGuardrailsParams defines parameters for GetEffectiveGuardrails.
 type GetEffectiveGuardrailsParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListGuardrailEventsParams defines parameters for ListGuardrailEvents.
@@ -16297,32 +17465,65 @@ type GetGuardrailEventParams struct {
 
 // ListGuardrailPoliciesParams defines parameters for ListGuardrailPolicies.
 type ListGuardrailPoliciesParams struct {
+	// AllowSummary Return dated summaries if the live configuration cannot be read.
+	AllowSummary *bool `form:"allow_summary,omitempty" json:"allow_summary,omitempty"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // CreateGuardrailPolicyParams defines parameters for CreateGuardrailPolicy.
 type CreateGuardrailPolicyParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // DeleteGuardrailPolicyParams defines parameters for DeleteGuardrailPolicy.
 type DeleteGuardrailPolicyParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // GetGuardrailPolicyParams defines parameters for GetGuardrailPolicy.
 type GetGuardrailPolicyParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // UpdateGuardrailPolicyParams defines parameters for UpdateGuardrailPolicy.
 type UpdateGuardrailPolicyParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // GetGuardrailSettingsParams defines parameters for GetGuardrailSettings.
@@ -16349,7 +17550,9 @@ type ListInferencePoolsParams struct {
 
 // CreateInferencePoolParams defines parameters for CreateInferencePool.
 type CreateInferencePoolParams struct {
-	XAgentZWorkspaceID string `json:"X-AgentZ-Workspace-ID"`
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey     ConfigurationOperation `json:"Idempotency-Key"`
+	XAgentZWorkspaceID string                 `json:"X-AgentZ-Workspace-ID"`
 }
 
 // WatchInferencePoolsParams defines parameters for WatchInferencePools.
@@ -16359,7 +17562,12 @@ type WatchInferencePoolsParams struct {
 
 // DeleteInferencePoolParams defines parameters for DeleteInferencePool.
 type DeleteInferencePoolParams struct {
-	XAgentZWorkspaceID string `json:"X-AgentZ-Workspace-ID"`
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch            ConfigurationRevision `json:"If-Match"`
+	XAgentZWorkspaceID string                `json:"X-AgentZ-Workspace-ID"`
 }
 
 // GetInferencePoolParams defines parameters for GetInferencePool.
@@ -16369,7 +17577,9 @@ type GetInferencePoolParams struct {
 
 // UpdateInferencePoolParams defines parameters for UpdateInferencePool.
 type UpdateInferencePoolParams struct {
-	XAgentZWorkspaceID string `json:"X-AgentZ-Workspace-ID"`
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey     ConfigurationOperation `json:"Idempotency-Key"`
+	XAgentZWorkspaceID string                 `json:"X-AgentZ-Workspace-ID"`
 }
 
 // GetInferencePoolUsageParams defines parameters for GetInferencePoolUsage.
@@ -16387,12 +17597,30 @@ type ListInferenceProvidersParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // CreateInferenceProviderParams defines parameters for CreateInferenceProvider.
 type CreateInferenceProviderParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// StartInferenceProviderAuthorizationParams defines parameters for StartInferenceProviderAuthorization.
+type StartInferenceProviderAuthorizationParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListInferenceProviderCatalogParams defines parameters for ListInferenceProviderCatalog.
@@ -16401,6 +17629,9 @@ type ListInferenceProviderCatalogParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListInferenceModelSuggestionsParams defines parameters for ListInferenceModelSuggestions.
@@ -16409,24 +17640,69 @@ type ListInferenceModelSuggestionsParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
-// CreateInferenceProviderOAuthTicketParams defines parameters for CreateInferenceProviderOAuthTicket.
-type CreateInferenceProviderOAuthTicketParams struct {
+// PrepareInferenceProviderCredentialParams defines parameters for PrepareInferenceProviderCredential.
+type PrepareInferenceProviderCredentialParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// GetInferenceProviderCredentialParams defines parameters for GetInferenceProviderCredential.
+type GetInferenceProviderCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// SubmitInferenceProviderCredentialParams defines parameters for SubmitInferenceProviderCredential.
+type SubmitInferenceProviderCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// CancelInferenceProviderCredentialParams defines parameters for CancelInferenceProviderCredential.
+type CancelInferenceProviderCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // WatchInferenceProvidersParams defines parameters for WatchInferenceProviders.
 type WatchInferenceProvidersParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // DeleteInferenceProviderParams defines parameters for DeleteInferenceProvider.
 type DeleteInferenceProviderParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // GetInferenceProviderParams defines parameters for GetInferenceProvider.
@@ -16435,12 +17711,66 @@ type GetInferenceProviderParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // UpdateInferenceProviderParams defines parameters for UpdateInferenceProvider.
 type UpdateInferenceProviderParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// StartInferenceProviderReauthorizationParams defines parameters for StartInferenceProviderReauthorization.
+type StartInferenceProviderReauthorizationParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// PrepareInferenceProviderReplacementParams defines parameters for PrepareInferenceProviderReplacement.
+type PrepareInferenceProviderReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// GetInferenceProviderReplacementParams defines parameters for GetInferenceProviderReplacement.
+type GetInferenceProviderReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// SubmitInferenceProviderReplacementParams defines parameters for SubmitInferenceProviderReplacement.
+type SubmitInferenceProviderReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// CancelInferenceProviderReplacementParams defines parameters for CancelInferenceProviderReplacement.
+type CancelInferenceProviderReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // RefreshInferenceProviderModelsParams defines parameters for RefreshInferenceProviderModels.
@@ -16449,12 +17779,9 @@ type RefreshInferenceProviderModelsParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
-}
 
-// ReauthenticateInferenceProviderOAuthTicketParams defines parameters for ReauthenticateInferenceProviderOAuthTicket.
-type ReauthenticateInferenceProviderOAuthTicketParams struct {
-	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
-	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // GetInferenceProviderUsageParams defines parameters for GetInferenceProviderUsage.
@@ -16463,6 +17790,9 @@ type GetInferenceProviderUsageParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // GetAppMCPGraphParams defines parameters for GetAppMCPGraph.
@@ -16689,6 +18019,9 @@ type ListSpansParams struct {
 
 // ListMCPConnectionsParams defines parameters for ListMCPConnections.
 type ListMCPConnectionsParams struct {
+	// AllowSummary Return dated summaries if the live configuration cannot be read.
+	AllowSummary *bool `form:"allow_summary,omitempty" json:"allow_summary,omitempty"`
+
 	// Limit Maximum number of items to return.
 	Limit *LimitQuery `form:"limit,omitempty" json:"limit,omitempty"`
 
@@ -16703,6 +18036,9 @@ type ListMCPConnectionsParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListMCPConnectionsParamsSortBy defines parameters for ListMCPConnections.
@@ -16713,20 +18049,92 @@ type ListMCPConnectionsParamsSortOrder string
 
 // CreateMCPConnectionParams defines parameters for CreateMCPConnection.
 type CreateMCPConnectionParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// StartMCPConnectionAuthorizationParams defines parameters for StartMCPConnectionAuthorization.
+type StartMCPConnectionAuthorizationParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// DiscoverMCPConnectionAuthorizationParams defines parameters for DiscoverMCPConnectionAuthorization.
+type DiscoverMCPConnectionAuthorizationParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// PrepareMCPConnectionCredentialParams defines parameters for PrepareMCPConnectionCredential.
+type PrepareMCPConnectionCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// GetMCPConnectionCredentialParams defines parameters for GetMCPConnectionCredential.
+type GetMCPConnectionCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// SubmitMCPConnectionCredentialParams defines parameters for SubmitMCPConnectionCredential.
+type SubmitMCPConnectionCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// CancelMCPConnectionCredentialParams defines parameters for CancelMCPConnectionCredential.
+type CancelMCPConnectionCredentialParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // WatchMCPConnectionsParams defines parameters for WatchMCPConnections.
 type WatchMCPConnectionsParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // DeleteMCPConnectionParams defines parameters for DeleteMCPConnection.
 type DeleteMCPConnectionParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // GetMCPConnectionParams defines parameters for GetMCPConnection.
@@ -16735,18 +18143,74 @@ type GetMCPConnectionParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// StartMCPConnectionReauthorizationParams defines parameters for StartMCPConnectionReauthorization.
+type StartMCPConnectionReauthorizationParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// PrepareMCPConnectionReplacementParams defines parameters for PrepareMCPConnectionReplacement.
+type PrepareMCPConnectionReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// GetMCPConnectionReplacementParams defines parameters for GetMCPConnectionReplacement.
+type GetMCPConnectionReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// SubmitMCPConnectionReplacementParams defines parameters for SubmitMCPConnectionReplacement.
+type SubmitMCPConnectionReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+}
+
+// CancelMCPConnectionReplacementParams defines parameters for CancelMCPConnectionReplacement.
+type CancelMCPConnectionReplacementParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ReauthenticateMCPConnectionJSONBody defines parameters for ReauthenticateMCPConnection.
 type ReauthenticateMCPConnectionJSONBody struct {
-	Credentials     MCPConnectionCredentials `json:"credentials"`
-	ResourceVersion string                   `json:"resource_version"`
+	Credentials MCPConnectionCredentials `json:"credentials"`
 }
 
 // ReauthenticateMCPConnectionParams defines parameters for ReauthenticateMCPConnection.
 type ReauthenticateMCPConnectionParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // DebugLocationEvictParams defines parameters for DebugLocationEvict.
@@ -17165,6 +18629,9 @@ type SessionViewJSONBody struct {
 
 // ListSandboxesParams defines parameters for ListSandboxes.
 type ListSandboxesParams struct {
+	// AllowSummary Return dated summaries if the live configuration cannot be read.
+	AllowSummary *bool `form:"allow_summary,omitempty" json:"allow_summary,omitempty"`
+
 	// Limit Maximum number of items to return.
 	Limit *LimitQuery `form:"limit,omitempty" json:"limit,omitempty"`
 
@@ -17179,6 +18646,9 @@ type ListSandboxesParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListSandboxesParamsSortBy defines parameters for ListSandboxes.
@@ -17189,20 +18659,44 @@ type ListSandboxesParamsSortOrder string
 
 // CreateSandboxParams defines parameters for CreateSandbox.
 type CreateSandboxParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // DeleteSandboxParams defines parameters for DeleteSandbox.
 type DeleteSandboxParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // UpdateSandboxParams defines parameters for UpdateSandbox.
 type UpdateSandboxParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey ConfigurationOperation `json:"Idempotency-Key"`
+
+	// IfMatch Exact revision from the original live configuration, including quotes.
+	IfMatch ConfigurationRevision `json:"If-Match"`
+
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListSecretsParams defines parameters for ListSecrets.
@@ -17236,6 +18730,12 @@ type PutSecretParams struct {
 type DeleteImmutableSkillsParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
 }
 
 // ListSkillsParams defines parameters for ListSkills.
@@ -17257,6 +18757,9 @@ type ListSkillsParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListSkillsParamsSortBy defines parameters for ListSkills.
@@ -17269,12 +18772,21 @@ type ListSkillsParamsSortOrder string
 type CreateSkillParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
 }
 
 // ExportImmutableSkillsParams defines parameters for ExportImmutableSkills.
 type ExportImmutableSkillsParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ImportImmutableSkillsMultipartBody defines parameters for ImportImmutableSkills.
@@ -17291,6 +18803,12 @@ type ImportImmutableSkillsMultipartBody struct {
 type ImportImmutableSkillsParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
 }
 
 // PreviewImmutableSkillImportMultipartBody defines parameters for PreviewImmutableSkillImport.
@@ -17302,10 +18820,16 @@ type PreviewImmutableSkillImportMultipartBody struct {
 type PreviewImmutableSkillImportParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListImmutableSkillSummariesParams defines parameters for ListImmutableSkillSummaries.
 type ListImmutableSkillSummariesParams struct {
+	// AllowSummary Return dated summaries if the live configuration cannot be read.
+	AllowSummary *bool `form:"allow_summary,omitempty" json:"allow_summary,omitempty"`
+
 	// AgentName Optional Agent name.
 	AgentName *AgentNameQueryOptional `form:"agent_name,omitempty" json:"agent_name,omitempty"`
 
@@ -17323,6 +18847,9 @@ type ListImmutableSkillSummariesParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListImmutableSkillSummariesParamsSortBy defines parameters for ListImmutableSkillSummaries.
@@ -17335,12 +18862,30 @@ type ListImmutableSkillSummariesParamsSortOrder string
 type DeleteSkillParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
+
+	// IfMatch Revision the edit was based on. Omit it to edit the current revision.
+	IfMatch *AgentRevision `json:"If-Match,omitempty"`
 }
 
 // UpdateSkillParams defines parameters for UpdateSkill.
 type UpdateSkillParams struct {
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
+
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
+
+	// IfMatch Revision the edit was based on. Omit it to edit the current revision.
+	IfMatch *AgentRevision `json:"If-Match,omitempty"`
 }
 
 // GetSkillReferencesParams defines parameters for GetSkillReferences.
@@ -17349,6 +18894,9 @@ type GetSkillReferencesParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListImmutableSkillVersionsParams defines parameters for ListImmutableSkillVersions.
@@ -17357,12 +18905,27 @@ type ListImmutableSkillVersionsParams struct {
 
 	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
 	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
+
+	// XAgentZInstallationID Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+	XAgentZInstallationID *InstallationIDHeader `json:"X-AgentZ-Installation-ID,omitempty"`
 }
 
 // ListWorkspaceWorkflowsParams defines parameters for ListWorkspaceWorkflows.
 type ListWorkspaceWorkflowsParams struct {
 	// AgentName Optional Agent name.
 	AgentName *AgentNameQueryOptional `form:"agent_name,omitempty" json:"agent_name,omitempty"`
+}
+
+// DeleteWorkflowsParams defines parameters for DeleteWorkflows.
+type DeleteWorkflowsParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
+}
+
+// CreateWorkflowParams defines parameters for CreateWorkflow.
+type CreateWorkflowParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save.
+	IdempotencyKey *AgentOperation `json:"Idempotency-Key,omitempty"`
 }
 
 // ListAgentWorkflowSchedulesParams defines parameters for ListAgentWorkflowSchedules.
@@ -17441,6 +19004,9 @@ type ListWorkflowRunsParams struct {
 type StartWorkflowRunParams struct {
 	// IdempotencyKey Stable identifier of one call, reused when the call is retried.
 	IdempotencyKey IdempotencyKeyHeader `json:"Idempotency-Key"`
+
+	// XAgentZInputID Gateway-assigned input that initiated this chat operation.
+	XAgentZInputID *StepInputHeader `json:"X-AgentZ-Input-ID,omitempty"`
 }
 
 // PatchWorkflowRunNodeStatusParams defines parameters for PatchWorkflowRunNodeStatus.
@@ -17476,6 +19042,27 @@ type ListWorkflowSchedulesParamsSortBy string
 // ListWorkflowSchedulesParamsSortOrder defines parameters for ListWorkflowSchedules.
 type ListWorkflowSchedulesParamsSortOrder string
 
+// CreateWorkflowScheduleParams defines parameters for CreateWorkflowSchedule.
+type CreateWorkflowScheduleParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+	IdempotencyKey *WorkflowScheduleOperation `json:"Idempotency-Key,omitempty"`
+}
+
+// UpdateWorkflowScheduleParams defines parameters for UpdateWorkflowSchedule.
+type UpdateWorkflowScheduleParams struct {
+	// IdempotencyKey Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+	IdempotencyKey *WorkflowScheduleOperation `json:"Idempotency-Key,omitempty"`
+
+	// IfMatch The schedule's `revision` the edit was based on. Omit it to edit the current revision. Applies to schedules on customer clusters.
+	IfMatch *WorkflowScheduleRevision `json:"If-Match,omitempty"`
+}
+
+// CreateWorkflowRunParams defines parameters for CreateWorkflowRun.
+type CreateWorkflowRunParams struct {
+	// IdempotencyKey Stable identifier of one call, reused when the call is retried.
+	IdempotencyKey *string `json:"Idempotency-Key,omitempty"`
+}
+
 // InvokeWorkflowWebhookParams defines parameters for InvokeWorkflowWebhook.
 type InvokeWorkflowWebhookParams struct {
 	// TimeoutSeconds Timeout for the created WorkflowRun, in seconds. 0 means no timeout.
@@ -17492,6 +19079,12 @@ type ListWorkspacesParams struct {
 
 	// PageToken Opaque pagination token from a previous response.
 	PageToken *PageTokenQuery `form:"page_token,omitempty" json:"page_token,omitempty"`
+}
+
+// WatchWorkspaceHealthParams defines parameters for WatchWorkspaceHealth.
+type WatchWorkspaceHealthParams struct {
+	// XAgentZWorkspaceID Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+	XAgentZWorkspaceID *WorkspaceIDHeader `json:"X-AgentZ-Workspace-ID,omitempty"`
 }
 
 // ListWorkspaceInheritedResourcesParams defines parameters for ListWorkspaceInheritedResources.
@@ -17532,6 +19125,9 @@ type UploadBrowserFileMultipartRequestBody UploadBrowserFileMultipartBody
 
 // CreateDashboardJSONRequestBody defines body for CreateDashboard for application/json ContentType.
 type CreateDashboardJSONRequestBody = CreateDashboardRequest
+
+// UpdateDashboardJSONRequestBody defines body for UpdateDashboard for application/json ContentType.
+type UpdateDashboardJSONRequestBody = CreateDashboardRequest
 
 // QueryDashboardJSONRequestBody defines body for QueryDashboard for application/json ContentType.
 type QueryDashboardJSONRequestBody = QueryDashboardRequest
@@ -17584,6 +19180,12 @@ type CreateAgentToolJSONRequestBody = WriteAgentToolRequest
 // UpdateAgentToolJSONRequestBody defines body for UpdateAgentTool for application/json ContentType.
 type UpdateAgentToolJSONRequestBody = WriteAgentToolRequest
 
+// CompleteAuthorizationJSONRequestBody defines body for CompleteAuthorization for application/json ContentType.
+type CompleteAuthorizationJSONRequestBody = CompleteAuthorizationRequest
+
+// SubmitAuthorizationClientJSONRequestBody defines body for SubmitAuthorizationClient for application/json ContentType.
+type SubmitAuthorizationClientJSONRequestBody = SubmitCredentialRequest
+
 // UpdateChatSessionPreferenceJSONRequestBody defines body for UpdateChatSessionPreference for application/json ContentType.
 type UpdateChatSessionPreferenceJSONRequestBody = ChatSessionPreference
 
@@ -17595,6 +19197,15 @@ type SubmitChatInputJSONRequestBody = ChatInputRequest
 
 // UpdateChatInputJSONRequestBody defines body for UpdateChatInput for application/json ContentType.
 type UpdateChatInputJSONRequestBody = ChatInputUpdate
+
+// ApproveClusterEncryptionKeyJSONRequestBody defines body for ApproveClusterEncryptionKey for application/json ContentType.
+type ApproveClusterEncryptionKeyJSONRequestBody = ClusterEncryptionKeyRequest
+
+// ReplaceClusterEncryptionKeyJSONRequestBody defines body for ReplaceClusterEncryptionKey for application/json ContentType.
+type ReplaceClusterEncryptionKeyJSONRequestBody = ClusterEncryptionKeyRequest
+
+// SetClusterPlacementJSONRequestBody defines body for SetClusterPlacement for application/json ContentType.
+type SetClusterPlacementJSONRequestBody SetClusterPlacementJSONBody
 
 // SuggestCodingTextJSONRequestBody defines body for SuggestCodingText for application/json ContentType.
 type SuggestCodingTextJSONRequestBody = CodingTextRequest
@@ -17632,8 +19243,20 @@ type ListEventTrailEventsJSONRequestBody = ListEventTrailEventsRequest
 // CreateGuardrailConnectionJSONRequestBody defines body for CreateGuardrailConnection for application/json ContentType.
 type CreateGuardrailConnectionJSONRequestBody = GuardrailConnectionInput
 
+// PrepareGuardrailConnectionCredentialJSONRequestBody defines body for PrepareGuardrailConnectionCredential for application/json ContentType.
+type PrepareGuardrailConnectionCredentialJSONRequestBody = PrepareGuardrailConnectionCredentialRequest
+
+// SubmitGuardrailConnectionCredentialJSONRequestBody defines body for SubmitGuardrailConnectionCredential for application/json ContentType.
+type SubmitGuardrailConnectionCredentialJSONRequestBody = SubmitCredentialRequest
+
 // UpdateGuardrailConnectionJSONRequestBody defines body for UpdateGuardrailConnection for application/json ContentType.
 type UpdateGuardrailConnectionJSONRequestBody = GuardrailConnectionInput
+
+// PrepareGuardrailConnectionReplacementJSONRequestBody defines body for PrepareGuardrailConnectionReplacement for application/json ContentType.
+type PrepareGuardrailConnectionReplacementJSONRequestBody = PrepareGuardrailConnectionCredentialRequest
+
+// SubmitGuardrailConnectionReplacementJSONRequestBody defines body for SubmitGuardrailConnectionReplacement for application/json ContentType.
+type SubmitGuardrailConnectionReplacementJSONRequestBody = SubmitCredentialRequest
 
 // DiscoverGuardrailConnectionResourcesJSONRequestBody defines body for DiscoverGuardrailConnectionResources for application/json ContentType.
 type DiscoverGuardrailConnectionResourcesJSONRequestBody = GuardrailResourceDiscoveryInput
@@ -17662,8 +19285,14 @@ type UpdateInferencePoolJSONRequestBody = UpdateInferencePoolRequest
 // CreateInferenceProviderJSONRequestBody defines body for CreateInferenceProvider for application/json ContentType.
 type CreateInferenceProviderJSONRequestBody = CreateInferenceProviderRequest
 
-// CreateInferenceProviderOAuthTicketJSONRequestBody defines body for CreateInferenceProviderOAuthTicket for application/json ContentType.
-type CreateInferenceProviderOAuthTicketJSONRequestBody = CreateInferenceProviderOAuthTicketRequest
+// StartInferenceProviderAuthorizationJSONRequestBody defines body for StartInferenceProviderAuthorization for application/json ContentType.
+type StartInferenceProviderAuthorizationJSONRequestBody = StartInferenceProviderAuthorizationRequest
+
+// PrepareInferenceProviderCredentialJSONRequestBody defines body for PrepareInferenceProviderCredential for application/json ContentType.
+type PrepareInferenceProviderCredentialJSONRequestBody = PrepareInferenceProviderCredentialRequest
+
+// SubmitInferenceProviderCredentialJSONRequestBody defines body for SubmitInferenceProviderCredential for application/json ContentType.
+type SubmitInferenceProviderCredentialJSONRequestBody = SubmitCredentialRequest
 
 // WatchInferenceProvidersJSONRequestBody defines body for WatchInferenceProviders for application/json ContentType.
 type WatchInferenceProvidersJSONRequestBody = WatchInferenceProvidersRequest
@@ -17671,14 +19300,41 @@ type WatchInferenceProvidersJSONRequestBody = WatchInferenceProvidersRequest
 // UpdateInferenceProviderJSONRequestBody defines body for UpdateInferenceProvider for application/json ContentType.
 type UpdateInferenceProviderJSONRequestBody = UpdateInferenceProviderRequest
 
-// ReauthenticateInferenceProviderOAuthTicketJSONRequestBody defines body for ReauthenticateInferenceProviderOAuthTicket for application/json ContentType.
-type ReauthenticateInferenceProviderOAuthTicketJSONRequestBody = CreateInferenceProviderOAuthTicketRequest
+// StartInferenceProviderReauthorizationJSONRequestBody defines body for StartInferenceProviderReauthorization for application/json ContentType.
+type StartInferenceProviderReauthorizationJSONRequestBody = StartInferenceProviderReauthorizationRequest
+
+// PrepareInferenceProviderReplacementJSONRequestBody defines body for PrepareInferenceProviderReplacement for application/json ContentType.
+type PrepareInferenceProviderReplacementJSONRequestBody = PrepareInferenceProviderCredentialRequest
+
+// SubmitInferenceProviderReplacementJSONRequestBody defines body for SubmitInferenceProviderReplacement for application/json ContentType.
+type SubmitInferenceProviderReplacementJSONRequestBody = SubmitCredentialRequest
 
 // CreateMCPConnectionJSONRequestBody defines body for CreateMCPConnection for application/json ContentType.
 type CreateMCPConnectionJSONRequestBody = CreateMCPConnectionRequest
 
+// StartMCPConnectionAuthorizationJSONRequestBody defines body for StartMCPConnectionAuthorization for application/json ContentType.
+type StartMCPConnectionAuthorizationJSONRequestBody = StartMCPConnectionAuthorizationRequest
+
+// DiscoverMCPConnectionAuthorizationJSONRequestBody defines body for DiscoverMCPConnectionAuthorization for application/json ContentType.
+type DiscoverMCPConnectionAuthorizationJSONRequestBody = DiscoverAuthorizationRequest
+
+// PrepareMCPConnectionCredentialJSONRequestBody defines body for PrepareMCPConnectionCredential for application/json ContentType.
+type PrepareMCPConnectionCredentialJSONRequestBody = PrepareMCPConnectionCredentialRequest
+
+// SubmitMCPConnectionCredentialJSONRequestBody defines body for SubmitMCPConnectionCredential for application/json ContentType.
+type SubmitMCPConnectionCredentialJSONRequestBody = SubmitCredentialRequest
+
 // WatchMCPConnectionsJSONRequestBody defines body for WatchMCPConnections for application/json ContentType.
 type WatchMCPConnectionsJSONRequestBody = WatchMCPConnectionsRequest
+
+// StartMCPConnectionReauthorizationJSONRequestBody defines body for StartMCPConnectionReauthorization for application/json ContentType.
+type StartMCPConnectionReauthorizationJSONRequestBody = StartMCPConnectionReauthorizationRequest
+
+// PrepareMCPConnectionReplacementJSONRequestBody defines body for PrepareMCPConnectionReplacement for application/json ContentType.
+type PrepareMCPConnectionReplacementJSONRequestBody = PrepareMCPConnectionReplacementRequest
+
+// SubmitMCPConnectionReplacementJSONRequestBody defines body for SubmitMCPConnectionReplacement for application/json ContentType.
+type SubmitMCPConnectionReplacementJSONRequestBody = SubmitCredentialRequest
 
 // ReauthenticateMCPConnectionJSONRequestBody defines body for ReauthenticateMCPConnection for application/json ContentType.
 type ReauthenticateMCPConnectionJSONRequestBody ReauthenticateMCPConnectionJSONBody
@@ -17769,6 +19425,18 @@ type UpdateSandboxJSONRequestBody = UpdateSandboxRequest
 
 // PutSecretJSONRequestBody defines body for PutSecret for application/json ContentType.
 type PutSecretJSONRequestBody = CreateSecretRequest
+
+// StartSecretAuthorizationJSONRequestBody defines body for StartSecretAuthorization for application/json ContentType.
+type StartSecretAuthorizationJSONRequestBody = StartSecretAuthorizationRequest
+
+// DiscoverSecretAuthorizationJSONRequestBody defines body for DiscoverSecretAuthorization for application/json ContentType.
+type DiscoverSecretAuthorizationJSONRequestBody = DiscoverAuthorizationRequest
+
+// PrepareSecretCredentialJSONRequestBody defines body for PrepareSecretCredential for application/json ContentType.
+type PrepareSecretCredentialJSONRequestBody = PrepareSecretCredentialRequest
+
+// SubmitSecretCredentialJSONRequestBody defines body for SubmitSecretCredential for application/json ContentType.
+type SubmitSecretCredentialJSONRequestBody = SubmitCredentialRequest
 
 // DeleteSecretJSONRequestBody defines body for DeleteSecret for application/json ContentType.
 type DeleteSecretJSONRequestBody = DeleteSecretsRequest
@@ -18258,6 +19926,13 @@ func (t InferenceProvider) MarshalJSON() ([]byte, error) {
 		return nil, fmt.Errorf("error marshaling 'created_by': %w", err)
 	}
 
+	if t.Credential != nil {
+		object["credential"], err = json.Marshal(t.Credential)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'credential': %w", err)
+		}
+	}
+
 	object["display_name"], err = json.Marshal(t.DisplayName)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling 'display_name': %w", err)
@@ -18364,6 +20039,13 @@ func (t *InferenceProvider) UnmarshalJSON(b []byte) error {
 		err = json.Unmarshal(raw, &t.CreatedBy)
 		if err != nil {
 			return fmt.Errorf("error reading 'created_by': %w", err)
+		}
+	}
+
+	if raw, found := object["credential"]; found {
+		err = json.Unmarshal(raw, &t.Credential)
+		if err != nil {
+			return fmt.Errorf("error reading 'credential': %w", err)
 		}
 	}
 

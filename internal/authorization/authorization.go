@@ -118,11 +118,6 @@ const (
 	OperationListInferenceModelSuggestions Operation = "listInferenceModelSuggestions"
 	// OperationCreateInferenceProvider creates an Inference Provider resource.
 	OperationCreateInferenceProvider Operation = "createInferenceProvider"
-	// OperationCreateInferenceProviderOAuthTicket creates Provider credentials.
-	OperationCreateInferenceProviderOAuthTicket Operation = "createInferenceProviderOAuthTicket"
-	// OperationReauthenticateInferenceProviderOAuthTicket authorizes
-	// subscription replacement sign-in.
-	OperationReauthenticateInferenceProviderOAuthTicket Operation = "reauthenticateInferenceProviderOAuthTicket"
 	// OperationUpdateInferenceProvider modifies an Inference Provider resource.
 	OperationUpdateInferenceProvider Operation = "updateInferenceProvider"
 	// OperationDeleteInferenceProvider deletes an Inference Provider resource.
@@ -577,9 +572,9 @@ func (o Operation) Permission() (gatewaydb.PermissionResource, gatewaydb.Permiss
 		OperationListInferenceProviderCatalog,
 		OperationListInferenceModelSuggestions:
 		return gatewaydb.PermissionResourceInferenceProvider, gatewaydb.PermissionActionRead, true
-	case OperationCreateInferenceProvider, OperationCreateInferenceProviderOAuthTicket:
+	case OperationCreateInferenceProvider:
 		return gatewaydb.PermissionResourceInferenceProvider, gatewaydb.PermissionActionCreate, true
-	case OperationUpdateInferenceProvider, OperationReauthenticateInferenceProviderOAuthTicket:
+	case OperationUpdateInferenceProvider:
 		return gatewaydb.PermissionResourceInferenceProvider, gatewaydb.PermissionActionModify, true
 	case OperationDeleteInferenceProvider:
 		return gatewaydb.PermissionResourceInferenceProvider, gatewaydb.PermissionActionDelete, true

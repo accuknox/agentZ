@@ -99,19 +99,6 @@ WHERE event.id = sqlc.arg(id)
   AND (sqlc.arg(workspace_id)::text = '' OR event.workspace_id = sqlc.arg(workspace_id))
   AND event.expires_at > now() AND request.expires_at > now();
 
--- name: GatewayGetClientGuardrails :one
-SELECT access.workspace_id, access.policies FROM guardrail_client_access access
-JOIN external_agents agent ON agent.client_id = access.client_id
-  AND agent.organization_id = access.organization_id
-  AND agent.workspace_id = access.workspace_id
-WHERE access.organization_id = sqlc.arg(organization_id)
-  AND access.workspace_id = sqlc.arg(workspace_id)
-  AND access.client_id = sqlc.arg(client_id)
-UNION ALL
-SELECT '', app.policies FROM application_guardrails app
-JOIN oauth_clients client ON client.client_id = app.client_id
-WHERE client.reference_id = sqlc.arg(organization_id) AND app.client_id = sqlc.arg(client_id);
-
 -- name: GatewayListExternalAgentGuardrails :many
 SELECT access.client_id, access.policies FROM guardrail_client_access access
 JOIN external_agents agent ON agent.client_id = access.client_id
@@ -135,6 +122,7 @@ JOIN workspaces ON workspaces.id = access.workspace_id
   AND workspaces.organization_id = access.organization_id
 WHERE access.organization_id = sqlc.arg(organization_id)
   AND workspaces.deleted_at IS NULL
+  AND coalesce(workspaces.installation_id::text, '') = @installation_id::text
 UNION ALL
 SELECT integration.workspace_id, integration.policies
 FROM copilot_studio_integrations integration
@@ -142,10 +130,12 @@ JOIN workspaces ON workspaces.id = integration.workspace_id
   AND workspaces.organization_id = integration.organization_id
 WHERE integration.organization_id = sqlc.arg(organization_id)
   AND workspaces.deleted_at IS NULL
+  AND coalesce(workspaces.installation_id::text, '') = @installation_id::text
 UNION ALL
 SELECT '', app.policies FROM application_guardrails app
 JOIN oauth_clients client ON client.client_id = app.client_id
 WHERE client.reference_id = sqlc.arg(organization_id)
+  AND coalesce(app.installation_id::text, '') = @installation_id::text
 ORDER BY workspace_id;
 
 -- name: GatewayGetAPIKeyByHash :one
@@ -160,19 +150,78 @@ WHERE key = sqlc.arg(key)
   );
 
 -- name: GatewayCreateAgent :one
-INSERT INTO agents(tenant_namespace, agent_name)
-VALUES (@tenant_namespace, @agent_name)
+INSERT INTO agents(tenant_namespace, agent_name, resource_id, observation, observed_at)
+SELECT @tenant_namespace, @agent_name, @resource_id, @observation, now()
+FROM (SELECT 1) AS reservation
+LEFT JOIN workspaces w ON w.namespace = @tenant_namespace
+LEFT JOIN LATERAL (SELECT pg_notify('agentz_cluster_health', w.installation_id::text || '/dependencies')
+                   WHERE w.installation_id IS NOT NULL) AS notified ON true
 RETURNING *;
 
--- name: GatewaySetAgentUID :exec
-UPDATE agents SET kubernetes_uid = @uid
-WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name;
+-- name: GatewayBindAgent :one
+-- Confirms a saved agent. Only its own reservation can bind it.
+UPDATE agents SET kubernetes_uid = @uid::text, updated_at = now(), observation = @observation, observed_at = now()
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  AND resource_id = @resource_id AND kubernetes_uid IN ('', @uid::text) AND deleting_at IS NULL
+RETURNING *;
+
+-- name: GatewayLockAgentQuota :one
+-- Serialize reservations without blocking organization foreign keys in
+-- transactions that already hold the workspace lock.
+SELECT id FROM organizations WHERE id = @organization_id FOR NO KEY UPDATE;
+
+-- name: GatewayAgentSlots :one
+-- Every row holds a slot, from its reservation until its removal is confirmed.
+SELECT count(a.agent_name)::bigint AS used,
+  COALESCE((
+    SELECT (c.capacity->'agents'->'slots'->>'limit')::bigint
+    FROM cluster_connections c WHERE c.installation_id = @installation_id
+  ), 0)::bigint AS slot_limit
+FROM workspaces w JOIN agents a ON a.tenant_namespace = w.namespace
+WHERE w.installation_id = @installation_id;
+
+-- name: GatewayReleaseAgent :exec
+-- Undoes a reservation whose agent was refused before it became active.
+WITH released AS (
+  DELETE FROM agents a
+  WHERE a.tenant_namespace = sqlc.arg(tenant_namespace) AND a.agent_name = sqlc.arg(agent_name)
+    AND resource_id = sqlc.arg(resource_id) AND kubernetes_uid = '' AND deleting_at IS NULL
+  RETURNING a.agent_name, (SELECT pg_notify('agentz_cluster_health', w.installation_id::text || '/dependencies') FROM workspaces w WHERE w.namespace = a.tenant_namespace AND w.installation_id IS NOT NULL)
+)
+DELETE FROM agent_owners o USING released
+WHERE o.organization_id = sqlc.arg(organization_id) AND o.workspace_id = sqlc.arg(workspace_id) AND o.agent_name = released.agent_name;
+
+-- name: GatewayObserveAgents :exec
+-- An older read never replaces a newer one. An unchanged agent is confirmed
+-- twice a minute at most.
+UPDATE agents a SET observation = o.observation::jsonb, observed_at = sqlc.arg(observed_at)::timestamptz
+FROM (
+  SELECT unnest(sqlc.arg(uids)::text[]) AS uid, unnest(sqlc.arg(observations)::text[]) AS observation
+) o
+WHERE a.tenant_namespace = sqlc.arg(tenant_namespace) AND a.kubernetes_uid = o.uid
+  AND (a.observed_at IS NULL OR a.observed_at < sqlc.arg(observed_at)::timestamptz)
+  AND (a.observation IS DISTINCT FROM o.observation::jsonb OR a.observed_at < sqlc.arg(observed_at)::timestamptz - interval '30 seconds');
+
+-- name: GatewayRejectAgentChanges :exec
+UPDATE configuration_changes SET outcome = 'rejected', confirmed_at = clock_timestamp()
+WHERE organization_id = @organization_id AND workspace_id = @workspace_id
+  AND kind = 'Agent' AND name = @name AND outcome = 'pending'
+RETURNING pg_notify('agentz_cluster_health', installation_id::text || '/dependencies');
+
+-- name: GatewayGetNamespaceWorkspace :one
+SELECT * FROM workspaces WHERE namespace = @namespace;
+
+-- name: GatewayPlacedAgentWorkspaces :many
+SELECT * FROM workspaces w
+WHERE w.installation_id IS NOT NULL AND w.deleted_at IS NULL AND w.state = 'ready' AND w.worker_uid IS NOT NULL
+  AND EXISTS (SELECT 1 FROM agents a WHERE a.tenant_namespace = w.namespace AND a.deleting_at IS NULL)
+ORDER BY w.id;
 
 -- name: GatewayGetAgentForDeletion :one
 SELECT * FROM agents WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name;
 
 -- name: GatewayLockAgentDeletion :one
-SELECT sqlc.embed(a), w.id AS workspace_id, w.organization_id
+SELECT sqlc.embed(a), w.id AS workspace_id, w.organization_id, w.installation_id
 FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
 WHERE a.tenant_namespace = @tenant_namespace AND a.agent_name = @agent_name
   AND a.created_at = @created_at
@@ -191,19 +240,14 @@ SELECT pg_notify('agentz_stream_authorization', '') FROM marked;
 SELECT tenant_namespace, agent_name, deletion_job_id, deleting_at FROM agents
 WHERE deleting_at < now() - interval '15 minutes';
 
--- name: GatewayTouchAgent :one
-UPDATE agents
-SET updated_at = sqlc.arg(updated_at)
-WHERE tenant_namespace = sqlc.arg(tenant_namespace)
-  AND agent_name = sqlc.arg(agent_name)
-  AND deleting_at IS NULL
-RETURNING *;
-
 -- name: GatewayNotifyChatSessionPolicy :exec
 SELECT pg_notify('agentz_chat_sessions', '');
 
 -- name: GatewayAgentNamespaces :many
-SELECT DISTINCT tenant_namespace FROM agents;
+SELECT DISTINCT a.tenant_namespace FROM agents a
+WHERE NOT EXISTS (
+  SELECT 1 FROM workspaces w WHERE w.namespace = a.tenant_namespace AND w.installation_id IS NOT NULL
+);
 
 -- name: GatewayLockAgentRow :one
 SELECT agent_name FROM agents
@@ -213,7 +257,8 @@ FOR UPDATE;
 -- name: GatewayDeleteAgent :exec
 DELETE FROM agents
 WHERE tenant_namespace = $1
-  AND agent_name = $2;
+  AND agent_name = $2
+RETURNING (SELECT pg_notify('agentz_cluster_health', w.installation_id::text || '/dependencies') FROM workspaces w WHERE w.namespace = agents.tenant_namespace AND w.installation_id IS NOT NULL);
 
 -- name: GatewaySetPurgeLockTimeout :exec
 SET LOCAL lock_timeout = '250ms';
@@ -360,7 +405,7 @@ SELECT (EXISTS (SELECT FROM inputs)
     OR EXISTS (SELECT FROM shares))::boolean;
 
 -- name: GatewayListCleanupAgents :many
-SELECT agent_name, (deleting_at IS NOT NULL)::boolean AS deleting
+SELECT agent_name, kubernetes_uid, created_at, (deleting_at IS NOT NULL)::boolean AS deleting
 FROM agents WHERE tenant_namespace = $1
 ORDER BY agent_name;
 
@@ -414,7 +459,7 @@ ON CONFLICT (workspace_id, agent_name, session_id) DO UPDATE SET
     EXCLUDED.source_updated_at
   ),
   updated_at = NOW()
-WHERE ROW(
+WHERE NOT chat_sessions.deleting AND ROW(
   chat_sessions.parent_session_id,
   chat_sessions.title,
   chat_sessions.source_created_at,
@@ -503,10 +548,12 @@ GROUP BY changed.workspace_id, project.owner_id;
 
 -- name: GatewayUnconfirmedRunningAgents :many
 -- Agents with a turn the mirror has shown running since before stale_before.
-SELECT DISTINCT s.workspace_id, s.agent_name, w.namespace
+SELECT s.workspace_id, s.agent_name, w.namespace, w.organization_id, w.installation_id, w.worker_uid,
+  array_agg(s.session_id ORDER BY s.updated_at)::text[] AS sessions
 FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
 JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name
-WHERE a.deleting_at IS NULL AND s.status <> 'idle' AND s.updated_at < @stale_before;
+WHERE a.deleting_at IS NULL AND NOT s.deleting AND s.status <> 'idle' AND s.updated_at < @stale_before
+GROUP BY s.workspace_id, s.agent_name, w.namespace, w.organization_id, w.installation_id, w.worker_uid;
 
 -- name: GatewayMarkChatSessionBusy :exec
 -- A turn the gateway starts shows in the mirror without a status reader, so
@@ -1196,6 +1243,17 @@ ORDER BY
   range_rows.tool_name ASC;
 
 -- name: GatewayListSpans :many
+WITH prompt AS (
+  SELECT first.id FROM observer_trace_spans first
+  WHERE sqlc.arg(include_recording)::bool
+    AND first.tenant_namespace = sqlc.arg(tenant_namespace)
+    AND first.agent_name = sqlc.arg(agent_name)
+    AND first.session_id = sqlc.arg(session_id)
+    AND first.trace_id = sqlc.arg(trace_id)
+    AND first.span_class = 'llm'
+  ORDER BY first.start_time, first.id
+  LIMIT 1
+)
 SELECT
   sp.id,
   sp.agent_name,
@@ -1222,16 +1280,11 @@ SELECT
   sp.cost_usd,
   sp.llm_finish_reason,
   sp.ingested_at,
-  CASE WHEN sqlc.arg(include_recording)::bool AND sp.id = (
-    SELECT first.id FROM observer_trace_spans first
-    WHERE first.tenant_namespace = sqlc.arg(tenant_namespace)
-      AND first.agent_name = sqlc.arg(agent_name)
-      AND first.session_id = sqlc.arg(session_id)
-      AND first.trace_id = sqlc.arg(trace_id)
-      AND first.span_class = 'llm'
-    ORDER BY first.start_time, first.id
-    LIMIT 1
-  ) THEN COALESCE(p.input_messages, 'null'::jsonb)::text
+  sp.installation_id,
+  sp.detail_expires_at,
+  COALESCE(sp.id = (SELECT id FROM prompt), false)::bool AS records_prompt,
+  CASE WHEN sp.id = (SELECT id FROM prompt)
+    THEN COALESCE(p.input_messages, 'null'::jsonb)::text
     ELSE 'null' END::text AS input_messages,
   CASE WHEN sqlc.arg(include_recording)::bool
     THEN COALESCE(p.output_messages, 'null'::jsonb)::text
@@ -1299,7 +1352,9 @@ WITH span_row AS (
     cached_write_tokens,
     cost_usd,
     llm_finish_reason,
-    ingested_at
+    ingested_at,
+    installation_id,
+    detail_expires_at
   FROM observer_trace_spans sp
   WHERE sp.tenant_namespace = sqlc.arg(tenant_namespace)
     AND sp.agent_name = sqlc.arg(agent_name)
@@ -1341,6 +1396,8 @@ SELECT
   s.cost_usd,
   s.llm_finish_reason,
   s.ingested_at,
+  s.installation_id,
+  s.detail_expires_at,
   COALESCE(p.input_messages, 'null'::jsonb) AS input_messages,
   COALESCE(p.output_messages, 'null'::jsonb) AS output_messages,
   COALESCE(p.tool_arguments, 'null'::jsonb) AS tool_arguments,
@@ -1350,6 +1407,24 @@ LEFT JOIN observer_trace_span_payloads p
   ON p.trace_id = s.trace_id
   AND p.span_id = s.span_id
   AND p.start_time = s.start_time;
+
+-- name: GatewayListObserverGaps :many
+SELECT started_at, ended_at, dropped,
+  (SUM(dropped) OVER ())::bigint AS total
+FROM observer_gaps
+WHERE tenant_namespace = sqlc.arg(tenant_namespace)
+  AND agent_name = sqlc.arg(agent_name)
+  AND kind = sqlc.arg(kind)
+  AND ended_at >= sqlc.arg(event_time_after)
+  AND started_at <= sqlc.arg(event_time_before)
+ORDER BY ended_at DESC
+LIMIT 5;
+
+-- name: GatewayGetLastObservation :one
+SELECT captured_at::timestamptz FROM observer_sources
+WHERE installation_id = sqlc.arg(installation_id) AND captured_at IS NOT NULL
+ORDER BY captured_at DESC
+LIMIT 1;
 
 -- name: GatewayListProcessEvents :many
 SELECT
@@ -1431,6 +1506,19 @@ FROM organizations
 WHERE id = sqlc.arg(organization_id)
 FOR UPDATE;
 
+-- name: GatewayFindInstallation :one
+SELECT id FROM installations WHERE id = @id AND organization_id = @organization_id;
+
+-- name: GatewaySetClusterPlacement :exec
+UPDATE installations SET placement_enabled = @placement_enabled
+WHERE id = @id AND organization_id = @organization_id
+RETURNING pg_notify('agentz_cluster_health', id::text);
+
+-- name: GatewayBindWorkerWorkspace :execrows
+UPDATE workspaces SET worker_uid = @worker_uid
+WHERE id = @id AND organization_id = @organization_id AND installation_id = @installation_id
+  AND worker_uid IS NULL;
+
 -- name: GatewayCreateWorkspace :exec
 INSERT INTO workspaces(
   id,
@@ -1438,6 +1526,7 @@ INSERT INTO workspaces(
   name,
   slug,
   namespace,
+  installation_id,
   type,
   state,
   provisioning_attempt
@@ -1448,10 +1537,12 @@ VALUES (
   sqlc.arg(name),
   sqlc.arg(slug),
   sqlc.arg(namespace),
+  sqlc.narg(installation_id),
   sqlc.arg(type),
   'provisioning',
   1
-);
+)
+RETURNING CASE WHEN installation_id IS NOT NULL THEN pg_notify('agentz_cluster_health', installation_id::text || '/dependencies') END;
 
 -- name: GatewayGetWorkspace :one
 SELECT workspaces.*
@@ -1472,6 +1563,7 @@ SELECT resource, resource_name
 FROM workspace_inherited_resources
 WHERE workspace_id = sqlc.arg(workspace_id)
   AND organization_id = sqlc.arg(organization_id)
+  AND selected
 ORDER BY resource, resource_name;
 
 -- name: GatewayInsertWorkspaceInheritedResources :execrows
@@ -1479,13 +1571,15 @@ INSERT INTO workspace_inherited_resources(
   workspace_id,
   organization_id,
   resource,
-  resource_name
+  resource_name,
+  applied
 )
 SELECT
   sqlc.arg(workspace_id),
   sqlc.arg(organization_id),
   sqlc.arg(resource),
-  selected.resource_name
+  selected.resource_name,
+  sqlc.arg(applied)
 FROM unnest(sqlc.arg(resource_names)::text[]) AS selected(resource_name)
 ON CONFLICT DO NOTHING;
 
@@ -1495,7 +1589,89 @@ WHERE workspace_id = sqlc.arg(workspace_id)
   AND organization_id = sqlc.arg(organization_id)
   AND resource = sqlc.arg(resource);
 
+-- name: GatewayListPendingInheritance :many
+SELECT resource, resource_name, selected
+FROM workspace_inherited_resources
+WHERE workspace_id = sqlc.arg(workspace_id)
+  AND organization_id = sqlc.arg(organization_id)
+  AND selected <> applied
+ORDER BY resource, resource_name;
+
+-- name: GatewayNextInheritanceRevision :one
+UPDATE workspaces
+SET inheritance_revision = inheritance_revision + 1
+WHERE id = sqlc.arg(id) AND organization_id = sqlc.arg(organization_id) AND deleted_at IS NULL
+RETURNING inheritance_revision;
+
+-- name: GatewayStageInheritance :execrows
+-- A row stays while the cluster may still use the resource. Counts the resources
+-- the new selection drops.
+WITH added AS (
+  INSERT INTO workspace_inherited_resources(workspace_id, organization_id, resource, resource_name, applied)
+  SELECT sqlc.arg(workspace_id), sqlc.arg(organization_id), sqlc.arg(resource), wanted.resource_name, false
+  FROM unnest(sqlc.arg(resource_names)::text[]) AS wanted(resource_name)
+  ON CONFLICT DO NOTHING
+)
+UPDATE workspace_inherited_resources AS inherited SET selected = false
+WHERE inherited.workspace_id = sqlc.arg(workspace_id)
+  AND inherited.organization_id = sqlc.arg(organization_id)
+  AND inherited.resource = sqlc.arg(resource)
+  AND inherited.resource_name <> ALL(sqlc.arg(resource_names)::text[]);
+
+-- name: GatewaySettleInheritance :execrows
+-- Make both flags agree with the cluster's answer, unless a later change replaced it.
+WITH settled AS (
+  SELECT inherited.workspace_id, inherited.resource, inherited.resource_name,
+    CASE WHEN sqlc.arg(accepted)::boolean THEN inherited.selected ELSE inherited.applied END AS kept
+  FROM workspace_inherited_resources AS inherited
+  JOIN workspaces ON workspaces.id = inherited.workspace_id
+    AND workspaces.organization_id = inherited.organization_id
+  WHERE inherited.workspace_id = sqlc.arg(workspace_id)
+    AND inherited.organization_id = sqlc.arg(organization_id)
+    AND inherited.selected <> inherited.applied
+    AND workspaces.inheritance_revision = sqlc.arg(revision)
+), removed AS (
+  DELETE FROM workspace_inherited_resources AS inherited USING settled
+  WHERE NOT settled.kept
+    AND inherited.workspace_id = settled.workspace_id
+    AND inherited.resource = settled.resource
+    AND inherited.resource_name = settled.resource_name
+  RETURNING 1
+), kept AS (
+  UPDATE workspace_inherited_resources AS inherited SET selected = true, applied = true
+  FROM settled
+  WHERE settled.kept
+    AND inherited.workspace_id = settled.workspace_id
+    AND inherited.resource = settled.resource
+    AND inherited.resource_name = settled.resource_name
+  RETURNING 1
+)
+SELECT 1 FROM removed UNION ALL SELECT 1 FROM kept;
+
+-- name: GatewayPendingOrganizationDeletes :many
+SELECT name FROM configuration_changes
+WHERE organization_id = sqlc.arg(organization_id)
+  AND installation_id = sqlc.arg(installation_id)
+  AND workspace_id = ''
+  AND kind = sqlc.arg(kind)
+  AND name = ANY(sqlc.arg(names)::text[])
+  AND action = 'delete'
+  AND outcome = 'pending'
+ORDER BY name;
+
+-- name: GatewayPendingConsumer :one
+SELECT EXISTS (
+  SELECT FROM configuration_changes
+  WHERE organization_id = sqlc.arg(organization_id)
+    AND installation_id = sqlc.arg(installation_id)
+    AND workspace_id = sqlc.arg(workspace_id)
+    AND kind = ANY(sqlc.arg(kinds)::text[])
+    AND action <> 'delete'
+    AND outcome = 'pending'
+);
+
 -- name: GatewayListWorkspacesSelectingOrganizationResource :many
+-- A workspace retains its references until its target confirms removal.
 SELECT workspaces.*
 FROM workspace_inherited_resources
 JOIN workspaces
@@ -1504,13 +1680,14 @@ JOIN workspaces
 WHERE workspace_inherited_resources.organization_id = sqlc.arg(organization_id)
   AND workspace_inherited_resources.resource = sqlc.arg(resource)
   AND workspace_inherited_resources.resource_name = sqlc.arg(resource_name)
-  AND workspaces.deleted_at IS NULL
+  AND workspaces.installation_id IS NOT DISTINCT FROM sqlc.narg(installation_id)::uuid
 ORDER BY workspaces.name, workspaces.id;
 
 -- name: GatewayListProvisioningWorkspaces :many
 SELECT workspaces.*
 FROM workspaces
 WHERE state = 'provisioning'
+  AND installation_id IS NULL
   AND deleted_at IS NULL
 ORDER BY created_at, id;
 
@@ -1532,6 +1709,7 @@ WITH actor_roles AS (
 )
 SELECT
   sqlc.embed(workspaces),
+  COALESCE(installations.name, 'Hosted')::text AS placement,
   (
     SELECT COUNT(DISTINCT workspace_admins.member_id)
     FROM member_role_assignments AS workspace_admins
@@ -1565,6 +1743,8 @@ SELECT
       )
   ) AS can_administer
 FROM workspaces
+LEFT JOIN installations ON installations.id = workspaces.installation_id
+  AND installations.organization_id = workspaces.organization_id
 WHERE workspaces.organization_id = sqlc.arg(organization_id)
   AND (sqlc.narg(selected_id)::text IS NULL OR workspaces.id = sqlc.narg(selected_id))
   AND workspaces.deleted_at IS NULL
@@ -2293,7 +2473,7 @@ WHERE agent_share_grants.share_id = ANY(sqlc.arg(share_ids)::text[])
 ORDER BY agent_share_grants.capability;
 
 -- name: GatewayGetCleanupRequest :one
-SELECT operation, target_id, created_at, completed_at
+SELECT operation, target_id, created_at, completed_at, coalesce(payload->>'actor_id', 'system')::text AS actor_id
 FROM cleanup_requests
 WHERE id = @id AND organization_id = @organization_id AND job_id = @job_id::bigint
   AND payload->>'operation' = operation::text
@@ -2319,6 +2499,10 @@ WITH request AS (
   JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = owned.agent_name
   WHERE r.operation <> 'workspace_delete' AND a.created_at <= r.created_at
     AND NOT EXISTS (
+      SELECT FROM installation_removals gone
+      WHERE gone.installation_id = w.installation_id AND gone.abandoned_at IS NOT NULL
+    )
+    AND NOT EXISTS (
       SELECT 1 FROM agent_owners o
       WHERE o.organization_id = w.organization_id AND o.workspace_id = w.id AND o.agent_name = a.agent_name
     )
@@ -2329,10 +2513,16 @@ ORDER BY deletion_job_id NULLS FIRST
 LIMIT 100;
 
 -- name: GatewayCompleteCleanupRequest :one
-UPDATE cleanup_requests SET completed_at = now()
-WHERE id = @id AND organization_id = @organization_id AND job_id = @job_id::bigint
-  AND completed_at IS NULL
-RETURNING id;
+WITH completed AS (
+  UPDATE cleanup_requests SET completed_at = now()
+  WHERE cleanup_requests.id = @id AND cleanup_requests.organization_id = @organization_id AND job_id = @job_id::bigint
+    AND completed_at IS NULL
+  RETURNING id, workspace_id
+)
+SELECT completed.id FROM completed
+LEFT JOIN workspaces w ON w.id = completed.workspace_id
+LEFT JOIN LATERAL (SELECT pg_notify('agentz_cluster_health', w.installation_id::text || '/dependencies')
+                   WHERE w.installation_id IS NOT NULL) AS notified ON true;
 
 -- name: GatewayIsActiveSuperadmin :one
 SELECT EXISTS(
@@ -2439,6 +2629,15 @@ WHERE user_id = sqlc.arg(user_id)
   AND organization_id = sqlc.arg(organization_id)
   AND disabled_at IS NULL
 FOR UPDATE;
+
+-- name: GatewayShareActiveOrganizationMember :one
+-- Blocks changes to the member, but not other readers holding this lock.
+SELECT id
+FROM members
+WHERE user_id = sqlc.arg(user_id)
+  AND organization_id = sqlc.arg(organization_id)
+  AND disabled_at IS NULL
+FOR SHARE;
 
 -- name: GatewayCreateEventTrailEvent :one
 INSERT INTO event_trail_events(
@@ -3109,16 +3308,31 @@ LIMIT 1;
 
 -- name: GatewayCreateChatInput :one
 INSERT INTO chat_inputs (id, workspace_id, agent_name, session_id,
-  organization_id, author_id, author_name, directory, content, delivery)
-VALUES (@id, @workspace_id, @agent_name, @session_id,
-  @organization_id, @author_id, @author_name, @directory, @content, @delivery)
+  organization_id, author_id, author_name, directory, content, delivery, generation, agent_uid, request_hash)
+SELECT @id, @workspace_id, @agent_name, @session_id,
+  @organization_id, @author_id, @author_name, @directory, @content, @delivery, @generation,
+  a.kubernetes_uid, sha256(convert_to(jsonb_build_array(@content::jsonb, @delivery::text)::text, 'UTF8'))
+FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
+WHERE w.id = @workspace_id AND a.agent_name = @agent_name AND a.deleting_at IS NULL
+  AND a.kubernetes_uid <> ''
+  AND (w.installation_id IS NULL OR a.kubernetes_uid = @expected_uid::text)
+  AND EXISTS (SELECT 1 FROM chat_sessions s WHERE s.workspace_id = @workspace_id
+    AND s.agent_name = @agent_name AND s.session_id = @session_id
+    AND NOT s.deleting AND s.generation = @generation)
+  AND (EXISTS (SELECT 1 FROM chat_inputs old WHERE old.id = @id)
+    OR (NOT @replay_only::boolean AND NOT EXISTS (
+      SELECT 1 FROM chat_input_sessions i WHERE i.workspace_id = @workspace_id
+        AND i.agent_name = @agent_name AND i.session_id = @session_id AND i.stopping)))
 ON CONFLICT (id) DO UPDATE SET id = chat_inputs.id
 WHERE chat_inputs.workspace_id = EXCLUDED.workspace_id
   AND chat_inputs.agent_name = EXCLUDED.agent_name
   AND chat_inputs.session_id = EXCLUDED.session_id
   AND chat_inputs.author_id = EXCLUDED.author_id
-  AND chat_inputs.content = EXCLUDED.content
-  AND chat_inputs.delivery = EXCLUDED.delivery
+  AND chat_inputs.origin = 'user'
+  AND chat_inputs.organization_id = EXCLUDED.organization_id
+  AND chat_inputs.generation = EXCLUDED.generation
+  AND chat_inputs.agent_uid = EXCLUDED.agent_uid
+  AND chat_inputs.request_hash = EXCLUDED.request_hash
 RETURNING *;
 
 -- name: GatewayListChatInputs :many
@@ -3136,6 +3350,9 @@ SELECT * FROM chat_inputs WHERE id = @id AND workspace_id = @workspace_id
 WITH changed AS (
 UPDATE chat_inputs SET state = @state, error = @error,
   content = @content, delivery = @delivery,
+  dispatch_id = CASE WHEN @state = 'sending' AND state = 'queued'
+    THEN nextval('chat_dispatch_id') ELSE dispatch_id END,
+  stopped = stopped AND NOT (@state = 'sending' AND state = 'queued'),
   message_id = @message_id, resume = @resume, revision = revision + 1, updated_at = now()
 WHERE chat_inputs.id = @id AND chat_inputs.revision = @revision RETURNING *
 ), busy AS (
@@ -3171,18 +3388,45 @@ SELECT
       AND chat.status <> 'idle'
   )::text[] AS busy_checkouts;
 
+-- name: GatewayChatInputTargets :many
+SELECT w.installation_id, array_agg(w.id)::text[] AS workspace_ids,
+  (w.installation_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM cluster_connections c JOIN cluster_enrollments e ON e.id = c.enrollment_id
+    WHERE c.installation_id = w.installation_id AND c.expires_at > now() AND e.retired_at IS NULL
+  ))::boolean AS offline
+FROM (
+  SELECT DISTINCT workspace_id
+  FROM chat_inputs
+  WHERE completed_at IS NULL AND (
+    state IN ('queued', 'sending')
+    OR (state = 'failed' AND message_id <> '')
+    OR (origin <> 'user' AND state IN ('failed', 'delivered'))
+  )
+) pending
+JOIN workspaces w ON w.id = pending.workspace_id
+GROUP BY w.installation_id;
+
 -- name: GatewayPendingChatInputs :many
 -- The predicate matches chat_inputs_pending_head_idx. A scalar agent lookup
 -- stays a per-head probe instead of a join against every agent.
-SELECT DISTINCT ON (workspace_id, agent_name, session_id) * FROM chat_inputs
+-- Fetch the payload under the admission lock once the conversation is ready.
+SELECT DISTINCT ON (workspace_id, agent_name, session_id)
+  id, workspace_id, agent_name, session_id, organization_id, author_id, author_name,
+  directory, resume, delivery, state, revision, message_id, origin, generation, agent_uid
+FROM chat_inputs
 WHERE ((state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL))
   OR (origin <> 'user' AND state = 'delivered' AND completed_at IS NULL))
  AND (
    SELECT a.deleting_at IS NULL FROM workspaces w JOIN agents a ON a.tenant_namespace = w.namespace
    WHERE w.id = chat_inputs.workspace_id AND a.agent_name = chat_inputs.agent_name
  )
+ AND NOT EXISTS (
+   SELECT 1 FROM chat_sessions s WHERE s.workspace_id = chat_inputs.workspace_id
+     AND s.agent_name = chat_inputs.agent_name AND s.session_id = chat_inputs.session_id AND s.deleting
+ )
  AND (workspace_id, agent_name, session_id)
   > (@after_workspace_id::text, @after_agent_name::text, @after_session_id::text)
+ AND workspace_id = ANY(@workspace_ids::text[])
 ORDER BY workspace_id, agent_name, session_id,
  CASE
   WHEN state='sending' OR message_id <> '' AND state='failed' THEN 0
@@ -3201,6 +3445,15 @@ SELECT EXISTS (SELECT 1 FROM chat_input_sessions WHERE workspace_id = @workspace
 SELECT EXISTS (SELECT 1 FROM chat_sessions WHERE workspace_id = @workspace_id
   AND agent_name = @agent_name AND session_id = @session_id)::boolean;
 
+-- name: GatewayLastChatDispatch :one
+-- No input is dispatched while Stop holds the conversation, so this is the
+-- last dispatch a pending Stop closes, however often it is retried.
+SELECT * FROM chat_inputs
+WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id
+  AND dispatch_id > 0
+ORDER BY dispatch_id DESC
+LIMIT 1;
+
 -- name: GatewayStopChatInputs :exec
 -- Stop fences every admitted input for good, so a delayed tool call of the
 -- interrupted turn can never act, even after the barrier clears.
@@ -3209,9 +3462,31 @@ WITH fenced AS (
   WHERE @stopping::boolean AND workspace_id = @workspace_id AND agent_name = @agent_name
     AND session_id = @session_id AND message_id <> '' AND NOT stopped
 )
-INSERT INTO chat_input_sessions (workspace_id, agent_name, session_id, stopping)
-VALUES (@workspace_id, @agent_name, @session_id, @stopping)
-ON CONFLICT (workspace_id, agent_name, session_id) DO UPDATE SET stopping = EXCLUDED.stopping;
+INSERT INTO chat_input_sessions (workspace_id, agent_name, session_id, stopping, stop_through,
+  stop_actor, stop_agent_uid, stop_generation)
+SELECT s.workspace_id, s.agent_name, s.session_id, @stopping, nextval('chat_dispatch_id'),
+  @stop_actor, a.kubernetes_uid, s.generation
+FROM chat_sessions s JOIN workspaces w ON s.workspace_id = w.id
+JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name
+WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name AND s.session_id = @session_id
+ON CONFLICT (workspace_id, agent_name, session_id) DO UPDATE SET
+  stopping = EXCLUDED.stopping,
+  stop_through = CASE WHEN EXCLUDED.stopping THEN EXCLUDED.stop_through ELSE chat_input_sessions.stop_through END,
+  stop_actor = CASE WHEN EXCLUDED.stopping THEN EXCLUDED.stop_actor ELSE chat_input_sessions.stop_actor END,
+  stop_agent_uid = CASE WHEN EXCLUDED.stopping THEN EXCLUDED.stop_agent_uid ELSE chat_input_sessions.stop_agent_uid END,
+  stop_generation = CASE WHEN EXCLUDED.stopping THEN EXCLUDED.stop_generation ELSE chat_input_sessions.stop_generation END,
+  stopped_at = CASE WHEN NOT EXCLUDED.stopping THEN now() END
+WHERE chat_input_sessions.stopping <> EXCLUDED.stopping OR chat_input_sessions.stop_through = 0;
+
+-- name: GatewayChatStop :one
+SELECT * FROM chat_input_sessions WHERE workspace_id = @workspace_id
+  AND agent_name = @agent_name AND session_id = @session_id;
+
+-- name: GatewayRecentChatInputs :many
+SELECT author_name, left(content->>'text', 4096)::text AS prompt, created_at
+FROM chat_inputs WHERE workspace_id = @workspace_id AND agent_name = @agent_name
+  AND session_id = @session_id AND origin = 'user' AND state = 'delivered'
+ORDER BY dispatch_id DESC LIMIT 20;
 
 -- name: GatewayRecoverChatInputs :exec
 WITH canceled AS (
@@ -3261,6 +3536,7 @@ SELECT sqlc.embed(g), a.organization_id AS agent_organization_id, a.workspace_id
     SELECT 1 FROM delegation_api_keys k WHERE k.hash = @key_hash AND k.grant_id = g.id
       AND (k.expires_at IS NULL OR k.expires_at > now())
   ))::boolean AS key_active,
+  authority.placements::jsonb AS placements,
   authority.inference_workspaces::text[] AS inference_workspaces,
   authority.mcp_workspaces::text[] AS mcp_workspaces
 FROM delegation_grants g
@@ -3270,16 +3546,19 @@ LEFT JOIN workspaces w ON w.id = a.workspace_id AND w.organization_id = a.organi
   AND w.deleted_at IS NULL AND w.state = 'ready'
 LEFT JOIN guardrail_client_access access ON access.client_id = a.client_id
   AND access.organization_id = a.organization_id AND access.workspace_id = a.workspace_id
-LEFT JOIN application_guardrails app ON app.client_id = c.client_id AND c.reference_id = g.organization_id
 CROSS JOIN LATERAL (
-  SELECT array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'inference_provider' OR
+  SELECT min(coalesce(ws.installation_id::text, '')) AS installation_id,
+    jsonb_object_agg(ws.id, jsonb_build_object(
+      'installation', ws.installation_id, 'uid', ws.worker_uid
+    )) AS placements,
+    array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'inference_provider' OR
       (r.immutable AND ((r.system_role = 'superadmin' AND r.workspace_id IS NULL) OR
         (r.system_role = 'workspace_admin' AND r.workspace_id = ws.id)))) AS inference_workspaces,
     array_agg(DISTINCT ws.id) FILTER (WHERE p.resource = 'mcp_connection' OR
       (r.immutable AND ((r.system_role = 'superadmin' AND r.workspace_id IS NULL) OR
         (r.system_role = 'workspace_admin' AND r.workspace_id = ws.id)))) AS mcp_workspaces
   FROM members m
-  JOIN member_role_assignments ma ON ma.member_id = m.id AND ma.organization_id = m.organization_id
+  JOIN member_role_assignments ma ON ma.member_id = m.id AND ma.organization_id = m.organization_id AND ma.user_id = m.user_id
   JOIN role_scopes r ON r.role_id = ma.role_id AND r.organization_id = ma.organization_id
   JOIN workspaces ws ON ws.organization_id = r.organization_id AND (r.workspace_id IS NULL OR r.workspace_id = ws.id)
   LEFT JOIN permission_grants p ON p.role_id = r.role_id AND p.organization_id = r.organization_id
@@ -3291,6 +3570,8 @@ CROSS JOIN LATERAL (
         coalesce(g.selection->'models', '[]') || coalesce(g.selection->'mcp', '[]')
       ) item) END)
 ) authority
+LEFT JOIN application_guardrails app ON app.client_id = c.client_id AND c.reference_id = g.organization_id
+  AND coalesce(app.installation_id::text, '') = authority.installation_id
 WHERE g.id = sqlc.arg(id) AND g.client_id = sqlc.arg(client_id)
   AND g.user_id = sqlc.arg(user_id)
   AND (
@@ -3314,6 +3595,16 @@ WHERE g.id = sqlc.arg(id) AND g.client_id = sqlc.arg(client_id)
     )
   );
 
+-- name: GatewayDelegationProviders :many
+-- A pending edit or deletion can already have reached the worker.
+SELECT DISTINCT ON (name) name, revision, outcome
+FROM configuration_changes
+WHERE organization_id = @organization_id AND installation_id = @installation_id
+  AND workspace_id = @workspace_id AND owner_uid = @owner_uid
+  AND kind = 'InferenceProvider' AND name = ANY(@names::text[])
+  AND (outcome IN ('saved', 'deleted') OR outcome = 'pending')
+ORDER BY name, sequence DESC;
+
 -- name: GatewayGetDelegationAPIKeyGrant :one
 -- Use is recorded in the lookup's round trip, at most every five minutes per
 -- key, so busy keys do not write a row per request. Checking the target row
@@ -3331,24 +3622,29 @@ WITH key AS (
 )
 SELECT id, client_id, user_id, scopes FROM key;
 
--- name: GatewayGetDelegationAgent :one
-SELECT a.organization_id, a.workspace_id, a.user_id, a.kind,
-  EXISTS (
-    SELECT 1 FROM workspaces w
-    WHERE w.id = a.workspace_id AND w.organization_id = a.organization_id
-      AND w.deleted_at IS NULL AND w.state = 'ready'
-  ) AS workspace_ready
-FROM external_agents a WHERE a.client_id = @client_id;
-
 -- name: GatewayGetExternalAgent :one
 SELECT * FROM external_agents WHERE client_id = sqlc.arg(client_id);
 
 -- name: GatewayListExternalAgentMCP :many
-SELECT selection FROM delegation_grants
-WHERE client_id = sqlc.arg(client_id) AND user_id = sqlc.arg(user_id)
-  AND organization_id = sqlc.arg(organization_id)
-  AND approved_at IS NOT NULL AND revoked_at IS NULL
-  AND scopes @> ARRAY['mcp:use']::text[] AND selection->'mcp' <> '[]'::jsonb;
+SELECT g.* FROM delegation_grants g
+JOIN oauth_clients c ON c.client_id = g.client_id AND c.disabled IS NOT TRUE AND g.scopes <@ c.scopes
+JOIN organization_delegation d ON d.organization_id = g.organization_id AND d.enabled
+WHERE g.client_id = sqlc.arg(client_id) AND g.user_id = sqlc.arg(user_id)
+  AND g.organization_id = sqlc.arg(organization_id)
+  AND g.approved_at IS NOT NULL AND g.revoked_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM delegation_api_keys k WHERE k.grant_id = g.id AND k.expires_at <= now())
+  AND g.scopes @> ARRAY['mcp:use']::text[] AND g.selection->'mcp' <> '[]'::jsonb;
+
+-- name: GatewayReserveDelegatedRequest :execrows
+INSERT INTO delegated_requests (grant_id, key_hash)
+VALUES (@grant_id, @key_hash) ON CONFLICT DO NOTHING;
+
+-- name: GatewayDelegationWorkers :many
+SELECT c.installation_id, i.organization_id
+FROM cluster_connections c
+JOIN installations i ON i.id = c.installation_id
+JOIN cluster_enrollments e ON e.id = c.enrollment_id AND e.retired_at IS NULL
+WHERE c.expires_at > now() AND c.report_sequence > 0;
 
 -- name: GatewayListDelegationGrants :many
 SELECT sqlc.embed(g), COALESCE(c.name, c.client_id)::text AS app_name,
@@ -3359,6 +3655,7 @@ LEFT JOIN delegation_api_keys k ON k.grant_id = g.id
 LEFT JOIN external_agents e ON e.client_id = g.client_id
   AND e.organization_id = g.organization_id AND e.user_id = g.user_id
 WHERE g.approved_at IS NOT NULL AND g.revoked_at IS NULL
+  AND (k.expires_at IS NULL OR k.expires_at > now())
   AND (
     (g.selection->'models' = '[]'::jsonb AND g.selection->'mcp' = '[]'::jsonb)
     OR EXISTS (
@@ -3515,6 +3812,7 @@ WITH sessions AS (
  FROM observer_app_operations
  WHERE organization_id = sqlc.arg(organization_id) AND workspace_id = sqlc.arg(workspace_id)
    AND client_id = sqlc.arg(client_id) AND agent_kind IN ('claude', 'codex', 'github-copilot-cli', 'github-copilot-desktop', 'chatgpt-desktop', 'claude-desktop', 'microsoft-copilot-studio')
+   AND (agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop') OR native)
    AND session_id <> '' AND run_id IS NULL AND resource_kind <> 'tool'
    AND (sqlc.arg(session_id)::text = '' OR session_id = sqlc.arg(session_id))
  GROUP BY session_id
@@ -3660,7 +3958,17 @@ WHERE span.visible AND (NOT sqlc.arg(cursor_set)::boolean
 ORDER BY span.resource_kind <> 'turn', span.start_time, span.id LIMIT sqlc.arg(page_size);
 
 -- name: GatewayGetAppOperations :many
+-- A tool call read from a model response has no content of its own. Its
+-- arguments belong to that response and its result to a later request.
 SELECT sqlc.embed(span),
+ (span.resource_kind = 'tool' AND NOT span.native)::boolean AS derived,
+ captured.trace_id AS captured_trace_id, captured.span_id AS captured_span_id,
+ captured.start_time AS captured_start_time, captured.installation_id AS captured_installation_id,
+ captured.detail_expires_at AS captured_expires_at,
+ source.trace_id AS result_trace_id, source.span_id AS result_span_id,
+ source.start_time AS result_start_time, source.installation_id AS result_installation_id,
+ source.detail_expires_at AS result_expires_at,
+ result.protocol AS result_protocol, result.source_ordinal AS result_ordinal,
  CASE WHEN NOT sqlc.arg(recording)::boolean OR span.id = sqlc.arg(prompt_operation_id)::bigint
    THEN COALESCE(payload.input_messages, 'null'::jsonb) ELSE 'null'::jsonb END::jsonb AS input_messages,
  CASE WHEN sqlc.arg(recording)::boolean AND span.resource_kind = 'inference' AND NOT span.native
@@ -3683,6 +3991,9 @@ FROM observer_app_spans span
 LEFT JOIN observer_app_operation_payloads payload ON payload.operation_id = span.id
 LEFT JOIN observer_app_tool_results result ON result.id = span.result_id
 LEFT JOIN observer_app_operation_payloads result_payload ON result_payload.operation_id = result.source_operation_id
+LEFT JOIN observer_app_operations captured ON captured.id =
+  CASE WHEN span.resource_kind = 'tool' AND NOT span.native THEN span.source_operation_id ELSE span.id END
+LEFT JOIN observer_app_operations source ON source.id = result.source_operation_id
 WHERE span.organization_id = sqlc.arg(organization_id) AND span.workspace_id = sqlc.arg(workspace_id)
   AND span.client_id = sqlc.arg(client_id) AND span.id = ANY(sqlc.arg(operation_ids)::bigint[])
 ORDER BY array_position(sqlc.arg(operation_ids)::bigint[], span.id);
@@ -3834,6 +4145,11 @@ WITH RECURSIVE policies AS (
   SELECT unnest(@namespaces::text[]) AS namespace,
     unnest(@agent_names::text[]) AS agent_name,
     unnest(@hours::int[]) AS hours
+  UNION ALL
+  SELECT w.namespace, a.agent_name, (a.observation->'spec'->>'autoArchiveHours')::int
+  FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
+  WHERE w.installation_id IS NOT NULL AND a.deleting_at IS NULL
+    AND a.observation->'spec' ? 'autoArchiveHours'
 ), candidates AS MATERIALIZED (
   SELECT workspace_id, agent_name, session_id, 0 AS hours
   FROM chat_sessions
@@ -3965,19 +4281,31 @@ WITH changed AS (
   WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name AND s.session_id = @session_id
     AND parent_session_id IS NULL AND NOT deleting
   RETURNING s.*
+), retired AS (
+ INSERT INTO chat_input_sessions (workspace_id, agent_name, session_id, stopping, stop_through, stop_agent_uid, stop_generation)
+ SELECT c.workspace_id, c.agent_name, c.session_id, false, nextval('chat_dispatch_id'), a.kubernetes_uid, c.generation - 1
+ FROM changed c JOIN workspaces w ON w.id = c.workspace_id
+ JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = c.agent_name
+ WHERE w.installation_id IS NOT NULL
+ ON CONFLICT (workspace_id, agent_name, session_id) DO UPDATE SET
+   stopping = false, stop_through = EXCLUDED.stop_through, stop_agent_uid = EXCLUDED.stop_agent_uid,
+   stop_generation = EXCLUDED.stop_generation
+ RETURNING workspace_id
 ), removed AS (
+ -- A worker may still need the issued identity to distinguish delivery from a lost reply.
  DELETE FROM chat_inputs i USING changed c
  WHERE i.workspace_id=c.workspace_id AND i.agent_name=c.agent_name AND i.session_id=c.session_id
+   AND (NOT EXISTS (SELECT 1 FROM retired) OR i.message_id = '' OR i.state NOT IN ('sending','failed'))
 )
 SELECT * FROM changed;
 
 -- name: GatewayPendingChatCleanup :many
 -- The page limit applies to the partial-index walk, so a page costs the same at any backlog.
 -- Candidates the joins rule out come back as not pending so the cursor still moves past them.
-SELECT sqlc.embed(s), w.organization_id, w.namespace, COALESCE(o.owner_user_id, '')::text AS author_id,
+SELECT sqlc.embed(s), w.organization_id, w.namespace, w.installation_id, w.worker_uid, COALESCE(o.owner_user_id, '')::text AS author_id,
   (a.tenant_namespace IS NOT NULL AND a.deleting_at IS NULL
-    AND s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL
-    AND (s.deleting OR s.pending_title IS NOT NULL OR (s.kind = 'chat' AND COALESCE(i.stopping, false))))::boolean AS pending
+    AND s.cleanup_completed_at IS NULL
+    AND (s.deleting OR s.pending_title IS NOT NULL OR COALESCE(i.stopping, false)))::boolean AS pending
 FROM (
   SELECT workspace_id, agent_name, session_id FROM chat_sessions
   WHERE parent_session_id IS NULL AND cleanup_completed_at IS NULL AND (deleting OR pending_title IS NOT NULL)
@@ -4000,14 +4328,15 @@ UPDATE chat_inputs SET completed_at = now(), outcome = 'failed', error = @error,
   state = 'failed', revision = revision + 1, updated_at = now()
  WHERE chat_inputs.id = @id AND origin <> 'user' AND completed_at IS NULL RETURNING chat_inputs.*;
 
--- name: GatewayEnqueueWorkflowSession :exec
+-- name: GatewayEnqueueWorkflowSession :execrows
 INSERT INTO chat_inputs(id,workspace_id,agent_name,session_id,organization_id,author_id,
  author_name,directory,content,delivery,origin,source_id,generation,
- workflow_name,workflow_run_name)
+ workflow_name,workflow_run_name,agent_uid)
 SELECT gen_random_uuid(),s.workspace_id,s.agent_name,s.session_id,w.organization_id,u.id,
  u.name,'/home/agentz',@content,'queue','workflow_result',@run_uid,s.generation,
- @workflow_name::text,@workflow_run_name::text
+ @workflow_name::text,@workflow_run_name::text,a.kubernetes_uid
 FROM chat_sessions s JOIN workspaces w ON w.id=s.workspace_id
+JOIN agents a ON a.tenant_namespace=w.namespace AND a.agent_name=s.agent_name
 JOIN agent_owners o ON o.workspace_id=s.workspace_id AND o.agent_name=s.agent_name
 JOIN users u ON u.id=o.owner_user_id
 WHERE s.workspace_id= @workspace_id AND s.agent_name= @agent_name AND s.session_id= @session_id
@@ -4015,8 +4344,13 @@ WHERE s.workspace_id= @workspace_id AND s.agent_name= @agent_name AND s.session_
 ON CONFLICT (workspace_id,agent_name,session_id,origin,source_id) WHERE origin <> 'user' DO NOTHING;
 
 -- name: GatewayFinishChatCleanup :exec
-UPDATE chat_sessions SET cleanup_completed_at = now()
-WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id AND deleting;
+WITH finished AS (
+ UPDATE chat_sessions s SET cleanup_completed_at = now()
+ WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name AND s.session_id = @session_id AND s.deleting
+ RETURNING s.workspace_id,s.agent_name,s.session_id
+)
+DELETE FROM chat_inputs i USING finished f
+WHERE i.workspace_id=f.workspace_id AND i.agent_name=f.agent_name AND i.session_id=f.session_id;
 
 -- name: GatewayWorkflowDestinations :many
 SELECT agent_name, session_id, generation FROM chat_sessions
@@ -4075,7 +4409,7 @@ LIMIT @page_size;
 SELECT i.* FROM copilot_studio_integrations i
 JOIN workspaces w ON w.id = i.workspace_id
   AND w.organization_id = i.organization_id
-WHERE i.id = @id AND w.deleted_at IS NULL AND w.state = 'ready';
+WHERE i.id = @id AND w.deleted_at IS NULL AND w.state = 'ready' AND w.installation_id IS NULL;
 
 -- name: GatewayRevokeWorkspaceCopilotStudioIntegrations :exec
 UPDATE copilot_studio_integrations SET enabled = false
@@ -4097,17 +4431,23 @@ WHERE copilot_studio_integrations.organization_id = EXCLUDED.organization_id
 RETURNING *;
 
 -- name: GatewayCopilotStudioTenants :many
-SELECT DISTINCT tenant_id FROM copilot_studio_integrations WHERE enabled ORDER BY tenant_id;
+SELECT DISTINCT i.tenant_id FROM copilot_studio_integrations i
+JOIN workspaces w ON w.id = i.workspace_id AND w.organization_id = i.organization_id
+WHERE i.enabled AND w.deleted_at IS NULL AND w.state = 'ready' AND w.installation_id IS NULL
+ORDER BY i.tenant_id;
 
 -- name: GatewayCopilotStudioRuntimeSubjects :many
 SELECT i.id, i.workspace_id, i.policies
-FROM copilot_studio_integrations i WHERE i.enabled
+FROM copilot_studio_integrations i
+JOIN workspaces w ON w.id = i.workspace_id AND w.organization_id = i.organization_id
+WHERE i.enabled AND w.deleted_at IS NULL AND w.state = 'ready' AND w.installation_id IS NULL
 UNION
 SELECT i.id, i.workspace_id, g.policies
 FROM copilot_studio_integrations i JOIN copilot_studio_agents a ON a.integration_id = i.id
 JOIN oauth_clients c ON c.client_id = a.client_id AND c.disabled IS NOT TRUE
 JOIN guardrail_client_access g ON g.client_id = a.client_id AND g.organization_id = i.organization_id AND g.workspace_id = i.workspace_id
-WHERE i.enabled;
+JOIN workspaces w ON w.id = i.workspace_id AND w.organization_id = i.organization_id
+WHERE i.enabled AND w.deleted_at IS NULL AND w.state = 'ready' AND w.installation_id IS NULL;
 
 -- name: GatewayUpdateCopilotStudioRuntime :exec
 WITH changed AS (
@@ -4138,6 +4478,9 @@ SELECT pg_notify('agentz_external_agents', workspace_id) FROM integration WHERE 
 -- Callbacks for a registered agent take no locks. Registration handles the rest.
 SELECT sqlc.embed(e), access.policies, (access.client_id IS NOT NULL)::boolean AS assigned
 FROM copilot_studio_agents a
+JOIN copilot_studio_integrations i ON i.id = a.integration_id AND i.enabled
+JOIN workspaces w ON w.id = i.workspace_id AND w.organization_id = i.organization_id
+  AND w.deleted_at IS NULL AND w.state = 'ready' AND w.installation_id IS NULL
 JOIN external_agents e ON e.client_id = a.client_id
 JOIN oauth_clients c ON c.client_id = a.client_id AND c.disabled IS NOT TRUE
 LEFT JOIN guardrail_client_access access ON access.client_id = e.client_id
@@ -4146,7 +4489,11 @@ WHERE a.integration_id = @integration_id AND a.agent_id = @agent_id;
 
 -- name: GatewayRegisterCopilotStudioAgent :one
 WITH integration AS (
- SELECT ci.* FROM copilot_studio_integrations ci WHERE ci.id = @integration_id AND ci.enabled FOR KEY SHARE
+ SELECT ci.* FROM copilot_studio_integrations ci
+ JOIN workspaces w ON w.id = ci.workspace_id AND w.organization_id = ci.organization_id
+ WHERE ci.id = @integration_id AND ci.enabled
+   AND w.deleted_at IS NULL AND w.state = 'ready' AND w.installation_id IS NULL
+ FOR KEY SHARE OF ci
 ), identity AS (
  INSERT INTO oauth_clients (id, client_id, user_id, name, redirect_uris, scopes, grant_types, created_at, updated_at)
  SELECT @client_id, @client_id, i.user_id, @name, '{}', '{}', '{}', now(), now()
@@ -4180,7 +4527,7 @@ WHERE i.id = @id AND i.workspace_id = @workspace_id AND i.agent_name = @agent_na
   AND EXISTS (
     SELECT 1 FROM chat_sessions s
     WHERE s.workspace_id = i.workspace_id AND s.agent_name = i.agent_name
-      AND s.session_id = i.session_id AND s.kind = 'chat'
+      AND s.session_id = i.session_id AND s.generation = i.generation AND s.kind = 'chat'
       AND s.parent_session_id IS NULL AND NOT s.deleting
   );
 
@@ -4220,7 +4567,7 @@ JOIN chat_inputs failed ON (failed.workspace_id, failed.agent_name, failed.sessi
 JOIN chat_step_deliveries d ON d.input_id = failed.id
 WHERE prompt.id = @id AND failed.origin = 'step_result' AND failed.outcome = 'failed'
   AND failed.generation = s.generation AND NOT s.deleting AND NOT failed.stopped
-  AND d.state = 'continued' AND failed.completed_at <= prompt.updated_at
+  AND d.state = 'continued' AND failed.completed_at <= now()
   AND NOT EXISTS (
     SELECT 1 FROM chat_inputs prior
     WHERE (prior.workspace_id, prior.agent_name, prior.session_id, prior.author_id)
@@ -4239,7 +4586,9 @@ ON CONFLICT (run_uid, step_id) DO NOTHING;
 -- Claims the unclaimed steps and queues them in one statement. Results for the
 -- same participant join a continuation that has not been sent yet.
 WITH destination AS (
-  SELECT s.workspace_id, s.agent_name, s.session_id, s.generation FROM chat_sessions s
+  SELECT s.workspace_id, s.agent_name, s.session_id, s.generation, a.kubernetes_uid
+  FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
+  JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = s.agent_name
   WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name
     AND s.session_id = @session_id AND s.kind = 'chat' AND s.parent_session_id IS NULL
     AND NOT s.deleting AND s.generation = @generation
@@ -4251,7 +4600,7 @@ WITH destination AS (
 ), pending AS (
   SELECT i.id FROM chat_inputs i JOIN destination d ON (d.workspace_id, d.agent_name, d.session_id)
     = (i.workspace_id, i.agent_name, i.session_id)
-  WHERE i.origin = 'step_result' AND i.author_id = @author_id AND i.state = 'queued'
+  WHERE sqlc.narg(worker_content)::jsonb IS NULL AND i.origin = 'step_result' AND i.author_id = @author_id AND i.state = 'queued'
     AND i.message_id = '' AND i.completed_at IS NULL AND NOT i.stopped
     AND i.generation = d.generation
     AND EXISTS (
@@ -4261,10 +4610,10 @@ WITH destination AS (
   ORDER BY i.sequence LIMIT 1
 ), created AS (
   INSERT INTO chat_inputs (id, workspace_id, agent_name, session_id, organization_id,
-    author_id, author_name, directory, content, delivery, origin, source_id, generation)
+    author_id, author_name, directory, content, delivery, origin, source_id, generation, agent_uid)
   SELECT @id::uuid, d.workspace_id, d.agent_name, d.session_id, @organization_id::text,
-    @author_id::text, @author_name::text, '/home/agentz', '{}'::jsonb, 'queue', 'step_result',
-    (@id::uuid)::text, d.generation
+    @author_id::text, @author_name::text, '/home/agentz', COALESCE(sqlc.narg(worker_content)::jsonb, '{}'::jsonb), 'queue', 'step_result',
+    (@id::uuid)::text, d.generation, d.kubernetes_uid
   FROM destination d
   WHERE EXISTS (SELECT 1 FROM unclaimed) AND NOT EXISTS (SELECT 1 FROM pending)
   RETURNING id
@@ -4332,3 +4681,1209 @@ WHERE spent.expires_at > now()
   AND apikeys.config_id = @config_id
   AND apikeys.enabled = true
   AND (apikeys.expires_at IS NULL OR apikeys.expires_at > @now_at);
+
+-- name: GatewayListClusters :many
+SELECT
+  installations.id,
+  installations.name,
+  installations.placement_enabled,
+  installations.created_at,
+  -- Deletion releases the physical cluster, but its join history remains.
+  (installations.cluster_uid IS NOT NULL OR (removal.completed_at IS NOT NULL AND EXISTS (
+    SELECT FROM cluster_enrollments AS previous
+    WHERE previous.installation_id = installations.id AND previous.confirmed_at IS NOT NULL
+  )))::boolean AS joined,
+  cluster_enrollments.id AS enrollment_id,
+  cluster_enrollments.created_at AS enrollment_created_at,
+  cluster_enrollments.expires_at,
+  cluster_enrollments.confirmed_at,
+  cluster_enrollments.retired_at,
+  cluster_enrollments.retirement,
+  COALESCE(
+    connection.expires_at > clock_timestamp()
+    AND connection.enrollment_id = cluster_enrollments.id
+    AND cluster_enrollments.retired_at IS NULL,
+    false
+  )::boolean AS connected,
+  connection.last_contact_at,
+  connection.expires_at AS lease_expires_at,
+  clock_timestamp()::timestamptz AS lease_checked_at,
+  connection.worker_version,
+  connection.protocol_min,
+  connection.protocol_max,
+  COALESCE(connection.report_sequence > 0, false)::boolean AS reported,
+  connection.status,
+  connection.capacity,
+  active_key.id AS active_key_id,
+  active_key.proven_at AS active_key_proven_at,
+  active_key.approved_at AS active_key_approved_at,
+  active_key.approved_by AS active_key_approved_by,
+  approver.name AS active_key_approver_name,
+  approver.image AS active_key_approver_image,
+  approver.email AS active_key_approver_email,
+  pending_key.id AS pending_key_id,
+  pending_key.proven_at AS pending_key_proven_at,
+  removal.requested_at AS removal_requested_at,
+  removal.problem AS removal_problem,
+  removal.completed_at AS removal_completed_at,
+  removal.abandoned_at AS removal_abandoned_at
+FROM installations
+LEFT JOIN installation_removals AS removal ON removal.installation_id = installations.id
+LEFT JOIN cluster_connections AS connection ON connection.installation_id = installations.id
+LEFT JOIN recipient_keys AS active_key ON active_key.installation_id = installations.id
+  AND active_key.approved_at IS NOT NULL AND active_key.retired_at IS NULL
+LEFT JOIN users AS approver ON approver.id = active_key.approved_by
+LEFT JOIN recipient_keys AS pending_key ON pending_key.installation_id = installations.id
+  AND pending_key.approved_at IS NULL AND pending_key.retired_at IS NULL
+LEFT JOIN cluster_enrollments ON cluster_enrollments.id = (
+  SELECT latest.id
+  FROM cluster_enrollments AS latest
+  WHERE latest.installation_id = installations.id
+  ORDER BY latest.created_at DESC
+  LIMIT 1
+)
+WHERE installations.organization_id = @organization_id
+  AND (sqlc.narg(installation_id)::uuid IS NULL OR installations.id = sqlc.narg(installation_id))
+ORDER BY lower(installations.name), installations.id;
+
+-- name: GatewayCreateClusterEnrollment :exec
+INSERT INTO cluster_enrollments (id, installation_id, expires_at)
+VALUES (@id, @installation_id, @expires_at)
+RETURNING pg_notify('agentz_cluster_health', installation_id::text);
+
+-- name: GatewayRetireClusterEnrollment :one
+WITH retired AS (
+  UPDATE cluster_enrollments
+  SET retired_at = clock_timestamp(), retirement = @retirement
+  WHERE installation_id = @installation_id AND retired_at IS NULL
+  RETURNING id, installation_id
+), notified AS (
+  SELECT pg_notify('agentz_clusters', installation_id::text) FROM retired
+)
+SELECT retired.id FROM retired, notified;
+
+-- name: GatewayGetCurrentClusterEnrollment :one
+SELECT installations.organization_id, installations.cluster_uid, cluster_enrollments.confirmed_at
+FROM cluster_enrollments
+JOIN installations ON installations.id = cluster_enrollments.installation_id
+WHERE cluster_enrollments.id = @id
+  AND cluster_enrollments.installation_id = @installation_id
+  AND cluster_enrollments.retired_at IS NULL;
+
+-- name: GatewayBindCluster :execrows
+UPDATE installations
+SET cluster_uid = @cluster_uid
+WHERE id = @installation_id AND (cluster_uid IS NULL OR cluster_uid = @cluster_uid);
+
+-- name: GatewayConfirmClusterEnrollment :exec
+UPDATE cluster_enrollments SET confirmed_at = clock_timestamp() WHERE id = @id
+RETURNING pg_notify('agentz_cluster_health', installation_id::text);
+
+-- name: GatewayAdoptClusterConnection :one
+-- A connector's own reconnects and new enrollments replace a live route. A
+-- second connector waits for it to end.
+WITH changed AS (
+  INSERT INTO cluster_connections AS current (
+    installation_id, enrollment_id, generation, connector_id, gateway_id, gateway_addr,
+    worker_version, protocol_min, protocol_max, last_contact_at, expires_at
+  )
+  SELECT
+    enrollment.installation_id, enrollment.id, 1, @connector_id, @gateway_id, @gateway_addr,
+    @worker_version, @protocol_min, @protocol_max, now(), now() + @ttl::interval
+  FROM cluster_enrollments AS enrollment
+  WHERE enrollment.id = @enrollment_id
+    AND enrollment.installation_id = @installation_id
+    AND enrollment.confirmed_at IS NOT NULL
+    AND enrollment.retired_at IS NULL
+  ON CONFLICT (installation_id) DO UPDATE SET
+    enrollment_id = excluded.enrollment_id,
+    generation = current.generation + 1,
+    connector_id = excluded.connector_id,
+    gateway_id = excluded.gateway_id,
+    gateway_addr = excluded.gateway_addr,
+    worker_version = excluded.worker_version,
+    protocol_min = excluded.protocol_min,
+    protocol_max = excluded.protocol_max,
+    last_contact_at = excluded.last_contact_at,
+    expires_at = excluded.expires_at,
+    report_sequence = 0,
+    ready = false
+  WHERE current.expires_at <= now()
+    OR current.connector_id = excluded.connector_id
+    OR current.enrollment_id <> excluded.enrollment_id
+  RETURNING generation, installation_id
+)
+SELECT generation FROM changed, LATERAL pg_notify('agentz_cluster_health', changed.installation_id::text);
+
+-- name: GatewayRecordIncompatibleCluster :exec
+INSERT INTO cluster_connections AS current (
+  installation_id, enrollment_id, generation, connector_id, gateway_id, gateway_addr,
+  worker_version, protocol_min, protocol_max, last_contact_at, expires_at
+)
+SELECT
+  enrollment.installation_id, enrollment.id, 0, @connector_id, @gateway_id, @gateway_addr,
+  @worker_version, @protocol_min, @protocol_max, now(), now()
+FROM cluster_enrollments AS enrollment
+WHERE enrollment.id = @enrollment_id
+  AND enrollment.installation_id = @installation_id
+  AND enrollment.confirmed_at IS NOT NULL
+  AND enrollment.retired_at IS NULL
+ON CONFLICT (installation_id) DO UPDATE SET
+  enrollment_id = excluded.enrollment_id,
+  worker_version = excluded.worker_version,
+  protocol_min = excluded.protocol_min,
+  protocol_max = excluded.protocol_max,
+  last_contact_at = excluded.last_contact_at,
+  ready = false
+WHERE current.expires_at <= now()
+RETURNING pg_notify('agentz_cluster_health', installation_id::text);
+
+-- name: GatewayRenewClusterConnections :many
+WITH changed AS (
+  UPDATE cluster_connections AS connection
+  SET last_contact_at = now(), expires_at = now() + @ttl::interval
+  FROM cluster_enrollments AS enrollment
+  WHERE connection.gateway_id = @gateway_id
+    AND connection.installation_id = ANY(@installation_ids::uuid[])
+    AND connection.expires_at > now()
+    AND enrollment.id = connection.enrollment_id
+    AND enrollment.retired_at IS NULL
+  RETURNING connection.installation_id, connection.generation
+)
+SELECT changed.installation_id, changed.generation FROM changed, LATERAL pg_notify('agentz_cluster_health', changed.installation_id::text || '/contact');
+
+-- name: GatewayReleaseClusterConnection :exec
+WITH released AS (
+  UPDATE cluster_connections AS connection
+SET last_contact_at = now(), expires_at = now(), ready = false
+WHERE connection.installation_id = @installation_id
+  AND connection.gateway_id = @gateway_id
+  AND connection.generation = @generation
+  AND connection.expires_at > now()
+  RETURNING connection.installation_id
+)
+SELECT pg_notify('agentz_cluster_health', installation_id::text) FROM released;
+
+-- name: GatewayGetClusterRoute :one
+SELECT
+  connection.gateway_id, connection.gateway_addr, connection.generation,
+  -- An earlier session's status says nothing about this one's contracts.
+  (CASE WHEN connection.report_sequence > 0 THEN connection.status END)::jsonb AS status
+FROM cluster_connections AS connection
+JOIN cluster_enrollments AS enrollment ON enrollment.id = connection.enrollment_id
+WHERE connection.installation_id = @installation_id
+  AND connection.expires_at > now()
+  AND enrollment.retired_at IS NULL;
+
+-- name: GatewayReportCluster :one
+WITH previous AS (
+  SELECT c.installation_id, c.report_sequence, c.ready, c.status -> 'features' AS features
+  FROM cluster_connections AS c
+  WHERE c.installation_id = @installation_id
+), reported AS (
+UPDATE cluster_connections AS connection
+SET
+  report_sequence = @sequence,
+  ready = @ready,
+  status = @status,
+  capacity = COALESCE(sqlc.narg(capacity)::jsonb, connection.capacity)
+FROM previous, cluster_enrollments AS enrollment
+WHERE connection.installation_id = previous.installation_id
+  AND connection.generation = @generation
+  AND connection.report_sequence < @sequence
+  AND connection.expires_at > now()
+  AND enrollment.id = connection.enrollment_id
+  AND enrollment.id = @enrollment_id
+  AND enrollment.retired_at IS NULL
+RETURNING connection.installation_id, (
+  previous.report_sequence = 0
+  OR previous.ready <> connection.ready
+  OR previous.features IS DISTINCT FROM connection.status -> 'features'
+)::boolean AS changed
+), notified AS (
+  -- Every report renews what viewers see, including when it was confirmed.
+  SELECT pg_notify('agentz_cluster_health', installation_id::text) FROM reported
+)
+SELECT reported.changed FROM reported, notified;
+
+-- name: ReserveConfiguration :one
+INSERT INTO configuration_changes (
+  operation_id, organization_id, installation_id, workspace_id, owner_uid, actor_id,
+  kind, name, resource_id, action, digest, uid, generation, predecessor
+)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+FROM pg_notify('agentz_cluster_health', $3::text || '/dependencies')
+ON CONFLICT DO NOTHING
+RETURNING *;
+
+-- name: GatewayRecordGuardrailActivation :exec
+-- Activation has already happened on the cluster. Record it directly, even
+-- when an ordinary save still awaits its decision. Frozen scopes retain the
+-- credential receipt and audit event but cannot accept configuration writes.
+INSERT INTO configuration_changes (
+  operation_id, organization_id, installation_id, workspace_id, owner_uid, actor_id,
+  kind, name, resource_id, action, digest, uid, generation, predecessor, outcome, revision, state
+)
+SELECT c.id, c.organization_id, c.installation_id::text, coalesce(c.workspace_id, ''),
+  CASE WHEN c.workspace_id IS NULL THEN c.installation_id::text ELSE coalesce(w.worker_uid, '') END, c.actor_id,
+  'GuardrailConnection', c.resource_name, c.resource_id::text, @action::text, @digest::text,
+  c.resource_uid, @generation::bigint, @predecessor::text, 'saved', @revision::text, 'Pending'
+FROM credential_operations c
+LEFT JOIN workspaces w ON w.id = c.workspace_id AND w.organization_id = c.organization_id
+WHERE c.id = @operation_id AND c.kind = 'guardrail_connection'
+  AND (c.workspace_id IS NULL OR (w.id IS NOT NULL AND w.deleted_at IS NULL))
+  AND NOT EXISTS (SELECT FROM installation_removals r WHERE r.installation_id = c.installation_id)
+ON CONFLICT (operation_id) DO NOTHING;
+
+-- name: ConfigurationAttempt :one
+SELECT * FROM configuration_changes WHERE operation_id = $1;
+
+-- name: BindConfiguration :one
+UPDATE configuration_changes SET uid = $2, generation = $3
+WHERE operation_id = $1 AND outcome = 'pending' AND uid = '' AND action = 'create'
+RETURNING *;
+
+-- name: RecordConfigurationRevision :one
+-- The credential is stored, but the change still has to take effect.
+UPDATE configuration_changes SET revision = $2
+WHERE operation_id = $1 AND outcome = 'pending'
+RETURNING *;
+
+-- name: CompleteConfiguration :one
+WITH changed AS (
+  UPDATE configuration_changes SET outcome = $2, revision = $3, state = $4, confirmed_at = clock_timestamp()
+  WHERE operation_id = $1 AND outcome = 'pending' AND uid = $5
+  RETURNING operation_id, installation_id
+)
+SELECT operation_id FROM changed, LATERAL pg_notify('agentz_cluster_health', changed.installation_id::text || '/dependencies');
+
+-- name: SettleConfiguration :execrows
+-- Writes the event trail with the decision it describes, so a restart cannot
+-- lose the event and a repeated completion cannot add a second one.
+WITH settled AS (
+  UPDATE configuration_changes SET outcome = @outcome, revision = @revision, state = @state, confirmed_at = clock_timestamp()
+  WHERE operation_id = @operation_id AND outcome = 'pending' AND uid = @uid
+  RETURNING *
+)
+INSERT INTO event_trail_events(
+  id, organization_id, workspace_id, actor_type, actor_id, target_type, target_id, category, action, result, after
+)
+SELECT
+  'event-trail-' || settled.operation_id, settled.organization_id, nullif(settled.workspace_id, ''),
+  'user', settled.actor_id, sqlc.arg(target_type)::event_trail_target, settled.name,
+  sqlc.arg(target_type)::event_trail_target::text, sqlc.arg(action)::text, 'succeeded',
+  jsonb_build_array(
+    jsonb_build_object('field', 'name', 'value', settled.name),
+    jsonb_build_object('field', 'resource_id', 'value', settled.resource_id)
+  )
+FROM settled, LATERAL pg_notify('agentz_cluster_health', settled.installation_id::text || '/dependencies');
+
+-- name: GatewayGuardrailConnectionIdentity :one
+SELECT resource_id, uid, outcome FROM configuration_changes
+WHERE organization_id = @organization_id AND installation_id = @installation_id
+  AND workspace_id = @workspace_id AND owner_uid = @owner_uid
+  AND kind = 'GuardrailConnection' AND name = @name AND outcome IN ('saved', 'deleted')
+ORDER BY sequence DESC LIMIT 1;
+
+-- name: ConfigurationSummaries :many
+SELECT DISTINCT ON (name) name, revision, state, confirmed_at, outcome
+FROM configuration_changes
+WHERE organization_id = $1 AND installation_id = $2 AND workspace_id = $3 AND owner_uid = $4
+  AND kind = $5 AND outcome IN ('saved', 'deleted')
+ORDER BY name, sequence DESC;
+
+-- name: ObserveConfigurations :exec
+UPDATE configuration_changes c SET state = observed.state, confirmed_at = clock_timestamp()
+FROM (
+  SELECT unnest(sqlc.arg(revisions)::text[]) AS revision, unnest(sqlc.arg(states)::text[]) AS state
+) observed
+WHERE c.organization_id = $1 AND c.installation_id = $2 AND c.workspace_id = $3 AND c.kind = $4
+  AND c.outcome = 'saved' AND c.revision = observed.revision AND c.state <> observed.state;
+
+-- name: DueConfigurations :many
+UPDATE configuration_changes SET retry_at = now() + interval '1 minute' * (1 + random())
+WHERE operation_id IN (
+  SELECT c.operation_id FROM configuration_changes c
+  WHERE c.kind = $1 AND c.outcome = 'pending' AND c.retry_at <= now()
+    AND NOT EXISTS (
+      SELECT FROM installation_removals r
+      WHERE r.installation_id::text = c.installation_id AND r.abandoned_at IS NOT NULL
+    )
+  ORDER BY c.retry_at LIMIT 20 FOR UPDATE SKIP LOCKED
+) RETURNING *;
+
+-- name: GatewayListenClusters :exec
+LISTEN agentz_clusters;
+
+-- name: GatewayListenClusterHealth :exec
+LISTEN agentz_cluster_health;
+
+-- name: GatewayStoreAgentCompute :exec
+-- An older read never replaces a newer one, and none is kept for an agent that
+-- was replaced while it was being read.
+INSERT INTO agent_compute AS current (tenant_namespace, agent_name, span, kubernetes_uid, observed_at, points)
+SELECT a.tenant_namespace, a.agent_name, @span::text, a.kubernetes_uid, @observed_at::timestamptz, @points::jsonb
+FROM agents a
+WHERE a.tenant_namespace = @tenant_namespace AND a.agent_name = @agent_name
+  AND a.kubernetes_uid = @uid::text AND a.deleting_at IS NULL
+ON CONFLICT (tenant_namespace, agent_name, span) DO UPDATE
+SET kubernetes_uid = excluded.kubernetes_uid, observed_at = excluded.observed_at, points = excluded.points
+WHERE current.kubernetes_uid <> excluded.kubernetes_uid OR current.observed_at < excluded.observed_at;
+
+-- name: GatewayGetAgentCompute :one
+SELECT observed_at, points FROM agent_compute
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  AND span = @span::text AND kubernetes_uid = @uid::text;
+
+-- name: GatewayAddRecipientKey :one
+-- A newer unapproved key takes the place of an earlier one.
+WITH known AS (
+  SELECT installation_id FROM recipient_keys WHERE recipient_keys.id = @id
+), superseded AS (
+  UPDATE recipient_keys SET retired_at = clock_timestamp()
+  WHERE recipient_keys.installation_id = @installation_id AND recipient_keys.id <> @id
+    AND recipient_keys.approved_at IS NULL AND recipient_keys.retired_at IS NULL
+  RETURNING recipient_keys.id
+), added AS (
+  INSERT INTO recipient_keys (id, installation_id, public_key)
+  SELECT @id, @installation_id, @public_key
+  WHERE (SELECT count(*) FROM superseded) >= 0
+  ON CONFLICT (id) DO NOTHING
+  RETURNING installation_id
+)
+SELECT installation_id FROM known UNION ALL
+SELECT installation_id FROM added, LATERAL pg_notify('agentz_cluster_health', added.installation_id::text)
+LIMIT 1;
+
+-- name: GatewayGetRecipientKey :one
+SELECT * FROM recipient_keys WHERE id = @id;
+
+-- name: GatewayRetireLostRecipientKeys :many
+WITH changed AS (
+  UPDATE recipient_keys SET retired_at = clock_timestamp()
+  WHERE installation_id = @installation_id AND retired_at IS NULL AND NOT id = ANY(@held_ids::text[])
+  RETURNING id, installation_id
+)
+SELECT id FROM changed, LATERAL pg_notify('agentz_cluster_health', changed.installation_id::text);
+
+-- name: GatewayLockPendingRecipientKey :one
+SELECT id FROM recipient_keys
+WHERE installation_id = @installation_id AND approved_at IS NULL AND retired_at IS NULL
+FOR UPDATE;
+
+-- name: GatewayLockActiveRecipientKey :one
+SELECT * FROM recipient_keys
+WHERE installation_id = @installation_id AND approved_at IS NOT NULL AND retired_at IS NULL
+FOR SHARE;
+
+-- name: GatewayRetireActiveRecipientKey :many
+UPDATE recipient_keys SET retired_at = clock_timestamp()
+WHERE installation_id = @installation_id AND approved_at IS NOT NULL AND retired_at IS NULL
+RETURNING id;
+
+-- name: GatewayApproveRecipientKey :exec
+UPDATE recipient_keys SET approved_at = clock_timestamp(), approved_by = @approved_by
+WHERE id = @id
+RETURNING pg_notify('agentz_cluster_health', installation_id::text);
+
+-- name: GatewayCountQueuedForRecipientKey :one
+SELECT count(*) FROM credential_operations
+WHERE installation_id = @installation_id AND key_id = @key_id AND envelope IS NOT NULL;
+
+-- name: UnsubmittedProviderEdit :one
+-- A replay must not cancel the edit that replaced it.
+SELECT sqlc.embed(c), sqlc.embed(op)
+FROM configuration_changes c
+JOIN credential_operations op ON op.id = c.operation_id
+WHERE c.organization_id = @organization_id AND c.installation_id = @installation_id AND c.workspace_id = @workspace_id
+  AND c.kind = 'InferenceProvider' AND c.name = @name AND c.action = 'edit' AND c.outcome = 'pending'
+  AND op.state = 'reserved' AND op.submitted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM configuration_changes prior WHERE prior.operation_id = @request_id);
+
+-- name: PendingConfigurationDeletion :one
+SELECT * FROM configuration_changes
+WHERE organization_id = @organization_id AND installation_id = @installation_id AND workspace_id = @workspace_id
+  AND resource_id = @resource_id AND action = 'delete' AND outcome = 'pending';
+
+-- name: GatewayGetCredential :one
+SELECT * FROM credential_operations WHERE id = @id;
+
+-- name: GatewayLockCredential :one
+SELECT * FROM credential_operations WHERE id = @id FOR UPDATE;
+
+-- name: GatewayReserveCredential :one
+INSERT INTO credential_operations (
+  id, installation_id, organization_id, workspace_id, kind, resource_id, resource_name, resource_uid,
+  agent_name, agent_uid, configuration, actor_id, purpose, expected_revision, key_id, descriptor
+)
+SELECT @id, @installation_id, @organization_id, sqlc.narg(workspace_id), @kind, @resource_id, @resource_name, @resource_uid,
+  @agent_name, @agent_uid, @configuration, @actor_id, @purpose, sqlc.narg(expected_revision), @key_id, sqlc.narg(descriptor)
+FROM pg_notify('agentz_cluster_health', (@installation_id::uuid)::text || '/dependencies')
+RETURNING *;
+
+-- name: GatewayCloseUnsubmittedCredentials :many
+-- A person who starts over replaces a value that was never submitted, or a
+-- provider sign-in that did not finish. Rows that are already closing are
+-- returned again, so that a retry can settle them.
+UPDATE credential_operations SET state = 'closing'
+WHERE installation_id = @installation_id AND kind = @kind AND coalesce(workspace_id, '') = @workspace_id::text
+  AND organization_id = @organization_id AND agent_uid = @agent_uid
+  AND lower(resource_name) = lower(@resource_name) AND envelope_sha256 = ''
+  AND state IN ('reserved', 'closing')
+RETURNING *;
+
+-- name: GatewayBindCredential :one
+UPDATE credential_operations SET
+  resource_uid = CASE WHEN descriptor IS NULL THEN @resource_uid ELSE resource_uid END,
+  descriptor = coalesce(descriptor, @descriptor)
+WHERE id = @id AND state IN ('reserved', 'closing')
+RETURNING *;
+
+-- name: GatewayFindCredential :one
+-- workspace_id is empty for organization resources, agent_uid unless the
+-- resource belongs to an Agent.
+SELECT * FROM credential_operations
+WHERE installation_id = @installation_id AND kind = @kind AND coalesce(workspace_id, '') = @workspace_id::text
+  AND organization_id = @organization_id AND agent_uid = @agent_uid
+  AND lower(resource_name) = lower(@resource_name) AND state IN ('active', 'removing');
+
+-- name: GatewayListCredentials :many
+-- Returns the revision each resource uses and the one it is waiting for.
+SELECT
+  operation.id, operation.resource_id, operation.resource_name, operation.configuration, operation.actor_id,
+  operation.purpose, operation.state, operation.problem, operation.submitted_at, operation.accepted_at,
+  operation.activated_at, created.actor_id AS created_by, created.created_at AS resource_created_at
+FROM credential_operations AS operation
+JOIN credential_operations AS created
+  ON created.resource_id = operation.resource_id AND created.purpose = 'create'
+WHERE operation.installation_id = @installation_id AND operation.kind = @kind
+  AND coalesce(operation.workspace_id, '') = @workspace_id::text
+  AND operation.organization_id = @organization_id AND operation.agent_uid = @agent_uid
+  AND operation.submitted_at IS NOT NULL
+  AND operation.state IN ('queued', 'accepted', 'active', 'closing', 'removing')
+  AND (NOT @pending_only::boolean OR operation.state <> 'active')
+ORDER BY lower(operation.resource_name), operation.resource_id;
+
+-- name: GatewayQueuedCredentialUsage :one
+SELECT count(*) AS operations, coalesce(sum(octet_length(envelope)), 0)::bigint AS bytes
+FROM credential_operations
+WHERE installation_id = @installation_id AND envelope IS NOT NULL;
+
+-- name: GatewayQueueCredential :one
+UPDATE credential_operations
+SET state = 'queued', envelope = @envelope::bytea, envelope_sha256 = @envelope_sha256, submitted_at = clock_timestamp()
+WHERE id = @id AND state = 'reserved'
+RETURNING *;
+
+-- name: GatewayAcceptCredential :execrows
+-- The receipt and the removal of the ciphertext are one change.
+UPDATE credential_operations
+SET state = 'accepted', receipt = @receipt::jsonb, envelope = NULL, accepted_at = clock_timestamp(),
+  problem = nullif(problem, 'key_unavailable')
+WHERE id = @id AND state = 'queued' AND envelope_sha256 = @envelope_sha256;
+
+-- name: GatewaySetCredentialProblem :execrows
+UPDATE credential_operations SET problem = @problem
+WHERE id = @id AND state = @state AND problem IS NULL;
+
+-- name: GatewayActivateCredential :execrows
+WITH previous AS (
+  UPDATE credential_operations AS previous
+  SET state = 'replaced', settled_at = clock_timestamp()
+  FROM credential_operations AS next
+  WHERE next.id = @id AND next.state IN ('accepted', 'closing')
+    AND previous.resource_id = next.resource_id AND previous.state = 'active'
+  RETURNING previous.id
+)
+UPDATE credential_operations AS operation
+SET state = 'active', problem = NULL, envelope = NULL, receipt = coalesce(operation.receipt, @receipt::jsonb),
+  accepted_at = coalesce(operation.accepted_at, clock_timestamp()), activated_at = clock_timestamp()
+WHERE operation.id = @id AND operation.state IN ('accepted', 'closing')
+  AND (SELECT count(*) FROM previous) >= 0
+RETURNING pg_notify('agentz_cluster_health', operation.installation_id::text || '/dependencies');
+
+-- name: GatewayCloseCredential :execrows
+UPDATE credential_operations SET state = 'closing'
+WHERE id = @id AND state IN ('reserved', 'queued', 'accepted');
+
+-- name: GatewayCloseReservedCredential :execrows
+UPDATE credential_operations SET state = 'closing'
+WHERE id = @id AND state = 'reserved';
+
+-- name: GatewaySettleClosedCredential :execrows
+UPDATE credential_operations
+SET state = 'closed', envelope = NULL, receipt = coalesce(sqlc.narg(receipt)::jsonb, receipt), settled_at = clock_timestamp()
+WHERE id = @id AND state IN ('closing', 'queued')
+RETURNING pg_notify('agentz_cluster_health', installation_id::text || '/dependencies');
+
+-- name: GatewayWithdrawOwnedCredentials :many
+-- Delete a workspace, one of its agents or an installation's shared resources.
+WITH changed AS (
+  UPDATE credential_operations
+  SET state = CASE state WHEN 'active' THEN 'removing' ELSE 'closing' END::credential_state
+  WHERE installation_id = @installation_id AND organization_id = @organization_id
+    AND coalesce(workspace_id, '') = @workspace_id::text
+    AND (sqlc.narg(agent_uid)::text IS NULL OR agent_uid = sqlc.narg(agent_uid))
+    AND state IN ('reserved', 'queued', 'accepted', 'active')
+  RETURNING id, installation_id
+)
+SELECT id FROM changed, LATERAL pg_notify('agentz_cluster_health', changed.installation_id::text || '/dependencies');
+
+-- name: GatewayWithdrawCredentials :many
+-- Connection identities come from If-Match. Agent secret IDs were selected
+-- from the agent's own list.
+WITH changed AS (
+  UPDATE credential_operations
+  SET state = CASE state WHEN 'active' THEN 'removing' ELSE 'closing' END::credential_state
+  WHERE installation_id = @installation_id AND organization_id = @organization_id
+    AND coalesce(workspace_id, '') = @workspace_id::text AND agent_uid = @agent_uid
+    AND kind = @kind AND resource_id = ANY(@resource_ids::uuid[])
+    AND (kind = 'agent_secret' OR (resource_name = @resource_name AND resource_uid = @resource_uid))
+    AND state IN ('reserved', 'queued', 'accepted', 'active')
+  RETURNING id, installation_id
+)
+SELECT id FROM changed, LATERAL pg_notify('agentz_cluster_health', changed.installation_id::text || '/dependencies');
+
+-- name: GatewayMCPRemovalPending :one
+SELECT EXISTS (
+  SELECT FROM credential_operations
+  WHERE installation_id = @installation_id AND organization_id = @organization_id
+    AND coalesce(workspace_id, '') = @workspace_id::text AND kind = 'mcp_connection'
+    AND resource_name = @resource_name AND resource_id = @resource_id AND resource_uid = @resource_uid
+    AND submitted_at IS NOT NULL AND state IN ('queued', 'accepted', 'active', 'closing', 'removing')
+);
+
+-- name: GatewayFinishCredentialRemoval :execrows
+UPDATE credential_operations AS operation
+SET state = 'removed', settled_at = clock_timestamp()
+FROM credential_operations AS removed
+WHERE removed.id = @id AND removed.state = 'removing'
+  AND operation.resource_id = removed.resource_id AND operation.state IN ('replaced', 'removing')
+RETURNING pg_notify('agentz_cluster_health', operation.installation_id::text || '/dependencies');
+
+-- name: GatewayGetInstallationOrganization :one
+SELECT organization_id FROM installations WHERE id = @id;
+
+-- name: GatewayCreateDownloadTicket :exec
+WITH expired AS (
+  DELETE FROM download_tickets WHERE expires_at <= now()
+)
+INSERT INTO download_tickets (ticket_hash, workspace_id, user_id, browser_session_id, file, expires_at)
+VALUES (@ticket_hash, @workspace_id, @user_id, sqlc.narg(browser_session_id), @file, @expires_at);
+
+-- name: GatewayGetDownloadTicket :one
+-- A ticket stays valid until it expires, so that a download can resume.
+SELECT ticket.workspace_id, workspaces.organization_id, ticket.user_id, users.name AS user_name,
+  ticket.browser_session_id, ticket.file, ticket.expires_at
+FROM download_tickets AS ticket
+JOIN workspaces ON workspaces.id = ticket.workspace_id
+JOIN users ON users.id = ticket.user_id
+JOIN members ON members.user_id = ticket.user_id AND members.organization_id = workspaces.organization_id
+LEFT JOIN sessions ON sessions.id = ticket.browser_session_id AND sessions.user_id = ticket.user_id
+WHERE ticket.ticket_hash = @ticket_hash
+  AND ticket.expires_at > now()
+  AND members.disabled_at IS NULL
+  AND (ticket.browser_session_id IS NULL OR sessions.expires_at AT TIME ZONE 'UTC' > now());
+
+-- name: GatewaySaveAuthorization :one
+-- Rows are useless soon after they expire, so each new one clears the old.
+WITH expired AS (
+  DELETE FROM provider_authorizations WHERE expires_at < clock_timestamp() - interval '1 day'
+)
+INSERT INTO provider_authorizations (
+  id, organization_id, workspace_id, installation_id, actor_id, browser_session_id,
+  resource_name, intent, request, expires_at
+) VALUES (
+  @id, @organization_id, @workspace_id, sqlc.narg(installation_id), @actor_id, @browser_session_id,
+  @resource_name, @intent, @request, @expires_at
+)
+ON CONFLICT (id) DO UPDATE SET expires_at = provider_authorizations.expires_at
+WHERE provider_authorizations.intent = EXCLUDED.intent
+  AND provider_authorizations.browser_session_id = EXCLUDED.browser_session_id
+  AND provider_authorizations.request = EXCLUDED.request
+RETURNING *;
+
+-- name: GatewaySetAuthorizationState :execrows
+UPDATE provider_authorizations SET state_sha256 = @state_sha256
+WHERE id = @id AND (state_sha256 IS NULL OR state_sha256 = @state_sha256);
+
+-- name: GatewayGetAuthorization :one
+SELECT * FROM provider_authorizations WHERE id = @id;
+
+-- name: GatewayFindAuthorization :one
+SELECT * FROM provider_authorizations WHERE state_sha256 = @state_sha256;
+
+-- name: GatewayAnswerAuthorization :execrows
+UPDATE provider_authorizations SET answered_at = clock_timestamp()
+WHERE id = @id AND answered_at IS NULL AND expires_at > clock_timestamp();
+
+-- name: GatewayBeginCredentialAuthorization :execrows
+-- From here on the cluster may hold a credential nobody submitted.
+UPDATE credential_operations SET submitted_at = coalesce(submitted_at, clock_timestamp())
+WHERE id = @id AND state = 'reserved' AND descriptor IS NOT NULL;
+
+-- name: GatewayRecordAuthorizedCredential :execrows
+UPDATE credential_operations SET state = 'accepted', receipt = @receipt, accepted_at = clock_timestamp()
+WHERE id = @id AND state = 'reserved';
+
+-- name: GatewayStageWorkflowRevision :exec
+INSERT INTO workflow_revisions (operation_id, tenant_namespace, agent_name, workflow_name, definition)
+VALUES (@operation_id, @tenant_namespace, @agent_name, @workflow_name, @definition);
+
+-- name: GatewayTrackWorkflowChange :exec
+INSERT INTO workflow_publications (tenant_namespace, agent_name, workflow_name, latest_id)
+VALUES (@tenant_namespace, @agent_name, @workflow_name, @operation_id)
+ON CONFLICT (tenant_namespace, agent_name, workflow_name) DO UPDATE SET latest_id = EXCLUDED.latest_id;
+
+-- name: GatewayListWorkflowPublications :many
+SELECT p.agent_name, p.workflow_name, p.active_id, p.active_etag, p.active_at,
+  c.operation_id, c.action, c.outcome, c.actor_id, c.confirmed_at,
+  coalesce(r.definition->>'title', '')::text AS title,
+  coalesce(r.definition->>'summary', '')::text AS summary
+FROM workflow_publications p
+JOIN configuration_changes c ON c.operation_id = p.latest_id
+LEFT JOIN workflow_revisions r ON r.operation_id = p.latest_id
+WHERE p.tenant_namespace = @tenant_namespace AND p.agent_name = ANY(@agent_names::text[])
+  AND (@workflow_name::text = '' OR p.workflow_name = @workflow_name);
+
+-- name: GatewayGetWorkflowRevision :one
+SELECT definition FROM workflow_revisions
+WHERE operation_id = @operation_id AND tenant_namespace = @tenant_namespace
+  AND agent_name = @agent_name AND workflow_name = @workflow_name;
+
+-- name: GatewayActivateWorkflowRevision :exec
+UPDATE workflow_publications
+SET active_id = sqlc.arg(operation_id)::uuid, active_etag = @active_etag, active_at = now()
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND workflow_name = @workflow_name;
+
+-- name: GatewayCloseWorkflowRevision :exec
+UPDATE workflow_publications SET active_etag = @closed_etag
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND workflow_name = @workflow_name
+  AND active_etag = @replaced_etag;
+
+-- name: GatewayDropWorkflowRevisions :exec
+WITH publication AS (
+  DELETE FROM workflow_publications p
+  WHERE p.tenant_namespace = @tenant_namespace AND p.agent_name = @agent_name AND p.workflow_name = @workflow_name
+)
+DELETE FROM workflow_revisions r
+WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name AND r.workflow_name = @workflow_name;
+
+-- name: GatewayObserveWorkflowRuns :exec
+-- A late report never reopens a run that ended.
+INSERT INTO workflow_runs (
+  installation_id, run_uid, workspace_id, tenant_namespace, agent_name, workflow_name,
+  run_name, schedule_uid, detail, delivery, created_at, observed_at
+)
+SELECT @installation_id::uuid, o.run_uid, @workspace_id, @tenant_namespace, o.agent_name, o.workflow_name,
+  o.run_name, o.schedule_uid, o.detail, o.delivery, o.created_at, @observed_at::timestamptz
+FROM jsonb_to_recordset(@runs::jsonb) AS o(
+  run_uid TEXT, agent_name TEXT, workflow_name TEXT, run_name TEXT, schedule_uid TEXT,
+  detail JSONB, delivery JSONB, created_at TIMESTAMPTZ
+)
+JOIN agents a ON a.tenant_namespace = @tenant_namespace AND a.agent_name = o.agent_name
+ON CONFLICT (installation_id, run_uid) DO UPDATE SET
+  detail = EXCLUDED.detail, observed_at = EXCLUDED.observed_at,
+  cancel_requested_by = CASE WHEN EXCLUDED.detail->>'status' IN ('Pending', 'Running') THEN workflow_runs.cancel_requested_by END
+WHERE workflow_runs.observed_at <= EXCLUDED.observed_at
+  AND workflow_runs.detail IS DISTINCT FROM EXCLUDED.detail
+  AND (workflow_runs.detail->>'status' IN ('Pending', 'Running') OR EXCLUDED.detail->>'status' NOT IN ('Pending', 'Running'));
+
+-- name: GatewayForgetWorkflowRuns :exec
+-- Removes runs their cluster no longer has. One reported since settled_before
+-- may only be missing from a cache there. A delivery receipt outlives its run.
+DELETE FROM workflow_runs
+WHERE installation_id = @installation_id AND tenant_namespace = @tenant_namespace
+  AND NOT EXISTS (SELECT 1 FROM unnest(@run_uids::text[]) AS live(uid) WHERE live.uid = workflow_runs.run_uid)
+  AND observed_at < @settled_before AND delivery_status IS NULL;
+
+-- name: GatewayForgetWorkflowRun :exec
+-- A delivery receipt recorded meanwhile stays unless someone deleted the run.
+DELETE FROM workflow_runs
+WHERE installation_id = @installation_id AND run_uid = @run_uid AND (delivery_status IS NULL OR delete_requested);
+
+-- name: GatewayListWorkflowRunDeliveries :many
+SELECT min(run_name)::text AS run_name, delivery FROM workflow_runs
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND workflow_name = @workflow_name
+  AND delivery IS NOT NULL
+GROUP BY delivery;
+
+-- name: GatewayListWorkflowRuns :many
+SELECT * FROM workflow_runs
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND workflow_name = @workflow_name
+  AND (delivery IS NULL OR delivery IN (SELECT unnest(@visible_deliveries::text[])::jsonb))
+  AND (@filters::jsonb = '{}' OR detail @> @filters::jsonb)
+  AND (COALESCE(cardinality(@run_names::text[]), 0) = 0 OR run_name = ANY(@run_names::text[]))
+ORDER BY created_at DESC, run_name
+LIMIT NULLIF(@page_size::int, 0) OFFSET @page_offset::bigint;
+
+-- name: GatewayListWebhookRuns :many
+SELECT workflow_name, api_key_id, created_at FROM (
+  SELECT DISTINCT ON (workflow_name, detail->>'webhook_api_key_id')
+    workflow_name, (detail->>'webhook_api_key_id')::text AS api_key_id, created_at, run_name
+  FROM workflow_runs
+  WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+    AND (@workflow_name::text = '' OR workflow_name = @workflow_name)
+    AND detail->>'webhook_api_key_id' IS NOT NULL
+  ORDER BY workflow_name, detail->>'webhook_api_key_id', created_at DESC, run_name
+) AS latest
+ORDER BY created_at DESC, run_name;
+
+-- name: GatewayGetWorkflowRun :one
+SELECT * FROM workflow_runs
+WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
+  AND workflow_name = @workflow_name AND run_name = @run_name
+ORDER BY created_at DESC LIMIT 1;
+
+-- name: GatewayGetWorkflowRunByUID :one
+SELECT * FROM workflow_runs WHERE installation_id = @installation_id AND run_uid = @run_uid;
+
+-- name: GatewayRecordedWorkflowRuns :many
+-- Runs recorded with their session or after they ended. A newer read can still add the session.
+SELECT run_uid FROM workflow_runs WHERE installation_id = @installation_id AND run_uid = ANY(@run_uids::text[])
+  AND (detail ? 'session_id' OR detail->>'status' NOT IN ('Pending', 'Running'));
+
+-- name: GatewayWorkflowFileBlocked :one
+-- A run started locally may not have been reported yet.
+SELECT EXISTS (
+  SELECT FROM workflow_runs WHERE installation_id = @installation_id AND run_uid = @run_uid
+    AND (delete_requested OR workspace_id <> @workspace_id OR agent_name <> @agent_name OR run_name <> @run_name)
+);
+
+-- name: GatewayLatestWorkflowRuns :many
+SELECT DISTINCT ON (r.agent_name, r.workflow_name) r.*
+FROM workflow_runs r
+JOIN agents a ON a.tenant_namespace = r.tenant_namespace AND a.agent_name = r.agent_name
+JOIN workspaces w ON w.id = r.workspace_id AND w.installation_id = r.installation_id
+LEFT JOIN chat_sessions s ON s.workspace_id = r.workspace_id AND s.agent_name = r.agent_name
+  AND s.session_id = r.delivery->>'sessionID'
+WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = ANY(@agent_names::text[])
+  AND (r.delivery IS NULL OR s.kind = 'chat' AND s.parent_session_id IS NULL AND NOT s.deleting
+    AND a.kubernetes_uid = r.delivery->>'agentUID' AND w.worker_uid = r.delivery->>'workspaceUID'
+    AND s.generation = (r.delivery->>'generation')::bigint
+    AND (extract(epoch FROM s.created_at) * 1000000)::bigint = (r.delivery->>'sessionCreatedAt')::bigint)
+ORDER BY r.agent_name, r.workflow_name, r.created_at DESC, r.run_name;
+
+-- name: GatewayRequestWorkflowRunStop :execrows
+UPDATE workflow_runs SET
+  cancel_requested_by = coalesce(sqlc.narg(cancel_requested_by), cancel_requested_by),
+  delete_requested = delete_requested OR @delete_requested::boolean
+WHERE installation_id = @installation_id AND run_uid = @run_uid;
+
+-- name: GatewayClearWorkflowRunCancel :exec
+UPDATE workflow_runs SET cancel_requested_by = NULL
+WHERE installation_id = @installation_id AND run_uid = @run_uid;
+
+-- name: GatewayPurgeAgentWorkflowHistory :one
+WITH runs AS (
+  DELETE FROM workflow_runs d WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_runs r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    LIMIT @batch_size FOR UPDATE
+  )) RETURNING 1
+), revisions AS (
+  DELETE FROM workflow_revisions d WHERE d.ctid = ANY(ARRAY(
+    SELECT r.ctid FROM workflow_revisions r
+    WHERE r.tenant_namespace = @tenant_namespace AND r.agent_name = @agent_name
+    LIMIT @batch_size FOR UPDATE
+  )) RETURNING 1
+)
+SELECT (EXISTS (SELECT FROM runs) OR EXISTS (SELECT FROM revisions))::boolean;
+
+-- name: GatewayAddWorkflowSchedule :exec
+-- Reserves a schedule's name and identity before its cluster hears of it.
+INSERT INTO workflow_schedules (id, organization_id, workspace_id, installation_id, agent_name, workflow_name, name, observation, observed_at)
+VALUES (@id, @organization_id, @workspace_id, @installation_id, @agent_name, @workflow_name, @name, @observation, now());
+
+-- name: GatewayListWorkflowSchedules :many
+-- A creation no cluster saved stays pending until its removal is recorded,
+-- even after it was refused.
+SELECT sqlc.embed(s), COALESCE(c.action, CASE WHEN NOT EXISTS (
+    SELECT FROM configuration_changes saved
+    WHERE saved.organization_id = s.organization_id AND saved.installation_id = s.installation_id::text
+      AND saved.workspace_id = s.workspace_id AND saved.kind = 'WorkflowSchedule' AND saved.name = s.name
+      AND saved.resource_id = s.id::text AND saved.outcome = 'saved'
+  ) THEN 'create' END, '')::text AS pending_action, c.confirmed_at AS pending_since
+FROM workflow_schedules s
+LEFT JOIN configuration_changes c ON c.organization_id = s.organization_id AND c.installation_id = s.installation_id::text
+  AND c.workspace_id = s.workspace_id AND c.kind = 'WorkflowSchedule' AND c.name = s.name
+  AND c.resource_id = s.id::text AND c.outcome = 'pending'
+WHERE s.workspace_id = @workspace_id AND s.agent_name = ANY(@agent_names::text[]) AND s.deleted_at IS NULL
+ORDER BY s.name;
+
+-- name: GatewayLockWorkflowScheduleName :one
+SELECT * FROM workflow_schedules
+WHERE workspace_id = @workspace_id AND name = @name AND deleted_at IS NULL
+FOR UPDATE;
+
+-- name: GatewayLockWorkflowSchedule :one
+-- Finds the schedule a run came from. Recording a deletion waits for the lock.
+SELECT * FROM workflow_schedules
+WHERE workspace_id = @workspace_id AND kubernetes_uid = @kubernetes_uid
+FOR SHARE;
+
+-- name: GatewayBindWorkflowSchedule :execrows
+UPDATE workflow_schedules SET kubernetes_uid = @kubernetes_uid::text
+WHERE id = @id AND kubernetes_uid IN ('', @kubernetes_uid::text) AND deleted_at IS NULL;
+
+-- name: GatewayObserveWorkflowSchedules :exec
+-- An older read never replaces a newer one. An unchanged schedule is confirmed
+-- twice a minute at most.
+UPDATE workflow_schedules s SET observation = o.observation::jsonb, observed_at = sqlc.arg(observed_at)::timestamptz
+FROM (
+  SELECT unnest(sqlc.arg(uids)::text[]) AS uid, unnest(sqlc.arg(observations)::text[]) AS observation
+) o
+WHERE s.workspace_id = sqlc.arg(workspace_id) AND s.kubernetes_uid = o.uid AND s.deleted_at IS NULL
+  AND s.observed_at < sqlc.arg(observed_at)::timestamptz
+  AND (s.observation IS DISTINCT FROM o.observation::jsonb OR s.observed_at < sqlc.arg(observed_at)::timestamptz - interval '30 seconds');
+
+-- name: GatewayRestrictWorkflowSchedule :one
+UPDATE workflow_schedules SET restriction = @restriction, restriction_sequence = restriction_sequence + 1,
+  restricted_by = @restricted_by, restricted_at = clock_timestamp()
+WHERE id = @id AND deleted_at IS NULL
+RETURNING *;
+
+-- name: GatewayRestrictWorkflowSchedules :many
+-- Deletes every schedule of a workflow, or of an agent when workflow_name is empty.
+UPDATE workflow_schedules SET restriction = 'delete', restriction_sequence = restriction_sequence + 1,
+  restricted_by = @restricted_by, restricted_at = clock_timestamp()
+WHERE workspace_id = @workspace_id AND agent_name = @agent_name
+  AND (@workflow_name::text = '' OR workflow_name = @workflow_name::text)
+  AND restriction <> 'delete' AND deleted_at IS NULL
+RETURNING name;
+
+-- name: GatewayRejectScheduleChanges :exec
+-- A write that is still in flight can no longer activate a deleted schedule.
+UPDATE configuration_changes SET outcome = 'rejected', confirmed_at = clock_timestamp()
+WHERE organization_id = @organization_id AND workspace_id = @workspace_id
+  AND kind = 'WorkflowSchedule' AND name = ANY(@names::text[]) AND outcome = 'pending'
+RETURNING pg_notify('agentz_cluster_health', installation_id::text || '/dependencies');
+
+-- name: GatewayPendingScheduleRestrictions :many
+SELECT * FROM workflow_schedules
+WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND restriction <> '' AND deleted_at IS NULL
+ORDER BY restricted_at;
+
+-- name: GatewayFinishScheduleSuspension :exec
+UPDATE workflow_schedules SET restriction = '', observation = @observation, observed_at = now()
+WHERE id = @id AND restriction = 'suspend' AND restriction_sequence = @sequence;
+
+-- name: GatewayFinishScheduleDeletion :exec
+UPDATE workflow_schedules SET deleted_at = now() WHERE id = ANY(@ids::uuid[]) AND deleted_at IS NULL;
+
+-- name: GatewayWorkflowScheduleChangePending :one
+SELECT EXISTS (
+  SELECT 1 FROM configuration_changes c JOIN workflow_schedules s ON s.id::text = c.resource_id
+  WHERE c.kind = 'WorkflowSchedule' AND c.outcome = 'pending' AND s.workspace_id = @workspace_id
+    AND s.agent_name = @agent_name AND s.workflow_name = @workflow_name
+);
+
+-- name: GatewayWorkflowPublicationPending :one
+SELECT EXISTS (
+  SELECT 1 FROM configuration_changes
+  WHERE organization_id = @organization_id AND installation_id = @installation_id AND workspace_id = @workspace_id
+    AND kind = 'WorkflowDefinition' AND name = @name AND outcome = 'pending'
+);
+
+-- name: GatewayPendingResults :many
+SELECT c.installation_id, i.organization_id,
+  coalesce(c.status->>'workflowResultsPending' = 'true', false)::boolean AS workflows,
+  coalesce(c.status->>'stepResultsPending' = 'true', false)::boolean AS steps
+FROM cluster_connections c
+JOIN installations i ON i.id = c.installation_id
+JOIN cluster_enrollments e ON e.id = c.enrollment_id AND e.retired_at IS NULL
+WHERE c.expires_at > now() AND c.report_sequence > 0
+  AND (c.status->>'workflowResultsPending' = 'true' OR c.status->>'stepResultsPending' = 'true');
+
+-- name: GatewayLockWorkflowDestination :one
+SELECT a.kubernetes_uid, o.owner_user_id, s.created_at, s.generation
+FROM workspaces w
+JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = @agent_name
+JOIN agent_owners o ON o.workspace_id = w.id AND o.agent_name = a.agent_name
+JOIN members m ON m.organization_id = w.organization_id AND m.user_id = o.owner_user_id
+JOIN chat_sessions s ON s.workspace_id = w.id AND s.agent_name = a.agent_name
+WHERE w.id = @workspace_id AND w.organization_id = @organization_id
+  AND w.installation_id = @installation_id::uuid AND w.worker_uid = @worker_uid::text
+  AND w.state = 'ready' AND w.deleted_at IS NULL AND m.disabled_at IS NULL
+  AND a.deleting_at IS NULL AND a.kubernetes_uid <> ''
+  AND s.session_id = @session_id AND s.kind = 'chat' AND NOT s.deleting AND s.parent_session_id IS NULL
+FOR SHARE OF w, a, o, m, s;
+
+-- name: GatewayGetWorkflowResultReceipt :one
+SELECT * FROM workflow_result_receipts
+WHERE installation_id = @installation_id AND run_uid = @run_uid;
+
+-- name: GatewayRecordWorkflowResultReceipt :exec
+INSERT INTO workflow_result_receipts (installation_id, run_uid, digest, outcome)
+VALUES (@installation_id, @run_uid, @digest, @outcome);
+
+-- name: GatewayLockWorkflowResultRun :one
+SELECT * FROM workflow_runs
+WHERE installation_id = @installation_id AND run_uid = @run_uid FOR UPDATE;
+
+-- name: GatewayRecordWorkflowResult :exec
+-- Preserve a richer terminal observation from a live read. Never attach old history to a replacement.
+INSERT INTO workflow_runs (
+  installation_id, run_uid, workspace_id, tenant_namespace, agent_name, workflow_name,
+  run_name, schedule_uid, detail, delivery, created_at, observed_at, delivery_status
+)
+SELECT @installation_id::uuid, @run_uid, w.id, w.namespace, a.agent_name, @workflow_name,
+  @run_name, @schedule_uid, @detail::jsonb, @delivery::jsonb, @created_at::timestamptz, now(), @delivery_status::text
+FROM workspaces w JOIN agents a ON a.tenant_namespace = w.namespace AND a.agent_name = @agent_name
+WHERE w.id = @workspace_id AND w.organization_id = @organization_id
+  AND w.installation_id = @installation_id::uuid AND w.worker_uid = @worker_uid::text
+  AND a.kubernetes_uid = @agent_uid::text AND a.deleting_at IS NULL AND w.deleted_at IS NULL
+ON CONFLICT (installation_id, run_uid) DO UPDATE SET
+  delivery_status = EXCLUDED.delivery_status, cancel_requested_by = NULL,
+  detail = CASE WHEN workflow_runs.detail->>'status' IN ('Pending', 'Running')
+    THEN EXCLUDED.detail ELSE workflow_runs.detail END,
+  observed_at = greatest(workflow_runs.observed_at, EXCLUDED.observed_at);
+
+-- name: GatewayHasUnsettledCredentials :one
+SELECT EXISTS (
+  SELECT FROM credential_operations
+  WHERE workspace_id = @workspace_id::text
+    AND (sqlc.narg(agent_uid)::text IS NULL OR agent_uid = sqlc.narg(agent_uid))
+    AND state NOT IN ('replaced', 'closed', 'removed')
+);
+
+-- name: GatewayAuthorizeWorkerAgent :one
+-- A dashboard write keeps these rows locked through its local commit.
+SELECT w.organization_id, w.namespace
+FROM cluster_connections c
+JOIN cluster_enrollments e ON e.id = c.enrollment_id AND e.installation_id = c.installation_id
+JOIN installations i ON i.id = c.installation_id
+JOIN workspaces w ON w.installation_id = i.id AND w.organization_id = i.organization_id
+JOIN agents a ON a.tenant_namespace = w.namespace
+JOIN agent_owners o ON o.workspace_id = w.id AND o.organization_id = w.organization_id AND o.agent_name = a.agent_name
+WHERE c.installation_id = @installation_id AND c.generation = @generation
+  AND c.enrollment_id = @enrollment_id AND e.confirmed_at IS NOT NULL AND e.retired_at IS NULL
+  AND c.expires_at > clock_timestamp()
+  AND w.id = @workspace_id AND w.worker_uid = @workspace_uid::text
+  AND w.state = 'ready' AND w.type = 'general' AND w.deleted_at IS NULL
+  AND a.agent_name = @agent_name AND a.kubernetes_uid = @agent_uid AND a.deleting_at IS NULL
+FOR SHARE OF c, e, w, a, o;
+
+-- name: GatewayReleaseCredential :exec
+-- The resource stays, but no longer uses a credential.
+UPDATE credential_operations SET state = 'removed', settled_at = clock_timestamp()
+WHERE resource_id = @resource_id AND state IN ('active', 'replaced');
+
+-- name: GatewayListReservedGuardrailConnections :many
+-- The connections that these credentials were reserved for. An empty UID means
+-- the cluster's answer was lost.
+SELECT resource_name, resource_uid, resource_id, configuration FROM credential_operations
+WHERE id = ANY(@ids::uuid[]) AND workspace_id = @workspace_id::text
+  AND kind = 'guardrail_connection' AND purpose = 'create';
+
+-- name: GatewayWorkspaceRemoval :one
+SELECT r.* FROM workspace_removals r JOIN workspaces w ON w.id = r.workspace_id
+WHERE r.workspace_id = @workspace_id AND w.organization_id = @organization_id
+  AND w.deleted_at IS NOT NULL AND w.namespace = r.namespace
+  AND w.installation_id IS NOT DISTINCT FROM r.installation_id
+  AND (r.uid = '' OR w.installation_id IS NULL OR r.uid = w.worker_uid);
+
+-- name: GatewayAdvanceWorkspaceRemoval :execrows
+UPDATE workspace_removals SET phase = @next_phase, problem = @problem, uid = @uid
+WHERE workspace_id = @workspace_id AND phase = @phase
+  AND (uid = '' OR uid = @uid) AND (phase, problem, uid) IS DISTINCT FROM (@next_phase, @problem, @uid);
+
+-- name: GatewayFinishWorkspaceRemoval :exec
+WITH schedules AS (
+  UPDATE workflow_schedules AS s SET deleted_at = now(), restriction = ''
+  WHERE s.workspace_id = @workspace_id AND s.deleted_at IS NULL
+), retired AS (
+  UPDATE configuration_changes AS c SET outcome = CASE WHEN c.action = 'delete' THEN 'deleted' ELSE 'rejected' END,
+    confirmed_at = clock_timestamp()
+  WHERE c.workspace_id = @workspace_id AND c.outcome = 'pending'
+  RETURNING pg_notify('agentz_cluster_health', c.installation_id::text || '/dependencies')
+)
+DELETE FROM workspace_inherited_resources AS h WHERE h.workspace_id = @workspace_id AND h.organization_id = @organization_id;
+
+-- name: GatewayLockInstallation :one
+-- Reservations hold this row, so none can start once a removal has the lock.
+SELECT id FROM installations
+WHERE id = @installation_id AND organization_id = @organization_id
+FOR UPDATE;
+
+-- name: GatewayFreezeInstallation :execrows
+-- Records what the installation owns before its access ends. Abandoning a
+-- removal that is still pending keeps the original evidence.
+INSERT INTO installation_removals AS removal (installation_id, requested_by, evidence, abandoned_at, abandoned_by)
+SELECT i.id, @actor_id::text, jsonb_build_object(
+  'cluster_uid', i.cluster_uid,
+  'enrollments', (SELECT jsonb_agg(jsonb_build_object('id', e.id, 'confirmed_at', e.confirmed_at))
+    FROM cluster_enrollments e WHERE e.installation_id = i.id),
+  'keys', (SELECT jsonb_agg(k.id) FROM recipient_keys k WHERE k.installation_id = i.id AND k.retired_at IS NULL),
+  'workspaces', (SELECT jsonb_agg(jsonb_build_object('id', w.id, 'name', w.name, 'uid', w.worker_uid,
+      'deleted_at', w.deleted_at)) FROM workspaces w WHERE w.installation_id = i.id),
+  'agents', (SELECT jsonb_agg(jsonb_build_object('workspace_id', w.id, 'name', a.agent_name, 'uid', a.kubernetes_uid,
+      'resource_id', a.resource_id, 'deleting_at', a.deleting_at))
+    FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace WHERE w.installation_id = i.id),
+  'resources', (SELECT jsonb_agg(owned) FROM (
+    SELECT latest.kind, latest.name, latest.uid, latest.resource_id FROM (
+      SELECT DISTINCT ON (c.kind, c.name) c.kind, c.name, c.uid, c.resource_id, c.outcome
+      FROM configuration_changes c
+      WHERE c.organization_id = i.organization_id AND c.installation_id = i.id::text
+        AND c.workspace_id = '' AND c.outcome <> 'rejected'
+      ORDER BY c.kind, c.name, c.sequence DESC
+    ) AS latest WHERE latest.outcome <> 'deleted'
+    UNION
+    SELECT CASE o.kind WHEN 'inference_provider' THEN 'InferenceProvider'
+        WHEN 'mcp_connection' THEN 'MCPConnection' WHEN 'guardrail_connection' THEN 'GuardrailConnection'
+        ELSE o.kind END, o.resource_name, o.resource_uid, o.resource_id::text
+    FROM credential_operations o
+    WHERE o.installation_id = i.id AND o.workspace_id IS NULL AND o.resource_uid <> ''
+      AND o.state NOT IN ('closed', 'removed', 'replaced')
+  ) AS owned),
+  'credentials', (SELECT jsonb_agg(jsonb_build_object('id', o.id, 'workspace_id', o.workspace_id,
+      'resource_id', o.resource_id, 'uid', o.resource_uid, 'state', o.state))
+    FROM credential_operations o
+    WHERE o.installation_id = i.id AND o.state NOT IN ('closed', 'removed', 'replaced'))
+),
+  CASE WHEN @abandon::boolean THEN clock_timestamp() END,
+  CASE WHEN @abandon::boolean THEN @actor_id::text END
+FROM installations AS i
+WHERE i.id = @installation_id AND i.organization_id = @organization_id
+ON CONFLICT (installation_id) DO UPDATE SET
+  abandoned_at = excluded.abandoned_at, abandoned_by = excluded.abandoned_by, problem = '',
+  evidence = removal.evidence || jsonb_build_object('at_abandonment', excluded.evidence)
+WHERE removal.completed_at IS NULL AND removal.abandoned_at IS NULL AND excluded.abandoned_at IS NOT NULL
+RETURNING pg_notify('agentz_cluster_health', installation_id::text);
+
+-- name: GatewayGetInstallationRemoval :one
+SELECT removal.*, installations.organization_id, installations.cluster_uid,
+  EXISTS (
+    SELECT FROM cluster_enrollments AS enrollment
+    WHERE enrollment.installation_id = installations.id AND enrollment.confirmed_at IS NOT NULL
+      AND enrollment.retired_at IS NULL
+  )::boolean AS admitted
+FROM installation_removals AS removal
+JOIN installations ON installations.id = removal.installation_id
+WHERE removal.installation_id = @installation_id;
+
+-- name: GatewaySetInstallationRemovalProblem :exec
+UPDATE installation_removals SET problem = @problem
+WHERE installation_id = @installation_id AND completed_at IS NULL AND abandoned_at IS NULL AND problem <> @problem
+RETURNING pg_notify('agentz_cluster_health', installation_id::text);
+
+-- name: GatewayInstallationDependencies :one
+-- Counts what the installation still has to run or settle.
+SELECT
+  (SELECT count(*) FROM workspaces w
+    WHERE w.installation_id = @installation_id AND w.deleted_at IS NULL) AS workspaces,
+  (SELECT count(*) FROM workspaces w
+    WHERE w.installation_id = @installation_id AND w.deleted_at IS NOT NULL AND NOT EXISTS (
+      SELECT FROM cleanup_requests c
+      WHERE c.workspace_id = w.id AND c.organization_id = w.organization_id
+        AND c.operation = 'workspace_delete' AND c.completed_at IS NOT NULL
+    )) AS deleting_workspaces,
+  (SELECT count(*) FROM agents a JOIN workspaces w ON w.namespace = a.tenant_namespace
+    WHERE w.installation_id = @installation_id) AS agents,
+  (SELECT count(*) FROM credential_operations o
+    WHERE o.installation_id = @installation_id
+      AND o.state IN ('reserved', 'queued', 'accepted', 'closing', 'removing')) AS pending_credentials,
+  (SELECT count(*) FROM configuration_changes c
+    WHERE c.installation_id = (@installation_id)::uuid::text AND c.outcome = 'pending') AS pending_changes;
+
+-- name: GatewayInstallationCredentialStatus :one
+SELECT count(*) > 0 AS unsettled, count(*) FILTER (WHERE id = ANY(@unbound::uuid[])) > 0 AS unbound
+FROM credential_operations
+WHERE installation_id = @installation_id AND state NOT IN ('replaced', 'closed', 'removed');
+
+-- name: GatewayFinishInstallationRemoval :execrows
+-- The installation keeps its ID, so a late report still finds it retired. Its
+-- cluster becomes free to join a new installation.
+WITH finished AS (
+  UPDATE installation_removals AS removal SET completed_at = clock_timestamp(), problem = ''
+  WHERE removal.installation_id = @installation_id AND removal.completed_at IS NULL AND removal.abandoned_at IS NULL
+  RETURNING removal.installation_id
+), keys AS (
+  UPDATE recipient_keys SET retired_at = clock_timestamp()
+  FROM finished WHERE recipient_keys.installation_id = finished.installation_id AND recipient_keys.retired_at IS NULL
+), changes AS (
+  UPDATE configuration_changes AS c
+  SET outcome = CASE WHEN c.action = 'delete' THEN 'deleted' ELSE 'rejected' END, confirmed_at = clock_timestamp()
+  FROM finished WHERE c.installation_id = finished.installation_id::text AND c.outcome = 'pending'
+)
+UPDATE installations SET cluster_uid = NULL, placement_enabled = false
+FROM finished WHERE installations.id = finished.installation_id
+RETURNING pg_notify('agentz_cluster_health', installations.id::text);
+
+-- name: GatewayAbandonInstallation :exec
+-- Nothing here claims that the cluster removed anything. Encrypted values are
+-- discarded, because the only key that opens them is lost to AgentZ.
+WITH unfinished AS (
+  UPDATE workspace_removals AS r SET phase = 'abandoned', problem = ''
+  WHERE r.installation_id = @installation_id AND NOT EXISTS (
+    SELECT FROM cleanup_requests c
+    WHERE c.workspace_id = r.workspace_id AND c.operation = 'workspace_delete' AND c.completed_at IS NOT NULL
+  )
+  RETURNING r.workspace_id
+), released AS (
+  DELETE FROM workspace_inherited_resources AS h USING unfinished
+  WHERE h.workspace_id = unfinished.workspace_id AND h.organization_id = @organization_id
+), stuck AS (
+  UPDATE workspaces AS w SET state = 'failed', failure_reason = 'Its cluster was abandoned before setup finished.'
+  WHERE w.installation_id = @installation_id AND w.deleted_at IS NULL AND w.state = 'provisioning'
+), credentials AS (
+  UPDATE credential_operations AS o SET state = 'abandoned', envelope = NULL, settled_at = clock_timestamp()
+  WHERE o.installation_id = @installation_id AND o.state NOT IN ('closed', 'removed', 'replaced')
+), keys AS (
+  UPDATE recipient_keys AS k SET retired_at = clock_timestamp()
+  WHERE k.installation_id = @installation_id AND k.retired_at IS NULL
+)
+UPDATE installations AS i SET placement_enabled = false
+WHERE i.id = @installation_id AND i.organization_id = @organization_id;
+
+-- name: GatewayAbandonWorkspaceRemoval :many
+-- Ends the cleanup of a workspace whose cluster was abandoned, without
+-- recording it as confirmed.
+WITH ended AS (
+  UPDATE workspace_removals AS r SET phase = 'abandoned', problem = ''
+  FROM installation_removals AS i
+  WHERE r.workspace_id = @workspace_id AND i.installation_id = r.installation_id AND i.abandoned_at IS NOT NULL
+  RETURNING r.workspace_id
+), released AS (
+  DELETE FROM workspace_inherited_resources AS h USING ended
+  WHERE h.workspace_id = ended.workspace_id AND h.organization_id = @organization_id
+)
+SELECT workspace_id FROM ended;
+
+-- name: GatewayRetiredScope :one
+SELECT
+  EXISTS (SELECT FROM organization_removals o WHERE o.organization_id = @organization_id)::boolean AS organization,
+  EXISTS (
+    SELECT FROM workspaces w JOIN installation_removals i ON i.installation_id = w.installation_id
+    WHERE w.id = @workspace_id AND i.abandoned_at IS NOT NULL
+  )::boolean AS installation;
+
+-- name: GatewayGetOrganizationRemoval :one
+SELECT * FROM organization_removals WHERE organization_id = @organization_id;
+
+-- name: GatewayListInstallationsToRetire :many
+SELECT i.id FROM installations i
+WHERE i.organization_id = @organization_id
+  AND NOT EXISTS (SELECT FROM installation_removals r WHERE r.installation_id = i.id)
+ORDER BY i.id;
+
+-- name: GatewayOrganizationObligations :one
+SELECT
+  (SELECT count(*) FROM workspaces w
+    WHERE w.organization_id = @organization_id AND w.installation_id IS NULL AND NOT EXISTS (
+      SELECT FROM cleanup_requests c
+      WHERE c.workspace_id = w.id AND c.operation = 'workspace_delete' AND c.completed_at IS NOT NULL
+    )) AS hosted_workspaces,
+  (SELECT count(*) FROM installations i
+    WHERE i.organization_id = @organization_id AND NOT EXISTS (
+      SELECT FROM installation_removals r
+      WHERE r.installation_id = i.id AND (r.completed_at IS NOT NULL OR r.abandoned_at IS NOT NULL)
+    )) AS installations;
+
+-- name: GatewaySetOrganizationRemovalProblem :exec
+UPDATE organization_removals SET problem = @problem
+WHERE organization_id = @organization_id AND completed_at IS NULL AND problem <> @problem;
+
+-- name: GatewayFinishOrganizationRemoval :execrows
+UPDATE organization_removals SET completed_at = clock_timestamp(), problem = ''
+WHERE organization_id = @organization_id AND completed_at IS NULL;

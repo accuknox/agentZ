@@ -9,13 +9,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/accuknox/agentz/internal/compute"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -84,7 +84,7 @@ func TestAgentCompute(t *testing.T) {
 	}))
 	defer server.Close()
 	var err error
-	svc.compute, err = newComputeClient(server.URL)
+	svc.compute, err = compute.New(server.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,40 +136,5 @@ func TestAgentCompute(t *testing.T) {
 	}
 	if served.Load() != 8 || upstream.hits.Load() != 0 {
 		t.Fatalf("prometheus calls %d, agent calls %d", served.Load(), upstream.hits.Load())
-	}
-}
-
-// TestComputeSharedReads checks that only viewers of the same agent and refresh interval share a read.
-func TestComputeSharedReads(t *testing.T) {
-	var hits atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		fmt.Fprint(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
-	}))
-	defer server.Close()
-	c, err := newComputeClient(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := readinessAgent(agentzv1alpha1.ConditionTypeReady)
-	read := func(now int64) {
-		if _, err := c.points(t.Context(), a, computeRanges[gatewayapi.N1h], now); err != nil {
-			t.Error(err)
-		}
-	}
-	var viewers sync.WaitGroup
-	for i := range 25 {
-		viewers.Go(func() { read(3600 + int64(i)) })
-	}
-	viewers.Wait()
-	// Each read queries usage and the volume seed.
-	if hits.Load() != 2 {
-		t.Fatalf("concurrent viewers made %d queries", hits.Load())
-	}
-	read(3630)
-	a.UID = "replacement"
-	read(3630)
-	if hits.Load() != 6 {
-		t.Fatalf("refresh and replacement should each make a new query, got %d total", hits.Load())
 	}
 }

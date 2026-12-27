@@ -74,12 +74,24 @@ spec:
               delivery:
                 description: Delivery selects the owner-authorized conversation receiving completed results.
                 properties:
+                  actorID:
+                    description: ActorID identifies the user who authorized delivery on a worker.
+                    type: string
+                  agentUID:
+                    type: string
                   generation:
                     description: Generation prevents delivery after conversation deletion.
                     format: int64
                     type: integer
+                  sessionCreatedAt:
+                    description: SessionCreatedAt is the original chat row's creation time in Unix microseconds.
+                    format: int64
+                    type: integer
                   sessionID:
                     description: SessionID is the subscribed conversation root.
+                    type: string
+                  workspaceUID:
+                    description: WorkspaceUID and AgentUID bind the worker objects at subscription time.
                     type: string
                 required:
                 - generation

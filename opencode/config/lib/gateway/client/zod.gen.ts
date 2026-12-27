@@ -442,11 +442,33 @@ export const zDashboardWidget = zDashboardWidgetDefinition.and(
 )
 
 export const zDashboard = z.object({
+  revision: z.uuid(),
   name: zDashboardName,
   title: z.string().min(1).max(80),
   agent_name: zAgentName,
   widgets: z.array(zDashboardWidget),
   created_at: z.iso.datetime({ offset: true }),
+})
+
+/**
+ * A later publication or deletion that did not take effect, or not yet.
+ */
+export const zWorkflowChange = z.object({
+  revision: z.uuid(),
+  action: z.enum(["publish", "delete"]),
+  state: z.enum(["pending", "rejected"]),
+  actor: zResourceActor,
+  at: z.iso.datetime({ offset: true }),
+})
+
+/**
+ * How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+ *
+ */
+export const zWorkflowPublication = z.object({
+  active_revision: z.uuid().optional(),
+  published_at: z.iso.datetime({ offset: true }).optional(),
+  change: zWorkflowChange.optional(),
 })
 
 export const zWorkflowSummary = z.object({
@@ -455,10 +477,20 @@ export const zWorkflowSummary = z.object({
   title: z.string(),
   summary: z.string(),
   updated_at: z.iso.datetime({ offset: true }),
+  publication: zWorkflowPublication.optional(),
 })
 
 export const zWorkflowDelivery = z.object({
   session_id: z.string().min(1),
+})
+
+/**
+ * A requested change the schedule's cluster has not confirmed. Until then the schedule keeps running as last confirmed.
+ *
+ */
+export const zWorkflowSchedulePendingChange = z.object({
+  action: z.enum(["create", "edit", "suspend", "delete"]),
+  requested_at: z.iso.datetime({ offset: true }),
 })
 
 export const zWorkflowSchedule = z.object({
@@ -476,6 +508,9 @@ export const zWorkflowSchedule = z.object({
   failed_runs_history_limit: z.int().gte(1).lte(10),
   created_at: z.iso.datetime({ offset: true }),
   next_run_at: z.iso.datetime({ offset: true }).optional(),
+  revision: z.string().optional(),
+  observed_at: z.iso.datetime({ offset: true }).optional(),
+  pending_change: zWorkflowSchedulePendingChange.optional(),
 })
 
 export const zListWorkflowSchedulesResponse = z.object({
@@ -565,6 +600,7 @@ export const zWorkflow = z.object({
   summary: z.string(),
   inputs: zWorkflowInputs.optional(),
   arbitrary_json: zWorkflowArbitraryJson.optional(),
+  publication: zWorkflowPublication.optional(),
   nodes: z.array(zWorkflowNode),
   edges: z.array(zWorkflowEdge),
   created_at: z.iso.datetime({ offset: true }),
@@ -646,18 +682,28 @@ export const zWorkflowRunReason = z.enum([
   "Skipped",
 ])
 
+/**
+ * Delivery to the original conversation, independent of the execution outcome.
+ */
+export const zWorkflowDeliveryStatus = z.enum(["Pending", "Enqueued", "Undeliverable", "Quiet"])
+
 export const zWorkflowRunSummary = z.object({
   name: zWorkflowRunName,
   workflow_name: zWorkflowName,
   trigger_type: zWorkflowRunTriggerType,
   schedule_name: zWorkflowScheduleName.optional(),
+  scheduled_for: z.iso.datetime({ offset: true }).optional(),
   webhook_api_key_id: zApiKeyId.optional(),
   stage_counts: zWorkflowRunStageCounts,
   timeout_seconds: z.int().gte(0).lte(604800),
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
+  delivery_status: zWorkflowDeliveryStatus.optional(),
   message: z.string(),
   quiet: z.boolean().optional(),
+  revision: z.string().optional(),
+  observed_at: z.iso.datetime({ offset: true }).optional(),
+  stop_requested: z.enum(["cancel", "delete"]).optional(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),
   completed_at: z.iso.datetime({ offset: true }).optional(),
@@ -698,12 +744,14 @@ export const zWorkflowRunDetail = z.object({
   workflow_name: zWorkflowName,
   trigger_type: zWorkflowRunTriggerType,
   schedule_name: zWorkflowScheduleName.optional(),
+  scheduled_for: z.iso.datetime({ offset: true }).optional(),
   webhook_api_key_id: zApiKeyId.optional(),
   stage_counts: zWorkflowRunStageCounts,
   inputs: zJsonValue,
   timeout_seconds: z.int().gte(0).lte(604800),
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
+  delivery_status: zWorkflowDeliveryStatus.optional(),
   message: z.string(),
   canceled_by: zResourceActor.optional(),
   session_id: z.string().optional(),
@@ -717,6 +765,9 @@ export const zWorkflowRunDetail = z.object({
     })
     .optional(),
   orchestrator_tokens_pending: z.boolean().optional(),
+  revision: z.string().optional(),
+  observed_at: z.iso.datetime({ offset: true }).optional(),
+  stop_requested: z.enum(["cancel", "delete"]).optional(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),
   completed_at: z.iso.datetime({ offset: true }).optional(),
@@ -873,17 +924,120 @@ export const zPatchWorkflowRunStatusRequest = z.object({
   quiet: z.boolean().optional(),
 })
 
-export const zCreateDashboardRequest = z.object({
-  name: zDashboardName,
-  title: z.string().min(1).max(80),
-  widgets: z.array(zDashboardWidgetDefinition).min(1).max(48),
-})
+export const zDashboardWidgetQueryStatus = z.enum([
+  "ok",
+  "empty",
+  "invalid_data",
+  "limit_exceeded",
+  "query_failed",
+])
 
 export const zDashboardCell = z.object({
   text: z.string().max(1024).optional(),
   number: z.number().optional(),
   boolean: z.boolean().optional(),
   datetime: z.iso.datetime({ offset: true }).optional(),
+})
+
+export const zDashboardTableRow = z.object({
+  at: z.iso.datetime({ offset: true }),
+  cells: z.array(zDashboardCell).max(12),
+})
+
+export const zDashboardWidgetError = z.object({
+  code: z.string(),
+  message: z.string(),
+  issue_paths: z.array(z.string()).max(5),
+  invalid_record_count: z.coerce
+    .bigint()
+    .gte(BigInt(0))
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    }),
+  remediation: z.string(),
+})
+
+export const zDashboardTablePage = z.object({
+  status: zDashboardWidgetQueryStatus,
+  rows: z.array(zDashboardTableRow).max(25),
+  next_page_token: z.string(),
+  error: zDashboardWidgetError.optional(),
+})
+
+export const zCreateDashboardRequest = z.object({
+  name: zDashboardName,
+  title: z.string().min(1).max(80),
+  widgets: z.array(zDashboardWidgetDefinition).min(1).max(48),
+})
+
+export const zQueryDashboardRequest = z.object({
+  from: z.iso.datetime({ offset: true }),
+  to: z.iso.datetime({ offset: true }),
+  max_points: z.int().gte(1).lte(1000).optional().default(240),
+  widgets: z.array(zDashboardWidgetName).max(48).optional(),
+})
+
+export const zDashboardTimePoint = z.object({
+  at: z.iso.datetime({ offset: true }),
+  values: z.array(z.number().nullable()).max(5),
+})
+
+export const zDashboardCategory = z.object({
+  label: z.string(),
+  values: z.array(z.number()).max(5),
+})
+
+export const zDashboardScatterPoint = z.object({
+  series: z
+    .int()
+    .min(-2147483648, { error: "Invalid value: Expected int32 to be >= -2147483648" })
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  x: z.number(),
+  y: z.number(),
+  label: z.string().min(1).max(120).optional(),
+})
+
+export const zDashboardSankeyNode = z.object({
+  name: z.string().min(1).max(120),
+})
+
+export const zDashboardSankeyLink = z.object({
+  source: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  target: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  value: z.number().gt(0),
+})
+
+export const zDashboardWidgetQueryResult = z.object({
+  widget_name: zDashboardWidgetName,
+  data_revision: z.uuid(),
+  kind: zDashboardWidgetKind,
+  status: zDashboardWidgetQueryStatus,
+  bucket_seconds: z.coerce
+    .bigint()
+    .gte(BigInt(1))
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    })
+    .optional(),
+  points: z.array(zDashboardTimePoint),
+  categories: z.array(zDashboardCategory),
+  scatter: z.array(zDashboardScatterPoint),
+  sankey_nodes: z.array(zDashboardSankeyNode),
+  sankey_links: z.array(zDashboardSankeyLink),
+  value: z.number().optional(),
+  error: zDashboardWidgetError.optional(),
+})
+
+export const zQueryDashboardResponse = z.object({
+  from: z.iso.datetime({ offset: true }),
+  to: z.iso.datetime({ offset: true }),
+  widgets: z.array(zDashboardWidgetQueryResult),
 })
 
 export const zDashboardDataRecord = z.object({
@@ -1030,10 +1184,58 @@ export const zUpdateWorkflowScheduleRequest = z.object({
 })
 
 /**
+ * Use the same UUID and unchanged request to resolve an interrupted save.
+ */
+export const zConfigurationOperation = z.uuid()
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save.
+ */
+export const zAgentOperation = z.uuid()
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+ */
+export const zWorkflowScheduleOperation = z.uuid()
+
+/**
+ * The schedule's `revision` the edit was based on. Omit it to edit the current revision. Applies to schedules on customer clusters.
+ */
+export const zWorkflowScheduleRevision = z.string()
+
+/**
+ * Revision the edit was based on. Omit it to edit the current revision.
+ */
+export const zAgentRevision = z.string()
+
+/**
+ * Exact revision from the original live configuration, including quotes.
+ */
+export const zConfigurationRevision = z.string().min(1).max(512)
+
+/**
  * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
  *
  */
 export const zWorkspaceIdHeader = z.string().min(1).max(128)
+
+/**
+ * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+ *
+ */
+export const zInstallationIdHeader = z.uuid()
+
+export const zAuthorizationIdPath = z.uuid()
+
+/**
+ * Stable installation ID.
+ */
+export const zClusterIdPath = z.uuid()
+
+/**
+ * ID the client chose when preparing the credential.
+ */
+export const zCredentialIdPath = z.uuid()
 
 /**
  * Stable Workspace ID.
@@ -1277,6 +1479,11 @@ export const zFromDateQuery = z.iso.date()
 export const zToDateQuery = z.iso.date()
 
 /**
+ * Definition revision returned by getDashboard.
+ */
+export const zDashboardRevisionQuery = z.uuid()
+
+/**
  * Dashboard name.
  */
 export const zDashboardNamePath = zDashboardName
@@ -1316,14 +1523,15 @@ export const zIdempotencyKeyHeader = z.string().min(1).max(128)
 
 export const zDeleteWorkflowsBody = zDeleteWorkflowsRequest
 
+export const zDeleteWorkflowsHeaders = z.object({
+  "Idempotency-Key": z.uuid().optional(),
+})
+
 export const zDeleteWorkflowsPath = z.object({
   agentName: zAgentName,
 })
 
-/**
- * Workflows deleted.
- */
-export const zDeleteWorkflowsResponse = z.void()
+export const zDeleteWorkflowsResponse = z.union([z.unknown(), z.void()])
 
 export const zListWorkflowSummariesPath = z.object({
   agentName: zAgentName,
@@ -1335,6 +1543,10 @@ export const zListWorkflowSummariesPath = z.object({
 export const zListWorkflowSummariesResponse = z.array(zWorkflowSummary)
 
 export const zCreateWorkflowBody = zCreateWorkflowRequest
+
+export const zCreateWorkflowHeaders = z.object({
+  "Idempotency-Key": z.uuid().optional(),
+})
 
 export const zCreateWorkflowPath = z.object({
   agentName: zAgentName,
@@ -1373,6 +1585,10 @@ export const zListAgentWorkflowSchedulesResponse = zListWorkflowSchedulesRespons
 
 export const zCreateWorkflowScheduleBody = zCreateWorkflowScheduleRequest
 
+export const zCreateWorkflowScheduleHeaders = z.object({
+  "Idempotency-Key": z.uuid().optional(),
+})
+
 export const zCreateWorkflowSchedulePath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -1389,12 +1605,14 @@ export const zDeleteWorkflowSchedulePath = z.object({
   scheduleName: zWorkflowScheduleName,
 })
 
-/**
- * Workflow schedule deleted.
- */
-export const zDeleteWorkflowScheduleResponse = z.void()
+export const zDeleteWorkflowScheduleResponse = z.union([z.unknown(), z.void()])
 
 export const zUpdateWorkflowScheduleBody = zUpdateWorkflowScheduleRequest
+
+export const zUpdateWorkflowScheduleHeaders = z.object({
+  "Idempotency-Key": z.uuid().optional(),
+  "If-Match": z.string().optional(),
+})
 
 export const zUpdateWorkflowSchedulePath = z.object({
   agentName: zAgentName,
@@ -1406,6 +1624,10 @@ export const zUpdateWorkflowSchedulePath = z.object({
  * Workflow schedule updated.
  */
 export const zUpdateWorkflowScheduleResponse = zWorkflowSchedule
+
+export const zCreateWorkflowRunHeaders = z.object({
+  "Idempotency-Key": z.string().min(1).max(128).optional(),
+})
 
 export const zCreateWorkflowRunPath = z.object({
   agentName: zAgentName,
@@ -1441,6 +1663,7 @@ export const zStartWorkflowRunBody = zStartWorkflowRunRequest
 
 export const zStartWorkflowRunHeaders = z.object({
   "Idempotency-Key": z.string().min(1).max(128),
+  "X-AgentZ-Input-ID": z.uuid().optional(),
 })
 
 export const zStartWorkflowRunPath = z.object({
@@ -1470,10 +1693,7 @@ export const zCancelWorkflowRunPath = z.object({
   runName: zWorkflowRunName,
 })
 
-/**
- * WorkflowRun canceled.
- */
-export const zCancelWorkflowRunResponse = z.void()
+export const zCancelWorkflowRunResponse = z.union([z.unknown(), z.void()])
 
 export const zPatchWorkflowRunStatusBody = zPatchWorkflowRunStatusRequest
 
@@ -1644,6 +1864,7 @@ export const zCreateDashboardBody = zCreateDashboardRequest
 
 export const zCreateDashboardHeaders = z.object({
   "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
+  "Idempotency-Key": z.string().min(1).max(128),
 })
 
 export const zCreateDashboardPath = z.object({
@@ -1662,6 +1883,10 @@ export const zDeleteDashboardHeaders = z.object({
 export const zDeleteDashboardPath = z.object({
   agentName: zAgentName,
   dashboardName: zDashboardName,
+})
+
+export const zDeleteDashboardQuery = z.object({
+  revision: z.uuid(),
 })
 
 /**
@@ -1683,6 +1908,27 @@ export const zGetDashboardPath = z.object({
  */
 export const zGetDashboardResponse = zDashboard
 
+export const zUpdateDashboardBody = zCreateDashboardRequest
+
+export const zUpdateDashboardHeaders = z.object({
+  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
+  "Idempotency-Key": z.string().min(1).max(128),
+})
+
+export const zUpdateDashboardPath = z.object({
+  agentName: zAgentName,
+  dashboardName: zDashboardName,
+})
+
+export const zUpdateDashboardQuery = z.object({
+  revision: z.uuid(),
+})
+
+/**
+ * Dashboard saved.
+ */
+export const zUpdateDashboardResponse = zDashboard
+
 export const zPublishDashboardDataBody = zPublishDashboardDataRequest
 
 export const zPublishDashboardDataHeaders = z.object({
@@ -1700,3 +1946,46 @@ export const zPublishDashboardDataPath = z.object({
  * Data accepted or an identical retry replayed.
  */
 export const zPublishDashboardDataResponse2 = zPublishDashboardDataResponse
+
+export const zQueryDashboardBody = zQueryDashboardRequest
+
+export const zQueryDashboardHeaders = z.object({
+  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
+})
+
+export const zQueryDashboardPath = z.object({
+  agentName: zAgentName,
+  dashboardName: zDashboardName,
+})
+
+export const zQueryDashboardQuery = z.object({
+  revision: z.uuid().optional(),
+})
+
+/**
+ * Per-widget query results.
+ */
+export const zQueryDashboardResponse2 = zQueryDashboardResponse
+
+export const zListDashboardTableRowsHeaders = z.object({
+  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
+})
+
+export const zListDashboardTableRowsPath = z.object({
+  agentName: zAgentName,
+  dashboardName: zDashboardName,
+  widgetName: zDashboardWidgetName,
+})
+
+export const zListDashboardTableRowsQuery = z.object({
+  revision: z.uuid().optional(),
+  event_time_after: z.iso.datetime({ offset: true }).optional(),
+  event_time_before: z.iso.datetime({ offset: true }).optional(),
+  page_token: z.string().min(1).optional(),
+  sort: z.array(z.string().min(1).max(80)).max(3).optional(),
+})
+
+/**
+ * One 25-row table page.
+ */
+export const zListDashboardTableRowsResponse = zDashboardTablePage

@@ -1,6 +1,10 @@
 package sandboxutil
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/accuknox/agentz/internal/networkpolicy"
+)
 
 func TestParseHost(t *testing.T) {
 	t.Parallel()
@@ -16,7 +20,7 @@ func TestParseHost(t *testing.T) {
 		"8.0.0.0/6":        {Kind: HostKindCIDR, Value: "8.0.0.0/6"},
 	}
 	for raw, want := range valid {
-		if got, err := ParseHost(raw); err != nil || got != want {
+		if got, err := ParseHost(raw, networkpolicy.Destinations{}); err != nil || got != want {
 			t.Errorf("ParseHost(%q) = %+v, %v, want %+v", raw, got, err, want)
 		}
 	}
@@ -54,8 +58,40 @@ func TestParseHost(t *testing.T) {
 		"exa_mple.com":                      "must be a valid dns domain",
 	}
 	for raw, want := range invalid {
-		if _, err := ParseHost(raw); err == nil || err.Error() != want {
+		if _, err := ParseHost(raw, networkpolicy.Destinations{}); err == nil || err.Error() != want {
 			t.Errorf("ParseHost(%q) error = %v, want %q", raw, err, want)
+		}
+	}
+}
+
+// TestParseHostOnCustomerCluster admits what Hosted refuses, except for the
+// cluster's own infrastructure and names too broad to be explicit.
+func TestParseHostOnCustomerCluster(t *testing.T) {
+	t.Parallel()
+	allowed := networkpolicy.Destinations{
+		Private:             true,
+		ProtectedNamespaces: []string{"openbao"},
+	}
+	valid := map[string]Host{
+		"api.example.com":            {Kind: HostKindDomain, Value: "api.example.com"},
+		"LLM.corp.internal":          {Kind: HostKindDomain, Value: "llm.corp.internal"},
+		"*.corp.internal":            {Kind: HostKindWildcard, Value: "*.corp.internal"},
+		"10.20.0.9/16":               {Kind: HostKindCIDR, Value: "10.20.0.0/16"},
+		"api.team.svc.cluster.local": {Kind: HostKindService, Value: "api.team.svc.cluster.local"},
+	}
+	for raw, want := range valid {
+		if got, err := ParseHost(raw, allowed); err != nil || got != want {
+			t.Errorf("ParseHost(%q) = %+v, %v, want %+v", raw, got, err, want)
+		}
+	}
+	invalid := []string{
+		"*.internal", "*.team.svc.cluster.local", "*.api.team.svc.cluster.local", "**.svc.cluster.local", "api.team.svc",
+		"openbao.openbao.svc.cluster.local", "kubernetes.default.svc.cluster.local", "kube-dns.kube-system.svc.cluster.local",
+		"169.254.169.254/32", "127.0.0.0/8", "localhost", "10.0.0.1",
+	}
+	for _, raw := range invalid {
+		if got, err := ParseHost(raw, allowed); err == nil {
+			t.Errorf("ParseHost(%q) = %+v, want an error", raw, got)
 		}
 	}
 }

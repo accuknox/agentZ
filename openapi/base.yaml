@@ -17,6 +17,8 @@ tags:
   description: Agent lifecycle and status APIs.
 - name: tenants
   description: Tenant bootstrap and readiness APIs.
+- name: clusters
+  description: Customer cluster enrollment and connection APIs.
 - name: workspaces
   description: Workspace provisioning and navigation APIs.
 - name: event-trail
@@ -31,6 +33,8 @@ tags:
   description: Tenant inference provider, model, and pool APIs.
 - name: skills
   description: Immutable skill catalog and attachment APIs.
+- name: authorizations
+  description: Provider sign-in APIs.
 - name: mcp-connections
   description: MCPConnection resource and credential management APIs.
 - name: workflows
@@ -440,6 +444,14 @@ paths:
         schema:
           type: boolean
           default: false
+      - name: refresh_grant_id
+        in: query
+        description: Restrict a refresh check to the approved Copilot export grant. Requires client_id.
+        schema: {type: string, minLength: 1}
+      - name: client_id
+        in: query
+        description: Registered client that owns the grant being refreshed.
+        schema: {type: string, minLength: 1}
       security:
       - GatewayBearer: []
       responses:
@@ -1140,6 +1152,390 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/cluster:
+    get:
+      operationId: listClusters
+      summary: List registered clusters.
+      description: Only an active Superadmin may view registered clusters.
+      tags: [clusters]
+      responses:
+        '200':
+          description: Registered clusters and their current enrollments.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListClustersResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/cluster/watch:
+    post:
+      operationId: watchClusters
+      tags: [clusters]
+      summary: Watch registered clusters as an active organization Superadmin.
+      description: >
+        Starts with all matching clusters, then sends changed rows. A snapshot
+        replaces the previous list. Only a single-cluster watch includes dependencies.
+      parameters:
+      - name: cluster_id
+        in: query
+        schema:
+          type: string
+          format: uuid
+      security:
+      - GatewayBearer: []
+      responses:
+        '200':
+          description: Cluster snapshots and changes.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/WatchClustersEvent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/cluster/{clusterId}:
+    get:
+      operationId: getCluster
+      summary: Get a registered cluster.
+      description: Only an active Superadmin may view a registered cluster.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      responses:
+        '200':
+          description: Registered cluster and its current enrollment.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteCluster
+      summary: Delete a cluster.
+      description: >
+        If the cluster never joined, AgentZ deletes its registration and
+        cancels any unused invitation. For a cluster that joined, delete its
+        workspaces first. AgentZ waits for the cluster to confirm removal of
+        the organization resources it owns there. A disconnected cluster must
+        rejoin first. The AgentZ release and its dependencies stay installed.
+        Repeated requests have no further effect.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      responses:
+        '202':
+          description: Deletion was requested.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/cluster/{clusterId}/abandon:
+    post:
+      operationId: abandonCluster
+      summary: Give up a cluster whose cleanup cannot be confirmed.
+      description: >
+        Ends access for good and discards encrypted values that the cluster has
+        not confirmed. Its workspaces become read-only history. Data and work
+        may remain on the cluster. This cannot be undone.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      responses:
+        '200':
+          description: The cluster was abandoned.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/cluster/{clusterId}/inherited-resource/{resourceType}:
+    get:
+      operationId: listClusterInheritedResources
+      summary: List Organisation resources a new Workspace on this cluster can inherit.
+      description: Only an active Superadmin may browse and manage inheritance.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      - $ref: '#/components/parameters/InheritedResourceTypePath'
+      responses:
+        '200':
+          description: Organisation resources on this cluster.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListWorkspaceInheritedResourcesResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cluster/{clusterId}/unavailable-features:
+    get:
+      operationId: listUnavailableClusterFeatures
+      summary: List features an organization's cluster cannot serve.
+      description: >
+        Uses the last confirmed feature versions. Requires an active organization
+        role. Does not expose enrollment, keys, capacity or workspace details.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      responses:
+        '200':
+          description: Features incompatible with this version of AgentZ.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ClusterFeature'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+  /api/cluster/{clusterId}/readiness:
+    get:
+      operationId: getClusterReadiness
+      summary: Check a cluster's readiness now.
+      description: >
+        Asks the worker directly. Read the cluster itself for the readiness it
+        last confirmed, which stays available while it is disconnected.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      responses:
+        '200':
+          description: Readiness reported by the worker for this request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClusterReadiness'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cluster/{clusterId}/placement:
+    put:
+      operationId: setClusterPlacement
+      summary: Allow or block new workspaces on this cluster.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [enabled]
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '200':
+          description: Updated cluster.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/cluster/{clusterId}/enrollment:
+    post:
+      operationId: createClusterEnrollment
+      summary: Invite a cluster to join or rejoin.
+      description: >
+        Issues a single-use invitation for the original installation and
+        cancels any unused one. Disconnect an active cluster first. A cluster
+        that has joined before can rejoin while BYOC is disabled.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      responses:
+        '201':
+          description: Invitation issued. Its secret value is returned only once.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateClusterEnrollmentResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/cluster/{clusterId}/disconnect:
+    post:
+      operationId: disconnectCluster
+      summary: Disconnect a cluster from AgentZ.
+      description: >
+        Ends the cluster's access immediately and cancels any unused
+        invitation. Work already running in the cluster can continue. Repeated
+        requests have no further effect.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      responses:
+        '200':
+          description: Cluster access has ended.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/cluster/{clusterId}/encryption-key/approve:
+    post:
+      operationId: approveClusterEncryptionKey
+      summary: Approve the key that encrypts credentials for a cluster.
+      description: >
+        Compare the fingerprint with the one the cluster publishes first. The
+        request fails if a different key is waiting. An approved key replaces
+        the previous one, which can still decrypt credentials already saved.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterEncryptionKeyRequest'
+      responses:
+        '200':
+          description: Updated cluster.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/cluster/{clusterId}/encryption-key/replace:
+    post:
+      operationId: replaceClusterEncryptionKey
+      summary: Ask a cluster for a new encryption key.
+      description: >
+        The current key stays in use until a Superadmin approves the new one.
+        The cluster creates it when it is next connected.
+      tags: [clusters]
+      parameters:
+      - $ref: '#/components/parameters/ClusterIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClusterEncryptionKeyRequest'
+      responses:
+        '202':
+          description: The cluster was asked for a new key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Cluster'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/workspace:
     get:
       operationId: listWorkspaces
@@ -1193,6 +1589,34 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workspace/health/watch:
+    post:
+      operationId: watchWorkspaceHealth
+      tags: [workspaces]
+      summary: Watch the health of the place a Workspace runs.
+      description: >
+        Returns an SSE stream that starts with the current state. It ends when
+        the caller loses access to the Workspace.
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      security:
+      - GatewayBearer: []
+      responses:
+        '200':
+          description: Workspace health changes.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/WatchWorkspaceHealthEvent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -1289,6 +1713,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     put:
       operationId: replaceWorkspaceInheritedResources
       summary: Replace one type of explicitly inherited Organisation resource.
@@ -1322,6 +1748,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/workspace/{workspaceId}/retry:
     post:
@@ -1407,8 +1835,11 @@ paths:
       description: >
         Creates an agent record and Agent custom resource. The request returns
         after the Agent resource is created and does not wait for the Agent to
-        become ready.
+        become ready. After a lost response or a 503, repeat the request with
+        the same Idempotency-Key to resolve the original creation.
       tags: [agents]
+      parameters:
+      - $ref: '#/components/parameters/AgentOperation'
       requestBody:
         required: true
         content:
@@ -1434,6 +1865,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/agent/{agentName}/browser/{sessionId}:
     parameters:
@@ -1568,6 +2001,8 @@ paths:
       tags: [agents]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/AgentOperation'
+      - $ref: '#/components/parameters/AgentRevision'
       requestBody:
         required: true
         content:
@@ -1595,6 +2030,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       operationId: deleteAgent
       summary: Queue an Agent for deletion.
@@ -1986,10 +2423,23 @@ paths:
     get:
       operationId: readAgentFileRaw
       summary: Stream an agent workspace file without text decoding.
+      description: >
+        To resume, send Range with If-Match set to the ETag of the first
+        response. A file that changed since answers 412.
       tags: [agents]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
       - $ref: '#/components/parameters/FilePathQuery'
+      - name: Range
+        in: header
+        schema:
+          type: string
+          maxLength: 200
+      - name: If-Match
+        in: header
+        schema:
+          type: string
+          maxLength: 200
       responses:
         '200':
           description: Raw file content.
@@ -1998,6 +2448,17 @@ paths:
               schema:
                 type: string
                 format: binary
+        '206':
+          description: The requested range.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '412':
+          description: The file changed since the ETag was read.
+        '416':
+          description: The range is outside the file.
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -2209,8 +2670,14 @@ paths:
           description: Agent activity renewed.
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/agent/{agentName}/access-targets:
     get:
@@ -2508,6 +2975,7 @@ paths:
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       security:
       - GatewayBearer: [skill.read]
       requestBody:
@@ -2536,6 +3004,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/skill/import:
     post:
@@ -2544,6 +3014,8 @@ paths:
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/AgentOperation'
       security:
       - GatewayBearer: [skill.create]
       requestBody:
@@ -2582,8 +3054,12 @@ paths:
                 $ref: '#/components/schemas/SkillImportResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/skill:
     get:
@@ -2592,6 +3068,7 @@ paths:
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/AgentNameQueryOptional'
       - $ref: '#/components/parameters/LimitQuery'
       - $ref: '#/components/parameters/PageTokenQuery'
@@ -2612,12 +3089,17 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
     post:
       operationId: createSkill
       summary: Create an immutable Skill resource.
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/AgentOperation'
       security:
       - GatewayBearer: [skill.create]
       requestBody:
@@ -2639,16 +3121,23 @@ paths:
                 $ref: '#/components/schemas/Skill'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
     delete:
       operationId: deleteImmutableSkills
       summary: Delete immutable Skill resources in one request.
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/AgentOperation'
       security:
       - GatewayBearer: [skill.delete]
       requestBody:
@@ -2662,6 +3151,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/UnprocessableContent'
+        '202':
+          description: Deletion requested. Cleanup awaits confirmation from the target.
         '204':
           description: Skills deleted.
         '400':
@@ -2672,6 +3163,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/skill/summary:
     get:
@@ -2679,7 +3172,13 @@ paths:
       summary: List immutable skills with active version file summaries.
       tags: [skills]
       parameters:
+      - name: allow_summary
+        in: query
+        description: Return dated summaries if the live configuration cannot be read.
+        schema:
+          type: boolean
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/AgentNameQueryOptional'
       - $ref: '#/components/parameters/LimitQuery'
       - $ref: '#/components/parameters/PageTokenQuery'
@@ -2700,6 +3199,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/skill/export:
     post:
@@ -2708,6 +3209,7 @@ paths:
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       security:
       - GatewayBearer: [skill.read]
       requestBody:
@@ -2734,6 +3236,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/skill/{skillName}:
     put:
@@ -2742,6 +3246,9 @@ paths:
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/AgentOperation'
+      - $ref: '#/components/parameters/AgentRevision'
       - $ref: '#/components/parameters/SkillNamePath'
       security:
       - GatewayBearer: [skill.modify]
@@ -2770,16 +3277,24 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
     delete:
       operationId: deleteSkill
       summary: Delete an immutable Skill resource.
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/AgentOperation'
+      - $ref: '#/components/parameters/AgentRevision'
       - $ref: '#/components/parameters/SkillNamePath'
       security:
       - GatewayBearer: [skill.delete]
       responses:
+        '202':
+          description: Deletion requested. Cleanup awaits confirmation from the target.
         '204':
           description: Skill deleted.
         '400':
@@ -2790,6 +3305,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/skill/{skillName}/references:
     get:
@@ -2798,6 +3315,7 @@ paths:
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/SkillNamePath'
       - $ref: '#/components/parameters/ResourceScopeQuery'
       security:
@@ -2815,6 +3333,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/skill/{skillName}/version:
     get:
@@ -2823,6 +3343,7 @@ paths:
       tags: [skills]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/SkillNamePath'
       - $ref: '#/components/parameters/ResourceScopeQuery'
       security:
@@ -2844,6 +3365,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/lens/{agentName}/{sessionID}/trace:
     get:
@@ -3272,6 +3795,221 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/secret/{agentName}/authorization:
+    post:
+      operationId: startSecretAuthorization
+      summary: Sign in to a provider for an OAuth agent secret.
+      tags: [secrets]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartSecretAuthorizationRequest'
+      responses:
+        '200':
+          description: What the person needs to approve access.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/secret/{agentName}/authorization/discovery:
+    post:
+      operationId: discoverSecretAuthorization
+      summary: Find a provider's authorization server.
+      tags: [secrets]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiscoverAuthorizationRequest'
+      responses:
+        '200':
+          description: Public OAuth settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoveredAuthorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/secret/{agentName}/credential:
+    post:
+      operationId: prepareSecretCredential
+      summary: Prepare an encrypted secret for an agent on a customer cluster.
+      description: >
+        Authorizes a new secret, or a new value for an existing one, and returns
+        what the client must encrypt it with. Repeat the request with the same
+        ID after a lost response. A new secret needs a connected cluster.
+      tags: [secrets]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepareSecretCredentialRequest'
+      responses:
+        '200':
+          description: The authorized descriptor and encryption key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/secret/{agentName}/credential/{credentialId}:
+    get:
+      operationId: getSecretCredential
+      summary: Get the progress of an encrypted secret.
+      tags: [secrets]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: submitSecretCredential
+      summary: Submit an encrypted secret.
+      description: >
+        Saves the encrypted value until the cluster stores it, even while the
+        cluster is disconnected. Repeating the same value returns its progress.
+      tags: [secrets]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitCredentialRequest'
+      responses:
+        '202':
+          description: The encrypted value is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/secret/{agentName}/credential/{credentialId}/cancel:
+    post:
+      operationId: cancelSecretCredential
+      summary: Discard an encrypted secret that is not in use.
+      description: >
+        The cluster decides whether the value was already in use. Progress shows
+        the result. An active value is not affected.
+      tags: [secrets]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '202':
+          description: Cancellation is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/sandbox:
     get:
       operationId: listSandboxes
@@ -3280,7 +4018,13 @@ paths:
       security:
       - GatewayBearer: [sandbox.read]
       parameters:
+      - name: allow_summary
+        in: query
+        description: Return dated summaries if the live configuration cannot be read.
+        schema:
+          type: boolean
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/LimitQuery'
       - $ref: '#/components/parameters/PageTokenQuery'
       - $ref: '#/components/parameters/ResourceSortByQuery'
@@ -3298,6 +4042,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
     post:
@@ -3307,7 +4053,9 @@ paths:
       security:
       - GatewayBearer: [sandbox.create]
       parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       requestBody:
         required: true
         content:
@@ -3333,6 +4081,294 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/inference/provider/credential:
+    post:
+      operationId: prepareInferenceProviderCredential
+      summary: Prepare encrypted inference credentials on a customer cluster.
+      description: >
+        Authorizes a new provider, or a new value for an existing provider, and returns
+        what the client must encrypt it with. Repeat the request with the same
+        ID after a lost response. A new provider needs a connected cluster.
+      tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepareInferenceProviderCredentialRequest'
+      responses:
+        '200':
+          description: The authorized descriptor and encryption key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/inference/provider/credential/{credentialId}:
+    get:
+      operationId: getInferenceProviderCredential
+      summary: Get the progress of an encrypted provider credential.
+      tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: submitInferenceProviderCredential
+      summary: Submit an encrypted provider credential.
+      description: >
+        Saves the encrypted value until the cluster stores it, even while the
+        cluster is disconnected. Repeating the same value returns its progress.
+      tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitCredentialRequest'
+      responses:
+        '202':
+          description: The encrypted value is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/inference/provider/credential/{credentialId}/cancel:
+    post:
+      operationId: cancelInferenceProviderCredential
+      summary: Discard an encrypted provider credential that is not in use.
+      description: >
+        The cluster decides whether the value was already in use. Progress shows
+        the result. An active value is not affected.
+      tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '202':
+          description: Cancellation is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/inference/provider/{providerName}/credential:
+    post:
+      operationId: prepareInferenceProviderReplacement
+      summary: Prepare encrypted inference credentials on a customer cluster.
+      description: >
+        Authorizes a new provider, or a new value for an existing provider, and returns
+        what the client must encrypt it with. Repeat the request with the same
+        ID after a lost response. A new provider needs a connected cluster.
+      tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/InferenceProviderNamePath'
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepareInferenceProviderCredentialRequest'
+      responses:
+        '200':
+          description: The authorized descriptor and encryption key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/inference/provider/{providerName}/credential/{credentialId}:
+    get:
+      operationId: getInferenceProviderReplacement
+      summary: Get the progress of an encrypted provider credential.
+      tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/InferenceProviderNamePath'
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: submitInferenceProviderReplacement
+      summary: Submit an encrypted provider credential.
+      description: >
+        Saves the encrypted value until the cluster stores it, even while the
+        cluster is disconnected. Repeating the same value returns its progress.
+      tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/InferenceProviderNamePath'
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitCredentialRequest'
+      responses:
+        '202':
+          description: The encrypted value is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/inference/provider/{providerName}/credential/{credentialId}/cancel:
+    post:
+      operationId: cancelInferenceProviderReplacement
+      summary: Discard an encrypted provider credential that is not in use.
+      description: >
+        The cluster decides whether the value was already in use. Progress shows
+        the result. An active value is not affected.
+      tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/InferenceProviderNamePath'
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '202':
+          description: Cancellation is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -3345,6 +4381,7 @@ paths:
       - GatewayBearer: [inference_provider.read]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/LimitQuery'
       - $ref: '#/components/parameters/PageTokenQuery'
       responses:
@@ -3365,7 +4402,9 @@ paths:
       security:
       - GatewayBearer: [inference_provider.create]
       parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       requestBody:
         required: true
         content:
@@ -3390,83 +4429,99 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/inference/provider/oauth-ticket:
+  /api/inference/provider/authorization:
     post:
-      operationId: createInferenceProviderOAuthTicket
-      summary: Store subscription credentials and return a single-use provider ticket.
+      operationId: startInferenceProviderAuthorization
+      summary: Sign in to a subscription for a new provider.
       description: >
-        Credential material is stored securely and is never included in this
-        or any later API response.
+        Sign-in runs where the provider will run, which keeps the tokens.
+        Save the provider with the returned ID as its oauth_ticket.
       tags: [inference]
       security:
       - GatewayBearer: [inference_provider.create]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateInferenceProviderOAuthTicketRequest'
+              $ref: '#/components/schemas/StartInferenceProviderAuthorizationRequest'
       responses:
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '422':
-          $ref: '#/components/responses/UnprocessableContent'
-        '201':
-          description: Single-use provider ticket and non-secret model metadata.
+        '200':
+          description: What the person needs to approve access.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CreateInferenceProviderOAuthTicketResponse'
+                $ref: '#/components/schemas/Authorization'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
         '500':
           $ref: '#/components/responses/InternalError'
-  /api/inference/provider/{providerName}/oauth-ticket:
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/inference/provider/{providerName}/authorization:
     post:
-      operationId: reauthenticateInferenceProviderOAuthTicket
-      summary: Store subscription credentials and return a single-use provider ticket.
-      description: >
-        Credential material is stored securely and is never included in this
-        or any later API response.
+      operationId: startInferenceProviderReauthorization
+      summary: Sign in again to an existing subscription provider.
       tags: [inference]
       security:
       - GatewayBearer: [inference_provider.modify]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/InferenceProviderNamePath'
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateInferenceProviderOAuthTicketRequest'
+              $ref: '#/components/schemas/StartInferenceProviderReauthorizationRequest'
       responses:
-        '415':
-          $ref: '#/components/responses/UnsupportedMediaType'
-        '422':
-          $ref: '#/components/responses/UnprocessableContent'
-        '201':
-          description: Single-use provider ticket and non-secret model metadata.
+        '200':
+          description: What the person needs to approve access.
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/CreateInferenceProviderOAuthTicketResponse'
-        '409':
-          $ref: '#/components/responses/Conflict'
+                $ref: '#/components/schemas/Authorization'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/inference/provider/{providerName}:
     parameters:
     - $ref: '#/components/parameters/InferenceProviderNamePath'
     - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
     get:
       operationId: getInferenceProvider
       summary: Get an inference provider without credential material.
@@ -3491,6 +4546,8 @@ paths:
       operationId: updateInferenceProvider
       summary: Replace provider configuration and optionally rotate credentials.
       tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
       security:
       - GatewayBearer: [inference_provider.modify]
       requestBody:
@@ -3522,9 +4579,14 @@ paths:
       operationId: deleteInferenceProvider
       summary: Delete an unreferenced inference provider.
       tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       security:
       - GatewayBearer: [inference_provider.delete]
       responses:
+        '202':
+          description: Removal is pending on the cluster.
         '204':
           description: Provider deletion accepted.
         '404':
@@ -3546,6 +4608,7 @@ paths:
       - GatewayBearer: [inference_provider.read]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       requestBody:
         required: false
         content:
@@ -3578,6 +4641,7 @@ paths:
       parameters:
       - $ref: '#/components/parameters/InferenceProviderNamePath'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/ResourceScopeQuery'
       responses:
         '200':
@@ -3601,6 +4665,7 @@ paths:
       parameters:
       - $ref: '#/components/parameters/InferenceProviderNamePath'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/ResourceScopeQuery'
       responses:
         '200':
@@ -3635,6 +4700,7 @@ paths:
       - GatewayBearer: [inference_provider.read]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - name: q
         in: query
         required: false
@@ -3661,6 +4727,7 @@ paths:
       - GatewayBearer: [inference_provider.read]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - name: catalogProvider
         in: path
         required: true
@@ -3758,6 +4825,7 @@ paths:
       security:
       - GatewayBearer: [inference_pool.create]
       parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
       - in: header
         name: X-AgentZ-Workspace-ID
         required: true
@@ -3816,6 +4884,8 @@ paths:
       operationId: updateInferencePool
       summary: Replace Pool membership or routing behavior.
       tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
       security:
       - GatewayBearer: [inference_pool.modify]
       requestBody:
@@ -3847,9 +4917,14 @@ paths:
       operationId: deleteInferencePool
       summary: Delete an inference Pool not referenced by a Sandbox.
       tags: [inference]
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       security:
       - GatewayBearer: [inference_pool.delete]
       responses:
+        '202':
+          description: Removal is pending on the cluster.
         '204':
           description: Pool deletion accepted.
         '404':
@@ -3934,7 +5009,10 @@ paths:
       security:
       - GatewayBearer: [sandbox.modify]
       parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - name: sandboxName
         in: path
         required: true
@@ -3966,6 +5044,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
     delete:
@@ -3975,7 +5057,10 @@ paths:
       security:
       - GatewayBearer: [sandbox.delete]
       parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - name: sandboxName
         in: path
         required: true
@@ -3993,8 +5078,177 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '202':
+          description: Deletion requested. Cleanup awaits confirmation from the target.
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
+
+  /api/authorization/complete:
+    post:
+      operationId: completeAuthorization
+      summary: Relay a provider's callback.
+      description: >
+        Accepts a callback once, from the browser session that started the
+        sign-in. The code is only relayed to a connected cluster and is never
+        stored. Start again if it cannot be delivered.
+      tags: [authorizations]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteAuthorizationRequest'
+      responses:
+        '200':
+          description: Result of the sign-in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/authorization/{authorizationId}:
+    get:
+      operationId: getAuthorization
+      summary: Get the progress of a sign-in.
+      description: >
+        Finishes a sign-in whose result was lost on its way back.
+      tags: [authorizations]
+      parameters:
+      - $ref: '#/components/parameters/AuthorizationIDPath'
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/authorization/{authorizationId}/client:
+    post:
+      operationId: submitAuthorizationClient
+      summary: Submit an encrypted OAuth client.
+      tags: [authorizations]
+      parameters:
+      - $ref: '#/components/parameters/AuthorizationIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitCredentialRequest'
+      responses:
+        '200':
+          description: What the person needs to approve access.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/authorization/{authorizationId}/poll:
+    post:
+      operationId: pollAuthorization
+      summary: Check whether a device sign-in was approved.
+      tags: [authorizations]
+      parameters:
+      - $ref: '#/components/parameters/AuthorizationIDPath'
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/authorization/{authorizationId}/cancel:
+    post:
+      operationId: cancelAuthorization
+      summary: Abandon a sign-in.
+      tags: [authorizations]
+      parameters:
+      - $ref: '#/components/parameters/AuthorizationIDPath'
+      responses:
+        '200':
+          description: The sign-in has ended.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/mcp-connection:
     get:
@@ -4004,7 +5258,13 @@ paths:
       security:
       - GatewayBearer: [mcp_connection.read]
       parameters:
+      - name: allow_summary
+        in: query
+        description: Return dated summaries if the live configuration cannot be read.
+        schema:
+          type: boolean
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/LimitQuery'
       - $ref: '#/components/parameters/PageTokenQuery'
       - $ref: '#/components/parameters/ResourceSortByQuery'
@@ -4022,6 +5282,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
     post:
@@ -4031,7 +5293,9 @@ paths:
       security:
       - GatewayBearer: [mcp_connection.create]
       parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       requestBody:
         required: true
         content:
@@ -4057,6 +5321,444 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mcp-connection/authorization:
+    post:
+      operationId: startMCPConnectionAuthorization
+      summary: Sign in to an MCP server for a new connection.
+      description: >
+        Registers a client and creates the PKCE challenge where the connection
+        will run. On a customer cluster, a manually registered client is
+        returned to encrypt first. Repeat the request with the same ID after a
+        lost response.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.create]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartMCPConnectionAuthorizationRequest'
+      responses:
+        '200':
+          description: What the person needs to approve access.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/mcp-connection/authorization/discovery:
+    post:
+      operationId: discoverMCPConnectionAuthorization
+      summary: Find an MCP server's authorization server.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.create]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DiscoverAuthorizationRequest'
+      responses:
+        '200':
+          description: Public OAuth settings.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DiscoveredAuthorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/mcp-connection/{name}/authorization:
+    post:
+      operationId: startMCPConnectionReauthorization
+      summary: Sign in again to an existing MCP connection.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.modify]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/MCPConnectionNamePath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartMCPConnectionReauthorizationRequest'
+      responses:
+        '200':
+          description: What the person needs to approve access.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Authorization'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/mcp-connection/credential:
+    post:
+      operationId: prepareMCPConnectionCredential
+      summary: Prepare an MCP connection with an encrypted credential.
+      description: >
+        Reserves the connection in a customer cluster and returns what the
+        client must encrypt its credential with. Nothing contacts the server
+        until the credential is stored. Repeat the request with the same ID
+        after a lost response. Needs a connected cluster.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.create]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepareMCPConnectionCredentialRequest'
+      responses:
+        '200':
+          description: The authorized descriptor and encryption key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/mcp-connection/credential/{credentialId}:
+    get:
+      operationId: getMCPConnectionCredential
+      summary: Get the progress of an encrypted MCP credential.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.create]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: submitMCPConnectionCredential
+      summary: Submit an encrypted MCP credential.
+      description: >
+        Saves the encrypted value until the cluster stores it, even while the
+        cluster is disconnected. Repeating the same value returns its progress.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.create]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitCredentialRequest'
+      responses:
+        '202':
+          description: The encrypted value is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mcp-connection/credential/{credentialId}/cancel:
+    post:
+      operationId: cancelMCPConnectionCredential
+      summary: Discard an encrypted MCP credential that is not in use.
+      description: >
+        The cluster decides whether the value was already in use. Progress shows
+        the result. An active value is not affected.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.create]
+      parameters:
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '202':
+          description: Cancellation is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mcp-connection/{name}/credential:
+    post:
+      operationId: prepareMCPConnectionReplacement
+      summary: Prepare an encrypted replacement credential.
+      description: >
+        Authorizes a new credential for a connection in a customer cluster,
+        even while the cluster is disconnected. The current one stays in use
+        until the new one is active. Repeat the request with the same ID after
+        a lost response.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.modify]
+      parameters:
+      - $ref: '#/components/parameters/MCPConnectionNamePath'
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepareMCPConnectionReplacementRequest'
+      responses:
+        '200':
+          description: The authorized descriptor and encryption key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedCredential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/mcp-connection/{name}/credential/{credentialId}:
+    get:
+      operationId: getMCPConnectionReplacement
+      summary: Get the progress of an encrypted MCP credential.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.modify]
+      parameters:
+      - $ref: '#/components/parameters/MCPConnectionNamePath'
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: submitMCPConnectionReplacement
+      summary: Submit an encrypted MCP credential.
+      description: >
+        Saves the encrypted value until the cluster stores it, even while the
+        cluster is disconnected. Repeating the same value returns its progress.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.modify]
+      parameters:
+      - $ref: '#/components/parameters/MCPConnectionNamePath'
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitCredentialRequest'
+      responses:
+        '202':
+          description: The encrypted value is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/mcp-connection/{name}/credential/{credentialId}/cancel:
+    post:
+      operationId: cancelMCPConnectionReplacement
+      summary: Discard an encrypted MCP credential that is not in use.
+      description: >
+        The cluster decides whether the value was already in use. Progress shows
+        the result. An active value is not affected.
+      tags: [mcp-connections]
+      security:
+      - GatewayBearer: [mcp_connection.modify]
+      parameters:
+      - $ref: '#/components/parameters/MCPConnectionNamePath'
+      - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
+      - $ref: '#/components/parameters/CredentialIDPath'
+      responses:
+        '202':
+          description: Cancellation is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -4069,6 +5771,7 @@ paths:
       - GatewayBearer: [mcp_connection.read]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/MCPConnectionNamePath'
       - $ref: '#/components/parameters/ResourceScopeQuery'
       responses:
@@ -4086,6 +5789,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
     delete:
@@ -4095,11 +5800,16 @@ paths:
       security:
       - GatewayBearer: [mcp_connection.delete]
       parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/MCPConnectionNamePath'
       responses:
         '204':
           description: MCPConnection deleted.
+        '202':
+          description: Deletion requested. Cleanup awaits confirmation from the target.
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
@@ -4110,6 +5820,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -4121,7 +5833,10 @@ paths:
       security:
       - GatewayBearer: [mcp_connection.modify]
       parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - $ref: '#/components/parameters/MCPConnectionNamePath'
       requestBody:
         required: true
@@ -4131,10 +5846,9 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                resource_version: {type: string, minLength: 1}
                 credentials:
                   $ref: '#/components/schemas/MCPConnectionCredentials'
-              required: [resource_version, credentials]
+              required: [credentials]
       responses:
         '204':
           description: Credentials replaced.
@@ -4148,6 +5862,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -4164,6 +5880,7 @@ paths:
       - GatewayBearer: [mcp_connection.read]
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       requestBody:
         required: false
         content:
@@ -4250,6 +5967,7 @@ paths:
       tags: [workflows]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/AgentOperation'
       requestBody:
         required: true
         content:
@@ -4292,6 +6010,7 @@ paths:
       tags: [workflows]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/AgentOperation'
       requestBody:
         required: true
         content:
@@ -4310,6 +6029,8 @@ paths:
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/UnprocessableContent'
+        '202':
+          description: Deletion recorded. It finishes when the cluster confirms it.
         '204':
           description: Workflows deleted.
         '400':
@@ -4454,6 +6175,7 @@ paths:
         description: Workflow name scoped to an agent.
         schema:
           $ref: '#/components/schemas/WorkflowName'
+      - $ref: '#/components/parameters/WorkflowScheduleOperation'
       requestBody:
         required: true
         content:
@@ -4481,6 +6203,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}:
     put:
@@ -4503,6 +6227,8 @@ paths:
         description: WorkflowSchedule resource name.
         schema:
           $ref: '#/components/schemas/WorkflowScheduleName'
+      - $ref: '#/components/parameters/WorkflowScheduleOperation'
+      - $ref: '#/components/parameters/WorkflowScheduleRevision'
       requestBody:
         required: true
         content:
@@ -4530,6 +6256,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       operationId: deleteWorkflowSchedule
       summary: Delete a workflow schedule.
@@ -4554,12 +6282,16 @@ paths:
       responses:
         '403':
           $ref: '#/components/responses/Forbidden'
+        '202':
+          description: Deletion saved. The cluster has not confirmed it yet, so it can still start runs.
         '204':
           description: Workflow schedule deleted.
         '400':
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -4569,10 +6301,20 @@ paths:
       summary: Trigger a workflow run from a workflow schedule.
       description: >
         Creates a WorkflowRun from the addressed WorkflowSchedule without
-        overriding any schedule-derived execution fields.
+        overriding any schedule-derived execution fields. A retry with the same
+        Idempotency-Key returns the run the first request started, even after
+        the schedule was edited. Each request without a key starts another run.
       tags: [workflow-schedules]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: Stable identifier of one call, reused when the call is retried.
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
       - name: workflowName
         in: path
         required: true
@@ -4602,6 +6344,8 @@ paths:
           $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/workflow/{agentName}/{workflowName}/webhook:
     post:
@@ -4877,6 +6621,7 @@ paths:
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
       - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      - $ref: '#/components/parameters/StepInputHeader'
       - name: workflowName
         in: path
         required: true
@@ -5011,6 +6756,8 @@ paths:
       responses:
         '403':
           $ref: '#/components/responses/Forbidden'
+        '202':
+          description: Deletion recorded. It finishes when the cluster confirms it.
         '204':
           description: Workflow run deleted.
         '400':
@@ -5081,6 +6828,8 @@ paths:
         schema:
           $ref: '#/components/schemas/WorkflowRunName'
       responses:
+        '202':
+          description: Cancellation recorded. The run may continue until the cluster confirms it.
         '204':
           description: WorkflowRun canceled.
         '400':
@@ -5581,11 +7330,12 @@ paths:
           $ref: '#/components/responses/InternalError'
     post:
       operationId: createDashboard
-      summary: Create an immutable Agent dashboard.
+      summary: Create an Agent dashboard.
       tags: [dashboards]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/IdempotencyKeyHeader'
       requestBody:
         required: true
         content:
@@ -5632,15 +7382,51 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+    put:
+      operationId: updateDashboard
+      summary: Replace this revision, retaining data for unchanged widgets.
+      tags: [dashboards]
+      parameters:
+      - $ref: '#/components/parameters/DashboardRevisionQuery'
+      - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDashboardRequest'
+      responses:
+        '200':
+          description: Dashboard saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Dashboard'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
     delete:
       operationId: deleteDashboard
       summary: Delete an Agent dashboard and its data.
+      parameters:
+      - $ref: '#/components/parameters/DashboardRevisionQuery'
       tags: [dashboards]
       responses:
         '403':
           $ref: '#/components/responses/Forbidden'
         '204':
           description: Dashboard deleted.
+        '409':
+          $ref: '#/components/responses/Conflict'
         '404':
           $ref: '#/components/responses/NotFound'
         '500':
@@ -5689,6 +7475,12 @@ paths:
       summary: Query bounded non-table widget data.
       tags: [dashboards]
       parameters:
+      - name: revision
+        in: query
+        description: Return data only for this dashboard revision.
+        schema:
+          type: string
+          format: uuid
       - $ref: '#/components/parameters/AgentNamePath'
       - $ref: '#/components/parameters/DashboardNamePath'
       - $ref: '#/components/parameters/WorkspaceIDHeader'
@@ -5699,6 +7491,8 @@ paths:
             schema:
               $ref: '#/components/schemas/QueryDashboardRequest'
       responses:
+        '409':
+          $ref: '#/components/responses/Conflict'
         '403':
           $ref: '#/components/responses/Forbidden'
         '200':
@@ -5722,6 +7516,12 @@ paths:
       summary: Query one gateway-paginated table widget page.
       tags: [dashboards]
       parameters:
+      - name: revision
+        in: query
+        description: Return data only for this dashboard revision.
+        schema:
+          type: string
+          format: uuid
       - $ref: '#/components/parameters/AgentNamePath'
       - $ref: '#/components/parameters/DashboardNamePath'
       - $ref: '#/components/parameters/DashboardWidgetNamePath'
@@ -5740,6 +7540,8 @@ paths:
             minLength: 1
             maxLength: 80
       responses:
+        '409':
+          $ref: '#/components/responses/Conflict'
         '403':
           $ref: '#/components/responses/Forbidden'
         '200':
@@ -5764,11 +7566,18 @@ paths:
   /api/guardrails/connections:
     parameters:
     - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
     get:
       operationId: listGuardrailConnections
       tags: [guardrails]
       security:
       - GatewayBearer: []
+      parameters:
+      - name: allow_summary
+        in: query
+        description: Return dated summaries if the live configuration cannot be read.
+        schema:
+          type: boolean
       responses:
         '200':
           description: Scoped resources, including explicitly inherited organization resources.
@@ -5781,6 +7590,11 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/GuardrailConnection'
+                  summaries:
+                    type: array
+                    description: Last confirmed state, returned when the cluster is unavailable.
+                    items:
+                      $ref: '#/components/schemas/GuardrailSummary'
                 required: [items]
         default:
           $ref: '#/components/responses/InternalError'
@@ -5789,6 +7603,8 @@ paths:
       tags: [guardrails]
       security:
       - GatewayBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
       requestBody:
         required: true
         content:
@@ -5807,6 +7623,7 @@ paths:
   /api/guardrails/connections/{name}:
     parameters:
     - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
     - name: name
       in: path
       required: true
@@ -5831,6 +7648,9 @@ paths:
       tags: [guardrails]
       security:
       - GatewayBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       requestBody:
         required: true
         content:
@@ -5851,9 +7671,212 @@ paths:
       tags: [guardrails]
       security:
       - GatewayBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       responses:
+        '202':
+          description: Deletion is saved. It finishes when the cluster confirms it.
         '204':
           description: Unreferenced resource deleted.
+        default:
+          $ref: '#/components/responses/InternalError'
+  /api/guardrails/connections/credential:
+    parameters:
+    - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
+    post:
+      operationId: prepareGuardrailConnectionCredential
+      summary: Prepare encrypted credentials for a guardrail provider on a customer cluster.
+      description: >
+        Authorizes a new provider with its first credentials. The settings take effect together with the credentials. Repeat the
+        request with the same ID after a lost response.
+      tags: [guardrails]
+      security:
+      - GatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepareGuardrailConnectionCredentialRequest'
+      responses:
+        '200':
+          description: The authorized descriptor and encryption key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedCredential'
+        default:
+          $ref: '#/components/responses/InternalError'
+  /api/guardrails/connections/credential/{credentialId}:
+    parameters:
+    - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
+    - $ref: '#/components/parameters/CredentialIDPath'
+    get:
+      operationId: getGuardrailConnectionCredential
+      summary: Get the progress of encrypted guardrail credentials.
+      tags: [guardrails]
+      security:
+      - GatewayBearer: []
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        default:
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: submitGuardrailConnectionCredential
+      summary: Submit encrypted guardrail credentials.
+      description: >
+        Saves the encrypted value until the cluster stores it, even while the
+        cluster is disconnected. Repeating the same value returns its progress.
+      tags: [guardrails]
+      security:
+      - GatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitCredentialRequest'
+      responses:
+        '202':
+          description: The encrypted value is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        default:
+          $ref: '#/components/responses/InternalError'
+  /api/guardrails/connections/credential/{credentialId}/cancel:
+    parameters:
+    - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
+    - $ref: '#/components/parameters/CredentialIDPath'
+    post:
+      operationId: cancelGuardrailConnectionCredential
+      summary: Discard encrypted guardrail credentials that are not in use.
+      tags: [guardrails]
+      security:
+      - GatewayBearer: []
+      responses:
+        '202':
+          description: Cancellation is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        default:
+          $ref: '#/components/responses/InternalError'
+  /api/guardrails/connections/{name}/credential:
+    parameters:
+    - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
+    - name: name
+      in: path
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 63}
+    post:
+      operationId: prepareGuardrailConnectionReplacement
+      summary: Prepare encrypted credentials for a guardrail provider on a customer cluster.
+      description: >
+        Authorizes new credentials for an existing provider. The settings take effect together with the credentials. Repeat the
+        request with the same ID after a lost response.
+      tags: [guardrails]
+      security:
+      - GatewayBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationRevision'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PrepareGuardrailConnectionCredentialRequest'
+      responses:
+        '200':
+          description: The authorized descriptor and encryption key.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PreparedCredential'
+        default:
+          $ref: '#/components/responses/InternalError'
+  /api/guardrails/connections/{name}/credential/{credentialId}:
+    parameters:
+    - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
+    - name: name
+      in: path
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 63}
+    - $ref: '#/components/parameters/CredentialIDPath'
+    get:
+      operationId: getGuardrailConnectionReplacement
+      summary: Get the progress of encrypted guardrail credentials.
+      tags: [guardrails]
+      security:
+      - GatewayBearer: []
+      responses:
+        '200':
+          description: Current progress.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        default:
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: submitGuardrailConnectionReplacement
+      summary: Submit encrypted guardrail credentials.
+      description: >
+        Saves the encrypted value until the cluster stores it, even while the
+        cluster is disconnected. Repeating the same value returns its progress.
+      tags: [guardrails]
+      security:
+      - GatewayBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitCredentialRequest'
+      responses:
+        '202':
+          description: The encrypted value is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        default:
+          $ref: '#/components/responses/InternalError'
+  /api/guardrails/connections/{name}/credential/{credentialId}/cancel:
+    parameters:
+    - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
+    - name: name
+      in: path
+      required: true
+      schema: {type: string, minLength: 1, maxLength: 63}
+    - $ref: '#/components/parameters/CredentialIDPath'
+    post:
+      operationId: cancelGuardrailConnectionReplacement
+      summary: Discard encrypted guardrail credentials that are not in use.
+      tags: [guardrails]
+      security:
+      - GatewayBearer: []
+      responses:
+        '202':
+          description: Cancellation is saved.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
         default:
           $ref: '#/components/responses/InternalError'
   /api/guardrails/connections/{name}/resources:
@@ -5865,6 +7888,7 @@ paths:
       - GatewayBearer: []
       parameters:
       - $ref: '#/components/parameters/WorkspaceIDHeader'
+      - $ref: '#/components/parameters/InstallationIDHeader'
       - name: name
         in: path
         required: true
@@ -5907,11 +7931,18 @@ paths:
   /api/guardrails/policies:
     parameters:
     - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
     get:
       operationId: listGuardrailPolicies
       tags: [guardrails]
       security:
       - GatewayBearer: []
+      parameters:
+      - name: allow_summary
+        in: query
+        description: Return dated summaries if the live configuration cannot be read.
+        schema:
+          type: boolean
       responses:
         '200':
           description: Scoped resources, including explicitly inherited organization resources.
@@ -5924,6 +7955,11 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/GuardrailPolicy'
+                  summaries:
+                    type: array
+                    description: Last confirmed state, returned when the cluster is unavailable.
+                    items:
+                      $ref: '#/components/schemas/GuardrailSummary'
                 required: [items]
         default:
           $ref: '#/components/responses/InternalError'
@@ -5932,6 +7968,8 @@ paths:
       tags: [guardrails]
       security:
       - GatewayBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
       requestBody:
         required: true
         content:
@@ -5950,6 +7988,7 @@ paths:
   /api/guardrails/policies/{name}:
     parameters:
     - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
     - name: name
       in: path
       required: true
@@ -5974,6 +8013,9 @@ paths:
       tags: [guardrails]
       security:
       - GatewayBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       requestBody:
         required: true
         content:
@@ -5994,7 +8036,12 @@ paths:
       tags: [guardrails]
       security:
       - GatewayBearer: []
+      parameters:
+      - $ref: '#/components/parameters/ConfigurationOperation'
+      - $ref: '#/components/parameters/ConfigurationRevision'
       responses:
+        '202':
+          description: Deletion is saved. It finishes when the cluster confirms it.
         '204':
           description: Unreferenced resource deleted.
         default:
@@ -6039,6 +8086,7 @@ paths:
   /api/guardrails/effective:
     parameters:
     - $ref: '#/components/parameters/WorkspaceIDHeader'
+    - $ref: '#/components/parameters/InstallationIDHeader'
     post:
       operationId: getEffectiveGuardrails
       tags: [guardrails]
@@ -6150,6 +8198,59 @@ components:
       in: header
       name: X-API-Key
   parameters:
+    ConfigurationOperation:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Use the same UUID and unchanged request to resolve an interrupted save.
+      schema:
+        type: string
+        format: uuid
+
+    AgentOperation:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Use the same UUID and unchanged request to resolve an interrupted save.
+      schema:
+        type: string
+        format: uuid
+
+    WorkflowScheduleOperation:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+      schema:
+        type: string
+        format: uuid
+
+    WorkflowScheduleRevision:
+      name: If-Match
+      in: header
+      required: false
+      description: The schedule's `revision` the edit was based on. Omit it to edit the current revision. Applies to schedules on customer clusters.
+      schema:
+        type: string
+
+    AgentRevision:
+      name: If-Match
+      in: header
+      required: false
+      description: Revision the edit was based on. Omit it to edit the current revision.
+      schema:
+        type: string
+
+    ConfigurationRevision:
+      name: If-Match
+      in: header
+      required: true
+      description: Exact revision from the original live configuration, including quotes.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 512
+
     WorkspaceIDHeader:
       name: X-AgentZ-Workspace-ID
       in: header
@@ -6161,6 +8262,44 @@ components:
         type: string
         minLength: 1
         maxLength: 128
+
+    InstallationIDHeader:
+      name: X-AgentZ-Installation-ID
+      in: header
+      required: false
+      description: >
+        Stable installation ID selecting a customer cluster for an Organisation
+        resource. Omit for Hosted. A Workspace always uses its own placement, so
+        this cannot be combined with a Workspace ID.
+      schema:
+        type: string
+        format: uuid
+
+    AuthorizationIDPath:
+      name: authorizationId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+
+    ClusterIDPath:
+      name: clusterId
+      in: path
+      required: true
+      description: Stable installation ID.
+      schema:
+        type: string
+        format: uuid
+
+    CredentialIDPath:
+      name: credentialId
+      in: path
+      required: true
+      description: ID the client chose when preparing the credential.
+      schema:
+        type: string
+        format: uuid
 
     WorkspaceIDPath:
       name: workspaceId
@@ -6628,6 +8767,15 @@ components:
         type: string
         format: date
 
+    DashboardRevisionQuery:
+      name: revision
+      in: query
+      required: true
+      description: Definition revision returned by getDashboard.
+      schema:
+        type: string
+        format: uuid
+
     DashboardNamePath:
       name: dashboardName
       in: path
@@ -6767,6 +8915,12 @@ components:
             $ref: '#/components/schemas/Error'
     InternalError:
       description: Unexpected server error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: The service this operation depends on is not configured or not reachable.
       content:
         application/json:
           schema:
@@ -7210,7 +9364,32 @@ components:
         canModify: {type: boolean}
         canDelete: {type: boolean}
         status: {$ref: '#/components/schemas/GuardrailStatus'}
-      required: [name, displayName, description, provider, endpoint, region, scope, credentialsConfigured, canModify, canDelete, status]
+        revision: {type: string, description: Send as If-Match to edit or delete this configuration.}
+        credential:
+          description: Progress of credentials that are not in use yet.
+          $ref: '#/components/schemas/Credential'
+      required: [name, displayName, description, provider, endpoint, region, scope, credentialsConfigured, canModify, canDelete, status, revision]
+    GuardrailSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        name: {type: string}
+        revision: {type: string}
+        state: {type: string}
+        confirmed_at: {type: string, format: date-time}
+      required: [name, revision, state, confirmed_at]
+    PrepareGuardrailConnectionCredentialRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string, pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$', maxLength: 63}
+        displayName: {type: string, minLength: 1, maxLength: 128}
+        description: {type: string, maxLength: 2048}
+        provider: {type: string, enum: [AccuKnox, OpenAI, Bedrock, ModelArmor, Webhook]}
+        endpoint: {type: string, maxLength: 2048}
+        region: {type: string, maxLength: 64}
+      required: [id, name, displayName, provider]
     GuardrailResourceDiscoveryInput:
       type: object
       additionalProperties: false
@@ -7270,7 +9449,8 @@ components:
         canModify: {type: boolean}
         canDelete: {type: boolean}
         status: {$ref: '#/components/schemas/GuardrailStatus'}
-      required: [name, displayName, description, checks, scope, mandatory, canModify, canDelete, status]
+        revision: {type: string, description: Send as If-Match to edit or delete this configuration.}
+      required: [name, displayName, description, checks, scope, mandatory, canModify, canDelete, status, revision]
     GuardrailEffectiveInput:
       type: object
       additionalProperties: false
@@ -7295,7 +9475,8 @@ components:
       properties:
         revision: {type: string}
         checks: {type: array, items: {$ref: '#/components/schemas/GuardrailEffectiveCheck'}}
-      required: [revision, checks]
+        applied: {type: boolean, description: The sandbox's model gateway enforces this revision now.}
+      required: [revision, checks, applied]
     LensApp:
       type: object
       additionalProperties: false
@@ -7615,11 +9796,38 @@ components:
       - output_messages
       - tool_arguments
       - tool_result
+    CapturedContentGap:
+      type: object
+      additionalProperties: false
+      description: >
+        Why some captured content was not returned. Without a gap, a null value
+        means that nothing was captured.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [offline, incompatible, unavailable, expired, missing, too_large]
+          x-enum-varnames:
+          - ContentGapOffline
+          - ContentGapIncompatible
+          - ContentGapUnavailable
+          - ContentGapExpired
+          - ContentGapMissing
+          - ContentGapTooLarge
+        message:
+          type: string
+          description: Show it as is.
+        synced_at:
+          type: string
+          format: date-time
+          description: When an offline cluster captured the newest activity shown here.
     AppOperationResponse:
       type: object
       additionalProperties: false
       description: Content fields contain serialized JSON, including the JSON literal null for absent values.
       properties:
+        gap:
+          $ref: '#/components/schemas/CapturedContentGap'
         span:
           $ref: '#/components/schemas/AppSpan'
         payload:
@@ -7688,11 +9896,19 @@ components:
           type: string
       required: [api, support, warning]
       type: object
+    DelegationOwner:
+      type: object
+      additionalProperties: false
+      required: [uid, generation]
+      properties:
+        uid: {type: string, minLength: 1}
+        generation: {type: integer, minimum: 1, maximum: 9007199254740991, x-go-type: int64}
     DelegationModel:
       type: object
       additionalProperties: false
       required: [id, workspace_id, scope, provider, provider_display_name, model, model_display_name]
       properties:
+        owner: {$ref: '#/components/schemas/DelegationOwner'}
         provider_kind:
           $ref: '#/components/schemas/InferenceProviderKind'
         model_info:
@@ -7713,6 +9929,7 @@ components:
       additionalProperties: false
       required: [id, workspace_id, scope, connection, tools, prompts, resources]
       properties:
+        owner: {$ref: '#/components/schemas/DelegationOwner'}
         id: {type: string, minLength: 1}
         workspace_id: {type: string, minLength: 1}
         scope: {$ref: '#/components/schemas/ResourceScope'}
@@ -8016,6 +10233,27 @@ components:
           items: {$ref: '#/components/schemas/ChatInput'}
         stopping: {type: boolean}
         steps_active: {type: boolean}
+        remote:
+          $ref: '#/components/schemas/RemoteChatState'
+    RemoteChatState:
+      type: object
+      required: [connected, active]
+      properties:
+        connected: {type: boolean}
+        active: {type: boolean}
+        last_updated: {type: string, format: date-time}
+        stopped_at: {type: string, format: date-time}
+        recent_inputs:
+          type: array
+          description: Most recent delivered prompts, newest first. Only available while disconnected.
+          items: {$ref: '#/components/schemas/RecentChatInput'}
+    RecentChatInput:
+      type: object
+      required: [author, prompt, created_at]
+      properties:
+        author: {type: string}
+        prompt: {type: string}
+        created_at: {type: string, format: date-time}
     ChatInputUpdate:
       type: object
       additionalProperties: false
@@ -8076,10 +10314,11 @@ components:
 
     EventTrailTargetType:
       type: string
-      enum: [organization, organization_membership, workspace, role, sandbox, skill, team, mcp_connection, inference_provider, inference_pool, agent, workflow, guardrail_connection, guardrail_policy, guardrail_settings, external_access_guardrails]
+      enum: [organization, organization_membership, cluster, workspace, role, sandbox, skill, team, mcp_connection, inference_provider, inference_pool, agent, workflow, guardrail_connection, guardrail_policy, guardrail_settings, external_access_guardrails]
       x-enum-varnames:
       - EventTrailTargetOrganization
       - EventTrailTargetOrganizationMembership
+      - EventTrailTargetCluster
       - EventTrailTargetWorkspace
       - EventTrailTargetRole
       - EventTrailTargetSandbox
@@ -8101,11 +10340,12 @@ components:
       properties:
         field:
           type: string
-          enum: [member_id, name, provisioning_attempt, role, slug, state, targets, user_id]
+          enum: [member_id, name, provisioning_attempt, resource_id, role, slug, state, targets, user_id]
           x-enum-varnames:
           - EventTrailFieldMemberID
           - EventTrailFieldName
           - EventTrailFieldProvisioningAttempt
+          - EventTrailFieldResourceID
           - EventTrailFieldRole
           - EventTrailFieldSlug
           - EventTrailFieldState
@@ -8380,10 +10620,435 @@ components:
           nullable: true
       required: [id, name, email, image]
 
+    ClusterEnrollmentState:
+      type: string
+      description: >
+        Active means the worker joined with a verified identity. It does not
+        mean that the worker is connected now.
+      enum: [pending, expired, active, disconnected, rejected]
+      x-enum-varnames:
+      - ClusterEnrollmentPending
+      - ClusterEnrollmentExpired
+      - ClusterEnrollmentActive
+      - ClusterEnrollmentDisconnected
+      - ClusterEnrollmentRejected
+
+    ClusterEnrollmentRejection:
+      type: string
+      description: >
+        cluster_in_use means the cluster belongs to another installation.
+        wrong_cluster means the installation belongs to another cluster.
+      enum: [cluster_in_use, wrong_cluster]
+      x-enum-varnames:
+      - ClusterEnrollmentClusterInUse
+      - ClusterEnrollmentWrongCluster
+
+    ClusterEnrollment:
+      type: object
+      required: [id, state, created_at, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        state:
+          $ref: '#/components/schemas/ClusterEnrollmentState'
+        rejection:
+          $ref: '#/components/schemas/ClusterEnrollmentRejection'
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          description: When an unused invitation stops working.
+        confirmed_at:
+          type: string
+          format: date-time
+          description: When the worker first joined with this enrollment.
+        retired_at:
+          type: string
+          format: date-time
+          description: When this enrollment lost access.
+
+    Cluster:
+      type: object
+      required: [id, name, created_at, placement_enabled, joined, connection, availability]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        placement_enabled:
+          type: boolean
+        joined:
+          type: boolean
+          description: Whether a cluster has ever joined this installation.
+        enrollment:
+          $ref: '#/components/schemas/ClusterEnrollment'
+        connection:
+          $ref: '#/components/schemas/ClusterConnection'
+        availability:
+          $ref: '#/components/schemas/ClusterAvailability'
+        capacity:
+          $ref: '#/components/schemas/ClusterCapacity'
+        encryption_key:
+          $ref: '#/components/schemas/ClusterEncryptionKeys'
+        removal:
+          $ref: '#/components/schemas/ClusterRemoval'
+        dependencies:
+          $ref: '#/components/schemas/ClusterDependencies'
+
+    ClusterRemoval:
+      type: object
+      description: Absent unless the cluster is being, or was, deleted or abandoned.
+      required: [state, requested_at]
+      properties:
+        state:
+          type: string
+          description: >
+            Deleted means the cluster confirmed removal or AgentZ deleted a
+            registration that never joined. Abandoned means cleanup could not
+            be verified, so data and work may remain there.
+          enum: [pending, deleted, abandoned]
+          x-enum-varnames:
+          - ClusterRemovalPending
+          - ClusterRemovalDeleted
+          - ClusterRemovalAbandoned
+        requested_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: string
+          format: date-time
+        message:
+          type: string
+          description: Explains what a pending removal waits for. Show it as is.
+
+    ClusterDependencies:
+      type: object
+      description: What still depends on the cluster. Returned when reading one cluster.
+      required: [workspaces, deleting_workspaces, agents, pending_credentials, pending_changes]
+      properties:
+        workspaces:
+          type: integer
+          format: int64
+        deleting_workspaces:
+          type: integer
+          format: int64
+          description: Workspaces whose removal the cluster has not confirmed.
+        agents:
+          type: integer
+          format: int64
+        pending_credentials:
+          type: integer
+          format: int64
+        pending_changes:
+          type: integer
+          format: int64
+
+    ClusterEncryptionKeys:
+      type: object
+      description: Public keys that encrypt credentials for this cluster. Absent until it first connects.
+      properties:
+        active:
+          $ref: '#/components/schemas/ClusterEncryptionKey'
+        pending:
+          $ref: '#/components/schemas/ClusterEncryptionKey'
+
+    ClusterEncryptionKey:
+      type: object
+      required: [fingerprint, created_at]
+      properties:
+        fingerprint:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        approved_at:
+          type: string
+          format: date-time
+        approved_by:
+          $ref: '#/components/schemas/ResourceActor'
+
+    ClusterEncryptionKeyRequest:
+      type: object
+      additionalProperties: false
+      required: [fingerprint]
+      properties:
+        fingerprint:
+          type: string
+          minLength: 43
+          maxLength: 43
+          description: The key shown to the person who made the request.
+
+    ClusterConnection:
+      type: object
+      description: >
+        The worker's connection, with the readiness and features it last
+        confirmed. They remain while the cluster is disconnected.
+      required: [state, readiness, features]
+      properties:
+        state:
+          type: string
+          description: >
+            Incompatible means the worker reached AgentZ but their versions
+            cannot talk to each other. Work inside a disconnected cluster can
+            continue.
+          enum: [never_connected, connected, disconnected, incompatible]
+          x-enum-varnames:
+          - ClusterConnectionNeverConnected
+          - ClusterConnectionConnected
+          - ClusterConnectionDisconnected
+          - ClusterConnectionIncompatible
+        last_contact_at:
+          type: string
+          format: date-time
+        worker_version:
+          type: string
+        guidance:
+          type: string
+          description: How to resolve an incompatible connection. Show it as is.
+        update_notice:
+          type: string
+          description: >
+            Why an update that the cluster's administrator authorized is not
+            installed. The cluster keeps working. Show it as is.
+        readiness:
+          $ref: '#/components/schemas/ClusterReadiness'
+        features:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClusterFeature'
+
+    ClusterReadiness:
+      type: object
+      required: [state, checks]
+      properties:
+        state:
+          type: string
+          enum: [ready, not_ready, unknown]
+          x-enum-varnames:
+          - ClusterReady
+          - ClusterNotReady
+          - ClusterReadinessUnknown
+        observed_at:
+          type: string
+          format: date-time
+        checks:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClusterCheck'
+
+    ClusterCheck:
+      type: object
+      required: [name, ready, message]
+      properties:
+        name:
+          type: string
+        ready:
+          type: boolean
+        message:
+          type: string
+          description: Explains a failure. Show it as is.
+
+    ClusterFeature:
+      type: object
+      required: [name, label, state]
+      properties:
+        name:
+          type: string
+          description: Stable identifier. Never show it.
+        label:
+          type: string
+          description: What to call this feature. Show it as is.
+        state:
+          type: string
+          description: >
+            Whether the worker supports the version of this feature that AgentZ
+            uses. It does not say whether the worker is connected.
+          enum: [available, incompatible, unknown]
+          x-enum-varnames:
+          - ClusterFeatureAvailable
+          - ClusterFeatureIncompatible
+          - ClusterFeatureUnknown
+        guidance:
+          type: string
+          description: How to make the feature available. Show it as is.
+
+    ClusterAvailability:
+      type: object
+      description: Whether new work can be placed on the cluster now.
+      required: [state]
+      properties:
+        state:
+          type: string
+          description: >
+            Full means the cluster is ready and every agent slot is in use.
+            Workspaces can still be created there.
+          enum: [available, full, unavailable]
+          x-enum-varnames:
+          - ClusterAvailable
+          - ClusterFull
+          - ClusterUnavailable
+        code:
+          type: string
+          description: Absent when the cluster is available.
+          enum: [not_joined, disconnected, offline, incompatible, not_ready, agents, removed]
+          x-enum-varnames:
+          - ClusterCauseNotJoined
+          - ClusterCauseDisconnected
+          - ClusterCauseOffline
+          - ClusterCauseIncompatible
+          - ClusterCauseNotReady
+          - ClusterCauseAgents
+          - ClusterCauseRemoved
+        message:
+          type: string
+          description: Explains the cause. Show it as is.
+
+    WatchWorkspaceHealthEvent:
+      type: object
+      description: >
+        The latest health of the place a Workspace runs. Each event replaces
+        the one before it. Every member sees the same cause.
+      required: [placement, availability, unavailable_features, exhausted]
+      properties:
+        placement:
+          type: string
+        availability:
+          $ref: '#/components/schemas/ClusterAvailability'
+        confirmed_at:
+          type: string
+          format: date-time
+          description: When the cluster last confirmed its state. Absent for hosted Workspaces.
+        unavailable_features:
+          type: array
+          description: Features this cluster's version of AgentZ cannot serve. Others keep working.
+          items:
+            $ref: '#/components/schemas/ClusterFeature'
+        capacity_confirmed_at:
+          type: string
+          format: date-time
+        exhausted:
+          type: array
+          description: Limits that are fully used.
+          items:
+            $ref: '#/components/schemas/ClusterExhaustedLimit'
+
+    ClusterUsage:
+      type: object
+      required: [limit, used]
+      properties:
+        limit:
+          type: number
+          format: double
+        used:
+          type: number
+          format: double
+
+    ClusterCapacity:
+      type: object
+      description: >
+        Limits set in the cluster's Helm values and what is taken out of them.
+        Kept after the cluster disconnects.
+      required: [observed_at, agents, steps, exhausted]
+      properties:
+        observed_at:
+          type: string
+          format: date-time
+          description: When the worker measured these values.
+        agents:
+          type: object
+          required: [limit, allocated, awake]
+          properties:
+            limit:
+              type: integer
+            allocated:
+              type: integer
+              description: Includes sleeping and terminating agents.
+            awake:
+              type: integer
+        steps:
+          type: object
+          required: [running, queued, cpu, memory, subagents, scripts]
+          properties:
+            running:
+              type: integer
+            queued:
+              type: integer
+            cpu:
+              $ref: '#/components/schemas/ClusterUsage'
+            memory:
+              $ref: '#/components/schemas/ClusterUsage'
+            subagents:
+              $ref: '#/components/schemas/ClusterUsage'
+            scripts:
+              $ref: '#/components/schemas/ClusterUsage'
+        exhausted:
+          type: array
+          description: Limits that are fully used.
+          items:
+            $ref: '#/components/schemas/ClusterExhaustedLimit'
+
+    ClusterExhaustedLimit:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [agents, step_cpu, step_memory, subagent_steps, script_steps]
+          x-enum-varnames:
+          - ClusterExhaustedAgents
+          - ClusterExhaustedStepCPU
+          - ClusterExhaustedStepMemory
+          - ClusterExhaustedSubagentSteps
+          - ClusterExhaustedScriptSteps
+        message:
+          type: string
+          description: Show it as is.
+
+    ListClustersResponse:
+      type: object
+      required: [clusters]
+      properties:
+        clusters:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cluster'
+
+    WatchClustersEvent:
+      type: object
+      required: [clusters, snapshot]
+      properties:
+        snapshot:
+          type: boolean
+          description: Replace all previous rows when true, otherwise update the listed IDs.
+        clusters:
+          type: array
+          items:
+            $ref: '#/components/schemas/Cluster'
+
+    CreateClusterEnrollmentResponse:
+      type: object
+      required: [cluster, invitation]
+      properties:
+        cluster:
+          $ref: '#/components/schemas/Cluster'
+        invitation:
+          type: string
+          description: Single-use secret for the worker installation.
+
     Tenant:
       type: object
-      required: [organization_id, ready, phase, skill_capabilities, mcp_connection_capabilities, sandbox_capabilities, inference_provider_capabilities, inference_pool_capabilities, guardrail_connection_capabilities, guardrail_policy_capabilities, guardrail_event_capabilities]
+      required: [organization_id, ready, phase, byoc_enabled, skill_capabilities, mcp_connection_capabilities, sandbox_capabilities, inference_provider_capabilities, inference_pool_capabilities, guardrail_connection_capabilities, guardrail_policy_capabilities, guardrail_event_capabilities]
       properties:
+        byoc_enabled:
+          type: boolean
+          description: Whether the organization can register clusters and place new General workspaces on them.
         allow_claude_subscription:
           type: boolean
           description: Whether external Claude Code and Desktop agents may use Claude subscriptions.
@@ -8428,6 +11093,13 @@ components:
       type: object
       additionalProperties: false
       properties:
+        installation_id:
+          type: string
+          format: uuid
+          description: Customer installation for a General workspace. Omit for Hosted.
+        placement:
+          type: string
+          description: Hosted or the name of the installation.
         type:
           $ref: '#/components/schemas/WorkspaceType'
         id:
@@ -8458,6 +11130,7 @@ components:
           format: date-time
       required:
       - type
+      - placement
       - id
       - name
       - slug
@@ -8541,6 +11214,10 @@ components:
       type: object
       additionalProperties: false
       properties:
+        installation_id:
+          type: string
+          format: uuid
+          description: Customer installation for a General workspace. Omit for Hosted.
         type:
           $ref: '#/components/schemas/WorkspaceType'
         name:
@@ -8612,7 +11289,7 @@ components:
 
     ResourceLifecycle:
       type: string
-      enum: [Accepted, Ready, NotReady, Degraded, Error]
+      enum: [Accepted, Ready, NotReady, Degraded, Error, Unknown]
 
     WorkspaceInheritedResource:
       type: object
@@ -8632,6 +11309,12 @@ components:
             $ref: '#/components/schemas/InheritedResourceConsumer'
         disabled_reason:
           type: string
+        display_name:
+          type: string
+          description: Name to show for a resource on a customer cluster.
+        pending:
+          type: boolean
+          description: True until the Workspace's cluster confirms this selection.
       required: [name, status, selected, consumers]
 
     ListWorkspaceInheritedResourcesResponse:
@@ -8644,6 +11327,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/WorkspaceInheritedResource'
+        unavailable:
+          type: string
+          description: >
+            Why the Workspace's cluster could not be read. The response then lists
+            only the resources already selected, with unknown status.
       required: [resource_type, resources]
 
     ReplaceWorkspaceInheritedResourcesRequest:
@@ -9414,6 +12102,12 @@ components:
       - Succeeded
       - Failed
 
+    WorkflowDeliveryStatus:
+      type: string
+      description: Delivery to the original conversation, independent of the execution outcome.
+      enum: [Pending, Enqueued, Undeliverable, Quiet]
+      x-enum-varnames: [WorkflowDeliveryStatusPending, WorkflowDeliveryStatusEnqueued, WorkflowDeliveryStatusUndeliverable, WorkflowDeliveryStatusQuiet]
+
     WorkflowRunStatus:
       x-enum-varnames: [WorkflowRunStatusPending, WorkflowRunStatusRunning, WorkflowRunStatusSucceeded, WorkflowRunStatusFailed, WorkflowRunStatusCanceled, WorkflowRunStatusUnacked]
       type: string
@@ -9570,7 +12264,9 @@ components:
       properties:
         url:
           type: string
-          description: Presigned URL for one object. Download with GET, upload with PUT.
+          description: >
+            URL for one file, usable without other credentials. Download with
+            GET, upload with PUT. Resolve a relative URL against the gateway.
         expires_at:
           type: string
           format: date-time
@@ -9785,7 +12481,7 @@ components:
           $ref: '#/components/schemas/StepStatus'
         reason:
           type: string
-          description: Why the step is queued, failed or canceled, or why a succeeded step shows no result.
+          description: Why the step is queued, has no machine to start on, failed or was canceled, or why a succeeded step shows no result.
         queue_position:
           type: integer
           minimum: 1
@@ -9950,6 +12646,21 @@ components:
           type: string
       required: [skills, next_page_token]
 
+    SkillState:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/SkillName'
+        revision:
+          type: string
+        state:
+          type: string
+        confirmed_at:
+          type: string
+          format: date-time
+      required: [name, revision, state, confirmed_at]
+
     ListImmutableSkillSummariesResponse:
       type: object
       additionalProperties: false
@@ -9958,6 +12669,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ImmutableSkillSummary'
+        summaries:
+          type: array
+          description: Last confirmed state. Returned with no skills while the cluster cannot be read.
+          items:
+            $ref: '#/components/schemas/SkillState'
         next_page_token:
           type: string
       required: [skills, next_page_token]
@@ -10038,12 +12754,24 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ResourceReference'
+        revision:
+          type: string
+          description: Send as If-Match to edit this revision. Omitted while the agent's cluster cannot be reached.
+        observed_at:
+          type: string
+          format: date-time
+          description: >
+            Set when the agent's cluster cannot be reached. The agent is shown
+            as its cluster last confirmed it, without its instructions.
         status:
           $ref: '#/components/schemas/AgentStatus'
         status_since:
           type: string
           format: date-time
           description: When the current WAKING, PROGRESSING or DEGRADED status began. Omitted for other statuses and when unknown.
+        status_message:
+          type: string
+          description: Why the agent could not wake, in the same words for everyone who can see it.
         wake_stage:
           $ref: '#/components/schemas/AgentWakeStage'
         capabilities:
@@ -10166,11 +12894,37 @@ components:
           type: string
       required: [tools, resource_version, applied, status, message]
 
+    AgentComputeGap:
+      type: object
+      additionalProperties: false
+      description: >
+        Why the usage is not current. A monitoring gap says nothing about
+        whether the agent or its cluster works.
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [offline, incompatible, not_configured, unavailable]
+          x-enum-varnames:
+          - ComputeGapOffline
+          - ComputeGapIncompatible
+          - ComputeGapNotConfigured
+          - ComputeGapUnavailable
+        message:
+          type: string
+          description: Show it as is.
+
     AgentCompute:
       type: object
       additionalProperties: false
       required: [status, points]
       properties:
+        observed_at:
+          type: string
+          format: date-time
+          description: When the points were last confirmed. Absent if they never were.
+        gap:
+          $ref: '#/components/schemas/AgentComputeGap'
         status:
           $ref: '#/components/schemas/AgentStatus'
         points:
@@ -10354,6 +13108,9 @@ components:
       type: object
       additionalProperties: false
       properties:
+        revision:
+          type: string
+          description: Opaque precondition for edits and deletion.
         name:
           $ref: '#/components/schemas/SkillName'
         scope:
@@ -10386,6 +13143,7 @@ components:
         can_delete:
           type: boolean
       required:
+      - revision
       - name
       - scope
       - created_by
@@ -10427,6 +13185,9 @@ components:
       - type: object
         additionalProperties: false
         properties:
+          revision:
+            type: string
+            description: Opaque precondition for edits and deletion.
           description:
             type: string
           created_by:
@@ -10451,7 +13212,7 @@ components:
             type: array
             items:
               $ref: '#/components/schemas/SandboxName'
-        required: [description, created_by, last_modified_by, scope, version, agents, sandboxes, can_modify, can_delete]
+        required: [revision, description, created_by, last_modified_by, scope, version, agents, sandboxes, can_modify, can_delete]
 
     DeleteSkillsRequest:
       type: object
@@ -10767,6 +13528,8 @@ components:
           $ref: '#/components/schemas/WorkflowInputs'
         arbitrary_json:
           $ref: '#/components/schemas/WorkflowArbitraryJSON'
+        publication:
+          $ref: '#/components/schemas/WorkflowPublication'
         nodes:
           type: array
           items:
@@ -10791,6 +13554,46 @@ components:
       - edges
       - created_at
       - updated_at
+
+    WorkflowPublication:
+      type: object
+      additionalProperties: false
+      description: >
+        How a workflow on a customer cluster was published. New runs use the
+        active revision until the cluster confirms the next one.
+      properties:
+        active_revision:
+          type: string
+          format: uuid
+          description: Absent until the cluster confirms the first revision.
+        published_at:
+          type: string
+          format: date-time
+        change:
+          $ref: '#/components/schemas/WorkflowChange'
+
+    WorkflowChange:
+      type: object
+      additionalProperties: false
+      description: A later publication or deletion that did not take effect, or not yet.
+      properties:
+        revision:
+          type: string
+          format: uuid
+        action:
+          type: string
+          enum: [publish, delete]
+          x-enum-varnames: [WorkflowChangePublish, WorkflowChangeDelete]
+        state:
+          type: string
+          enum: [pending, rejected]
+          x-enum-varnames: [WorkflowChangePending, WorkflowChangeRejected]
+        actor:
+          $ref: '#/components/schemas/ResourceActor'
+        at:
+          type: string
+          format: date-time
+      required: [revision, action, state, actor, at]
 
     WorkflowLock:
       type: object
@@ -10873,6 +13676,15 @@ components:
           type: string
           format: date-time
           description: Next time the schedule fires. Absent while suspended and after a one-off schedule ran.
+        revision:
+          type: string
+          description: Send as If-Match to edit this revision. Omitted while the schedule's cluster cannot be reached.
+        observed_at:
+          type: string
+          format: date-time
+          description: When the schedule's cluster last confirmed these values. Present only while the cluster cannot be reached, and then inputs are null.
+        pending_change:
+          $ref: '#/components/schemas/WorkflowSchedulePendingChange'
       required:
       - name
       - agent_name
@@ -10998,10 +13810,10 @@ components:
       required: [session_id, session, messages]
       properties:
         session_id: {type: string}
-        session: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json#/components/schemas/Session.Info'}
+        session: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/v2.4.3/packages/protocol/openapi.json#/components/schemas/Session.Info'}
         messages:
           type: array
-          items: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json#/components/schemas/Session.Message.Info'}
+          items: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/v2.4.3/packages/protocol/openapi.json#/components/schemas/Session.Message.Info'}
     EvaluationReferences:
       type: object
       required: [tokens, tool_calls]
@@ -11077,6 +13889,10 @@ components:
           $ref: '#/components/schemas/WorkflowRunTriggerType'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        scheduled_for:
+          type: string
+          format: date-time
+          description: The occurrence this run or skip belongs to. Absent for runs started by hand.
         webhook_api_key_id:
           $ref: '#/components/schemas/APIKeyID'
         stage_counts:
@@ -11090,11 +13906,25 @@ components:
           $ref: '#/components/schemas/WorkflowRunStatus'
         reason:
           $ref: '#/components/schemas/WorkflowRunReason'
+        delivery_status:
+          $ref: '#/components/schemas/WorkflowDeliveryStatus'
         message:
           type: string
         quiet:
           type: boolean
           description: The run found nothing to report, so its result was not delivered.
+        revision:
+          type: string
+          description: Published revision the run executes. Present for runs on a customer cluster.
+        observed_at:
+          type: string
+          format: date-time
+          description: When the cluster last confirmed this state. Present while the cluster cannot be reached.
+        stop_requested:
+          type: string
+          enum: [cancel, delete]
+          x-enum-varnames: [WorkflowRunSummaryStopCancel, WorkflowRunSummaryStopDelete]
+          description: A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
         created_at:
           type: string
           format: date-time
@@ -11133,6 +13963,10 @@ components:
           $ref: '#/components/schemas/WorkflowRunTriggerType'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        scheduled_for:
+          type: string
+          format: date-time
+          description: The occurrence this run or skip belongs to. Absent for runs started by hand.
         webhook_api_key_id:
           $ref: '#/components/schemas/APIKeyID'
         stage_counts:
@@ -11148,6 +13982,8 @@ components:
           $ref: '#/components/schemas/WorkflowRunStatus'
         reason:
           $ref: '#/components/schemas/WorkflowRunReason'
+        delivery_status:
+          $ref: '#/components/schemas/WorkflowDeliveryStatus'
         message:
           type: string
         canceled_by:
@@ -11175,6 +14011,18 @@ components:
             True while orchestrator_tokens can still be recorded: until the
             run ends, then for a few minutes while its session settles.
             Absent once the run's token accounting is final.
+        revision:
+          type: string
+          description: Published revision the run executes. Present for runs on a customer cluster.
+        observed_at:
+          type: string
+          format: date-time
+          description: When the cluster last confirmed this state. Present while the cluster cannot be reached.
+        stop_requested:
+          type: string
+          enum: [cancel, delete]
+          x-enum-varnames: [WorkflowRunDetailStopCancel, WorkflowRunDetailStopDelete]
+          description: A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
         created_at:
           type: string
           format: date-time
@@ -11257,6 +14105,22 @@ components:
           minimum: 0
           maximum: 604800
           default: 3600
+
+    WorkflowSchedulePendingChange:
+      description: >
+        A requested change the schedule's cluster has not confirmed. Until then the
+        schedule keeps running as last confirmed.
+      type: object
+      additionalProperties: false
+      properties:
+        action:
+          type: string
+          enum: [create, edit, suspend, delete]
+          x-enum-varnames: [ScheduleChangeCreate, ScheduleChangeEdit, ScheduleChangeSuspend, ScheduleChangeDelete]
+        requested_at:
+          type: string
+          format: date-time
+      required: [action, requested_at]
 
     CreateWorkflowScheduleRequest:
       type: object
@@ -11351,6 +14215,8 @@ components:
         updated_at:
           type: string
           format: date-time
+        publication:
+          $ref: '#/components/schemas/WorkflowPublication'
       required:
       - lock
       - workflow_name
@@ -11841,6 +14707,8 @@ components:
       additionalProperties: false
       description: Captured native activity with serialized JSON payloads for display without numeric precision loss.
       properties:
+        gap:
+          $ref: '#/components/schemas/CapturedContentGap'
         span:
           $ref: '#/components/schemas/Span'
         payload:
@@ -11961,7 +14829,41 @@ components:
           $ref: '#/components/schemas/SpanDetail'
         payload:
           $ref: '#/components/schemas/SpanPayload'
+        gap:
+          $ref: '#/components/schemas/CapturedContentGap'
       required: [span, payload]
+
+    ObservabilityGap:
+      type: object
+      additionalProperties: false
+      description: Activity in the requested range that a cluster had no room to keep.
+      required: [dropped, intervals]
+      properties:
+        dropped:
+          type: integer
+          format: int64
+          description: Events dropped in every interval that overlaps the range.
+        intervals:
+          type: array
+          description: The latest intervals first. Older ones count only toward the total.
+          maxItems: 5
+          items:
+            $ref: '#/components/schemas/ObservabilityGapInterval'
+
+    ObservabilityGapInterval:
+      type: object
+      additionalProperties: false
+      required: [started_at, ended_at, dropped]
+      properties:
+        started_at:
+          type: string
+          format: date-time
+        ended_at:
+          type: string
+          format: date-time
+        dropped:
+          type: integer
+          format: int64
 
     ListProcessObservabilityResponse:
       type: object
@@ -11973,6 +14875,8 @@ components:
             $ref: '#/components/schemas/ProcessObservabilityEvent'
         next_page_token:
           type: string
+        gap:
+          $ref: '#/components/schemas/ObservabilityGap'
       required: [events, next_page_token]
 
     ListProcessObservabilitySummaryResponse:
@@ -11985,6 +14889,8 @@ components:
             $ref: '#/components/schemas/ProcessObservabilityEventAggregated'
         next_page_token:
           type: string
+        gap:
+          $ref: '#/components/schemas/ObservabilityGap'
       required: [events, next_page_token]
 
     ProcessObservabilityEvent:
@@ -12061,6 +14967,8 @@ components:
             $ref: '#/components/schemas/FileObservabilityEvent'
         next_page_token:
           type: string
+        gap:
+          $ref: '#/components/schemas/ObservabilityGap'
       required: [events, next_page_token]
 
     ListFileObservabilitySummaryResponse:
@@ -12073,6 +14981,8 @@ components:
             $ref: '#/components/schemas/FileObservabilityEventAggregated'
         next_page_token:
           type: string
+        gap:
+          $ref: '#/components/schemas/ObservabilityGap'
       required: [events, next_page_token]
 
     FileObservabilityEvent:
@@ -12149,6 +15059,8 @@ components:
             $ref: '#/components/schemas/NetworkObservabilityEvent'
         next_page_token:
           type: string
+        gap:
+          $ref: '#/components/schemas/ObservabilityGap'
       required: [events, next_page_token]
 
     ListNetworkObservabilitySummaryResponse:
@@ -12161,6 +15073,8 @@ components:
             $ref: '#/components/schemas/NetworkObservabilityEventAggregated'
         next_page_token:
           type: string
+        gap:
+          $ref: '#/components/schemas/ObservabilityGap'
       required: [events, next_page_token]
 
     NetworkObservabilityEvent:
@@ -12409,6 +15323,138 @@ components:
             required: [credentials]
       required: [type, key, hosts]
 
+    PrepareSecretCredentialRequest:
+      type: object
+      additionalProperties: false
+      required: [id, purpose, key]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: New ID for this value. Reuse it only to repeat this request.
+        purpose:
+          $ref: '#/components/schemas/CredentialPurpose'
+        key:
+          $ref: '#/components/schemas/SecretKey'
+        hosts:
+          type: array
+          description: Required for a new secret. A new value keeps the existing hosts.
+          items:
+            $ref: '#/components/schemas/SecretHost'
+          minItems: 1
+          maxItems: 100
+        expected_revision:
+          type: string
+          format: uuid
+          description: >
+            Required for a new value. ID of the credential to replace, from the
+            secret's credential. The request is refused if another one is in use by now.
+        update_sandbox:
+          type: boolean
+          description: Also allow the hosts in the agent's Workspace sandbox.
+
+    CredentialPurpose:
+      type: string
+      enum: [create, replace]
+      x-enum-varnames: [CredentialPurposeCreate, CredentialPurposeReplace]
+
+    PreparedCredential:
+      type: object
+      additionalProperties: false
+      required: [id, descriptor, encryption_key, fingerprint, cluster_name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        descriptor:
+          type: string
+          format: byte
+          description: >
+            Exact JSON bytes that authorize this credential. Check them, then
+            include them unchanged in the encrypted value.
+        encryption_key:
+          $ref: '#/components/schemas/JSONObject'
+        fingerprint:
+          type: string
+          description: RFC 7638 SHA-256 thumbprint of encryption_key.
+        cluster_name:
+          type: string
+        warning:
+          $ref: '#/components/schemas/SecretWarning'
+
+    SubmitCredentialRequest:
+      type: object
+      additionalProperties: false
+      required: [envelope]
+      properties:
+        envelope:
+          type: string
+          minLength: 1
+          maxLength: 1048576
+          pattern: '^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$'
+          description: Compact JWE with RSA-OAEP-256 and A256GCM.
+
+    Credential:
+      type: object
+      additionalProperties: false
+      required: [id, purpose, state, message, can_cancel]
+      properties:
+        id:
+          type: string
+          format: uuid
+        purpose:
+          $ref: '#/components/schemas/CredentialPurpose'
+        state:
+          $ref: '#/components/schemas/CredentialState'
+        problem:
+          $ref: '#/components/schemas/CredentialProblem'
+        message:
+          type: string
+          description: Explanation to show as is.
+        can_cancel:
+          type: boolean
+        submitted_at:
+          type: string
+          format: date-time
+        stored_at:
+          type: string
+          format: date-time
+          description: When AgentZ recorded that the cluster stored the value.
+        activated_at:
+          type: string
+          format: date-time
+
+    CredentialState:
+      type: string
+      description: >
+        Queued values are encrypted in AgentZ. Stored values are in the cluster
+        but not in use. The resource's own status reports whether an active
+        value works.
+      enum: [prepared, queued, stored, active, replaced, canceling, canceled, removing, removed, abandoned]
+      x-enum-varnames:
+      - CredentialPrepared
+      - CredentialQueued
+      - CredentialStored
+      - CredentialActive
+      - CredentialReplaced
+      - CredentialCanceling
+      - CredentialCanceled
+      - CredentialRemoving
+      - CredentialRemoved
+      - CredentialAbandoned
+
+    CredentialProblem:
+      type: string
+      description: Stops delivery until the credential is canceled.
+      enum: [invalid_envelope, invalid_credential, key_unavailable, resource_gone, conflict, access_withdrawn]
+      x-enum-varnames:
+      - CredentialInvalidEnvelope
+      - CredentialInvalidValue
+      - CredentialKeyUnavailable
+      - CredentialResourceGone
+      - CredentialConflict
+      - CredentialAccessWithdrawn
+
     SecretListItem:
       type: object
       additionalProperties: false
@@ -12442,6 +15488,8 @@ components:
         token_expiry_time:
           type: string
           format: date-time
+        credential:
+          $ref: '#/components/schemas/Credential'
       required: [key, type, hosts, status, reason, message, created_at, created_by, last_modified_by]
 
     SecretWarning:
@@ -12512,6 +15560,13 @@ components:
       type: object
       additionalProperties: false
       properties:
+        revision:
+          type: string
+          description: Opaque precondition for edits and deletion.
+        state:
+          type: string
+          enum: [saved, applying, ready, failed]
+          x-enum-varnames: [SandboxSaved, SandboxApplying, SandboxReady, SandboxFailed]
         guardrails:
           $ref: '#/components/schemas/GuardrailAssignment'
         name:
@@ -12571,7 +15626,7 @@ components:
             referenced_by_agent:
               type: boolean
           required: [package_count, allowed_host_count, skill_count, referenced_by_agent]
-      required: [name, scope, created_by, last_modified_by, packages, allowed_hosts, mcp_connection_refs, skills, inference, environment, created_at, can_modify, can_delete, metadata]
+      required: [revision, state, name, scope, created_by, last_modified_by, packages, allowed_hosts, mcp_connection_refs, skills, inference, environment, created_at, can_modify, can_delete, metadata]
 
     SandboxEnvironment:
       type: object
@@ -12595,6 +15650,11 @@ components:
       type: object
       additionalProperties: false
       properties:
+        summaries:
+          type: array
+          description: Last confirmed state when live configuration is unavailable.
+          items:
+            $ref: '#/components/schemas/SandboxSummary'
         sandboxes:
           type: array
           items:
@@ -12602,6 +15662,21 @@ components:
         next_page_token:
           type: string
       required: [sandboxes, next_page_token]
+
+    SandboxSummary:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/SandboxName'
+        revision:
+          type: string
+        state:
+          type: string
+        confirmed_at:
+          type: string
+          format: date-time
+      required: [name, revision, state, confirmed_at]
 
     CreateSandboxRequest:
       type: object
@@ -12898,37 +15973,165 @@ components:
         tenant_id: {type: string, format: password, writeOnly: true, maxLength: 49152}
         client_secret: {type: string, format: password, writeOnly: true, maxLength: 49152}
 
-    InferenceProviderOAuthCredentials:
+    StartInferenceProviderAuthorizationRequest:
       type: object
       additionalProperties: false
       properties:
-        access_token: {type: string, format: password, writeOnly: true, minLength: 1, maxLength: 49152}
-        refresh_token: {type: string, format: password, writeOnly: true, minLength: 1, maxLength: 49152}
-        id_token: {type: string, format: password, writeOnly: true, minLength: 1, maxLength: 49152}
-        expires_at: {type: string, format: date-time, writeOnly: true}
-      required: [access_token]
+        id: {type: string, format: uuid}
+        kind: {$ref: '#/components/schemas/SubscriptionKind'}
+      required: [id, kind]
 
-    CreateInferenceProviderOAuthTicketRequest:
+    StartInferenceProviderReauthorizationRequest:
       type: object
       additionalProperties: false
       properties:
+        id: {type: string, format: uuid}
+        kind: {$ref: '#/components/schemas/SubscriptionKind'}
         resource_version: {type: string, minLength: 1}
-        kind: {type: string, enum: [OpenAICodex, ClaudeSubscription]}
-        credentials: {$ref: '#/components/schemas/InferenceProviderOAuthCredentials'}
-      required: [kind, credentials]
+      required: [id, kind, resource_version]
 
-    CreateInferenceProviderOAuthTicketResponse:
+    SubscriptionKind:
+      type: string
+      enum: [OpenAICodex, ClaudeSubscription]
+
+    StartMCPConnectionAuthorizationRequest:
       type: object
       additionalProperties: false
       properties:
-        ticket: {type: string, minLength: 1, maxLength: 256}
-        expires_at: {type: string, format: date-time}
+        id:
+          type: string
+          format: uuid
+          description: New ID for this sign-in. Reuse it only to repeat this request.
+        name: {$ref: '#/components/schemas/MCPConnectionName'}
+        endpoint: {$ref: '#/components/schemas/MCPConnectionEndpoint'}
+        auth: {$ref: '#/components/schemas/MCPConnectionOAuthAuth'}
+        client: {$ref: '#/components/schemas/AuthorizationClient'}
+        redirect_url: {$ref: '#/components/schemas/AuthorizationRedirectURL'}
+      required: [id, redirect_url, name, endpoint, auth]
+
+    StartMCPConnectionReauthorizationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        revision: {type: string, minLength: 1}
+        client: {$ref: '#/components/schemas/AuthorizationClient'}
+        redirect_url: {$ref: '#/components/schemas/AuthorizationRedirectURL'}
+      required: [id, redirect_url, revision]
+
+    StartSecretAuthorizationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        key: {$ref: '#/components/schemas/SecretKey'}
+        hosts:
+          type: array
+          items: {$ref: '#/components/schemas/SecretHost'}
+          minItems: 1
+          maxItems: 100
+        provider: {type: string, minLength: 1}
+        endpoint_url: {type: string, format: uri, maxLength: 2048}
+        auth: {$ref: '#/components/schemas/OAuthSettings'}
+        client: {$ref: '#/components/schemas/AuthorizationClient'}
+        update_sandbox:
+          type: boolean
+          description: Also allow the hosts in the agent's Workspace sandbox.
+        redirect_url: {$ref: '#/components/schemas/AuthorizationRedirectURL'}
+      required: [id, redirect_url, key, hosts, endpoint_url, auth]
+
+    AuthorizationRedirectURL:
+      type: string
+      format: uri
+      maxLength: 2048
+      description: The web app's OAuth callback address, at one of its allowed origins.
+
+    AuthorizationClient:
+      type: object
+      additionalProperties: false
+      description: >
+        An OAuth client that was registered by hand. Hosted takes its values
+        here. For a customer cluster send an empty object, then encrypt
+        client_id and client_secret with the returned key.
+      properties:
+        client_id: {type: string, minLength: 1, maxLength: 4096}
+        client_secret: {type: string, minLength: 1, maxLength: 4096, writeOnly: true}
+
+    OAuthSettings:
+      type: object
+      additionalProperties: false
+      properties:
+        issuer: {type: string, maxLength: 2048}
+        authorization_endpoint: {type: string, maxLength: 2048}
+        token_endpoint: {type: string, maxLength: 2048}
+        registration_endpoint: {type: string, maxLength: 2048}
+        resource: {type: string, maxLength: 2048}
+        scopes:
+          type: array
+          maxItems: 100
+          items: {type: string, minLength: 1, maxLength: 512}
+
+    DiscoverAuthorizationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        endpoint_url: {type: string, format: uri, maxLength: 2048}
+      required: [endpoint_url]
+
+    DiscoveredAuthorization:
+      type: object
+      additionalProperties: false
+      properties:
+        oauth: {$ref: '#/components/schemas/OAuthSettings'}
+        supported_scopes:
+          type: array
+          items: {type: string}
+      required: [oauth, supported_scopes]
+
+    CompleteAuthorizationRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        state: {type: string, minLength: 1, maxLength: 256}
+        code: {type: string, minLength: 1, maxLength: 8192, writeOnly: true}
+        issuer: {type: string, maxLength: 2048}
+        error: {type: string, minLength: 1, maxLength: 256}
+      required: [state]
+
+    AuthorizationState:
+      type: string
+      enum: [client_required, waiting, completed, failed]
+      x-enum-varnames: [AuthorizationClientRequired, AuthorizationWaiting, AuthorizationCompleted, AuthorizationFailed]
+      description: >
+        client_required waits for an encrypted client. failed is final, so
+        start again.
+
+    AuthorizationChallenge:
+      type: object
+      additionalProperties: false
+      properties:
+        url: {type: string, format: uri}
+        user_code: {type: string}
+        interval_seconds: {type: integer, format: int32}
+      required: [url]
+
+    Authorization:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        state: {$ref: '#/components/schemas/AuthorizationState'}
+        message: {type: string}
+        challenge: {$ref: '#/components/schemas/AuthorizationChallenge'}
+        prepared: {$ref: '#/components/schemas/PreparedCredential'}
+        credential: {$ref: '#/components/schemas/Credential'}
         models:
           type: array
           maxItems: 500
           items: {$ref: '#/components/schemas/InferenceModelSuggestion'}
         provenance: {$ref: '#/components/schemas/InferenceModelSuggestionsProvenance'}
-      required: [ticket, expires_at, models, provenance]
+        warning: {$ref: '#/components/schemas/SecretWarning'}
+      required: [id, state, message]
 
     InferenceProviderReadFields:
       type: object
@@ -12937,7 +16140,7 @@ components:
         display_name: {type: string, minLength: 1, maxLength: 128}
         models:
           type: array
-          minItems: 1
+          minItems: 0
           maxItems: 500
           items: {$ref: '#/components/schemas/InferenceModel'}
       required: [catalog_provider, display_name, models]
@@ -13032,7 +16235,7 @@ components:
       properties:
         catalog_provider: {type: string, minLength: 1, maxLength: 128}
         display_name: {type: string, minLength: 1, maxLength: 128}
-        models: {type: array, minItems: 1, maxItems: 500, items: {$ref: '#/components/schemas/InferenceModel'}}
+        models: {type: array, minItems: 0, maxItems: 500, items: {$ref: '#/components/schemas/InferenceModel'}}
         kind: {type: string, enum: [OpenAICompatible]}
         openai_compatible: {$ref: '#/components/schemas/CompatibleProviderConfig'}
         credentials: {$ref: '#/components/schemas/InferenceProviderAPIKeyCredentials'}
@@ -13043,7 +16246,7 @@ components:
       properties:
         catalog_provider: {type: string, minLength: 1, maxLength: 128}
         display_name: {type: string, minLength: 1, maxLength: 128}
-        models: {type: array, minItems: 1, maxItems: 500, items: {$ref: '#/components/schemas/InferenceModel'}}
+        models: {type: array, minItems: 0, maxItems: 500, items: {$ref: '#/components/schemas/InferenceModel'}}
         kind: {type: string, enum: [AnthropicCompatible]}
         anthropic_compatible: {$ref: '#/components/schemas/CompatibleProviderConfig'}
         credentials: {$ref: '#/components/schemas/InferenceProviderAPIKeyCredentials'}
@@ -13168,19 +16371,31 @@ components:
           OpenAICompatible: '#/components/schemas/OpenAICompatibleInferenceProviderRead'
           AnthropicCompatible: '#/components/schemas/AnthropicCompatibleInferenceProviderRead'
 
+    PrepareInferenceProviderCredentialRequest:
+      type: object
+      additionalProperties: false
+      required: [id, provider]
+      properties:
+        id: {type: string, format: uuid}
+        resource_version:
+          type: string
+          description: Required when replacing credentials on an existing provider.
+        provider:
+          $ref: '#/components/schemas/InferenceProviderWriteDiscriminator'
+
     CreateInferenceProviderRequest:
       type: object
       additionalProperties: false
       properties:
         provider: {$ref: '#/components/schemas/InferenceProviderWriteDiscriminator'}
-        oauth_ticket: {type: string, minLength: 1, maxLength: 256}
+        oauth_ticket: {type: string, format: uuid, description: ID of the completed subscription sign-in.}
       required: [provider]
 
     UpdateInferenceProviderRequest:
       type: object
       additionalProperties: false
       properties:
-        oauth_ticket: {type: string, minLength: 1, writeOnly: true}
+        oauth_ticket: {type: string, format: uuid, description: ID of the completed subscription sign-in.}
         resource_version: {type: string, minLength: 1}
         provider: {$ref: '#/components/schemas/InferenceProviderWriteDiscriminator'}
       required: [resource_version, provider]
@@ -13205,7 +16420,12 @@ components:
           scope: {$ref: '#/components/schemas/ResourceScope'}
           created_by: {$ref: '#/components/schemas/ResourceActor'}
           last_modified_by: {$ref: '#/components/schemas/ResourceActor'}
-          resource_version: {type: string}
+          resource_version:
+            type: string
+            description: Precondition for an edit or deletion. Empty until the cluster has created the provider.
+          credential:
+            description: Progress of credentials that are not in use yet.
+            $ref: '#/components/schemas/Credential'
           state: {type: string, enum: [Accepted, Ready, Degraded]}
           conditions:
             type: array
@@ -13489,7 +16709,11 @@ components:
       type: object
       additionalProperties: false
       properties:
-        resource_version: {type: string}
+        revision:
+          type: string
+          description: Opaque precondition for deletion and new credentials.
+        credential:
+          $ref: '#/components/schemas/Credential'
         can_reauthenticate: {type: boolean}
         can_delete:
           type: boolean
@@ -13519,14 +16743,25 @@ components:
           type: boolean
         tools:
           type: array
+          description: >
+            Tools found by the last successful discovery. While
+            tool_catalog_ready is false they may be out of date, and an empty
+            list does not mean the server has none.
           items:
             $ref: '#/components/schemas/MCPConnectionTool'
-      required: [name, scope, created_by, last_modified_by, endpoint, auth, created_at, status, reason, message, tool_catalog_ready, tools, can_delete, resource_version, can_reauthenticate]
+      required: [name, scope, created_by, last_modified_by, endpoint, auth, created_at, status, reason, message, tool_catalog_ready, tools, can_delete, revision, can_reauthenticate]
 
     MCPConnectionSummary:
       type: object
       additionalProperties: false
       properties:
+        revision:
+          type: string
+          description: >
+            Opaque precondition for deletion. Empty until the cluster has
+            created the connection.
+        credential:
+          $ref: '#/components/schemas/Credential'
         can_delete:
           type: boolean
           description: Whether the current principal may delete this connection in the selected scope.
@@ -13555,9 +16790,10 @@ components:
           type: boolean
         tool_count:
           type: integer
+          description: Tools found by the last successful discovery.
           format: int64
           minimum: 0
-      required: [name, scope, created_by, last_modified_by, auth_mode, endpoint_url, created_at, status, reason, message, tool_catalog_ready, tool_count, can_delete]
+      required: [revision, name, scope, created_by, last_modified_by, auth_mode, endpoint_url, created_at, status, reason, message, tool_catalog_ready, tool_count, can_delete]
 
     MCPConnectionEndpoint:
       type: object
@@ -13658,7 +16894,7 @@ components:
 
     MCPConnectionReason:
       type: string
-      enum: [Ready, ProbePending, Unreachable, InvalidCredentials, ProtocolError, InternalError]
+      enum: [Ready, ProbePending, CredentialPending, Unreachable, InvalidCredentials, ProtocolError, InternalError]
 
     MCPConnectionLifecycle:
       type: string
@@ -13668,6 +16904,11 @@ components:
       type: object
       additionalProperties: false
       properties:
+        summaries:
+          type: array
+          description: Last confirmed state when live configuration is unavailable.
+          items:
+            $ref: '#/components/schemas/MCPConnectionConfirmation'
         mcp_connections:
           type: array
           items:
@@ -13675,6 +16916,7 @@ components:
         next_page_token:
           type: string
       required: [mcp_connections, next_page_token]
+
     WatchMCPConnectionsRequest:
       type: object
       additionalProperties: false
@@ -13692,6 +16934,45 @@ components:
           items:
             $ref: '#/components/schemas/MCPConnectionSummary'
       required: [mcp_connections]
+
+    MCPConnectionConfirmation:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          $ref: '#/components/schemas/MCPConnectionName'
+        state:
+          $ref: '#/components/schemas/MCPConnectionLifecycle'
+        confirmed_at:
+          type: string
+          format: date-time
+      required: [name, state, confirmed_at]
+
+    PrepareMCPConnectionCredentialRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        name:
+          $ref: '#/components/schemas/MCPConnectionName'
+        endpoint:
+          $ref: '#/components/schemas/MCPConnectionEndpoint'
+        auth:
+          $ref: '#/components/schemas/MCPConnectionBearerAuth'
+      required: [id, name, endpoint, auth]
+
+    PrepareMCPConnectionReplacementRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        id: {type: string, format: uuid}
+        expected_revision:
+          type: string
+          format: uuid
+          description: >
+            ID of the credential to replace, from the connection's credential.
+            The request is refused if another one is in use by now.
+      required: [id, expected_revision]
 
     CreateMCPConnectionRequest:
       type: object
@@ -13924,6 +17205,9 @@ components:
       type: object
       additionalProperties: false
       properties:
+        revision:
+          type: string
+          format: uuid
         name:
           $ref: '#/components/schemas/DashboardName'
         title:
@@ -13939,7 +17223,7 @@ components:
         created_at:
           type: string
           format: date-time
-      required: [name, title, agent_name, widgets, created_at]
+      required: [name, title, agent_name, revision, widgets, created_at]
 
     DashboardSummary:
       type: object
@@ -14739,6 +18023,7 @@ components:
         request_body:
           type: string
           description: Complete JSON request captured before gateway checks. Returned only on event detail with authorized Lens access.
+        request_gap: {$ref: '#/components/schemas/CapturedContentGap'}
       required: [subject_name, id, organization_id, workspace_id, occurred_at, expires_at, sandbox_name, agent_name, client_id, session_id, model, trace_id, span_id, revision, evaluation]
     GuardrailTraceSource:
       type: object

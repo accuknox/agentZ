@@ -54,6 +54,9 @@ import type {
   ListAgentWorkflowSchedulesData,
   ListAgentWorkflowSchedulesErrors,
   ListAgentWorkflowSchedulesResponses,
+  ListDashboardTableRowsData,
+  ListDashboardTableRowsErrors,
+  ListDashboardTableRowsResponses,
   ListWorkflowRunsData,
   ListWorkflowRunsErrors,
   ListWorkflowRunsResponses,
@@ -69,6 +72,9 @@ import type {
   PublishDashboardDataData,
   PublishDashboardDataErrors,
   PublishDashboardDataResponses,
+  QueryDashboardData,
+  QueryDashboardErrors,
+  QueryDashboardResponses,
   ReceiveStepsData,
   ReceiveStepsErrors,
   ReceiveStepsResponses,
@@ -78,6 +84,9 @@ import type {
   SubmitStepsData,
   SubmitStepsErrors,
   SubmitStepsResponses,
+  UpdateDashboardData,
+  UpdateDashboardErrors,
+  UpdateDashboardResponses,
   UpdateWorkflowScheduleData,
   UpdateWorkflowScheduleErrors,
   UpdateWorkflowScheduleResponses,
@@ -264,7 +273,7 @@ export const updateWorkflowSchedule = <ThrowOnError extends boolean = false>(
 /**
  * Trigger a workflow run from a workflow schedule.
  *
- * Creates a WorkflowRun from the addressed WorkflowSchedule without overriding any schedule-derived execution fields.
+ * Creates a WorkflowRun from the addressed WorkflowSchedule without overriding any schedule-derived execution fields. A retry with the same Idempotency-Key returns the run the first request started, even after the schedule was edited. Each request without a key starts another run.
  *
  */
 export const createWorkflowRun = <ThrowOnError extends boolean = false>(
@@ -523,7 +532,7 @@ export const listAgentDashboards = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Create an immutable Agent dashboard.
+ * Create an Agent dashboard.
  */
 export const createDashboard = <ThrowOnError extends boolean = false>(
   options: Options<CreateDashboardData, ThrowOnError>
@@ -563,6 +572,22 @@ export const getDashboard = <ThrowOnError extends boolean = false>(
   })
 
 /**
+ * Replace this revision, retaining data for unchanged widgets.
+ */
+export const updateDashboard = <ThrowOnError extends boolean = false>(
+  options: Options<UpdateDashboardData, ThrowOnError>
+): RequestResult<UpdateDashboardResponses, UpdateDashboardErrors, ThrowOnError> =>
+  (options.client ?? client).put<UpdateDashboardResponses, UpdateDashboardErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/dashboard/{dashboardName}",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
  * Append temporal records or replace one latest snapshot.
  */
 export const publishDashboardData = <ThrowOnError extends boolean = false>(
@@ -580,4 +605,36 @@ export const publishDashboardData = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options.headers,
     },
+  })
+
+/**
+ * Query bounded non-table widget data.
+ */
+export const queryDashboard = <ThrowOnError extends boolean = false>(
+  options: Options<QueryDashboardData, ThrowOnError>
+): RequestResult<QueryDashboardResponses, QueryDashboardErrors, ThrowOnError> =>
+  (options.client ?? client).post<QueryDashboardResponses, QueryDashboardErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/dashboard/{dashboardName}/query",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Query one gateway-paginated table widget page.
+ */
+export const listDashboardTableRows = <ThrowOnError extends boolean = false>(
+  options: Options<ListDashboardTableRowsData, ThrowOnError>
+): RequestResult<ListDashboardTableRowsResponses, ListDashboardTableRowsErrors, ThrowOnError> =>
+  (options.client ?? client).get<
+    ListDashboardTableRowsResponses,
+    ListDashboardTableRowsErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/dashboard/{dashboardName}/widget/{widgetName}/rows",
+    ...options,
   })

@@ -38,6 +38,11 @@ spec:
           spec:
             description: GuardrailConnectionSpec defines a reusable detector connection, never its secret values.
             properties:
+              allowPrivateEndpoint:
+                description: |-
+                  AllowPrivateEndpoint lets Endpoint name a private destination. Only a
+                  customer cluster sets it, when an administrator enters a private address.
+                type: boolean
               createdByUserID:
                 description: CreatedByUserID is the immutable Better Auth User ID that created the resource.
                 maxLength: 128

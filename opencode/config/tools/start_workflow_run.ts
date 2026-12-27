@@ -9,6 +9,7 @@ import {
   zStartWorkflowRunRequest,
   zWorkflowName,
 } from "../lib/gateway"
+import type { Inputs } from "../lib/input"
 import { runInputArgs, runInputs } from "../lib/workflow"
 
 const input = z.object({
@@ -19,7 +20,7 @@ const input = z.object({
   ),
 })
 
-export default (ctx: Plugin.Context) =>
+export default (ctx: Plugin.Context, inputs: Inputs) =>
   ({
     name: "start_workflow_run",
     description:
@@ -27,13 +28,15 @@ export default (ctx: Plugin.Context) =>
     input,
     options: { codemode: false },
     async execute({ workflow_name, timeout_seconds, ...args }, context) {
+      // Read before any call, so an interrupted one cannot pick up a later turn's input.
+      const input = await inputs.input(context.sessionID)
       await context.progress({ title: `Start ${workflow_name}` })
       // Only a conversation, not a sub-agent session, can receive the result.
       const { parentID } = await ctx.session.get({ sessionID: context.sessionID })
       const delivery = parentID ? undefined : { session_id: context.sessionID }
       const result = await startWorkflowRun({
         path: { agentName: agentName(), workflowName: workflow_name },
-        headers: { "Idempotency-Key": context.id },
+        headers: { "Idempotency-Key": context.id, "X-AgentZ-Input-ID": input },
         body: { delivery, inputs: runInputs(args), timeout_seconds },
         signal: context.signal,
       })

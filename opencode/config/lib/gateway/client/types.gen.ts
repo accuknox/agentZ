@@ -310,6 +310,7 @@ export type DashboardSummary = {
 }
 
 export type Dashboard = {
+  revision: string
   name: DashboardName
   title: string
   agent_name: AgentName
@@ -391,6 +392,31 @@ export type WorkflowSummary = {
   title: string
   summary: string
   updated_at: string
+  publication?: WorkflowPublication
+}
+
+/**
+ * How a workflow on a customer cluster was published. New runs use the active revision until the cluster confirms the next one.
+ *
+ */
+export type WorkflowPublication = {
+  /**
+   * Absent until the cluster confirms the first revision.
+   */
+  active_revision?: string
+  published_at?: string
+  change?: WorkflowChange
+}
+
+/**
+ * A later publication or deletion that did not take effect, or not yet.
+ */
+export type WorkflowChange = {
+  revision: string
+  action: "publish" | "delete"
+  state: "pending" | "rejected"
+  actor: ResourceActor
+  at: string
 }
 
 export type ListWorkflowSchedulesResponse = {
@@ -422,10 +448,28 @@ export type WorkflowSchedule = {
    * Next time the schedule fires. Absent while suspended and after a one-off schedule ran.
    */
   next_run_at?: string
+  /**
+   * Send as If-Match to edit this revision. Omitted while the schedule's cluster cannot be reached.
+   */
+  revision?: string
+  /**
+   * When the schedule's cluster last confirmed these values. Present only while the cluster cannot be reached, and then inputs are null.
+   */
+  observed_at?: string
+  pending_change?: WorkflowSchedulePendingChange
 }
 
 export type WorkflowDelivery = {
   session_id: string
+}
+
+/**
+ * A requested change the schedule's cluster has not confirmed. Until then the schedule keeps running as last confirmed.
+ *
+ */
+export type WorkflowSchedulePendingChange = {
+  action: "create" | "edit" | "suspend" | "delete"
+  requested_at: string
 }
 
 export type Workflow = {
@@ -436,6 +480,7 @@ export type Workflow = {
   summary: string
   inputs?: WorkflowInputs
   arbitrary_json?: WorkflowArbitraryJson
+  publication?: WorkflowPublication
   nodes: Array<WorkflowNode>
   edges: Array<WorkflowEdge>
   created_at: string
@@ -526,16 +571,33 @@ export type WorkflowRunSummary = {
   workflow_name: WorkflowName
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
+  /**
+   * The occurrence this run or skip belongs to. Absent for runs started by hand.
+   */
+  scheduled_for?: string
   webhook_api_key_id?: ApiKeyId
   stage_counts: WorkflowRunStageCounts
   timeout_seconds: number
   status: WorkflowRunStatus
   reason: WorkflowRunReason
+  delivery_status?: WorkflowDeliveryStatus
   message: string
   /**
    * The run found nothing to report, so its result was not delivered.
    */
   quiet?: boolean
+  /**
+   * Published revision the run executes. Present for runs on a customer cluster.
+   */
+  revision?: string
+  /**
+   * When the cluster last confirmed this state. Present while the cluster cannot be reached.
+   */
+  observed_at?: string
+  /**
+   * A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
+   */
+  stop_requested?: "cancel" | "delete"
   created_at: string
   started_at?: string
   completed_at?: string
@@ -575,18 +637,28 @@ export type WorkflowRunReason =
   | "GatewayError"
   | "Skipped"
 
+/**
+ * Delivery to the original conversation, independent of the execution outcome.
+ */
+export type WorkflowDeliveryStatus = "Pending" | "Enqueued" | "Undeliverable" | "Quiet"
+
 export type WorkflowRunDetail = {
   name: WorkflowRunName
   agent_name: AgentName
   workflow_name: WorkflowName
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
+  /**
+   * The occurrence this run or skip belongs to. Absent for runs started by hand.
+   */
+  scheduled_for?: string
   webhook_api_key_id?: ApiKeyId
   stage_counts: WorkflowRunStageCounts
   inputs: JsonValue
   timeout_seconds: number
   status: WorkflowRunStatus
   reason: WorkflowRunReason
+  delivery_status?: WorkflowDeliveryStatus
   message: string
   canceled_by?: ResourceActor
   session_id?: string
@@ -608,6 +680,18 @@ export type WorkflowRunDetail = {
    *
    */
   orchestrator_tokens_pending?: boolean
+  /**
+   * Published revision the run executes. Present for runs on a customer cluster.
+   */
+  revision?: string
+  /**
+   * When the cluster last confirmed this state. Present while the cluster cannot be reached.
+   */
+  observed_at?: string
+  /**
+   * A cancellation or deletion the cluster has not confirmed yet. The run may continue until then.
+   */
+  stop_requested?: "cancel" | "delete"
   created_at: string
   started_at?: string
   completed_at?: string
@@ -667,7 +751,7 @@ export type RunStep = {
   kind: StepKind
   status: StepStatus
   /**
-   * Why the step is queued, failed or canceled, or why a succeeded step shows no result.
+   * Why the step is queued, has no machine to start on, failed or was canceled, or why a succeeded step shows no result.
    */
   reason?: string
   /**
@@ -800,10 +884,95 @@ export type PatchWorkflowRunStatusRequest = {
 
 export type WorkflowRunTerminalPhase = "Succeeded" | "Failed"
 
+export type DashboardTablePage = {
+  status: DashboardWidgetQueryStatus
+  rows: Array<DashboardTableRow>
+  next_page_token: string
+  error?: DashboardWidgetError
+}
+
+export type DashboardWidgetQueryStatus =
+  "ok" | "empty" | "invalid_data" | "limit_exceeded" | "query_failed"
+
+export type DashboardTableRow = {
+  at: string
+  cells: Array<DashboardCell>
+}
+
+export type DashboardCell = {
+  text?: string
+  number?: number
+  boolean?: boolean
+  datetime?: string
+}
+
+export type DashboardWidgetError = {
+  code: string
+  message: string
+  issue_paths: Array<string>
+  invalid_record_count: number
+  remediation: string
+}
+
 export type CreateDashboardRequest = {
   name: DashboardName
   title: string
   widgets: Array<DashboardWidgetDefinition>
+}
+
+export type QueryDashboardRequest = {
+  from: string
+  to: string
+  max_points?: number
+  widgets?: Array<DashboardWidgetName>
+}
+
+export type QueryDashboardResponse = {
+  from: string
+  to: string
+  widgets: Array<DashboardWidgetQueryResult>
+}
+
+export type DashboardWidgetQueryResult = {
+  widget_name: DashboardWidgetName
+  data_revision: string
+  kind: DashboardWidgetKind
+  status: DashboardWidgetQueryStatus
+  bucket_seconds?: number
+  points: Array<DashboardTimePoint>
+  categories: Array<DashboardCategory>
+  scatter: Array<DashboardScatterPoint>
+  sankey_nodes: Array<DashboardSankeyNode>
+  sankey_links: Array<DashboardSankeyLink>
+  value?: number
+  error?: DashboardWidgetError
+}
+
+export type DashboardTimePoint = {
+  at: string
+  values: Array<number | null>
+}
+
+export type DashboardCategory = {
+  label: string
+  values: Array<number>
+}
+
+export type DashboardScatterPoint = {
+  series: number
+  x: number
+  y: number
+  label?: string
+}
+
+export type DashboardSankeyNode = {
+  name: string
+}
+
+export type DashboardSankeyLink = {
+  source: number
+  target: number
+  value: number
 }
 
 export type PublishDashboardDataRequest = {
@@ -823,13 +992,6 @@ export type DashboardDataRecord = {
   target?: string
   value?: number
   cells?: Array<DashboardCell>
-}
-
-export type DashboardCell = {
-  text?: string
-  number?: number
-  boolean?: boolean
-  datetime?: string
 }
 
 export type PublishDashboardDataResponse = {
@@ -863,7 +1025,8 @@ export type StartWorkflowRunRequest = {
 
 export type ArtifactUrl = {
   /**
-   * Presigned URL for one object. Download with GET, upload with PUT.
+   * URL for one file, usable without other credentials. Download with GET, upload with PUT. Resolve a relative URL against the gateway.
+   *
    */
   url: string
   expires_at: string
@@ -1020,10 +1183,58 @@ export type UpdateWorkflowScheduleRequest = {
 }
 
 /**
+ * Use the same UUID and unchanged request to resolve an interrupted save.
+ */
+export type ConfigurationOperation = string
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save.
+ */
+export type AgentOperation = string
+
+/**
+ * Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+ */
+export type WorkflowScheduleOperation = string
+
+/**
+ * The schedule's `revision` the edit was based on. Omit it to edit the current revision. Applies to schedules on customer clusters.
+ */
+export type WorkflowScheduleRevision = string
+
+/**
+ * Revision the edit was based on. Omit it to edit the current revision.
+ */
+export type AgentRevision = string
+
+/**
+ * Exact revision from the original live configuration, including quotes.
+ */
+export type ConfigurationRevision = string
+
+/**
  * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
  *
  */
 export type WorkspaceIdHeader = string
+
+/**
+ * Stable installation ID selecting a customer cluster for an Organisation resource. Omit for Hosted. A Workspace always uses its own placement, so this cannot be combined with a Workspace ID.
+ *
+ */
+export type InstallationIdHeader = string
+
+export type AuthorizationIdPath = string
+
+/**
+ * Stable installation ID.
+ */
+export type ClusterIdPath = string
+
+/**
+ * ID the client chose when preparing the credential.
+ */
+export type CredentialIdPath = string
 
 /**
  * Stable Workspace ID.
@@ -1257,6 +1468,11 @@ export type FromDateQuery = string
 export type ToDateQuery = string
 
 /**
+ * Definition revision returned by getDashboard.
+ */
+export type DashboardRevisionQuery = string
+
+/**
  * Dashboard name.
  */
 export type DashboardNamePath = DashboardName
@@ -1296,6 +1512,12 @@ export type IdempotencyKeyHeader = string
 
 export type DeleteWorkflowsData = {
   body: DeleteWorkflowsRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -1341,6 +1563,10 @@ export type DeleteWorkflowsErrors = {
 export type DeleteWorkflowsError = DeleteWorkflowsErrors[keyof DeleteWorkflowsErrors]
 
 export type DeleteWorkflowsResponses = {
+  /**
+   * Deletion recorded. It finishes when the cluster confirms it.
+   */
+  202: unknown
   /**
    * Workflows deleted.
    */
@@ -1391,6 +1617,12 @@ export type ListWorkflowSummariesResponse =
 
 export type CreateWorkflowData = {
   body: CreateWorkflowRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -1555,6 +1787,12 @@ export type ListAgentWorkflowSchedulesResponse =
 
 export type CreateWorkflowScheduleData = {
   body: CreateWorkflowScheduleRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -1600,6 +1838,10 @@ export type CreateWorkflowScheduleErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type CreateWorkflowScheduleError =
@@ -1650,6 +1892,11 @@ export type DeleteWorkflowScheduleErrors = {
    */
   404: Error
   /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
    * Unexpected server error.
    */
   500: Error
@@ -1659,6 +1906,10 @@ export type DeleteWorkflowScheduleError =
   DeleteWorkflowScheduleErrors[keyof DeleteWorkflowScheduleErrors]
 
 export type DeleteWorkflowScheduleResponses = {
+  /**
+   * Deletion saved. The cluster has not confirmed it yet, so it can still start runs.
+   */
+  202: unknown
   /**
    * Workflow schedule deleted.
    */
@@ -1670,6 +1921,16 @@ export type DeleteWorkflowScheduleResponse =
 
 export type UpdateWorkflowScheduleData = {
   body: UpdateWorkflowScheduleRequest
+  headers?: {
+    /**
+     * Use the same UUID and unchanged request to resolve an interrupted save. Applies to schedules on customer clusters.
+     */
+    "Idempotency-Key"?: string
+    /**
+     * The schedule's `revision` the edit was based on. Omit it to edit the current revision. Applies to schedules on customer clusters.
+     */
+    "If-Match"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -1719,6 +1980,10 @@ export type UpdateWorkflowScheduleErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type UpdateWorkflowScheduleError =
@@ -1736,6 +2001,12 @@ export type UpdateWorkflowScheduleResponse =
 
 export type CreateWorkflowRunData = {
   body?: never
+  headers?: {
+    /**
+     * Stable identifier of one call, reused when the call is retried.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -1777,6 +2048,10 @@ export type CreateWorkflowRunErrors = {
    * Unexpected server error.
    */
   500: Error
+  /**
+   * The service this operation depends on is not configured or not reachable.
+   */
+  503: Error
 }
 
 export type CreateWorkflowRunError = CreateWorkflowRunErrors[keyof CreateWorkflowRunErrors]
@@ -1871,6 +2146,10 @@ export type StartWorkflowRunData = {
      * Stable identifier of one call, reused when the call is retried.
      */
     "Idempotency-Key": string
+    /**
+     * Gateway-assigned input that initiated this chat operation.
+     */
+    "X-AgentZ-Input-ID"?: string
   }
   path: {
     /**
@@ -2021,6 +2300,10 @@ export type CancelWorkflowRunErrors = {
 export type CancelWorkflowRunError = CancelWorkflowRunErrors[keyof CancelWorkflowRunErrors]
 
 export type CancelWorkflowRunResponses = {
+  /**
+   * Cancellation recorded. The run may continue until the cluster confirms it.
+   */
+  202: unknown
   /**
    * WorkflowRun canceled.
    */
@@ -2643,12 +2926,16 @@ export type ListAgentDashboardsResponse =
 
 export type CreateDashboardData = {
   body: CreateDashboardRequest
-  headers?: {
+  headers: {
     /**
      * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
      *
      */
     "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable identifier of one call, reused when the call is retried.
+     */
+    "Idempotency-Key": string
   }
   path: {
     /**
@@ -2714,7 +3001,12 @@ export type DeleteDashboardData = {
      */
     dashboardName: DashboardName
   }
-  query?: never
+  query: {
+    /**
+     * Definition revision returned by getDashboard.
+     */
+    revision: string
+  }
   url: "/api/agent/{agentName}/dashboard/{dashboardName}"
 }
 
@@ -2728,6 +3020,11 @@ export type DeleteDashboardErrors = {
    *
    */
   404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
   /**
    * Unexpected server error.
    */
@@ -2794,6 +3091,78 @@ export type GetDashboardResponses = {
 }
 
 export type GetDashboardResponse = GetDashboardResponses[keyof GetDashboardResponses]
+
+export type UpdateDashboardData = {
+  body: CreateDashboardRequest
+  headers: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+    /**
+     * Stable identifier of one call, reused when the call is retried.
+     */
+    "Idempotency-Key": string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Dashboard name.
+     */
+    dashboardName: DashboardName
+  }
+  query: {
+    /**
+     * Definition revision returned by getDashboard.
+     */
+    revision: string
+  }
+  url: "/api/agent/{agentName}/dashboard/{dashboardName}"
+}
+
+export type UpdateDashboardErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type UpdateDashboardError = UpdateDashboardErrors[keyof UpdateDashboardErrors]
+
+export type UpdateDashboardResponses = {
+  /**
+   * Dashboard saved.
+   */
+  200: Dashboard
+}
+
+export type UpdateDashboardResponse = UpdateDashboardResponses[keyof UpdateDashboardResponses]
 
 export type PublishDashboardDataData = {
   body: PublishDashboardDataRequest
@@ -2865,3 +3234,165 @@ export type PublishDashboardDataResponses = {
 
 export type PublishDashboardDataResponse2 =
   PublishDashboardDataResponses[keyof PublishDashboardDataResponses]
+
+export type QueryDashboardData = {
+  body: QueryDashboardRequest
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Dashboard name.
+     */
+    dashboardName: DashboardName
+  }
+  query?: {
+    /**
+     * Return data only for this dashboard revision.
+     */
+    revision?: string
+  }
+  url: "/api/agent/{agentName}/dashboard/{dashboardName}/query"
+}
+
+export type QueryDashboardErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * A dashboard rate or quota limit was reached.
+   */
+  429: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The dashboard query exceeded its configured timeout.
+   */
+  504: Error
+}
+
+export type QueryDashboardError = QueryDashboardErrors[keyof QueryDashboardErrors]
+
+export type QueryDashboardResponses = {
+  /**
+   * Per-widget query results.
+   */
+  200: QueryDashboardResponse
+}
+
+export type QueryDashboardResponse2 = QueryDashboardResponses[keyof QueryDashboardResponses]
+
+export type ListDashboardTableRowsData = {
+  body?: never
+  headers?: {
+    /**
+     * Stable Workspace ID selecting Workspace scope. Omit for Organisation scope.
+     *
+     */
+    "X-AgentZ-Workspace-ID"?: string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Dashboard name.
+     */
+    dashboardName: DashboardName
+    /**
+     * Widget name.
+     */
+    widgetName: DashboardWidgetName
+  }
+  query?: {
+    /**
+     * Return data only for this dashboard revision.
+     */
+    revision?: string
+    /**
+     * Inclusive lower bound for event time.
+     */
+    event_time_after?: string
+    /**
+     * Inclusive upper bound for event time.
+     */
+    event_time_before?: string
+    /**
+     * Opaque pagination token from a previous response.
+     */
+    page_token?: string
+    sort?: Array<string>
+  }
+  url: "/api/agent/{agentName}/dashboard/{dashboardName}/widget/{widgetName}/rows"
+}
+
+export type ListDashboardTableRowsErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * A dashboard rate or quota limit was reached.
+   */
+  429: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+  /**
+   * The dashboard query exceeded its configured timeout.
+   */
+  504: Error
+}
+
+export type ListDashboardTableRowsError =
+  ListDashboardTableRowsErrors[keyof ListDashboardTableRowsErrors]
+
+export type ListDashboardTableRowsResponses = {
+  /**
+   * One 25-row table page.
+   */
+  200: DashboardTablePage
+}
+
+export type ListDashboardTableRowsResponse =
+  ListDashboardTableRowsResponses[keyof ListDashboardTableRowsResponses]

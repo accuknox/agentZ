@@ -483,13 +483,26 @@ type InferenceProviderSpec struct {
 	// Models lists the explicitly enabled upstream models.
 	// +listType=map
 	// +listMapKey=id
-	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=500
 	Models []InferenceModel `json:"models"`
 }
 
+// InferenceDiscovery is a bounded response from the namespace's restricted probe.
+type InferenceDiscovery struct {
+	Request    string `json:"request"`
+	Generation int64  `json:"generation"`
+	// +optional
+	Error string `json:"error,omitempty"`
+	// +optional
+	// +kubebuilder:validation:MaxItems=500
+	Models []string `json:"models,omitempty"`
+}
+
 // InferenceProviderStatus defines observed control-plane readiness.
 type InferenceProviderStatus struct {
+	// +optional
+	Discovery *InferenceDiscovery `json:"discovery,omitempty"`
+
 	// ObservedGeneration is the latest reconciled generation.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`

@@ -21,6 +21,8 @@ import (
 	"context"
 	"strings"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
+
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -38,15 +40,16 @@ import (
 //
 // +kubebuilder:object:generate=false
 type Validator struct {
-	client client.Client
+	destinations networkpolicy.Destinations
+	client       client.Client
 }
 
 var _ admission.Validator[*agentzv1alpha1.InferenceProvider] = &Validator{}
 
 // RegisterWithManager registers the InferenceProvider webhook.
-func RegisterWithManager(mgr ctrl.Manager) error {
+func RegisterWithManager(mgr ctrl.Manager, destinations networkpolicy.Destinations) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.InferenceProvider{}).
-		WithValidator(&Validator{client: mgr.GetClient()}).
+		WithValidator(&Validator{client: mgr.GetClient(), destinations: destinations}).
 		Complete()
 }
 
@@ -61,7 +64,7 @@ func reserved(name string) field.ErrorList {
 
 // ValidateCreate validates provider creation.
 func (v *Validator) ValidateCreate(_ context.Context, provider *agentzv1alpha1.InferenceProvider) (admission.Warnings, error) {
-	fields := issuesToFields(inference.ValidateProvider(provider.Spec))
+	fields := issuesToFields(inference.ValidateProviderOnTarget(provider.Spec, v.destinations))
 	fields = append(fields, reserved(provider.Name)...)
 	if len(fields) == 0 {
 		return nil, nil
@@ -75,7 +78,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldProvider, newProvider
 	if apiequality.Semantic.DeepEqual(oldProvider.Spec, newProvider.Spec) {
 		return nil, nil
 	}
-	fields := issuesToFields(inference.ValidateProvider(newProvider.Spec))
+	fields := issuesToFields(inference.ValidateProviderOnTarget(newProvider.Spec, v.destinations))
 	if oldProvider.Spec.Kind != newProvider.Spec.Kind {
 		path := field.NewPath("spec", "kind")
 		fields = append(fields, field.Invalid(path, newProvider.Spec.Kind, "field is immutable"))

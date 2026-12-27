@@ -1,15 +1,14 @@
 package oauth
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,35 +18,17 @@ import (
 // refreshGrace is the safety window before expiry where tokens are refreshed.
 const refreshGrace = time.Minute
 
-var blockedTokenEndpointPrefixes = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),
-	netip.MustParsePrefix("10.0.0.0/8"),
-	netip.MustParsePrefix("100.64.0.0/10"),
-	netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("169.254.0.0/16"),
-	netip.MustParsePrefix("172.16.0.0/12"),
-	netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("192.0.0.0/24"),
-	netip.MustParsePrefix("192.0.2.0/24"),
-	netip.MustParsePrefix("192.88.99.0/24"),
-	netip.MustParsePrefix("198.18.0.0/15"),
-	netip.MustParsePrefix("198.51.100.0/24"),
-	netip.MustParsePrefix("203.0.113.0/24"),
-	netip.MustParsePrefix("240.0.0.0/4"),
-	netip.MustParsePrefix("::1/128"),
-	netip.MustParsePrefix("fc00::/7"),
-	netip.MustParsePrefix("fe80::/10"),
-	netip.MustParsePrefix("ff00::/8"),
-	netip.MustParsePrefix("100::/64"),
-	netip.MustParsePrefix("2001:db8::/32"),
-}
+const (
+	authBasic = "client_secret_basic"
+	authPost  = "client_secret_post"
+	authNone  = "none"
+)
 
 // AuthConfig describes the non-sensitive OAuth metadata needed for refresh.
 type AuthConfig struct {
-	TokenEndpoint           string
-	TokenEndpointAuthMethod string
-	Resource                string
-	Scopes                  []string
+	TokenEndpoint string
+	Resource      string
+	Scopes        []string
 }
 
 type tokenResponse struct {
@@ -60,167 +41,140 @@ type tokenResponse struct {
 
 // TokenUsable reports whether one access token is still safe to inject.
 func TokenUsable(token *oauth2.Token, now time.Time) bool {
-	if token == nil {
-		return false
-	}
-	if strings.TrimSpace(token.AccessToken) == "" {
-		return false
-	}
-	if token.Expiry.IsZero() {
-		return true
-	}
-	return token.Expiry.After(now.Add(refreshGrace))
+	return validAt(token, now.Add(refreshGrace))
 }
 
-// Refresh exchanges one refresh token for a fresh access token.
+func validAt(token *oauth2.Token, at time.Time) bool {
+	return token != nil && strings.TrimSpace(token.AccessToken) != "" && (token.Expiry.IsZero() || token.Expiry.After(at))
+}
+
+// Refresh exchanges one refresh token for a fresh access token. A provider
+// that does not issue a new refresh token keeps accepting the current one.
 func Refresh(ctx context.Context, client *http.Client, cfg AuthConfig, record Record) (*oauth2.Token, []string, error) {
-	if strings.TrimSpace(cfg.TokenEndpoint) == "" {
-		return nil, nil, errors.New("oauth token endpoint is required")
-	}
-	if strings.TrimSpace(record.ClientID) == "" {
-		return nil, nil, errors.New("oauth client id is required")
-	}
 	if record.Token == nil || strings.TrimSpace(record.Token.RefreshToken) == "" {
-		return nil, nil, errors.New("oauth refresh token is required")
+		return nil, nil, errNoRefreshToken
 	}
-
-	form := url.Values{}
-	form.Set("grant_type", "refresh_token")
-	form.Set("refresh_token", record.Token.RefreshToken)
-
+	form := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {record.Token.RefreshToken},
+	}
 	scopes := cfg.Scopes
 	if len(record.Scopes) > 0 {
 		scopes = record.Scopes
 	}
-	if scopeValue := strings.Join(scopes, " "); scopeValue != "" {
-		form.Set("scope", scopeValue)
+	if len(scopes) > 0 {
+		form.Set("scope", strings.Join(scopes, " "))
 	}
-	if strings.TrimSpace(cfg.Resource) != "" {
+	if cfg.Resource != "" {
 		form.Set("resource", cfg.Resource)
 	}
-
-	authMethod := strings.TrimSpace(cfg.TokenEndpointAuthMethod)
-	if authMethod == "" {
-		authMethod = "client_secret_basic"
-		if raw, ok := record.Registration["token_endpoint_auth_method"].(string); ok {
-			if value := strings.TrimSpace(raw); value != "" {
-				authMethod = value
-			}
-		}
-	}
-
-	tokenEndpoint, err := publicHTTPSURL(ctx, cfg.TokenEndpoint)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	switch authMethod {
-	case "client_secret_basic":
-	case "client_secret_post":
-		form.Set("client_id", record.ClientID)
-		form.Set("client_secret", record.ClientSecret)
-	case "none":
-		form.Set("client_id", record.ClientID)
-	default:
-		return nil, nil, fmt.Errorf("oauth token endpoint auth method %q is not supported", authMethod)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, strings.NewReader(form.Encode()))
-	if err != nil {
-		return nil, nil, fmt.Errorf("build oauth refresh request: %w", err)
-	}
-	req.Header.Set("content-type", "application/x-www-form-urlencoded")
-	if authMethod == "client_secret_basic" {
-		req.SetBasicAuth(record.ClientID, record.ClientSecret)
-	}
-
-	refreshClient := *client
-	refreshClient.CheckRedirect = func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}
-
-	resp, err := refreshClient.Do(req)
+	token, granted, err := requestToken(ctx, client, cfg.TokenEndpoint, form, record)
 	if err != nil {
 		return nil, nil, fmt.Errorf("refresh oauth token: %w", err)
 	}
-	defer resp.Body.Close()
-
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
-	if err != nil {
-		return nil, nil, fmt.Errorf("read oauth refresh response: %w", err)
-	}
-	if len(payload) > 1<<20 {
-		return nil, nil, errors.New("oauth refresh response exceeds 1 MiB")
-	}
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, nil, fmt.Errorf("oauth refresh failed: upstream returned %s", resp.Status)
-	}
-
-	var tokenResp tokenResponse
-	if err := json.Unmarshal(payload, &tokenResp); err != nil {
-		return nil, nil, fmt.Errorf("decode oauth refresh response: %w", err)
-	}
-	if strings.TrimSpace(tokenResp.AccessToken) == "" {
-		return nil, nil, errors.New("oauth refresh response is missing an access token")
-	}
-
-	refreshToken := record.Token.RefreshToken
-	if value := strings.TrimSpace(tokenResp.RefreshToken); value != "" {
-		refreshToken = value
-	}
-
-	token := &oauth2.Token{
-		AccessToken:  tokenResp.AccessToken,
-		TokenType:    tokenResp.TokenType,
-		RefreshToken: refreshToken,
-	}
-	if tokenResp.ExpiresIn > 0 {
-		token.Expiry = time.Now().UTC().Add(time.Duration(tokenResp.ExpiresIn) * time.Second)
-	}
-
-	return token, strings.Fields(tokenResp.Scope), nil
+	token.RefreshToken = cmp.Or(token.RefreshToken, record.Token.RefreshToken)
+	return token, granted, nil
 }
 
-// publicHTTPSURL canonicalizes one HTTPS endpoint and rejects non-public
-// addresses so OAuth exchanges cannot target local or reserved networks.
-func publicHTTPSURL(ctx context.Context, raw string) (string, error) {
-	value := strings.TrimSpace(raw)
-	parsed, err := url.Parse(value)
+func requestToken(ctx context.Context, client *http.Client, endpoint string, form url.Values, record Record) (*oauth2.Token, []string, error) {
+	answer, err := postForm(ctx, client, endpoint, form, record)
 	if err != nil {
-		return "", fmt.Errorf("parse oauth endpoint: %w", err)
+		return nil, nil, err
 	}
-	if parsed.Scheme != "https" {
-		return "", errors.New("oauth endpoint must use https")
+	if !answer.OK() {
+		return nil, nil, answer.Failure()
 	}
-	if parsed.User != nil {
-		return "", errors.New("oauth endpoint must not include credentials")
+	var body tokenResponse
+	if err := json.Unmarshal(answer.Body, &body); err != nil {
+		// The decoder's error can quote the body, which may hold a token.
+		return nil, nil, fmt.Errorf("%w: token response is not valid JSON", ErrOutcomeUnknown)
 	}
+	if strings.TrimSpace(body.AccessToken) == "" {
+		// Some providers report errors with a successful status.
+		return nil, nil, answer.Failure()
+	}
+	token := &oauth2.Token{
+		AccessToken:  body.AccessToken,
+		TokenType:    body.TokenType,
+		RefreshToken: strings.TrimSpace(body.RefreshToken),
+	}
+	if body.ExpiresIn > 0 {
+		token.Expiry = time.Now().UTC().Add(time.Duration(body.ExpiresIn) * time.Second)
+	}
+	return token, strings.Fields(body.Scope), nil
+}
 
-	host := parsed.Hostname()
-	if host == "" {
-		return "", errors.New("oauth endpoint host is required")
+func postForm(ctx context.Context, client *http.Client, endpoint string, form url.Values, record Record) (Response, error) {
+	if strings.TrimSpace(record.ClientID) == "" {
+		return Response{}, errors.New("oauth client id is required")
 	}
-
-	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	method := record.AuthMethod
+	if method == "" {
+		method, _ = record.Registration["token_endpoint_auth_method"].(string)
+	}
+	switch cmp.Or(method, authBasic) {
+	case authBasic:
+	case authPost:
+		form.Set("client_id", record.ClientID)
+		if record.ClientSecret != "" {
+			form.Set("client_secret", record.ClientSecret)
+		}
+	case authNone:
+		form.Set("client_id", record.ClientID)
+	default:
+		return Response{}, fmt.Errorf("oauth token endpoint auth method %q is not supported", method)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSpace(endpoint), strings.NewReader(form.Encode()))
 	if err != nil {
-		return "", fmt.Errorf("resolve oauth endpoint: %w", err)
+		return Response{}, fmt.Errorf("build oauth request: %w", err)
 	}
-	if len(addrs) == 0 {
-		return "", errors.New("resolve oauth endpoint: no addresses found")
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	if cmp.Or(method, authBasic) == authBasic {
+		req.SetBasicAuth(record.ClientID, record.ClientSecret)
 	}
+	return Do(client, req)
+}
 
-	for _, addr := range addrs {
-		isLocal := addr.IsLoopback() || addr.IsPrivate()
-		isLinkLocal := addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast()
-		isInvalid := isLocal || isLinkLocal || addr.IsMulticast() || addr.IsUnspecified()
-		if isInvalid {
-			return "", errors.New("oauth endpoint must resolve to a public address")
-		}
-		for _, prefix := range blockedTokenEndpointPrefixes {
-			if prefix.Contains(addr) {
-				return "", errors.New("oauth endpoint must resolve to a public address")
-			}
+// clientAuthMethod picks a method both sides support. registered is what the
+// client registration asked for, if there was one.
+func clientAuthMethod(registered, secret string, supported []string) string {
+	known := registered == authBasic || registered == authPost || registered == authNone
+	if known && (len(supported) == 0 || slices.Contains(supported, registered)) {
+		return registered
+	}
+	if secret == "" {
+		return authNone
+	}
+	if len(supported) > 0 && !slices.Contains(supported, authBasic) {
+		return authPost
+	}
+	return authBasic
+}
+
+// Revoke asks the provider to end a grant that AgentZ will not use. It does
+// nothing for providers without an RFC 7009 endpoint.
+func Revoke(ctx context.Context, client *http.Client, record Record) error {
+	endpoint, _ := record.Revocation["endpoint"].(string)
+	if endpoint == "" || record.Token == nil {
+		return nil
+	}
+	form := url.Values{
+		"token":           {record.Token.RefreshToken},
+		"token_type_hint": {"refresh_token"},
+	}
+	if record.Token.RefreshToken == "" {
+		form = url.Values{
+			"token":           {record.Token.AccessToken},
+			"token_type_hint": {"access_token"},
 		}
 	}
-
-	return parsed.String(), nil
+	answer, err := postForm(ctx, client, endpoint, form, record)
+	if err != nil {
+		return fmt.Errorf("revoke oauth grant: %w", err)
+	}
+	if !answer.OK() {
+		return fmt.Errorf("revoke oauth grant: %w", answer.Failure())
+	}
+	return nil
 }

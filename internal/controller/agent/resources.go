@@ -186,15 +186,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	if err != nil && !apierr.IsNotFound(err) {
 		return "", fmt.Errorf("get deployment: %w", err)
 	}
-	environment := envCfg.Environment
-	if environment == "" {
-		for _, volume := range current.Spec.Template.Spec.Volumes {
-			if volume.Name == agentzv1alpha1.EnvironmentVolume && volume.Image != nil {
-				environment = volume.Image.Reference
-				break
-			}
-		}
-	}
+	environment := cmp.Or(envCfg.Environment, mountedEnvironmentImage(current))
 	if environment == "" {
 		return "", nil
 	}
@@ -206,11 +198,74 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	if err != nil {
 		return "", fmt.Errorf("create or patch deployment: %w", err)
 	}
-	return environment, podCreateFailure(current)
+	return mountedEnvironmentImage(current), podCreateFailure(current)
+}
+
+func mountedEnvironmentImage(dep *appsv1.Deployment) string {
+	for _, volume := range dep.Spec.Template.Spec.Volumes {
+		if volume.Name == agentzv1alpha1.EnvironmentVolume && volume.Image != nil {
+			return volume.Image.Reference
+		}
+	}
+	return ""
+}
+
+// imagesHeldAnnotation marks a Deployment that still runs its earlier images.
+const imagesHeldAnnotation = "agentz.accuknox.com/images-held"
+
+// holdImages keeps the images of a ready Deployment that stays up, so that a
+// new release or environment never interrupts work on a customer cluster.
+// reconcileActivity restarts the Agent once nothing is in flight. It reports
+// whether it held any.
+func holdImages(current, desired *appsv1.Deployment) bool {
+	if current.Status.ReadyReplicas == 0 || *desired.Spec.Replicas == 0 {
+		return false
+	}
+	held := false
+	keep := func(image *string, running string) {
+		if running != "" && *image != running {
+			*image, held = running, true
+		}
+	}
+	from, to := current.Spec.Template.Spec, desired.Spec.Template.Spec
+	for _, containers := range [][2][]corev1.Container{{from.InitContainers, to.InitContainers}, {from.Containers, to.Containers}} {
+		for _, running := range containers[0] {
+			for i := range containers[1] {
+				if containers[1][i].Name == running.Name {
+					keep(&containers[1][i].Image, running.Image)
+				}
+			}
+		}
+	}
+	for i := range to.Volumes {
+		if to.Volumes[i].Name == agentzv1alpha1.EnvironmentVolume && to.Volumes[i].Image != nil {
+			keep(&to.Volumes[i].Image.Reference, mountedEnvironmentImage(current))
+		}
+	}
+	return held
+}
+
+// imagesHeld reports whether the Agent or its proxy waits to change images.
+func (r *Reconciler) imagesHeld(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
+	if !r.CustomerCluster {
+		return false, nil
+	}
+	for _, name := range []string{agt.Name, sinjectorName(agt)} {
+		dep := &appsv1.Deployment{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: agt.Namespace, Name: name}, dep)
+		if client.IgnoreNotFound(err) != nil {
+			return false, fmt.Errorf("get deployment: %w", err)
+		}
+		if dep.Annotations[imagesHeldAnnotation] != "" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // applyDeployment moves the Agent's Deployment named by desired to its spec,
-// keeping the labels and annotations others set.
+// keeping the labels and annotations others set and, on a customer cluster, any
+// image holdImages keeps.
 func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, desired *appsv1.Deployment, certKey string) (*appsv1.Deployment, error) {
 	// Both the proxy and the agent load their trust material at startup.
 	var ca corev1.Secret
@@ -223,6 +278,7 @@ func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Ag
 		ObjectMeta: metav1.ObjectMeta{Name: desired.Name, Namespace: desired.Namespace},
 	}
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		held := r.CustomerCluster && holdImages(current, desired)
 		templateAnnotations := current.Spec.Template.Annotations
 		current.Spec = desired.Spec
 		if templateAnnotations == nil {
@@ -239,6 +295,10 @@ func (r *Reconciler) applyDeployment(ctx context.Context, agt *agentzv1alpha1.Ag
 		}
 		maps.Copy(current.Labels, desired.Labels)
 		maps.Copy(current.Annotations, desired.Annotations)
+		delete(current.Annotations, imagesHeldAnnotation)
+		if held {
+			current.Annotations[imagesHeldAnnotation] = "true"
+		}
 		return ctrl.SetControllerReference(agt, current, r.Scheme)
 	})
 	return current, err
@@ -252,6 +312,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 	podAnnotations := make(map[string]string, len(agt.Annotations)+1)
 	maps.Copy(podAnnotations, agt.Annotations)
 	podAnnotations["agentz.accuknox.com/config-hash"] = hash
+	podAnnotations[agentzv1alpha1.AgentUIDAnnotation] = string(agt.UID)
 
 	environmentSource, environmentMount := environmentImage(environment)
 	caVolume, caMount := r.sinjectorCA()
@@ -337,7 +398,8 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		Name:            homeInitName,
 		Image:           image,
 		ImagePullPolicy: agt.Spec.ImagePullPolicy,
-		Command:         []string{"/bin/sh", "-ec", initTrust + "\nmkdir -p " + claimRootMount + "/" + homeSubPath},
+		Command:         []string{"/bin/sh", "-ec", initTrust + "\n" + initHome},
+		Env:             homeStartEnv(agt.Name),
 		SecurityContext: agentSecurityContext(nil),
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: agentClaimVolume, MountPath: claimRootMount},
@@ -433,10 +495,14 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 							// empty agent and model catalogs until that location's plugins activate.
 							// It publishes the plugin inventory only once they have.
 							StartupProbe: &corev1.Probe{
-								ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{
-									"/bin/bash", "-c",
-									`exec 3<>/dev/tcp/127.0.0.1/4096 && printf 'GET /api/plugin HTTP/1.0\r\nAuthorization: Basic %s\r\n\r\n' "$(printf opencode:%s "$OPENCODE_PASSWORD" | base64 -w0)" >&3 && grep -q '"data":\[{' <&3`,
-								}}},
+								ProbeHandler: corev1.ProbeHandler{
+									Exec: &corev1.ExecAction{
+										Command: []string{
+											"/bin/bash", "-c",
+											`exec 3<>/dev/tcp/127.0.0.1/4096 && printf 'GET /api/plugin HTTP/1.0\r\nAuthorization: Basic %s\r\n\r\n' "$(printf opencode:%s "$OPENCODE_PASSWORD" | base64 -w0)" >&3 && grep -q '"data":\[{' <&3`,
+										},
+									},
+								},
 								PeriodSeconds:    2,
 								TimeoutSeconds:   10,
 								FailureThreshold: 300,
@@ -499,12 +565,14 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) [
 			{Name: "OPENCODE_DB", Value: "opencode.db"},
 			{
 				Name: "OPENCODE_PASSWORD",
-				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{
-						Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+				ValueFrom: &corev1.EnvVarSource{
+					SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{
+							Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+						},
+						Key: agentzv1alpha1.OpenCodePasswordKey,
 					},
-					Key: agentzv1alpha1.OpenCodePasswordKey,
-				}},
+				},
 			},
 			{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey},
 			{Name: "XDG_CONFIG_HOME", Value: opencodeConfigHome},
@@ -665,7 +733,9 @@ func agentClaim(agent string) corev1.Volume {
 	return corev1.Volume{
 		Name: agentClaimVolume,
 		VolumeSource: corev1.VolumeSource{
-			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: agent + "-nix"},
+			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+				ClaimName: agent + agentzv1alpha1.AgentHomeSuffix,
+			},
 		},
 	}
 }

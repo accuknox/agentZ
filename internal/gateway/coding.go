@@ -1556,6 +1556,48 @@ func gatewayLocks(ctx context.Context, pool *pgxpool.Pool) (context.Context, *ga
 	}, nil
 }
 
+// agentLocks is gatewayLocks for a request that keeps its connection while an
+// agent answers. Customer clusters answer slowly or stall, so their requests
+// always leave connections for message admission, Stop and Hosted agents.
+func (d *database) agentLocks(ctx context.Context, installation string) (context.Context, func(), error) {
+	// A nested scope already has its connection. Waiting here could deadlock.
+	_, nested := ctx.Value(gatewayLockKey{}).(*gatewaydb.Queries)
+	if nested || installation == "" {
+		ctx, _, release, err := gatewayLocks(ctx, d.control)
+		return ctx, release, err
+	}
+	leave, err := d.placed.enter(ctx, installation)
+	if err != nil {
+		return ctx, nil, err
+	}
+	ctx, _, release, err := gatewayLocks(ctx, d.control)
+	if err != nil {
+		leave()
+		return ctx, nil, err
+	}
+	return ctx, func() {
+		defer leave()
+		release()
+	}, nil
+}
+
+// lockAgent holds a cross-replica lock while an agent answers.
+func (d *database) lockAgent(ctx context.Context, installation, identity string) (*gatewaydb.Queries, func(), error) {
+	ctx, done, err := d.agentLocks(ctx, installation)
+	if err != nil {
+		return nil, nil, err
+	}
+	q, release, err := lockGatewayResource(ctx, d.control, identity, false)
+	if err != nil {
+		done()
+		return nil, nil, err
+	}
+	return q, func() {
+		defer done()
+		release()
+	}, nil
+}
+
 // lockGatewayResource holds a cross-replica lock across database and engine IO.
 func lockGatewayResource(ctx context.Context, pool *pgxpool.Pool, identity string, shared bool) (*gatewaydb.Queries, func(), error) {
 	ctx, q, release, err := gatewayLocks(ctx, pool)

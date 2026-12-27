@@ -81,15 +81,15 @@ type Issue struct {
 
 // CredentialValues is the complete typed write-only credential input surface.
 type CredentialValues struct {
-	APIKey             string
-	BearerToken        string
-	ServiceAccountJSON string
-	AccessKey          string
-	SecretKey          string
-	SessionToken       string
-	ClientID           string
-	TenantID           string
-	ClientSecret       string
+	APIKey             string `json:"api_key,omitempty"`
+	BearerToken        string `json:"bearer_token,omitempty"`
+	ServiceAccountJSON string `json:"service_account_json,omitempty"`
+	AccessKey          string `json:"access_key,omitempty"`
+	SecretKey          string `json:"secret_key,omitempty"`
+	SessionToken       string `json:"session_token,omitempty"`
+	ClientID           string `json:"client_id,omitempty"`
+	TenantID           string `json:"tenant_id,omitempty"`
+	ClientSecret       string `json:"client_secret,omitempty"`
 }
 
 // InputError reports one invalid write-only credential field without its value.
@@ -114,6 +114,14 @@ type serviceAccount struct {
 // ValidateProvider defensively validates the provider union and safe endpoint
 // controls before admission or rendering.
 func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
+	return ValidateProviderOnTarget(spec, networkpolicy.Destinations{})
+}
+
+// ValidateProviderOnTarget admits cluster Services only on the owning worker.
+func ValidateProviderOnTarget(spec agentzv1alpha1.InferenceProviderSpec, destinations networkpolicy.Destinations) []Issue {
+	validateEndpoint := func(field, value string, private, skip bool) []Issue {
+		return validateProviderEndpoint(field, value, private, skip, destinations)
+	}
 	issues := []Issue{}
 	if strings.TrimSpace(spec.CatalogProvider) == "" {
 		issues = append(issues, Issue{Field: "catalog_provider", Message: "field is required"})
@@ -130,7 +138,7 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 	if strings.TrimSpace(spec.DisplayName) == "" {
 		issues = append(issues, Issue{Field: "display_name", Message: "field is required"})
 	}
-	if len(spec.Models) == 0 {
+	if len(spec.Models) == 0 && spec.OpenAICompatible == nil && spec.AnthropicCompatible == nil {
 		issues = append(issues, Issue{Field: "models", Message: "at least one model is required"})
 	}
 
@@ -534,7 +542,7 @@ func ValidateModelRemoval(ctx context.Context, reader client.Reader, current, de
 	return issues, nil
 }
 
-func validateEndpoint(field, value string, allowPrivateEndpoint, skipTLSVerify bool) []Issue {
+func validateProviderEndpoint(field, value string, allowPrivateEndpoint, skipTLSVerify bool, destinations networkpolicy.Destinations) []Issue {
 	issues := []Issue{}
 	parsed, err := url.Parse(value)
 	if err != nil || !parsed.IsAbs() || parsed.Hostname() == "" {
@@ -559,6 +567,10 @@ func validateEndpoint(field, value string, allowPrivateEndpoint, skipTLSVerify b
 		issues = append(issues, Issue{Field: field, Message: "http requires private endpoint access"})
 	}
 	hostErr := networkpolicy.CheckHost(parsed.Hostname())
+	_, _, service := networkpolicy.ServiceHost(parsed.Hostname())
+	if service && allowPrivateEndpoint && destinations.Private {
+		hostErr = destinations.CheckHost(parsed.Hostname())
+	}
 	switch {
 	case hostErr != nil:
 		issues = append(issues, Issue{Field: field, Message: "host " + hostErr.Error()})

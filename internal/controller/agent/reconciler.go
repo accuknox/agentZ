@@ -30,6 +30,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -43,6 +44,7 @@ import (
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -58,13 +60,15 @@ type Reconciler struct {
 	Bao           OpenBaoProvisioner
 	GatewayClient *gatewayapi.ClientWithResponses
 	TokenPath     string
+	// CustomerCluster holds new images back while an Agent works.
+	CustomerCluster bool
 
 	// provisioned holds the last successful OpenBao write for each sinjector.
 	provisioned sync.Map
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch;patch;update
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=cancel-steps;cancel-workflow-run;create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-artifact;get-dashboard;get-steps;get-workflow;get-workflow-run;list-dashboards;list-workflow-runs;list-workflow-schedules;list-workflows;publish-dashboard-data;put-artifact;receive-steps;set-workflowrun-status;start-workflow-run;submit-steps;update-workflow-schedule
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=cancel-steps;cancel-workflow-run;create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-artifact;get-dashboard;get-steps;get-workflow;get-workflow-run;list-dashboards;list-workflow-runs;list-workflow-schedules;list-workflows;publish-dashboard-data;put-artifact;query-dashboard;receive-steps;set-workflowrun-status;start-workflow-run;submit-steps;update-dashboard;update-workflow-schedule
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch
@@ -74,10 +78,12 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumes,verbs=get
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
@@ -96,12 +102,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !agt.DeletionTimestamp.IsZero() {
 		return ctrl.Result{}, r.reconcileDelete(ctx, agt)
 	}
+	// The control plane may still give up on a staged Agent.
+	if configuration.Staged(agt) {
+		return ctrl.Result{}, nil
+	}
 	return r.reconcileSpec(ctx, agt)
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, agt *agentzv1alpha1.Agent) error {
 	if !controllerutil.ContainsFinalizer(agt, sinjectorFinalizer) {
 		return nil
+	}
+	// Garbage collection only reaches a reattached home once the Agent owns it.
+	if agt.Status.Home != nil {
+		if _, err := r.reconcileHomeClaim(ctx, agt); err != nil {
+			return err
+		}
 	}
 	if err := r.cleanupSinjector(ctx, agt); err != nil {
 		return fmt.Errorf("cleanup sinjector: %w", err)
@@ -149,8 +165,15 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, agt *agentzv1alpha1.Agen
 	if err := ctrlutil.AddFinalizer(ctx, r.Client, agt, sinjectorFinalizer); err != nil {
 		return ctrl.Result{}, err
 	}
+	home, err := r.reconcileHome(ctx, agt)
+	if err != nil {
+		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile home", err)
+	}
+	if home != nil && home.hold {
+		return r.reconcileStatus(ctx, agt, home, true, homeRecheck)
+	}
 
-	return r.reconcileRuntime(ctx, agt, &cfg)
+	return r.reconcileRuntime(ctx, agt, &cfg, home)
 }
 
 func (r *Reconciler) reconcileResources(ctx context.Context, agt *agentzv1alpha1.Agent, cfg *deploymentInputs) error {
@@ -176,14 +199,11 @@ func (r *Reconciler) reconcileResources(ctx context.Context, agt *agentzv1alpha1
 	if err := r.reconcileService(ctx, agt); err != nil {
 		return r.degraded(ctx, agt, "reconcile service", err)
 	}
-	if err := r.reconcilePVCs(ctx, agt); err != nil {
-		return r.degraded(ctx, agt, "reconcile agent pvcs", err)
-	}
 
 	return nil
 }
 
-func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.Agent, cfg *deploymentInputs) (ctrl.Result, error) {
+func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.Agent, cfg *deploymentInputs, home *blocker) (ctrl.Result, error) {
 	replicas, requeueAfter, err := r.reconcileActivity(ctx, agt, cfg.tier.Agents.IdleTimeout.Duration)
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile activity", err)
@@ -203,7 +223,7 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile sinjector", err)
 	}
-	if replicas > 0 {
+	if replicas > 0 && home == nil {
 		ready, err := r.sinjectorReady(ctx, agt)
 		if err != nil {
 			return ctrl.Result{}, r.degraded(ctx, agt, "check sinjector readiness", err)
@@ -220,15 +240,27 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 	if err := r.reconcileEgressPolicy(ctx, agt, cfg.sandbox); err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile egress policy", err)
 	}
-	skills, err := r.reconcileSkillsJob(ctx, agt, cfg.sandbox.Skills, cfg.tier.Placement)
+	blocked := home
+	if home != nil {
+		requeueAfter = homeRecheck
+		err = r.deleteSkillsJob(ctx, agt)
+	} else {
+		blocked, err = r.reconcileSkillsJob(ctx, agt, cfg.sandbox.Skills, cfg.tier.Placement)
+	}
 	if err != nil {
 		return ctrl.Result{}, r.degraded(ctx, agt, "reconcile skills job", err)
+	}
+	if blocked == nil && agt.Status.Home == nil {
+		blocked = &blocker{
+			reason:  agentzv1alpha1.ReasonHomeBinding,
+			message: "Waiting for the agent's home storage",
+		}
 	}
 
 	hash := configHash(cfg.opencode, cfg.instructions, agt.Spec.Env, cfg.sandbox, agt.Spec.Tools)
 	// The sync Job writes into the Agent's ReadWriteOnce claim. Scaling to
 	// zero frees the claim and keeps the template's environment.
-	if skills != nil {
+	if blocked != nil {
 		replicas = 0
 	}
 	if replicas > 0 {
@@ -256,10 +288,10 @@ func (r *Reconciler) reconcileRuntime(ctx context.Context, agt *agentzv1alpha1.A
 		}
 	}
 
-	if environment == "" {
-		skills = environmentBlocker(cfg.sandbox.EnvironmentReady)
+	if environment == "" && home == nil {
+		blocked = environmentBlocker(cfg.sandbox.EnvironmentReady)
 	}
-	return r.reconcileStatus(ctx, agt, skills, awake, requeueAfter)
+	return r.reconcileStatus(ctx, agt, blocked, awake, requeueAfter)
 }
 
 func environmentBlocker(ready *metav1.Condition) *blocker {
@@ -296,7 +328,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err != nil {
 		return fmt.Errorf("index active step runs: %w", err)
 	}
-	return ctrl.NewControllerManagedBy(mgr).
+	controller := ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.Agent{}).
 		Watches(&agentzv1alpha1.Sandbox{}, handler.EnqueueRequestsFromMapFunc(r.agentsForSandbox)).
 		Watches(&agentzv1alpha1.InferenceProvider{}, handler.EnqueueRequestsFromMapFunc(r.agentsForInferenceProvider)).
@@ -312,6 +344,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&corev1.Secret{}).
+		Owns(&corev1.PersistentVolumeClaim{}).
 		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.agentsForCA)).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&rbacv1.Role{}).
@@ -320,8 +353,38 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&wfv1.WorkflowTemplate{}).
 		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(r.agentForWake)).
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(agentForPod)).
-		Named("agent").
-		Complete(r)
+		Named("agent")
+	if r.Config.Destinations.Private {
+		controller.Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.agentsForService))
+		// The manager caches only the Kubernetes API's own endpoints.
+		controller.Watches(&discoveryv1.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(r.allAgents))
+	}
+	return controller.Complete(r)
+}
+
+func (r *Reconciler) allAgents(ctx context.Context, _ client.Object) []reconcile.Request {
+	var agents agentzv1alpha1.AgentList
+	if err := r.List(ctx, &agents); err != nil {
+		slog.ErrorContext(ctx, "list agents for Kubernetes API endpoints", "err", err)
+		return nil
+	}
+	return agentRequests(agents.Items)
+}
+
+// agentsForService follows the Services that sandboxes name.
+func (r *Reconciler) agentsForService(ctx context.Context, obj client.Object) []reconcile.Request {
+	if metav1.GetControllerOf(obj) != nil && obj.GetLabels()[agentzv1alpha1.AgentLabel] != "" {
+		return nil
+	}
+	var sandboxes agentzv1alpha1.SandboxList
+	if err := r.List(ctx, &sandboxes); err != nil {
+		slog.ErrorContext(ctx, "list sandboxes for Service", "service", client.ObjectKeyFromObject(obj), "err", err)
+		return nil
+	}
+	host := obj.GetName() + "." + obj.GetNamespace() + ".svc.cluster.local"
+	return r.agentsForSandboxes(ctx, slices.DeleteFunc(sandboxes.Items, func(sandbox agentzv1alpha1.Sandbox) bool {
+		return !slices.Contains(sandbox.Spec.AllowedHosts, host)
+	}))
 }
 
 func (r *Reconciler) agentsForCA(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -442,30 +505,6 @@ func agentRequests(agents []agentzv1alpha1.Agent) []reconcile.Request {
 		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&agents[i])})
 	}
 	return requests
-}
-
-func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	nixPVC := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      agt.Name + "-nix",
-			Namespace: agt.Namespace,
-		},
-	}
-	_, err := controllerutil.CreateOrPatch(ctx, r.Client, nixPVC, func() error {
-		nixPVC.Labels = resourceLabels(agt)
-		nixPVC.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{
-			corev1.ReadWriteOnce,
-		}
-		nixPVC.Spec.Resources.Requests = corev1.ResourceList{
-			corev1.ResourceStorage: agt.Spec.NixStoreSize,
-		}
-		return ctrl.SetControllerReference(agt, nixPVC, r.Scheme)
-	})
-	if err != nil {
-		return fmt.Errorf("ensure agent nix pvc: %w", err)
-	}
-
-	return nil
 }
 
 func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {

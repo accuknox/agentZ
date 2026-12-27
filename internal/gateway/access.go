@@ -22,7 +22,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -30,22 +29,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/util/retry"
+	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 type resourceAccess struct {
+	installationID string
 	userID         string
 	organizationID string
 	effective      authorization.Effective
 	namespace      string
 	workspaceID    string
+	workspaceType  gatewaydb.WorkspaceType
 	owner          metav1.OwnerReference
 	operation      authorization.Operation
 	eventTarget    gatewaydb.EventTrailTarget
@@ -54,6 +56,9 @@ type resourceAccess struct {
 }
 
 type resourceAccessRequest struct {
+	configuration   bool
+	requireCreator  func(context.Context, resourceAccess, string) *apiutil.APIError
+	name            string
 	resource        string
 	eventTarget     gatewaydb.EventTrailTarget
 	workspaceID     string
@@ -92,6 +97,30 @@ func (s *Service) resourceActors(ctx context.Context, userIDs ...string) (map[st
 		actors[row.ID] = actor
 	}
 	return actors, nil
+}
+
+func (a resourceAccess) scope() authorization.Scope {
+	return authorization.Scope{
+		OrganizationID: a.organizationID,
+		WorkspaceID:    a.workspaceID,
+	}
+}
+
+func (a resourceAccess) allows(operation authorization.Operation) bool {
+	return a.effective.Allows(a.scope(), operation)
+}
+
+// organization is the scope that a Workspace inherits resources from.
+func (a resourceAccess) organization() resourceAccess {
+	a.workspaceID = ""
+	a.namespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, a.organizationID)
+	return a
+}
+
+// destinations admits private hosts only where the resource runs on a customer
+// cluster, which makes the final check.
+func (a resourceAccess) destinations() networkpolicy.Destinations {
+	return networkpolicy.Destinations{Private: a.installationID != ""}
 }
 
 func (a resourceAccess) failureResult() gatewaydb.EventTrailResult {
@@ -143,6 +172,31 @@ func (s *Service) resolveResourceAccess(ctx context.Context, req resourceAccessR
 		return access, resourceForbidden(fmt.Errorf("effective %s permission is missing", req.resource))
 	}
 
+	auth, _ := requestAuthState(ctx)
+	switch {
+	case req.workspaceID == "" && auth.targetID != "":
+		if !req.configuration {
+			return access, targetUnsupported(fmt.Errorf("%s has no runtime on customer clusters", req.resource))
+		}
+		access.installationID = auth.targetID
+		access.owner.UID = types.UID(auth.targetID)
+	case req.workspaceID != "" && req.configuration:
+		if _, apiErr := s.configurationPlacement(ctx, &access); apiErr != nil {
+			return access, apiErr
+		}
+	}
+	if access.installationID != "" {
+		if creatorOnly {
+			if req.requireCreator == nil {
+				return access, resourceForbidden(errors.New("creator check unavailable"))
+			}
+			if apiErr := req.requireCreator(ctx, access, req.name); apiErr != nil {
+				return access, apiErr
+			}
+		}
+		access.authorized = true
+		return access, nil
+	}
 	namespace, owner, apiErr := s.resolveResourceScope(ctx, claims.OrganizationID, req.workspaceID, req.resource)
 	if apiErr != nil {
 		return access, apiErr
@@ -191,14 +245,19 @@ func (s *Service) resolveResourceScope(ctx context.Context, organizationID, work
 		err = fmt.Errorf("resolve Workspace %s scope: %w", resource, err)
 		return "", metav1.OwnerReference{}, apiutil.Internal("unexpected server error", err)
 	}
+	return s.workspaceScope(ctx, row, resource)
+}
+
+// workspaceScope resolves a Hosted workspace to its namespace and owner.
+func (s *Service) workspaceScope(ctx context.Context, row gatewaydb.Workspace, resource string) (string, metav1.OwnerReference, *apiutil.APIError) {
 	notReady := func(cause error) (string, metav1.OwnerReference, *apiutil.APIError) {
 		return "", metav1.OwnerReference{}, apiutil.NewError(http.StatusConflict, "workspace_not_ready", "Workspace is not ready", cause)
 	}
-	if row.DeletedAt.Valid || row.State != gatewaydb.WorkspaceStateReady {
+	if row.InstallationID.Valid || row.DeletedAt.Valid || row.State != gatewaydb.WorkspaceStateReady {
 		return notReady(fmt.Errorf("workspace %q state is %q", row.ID, row.State))
 	}
 	workspace := &agentzv1alpha1.Workspace{}
-	err = s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: row.Namespace}, workspace)
+	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: row.Namespace}, workspace)
 	if err != nil {
 		return notReady(fmt.Errorf("get Workspace %s scope: %w", resource, err))
 	}
@@ -370,11 +429,17 @@ var scopedResources = map[gatewaydb.PermissionResource]scopedResource{
 	},
 }
 
-func (s *Service) resolveScopedAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
+// configurationAccess authorizes work on a resource that can also run on a
+// customer cluster, where requireCreator identifies who created it.
+func (s *Service) configurationAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation, nested bool, requireCreator func(context.Context, resourceAccess, string) *apiutil.APIError) (resourceAccess, *apiutil.APIError) {
 	req, apiErr := s.scopedAccessRequest(workspaceID, name, operation)
 	if apiErr != nil {
 		return resourceAccess{operation: operation}, apiErr
 	}
+	req.configuration = true
+	req.name = name
+	req.nested = nested
+	req.requireCreator = requireCreator
 	return s.resolveResourceAccess(ctx, req)
 }
 
@@ -402,11 +467,10 @@ func (s *Service) scopedAccessRequest(workspaceID, name string, operation author
 	return req, nil
 }
 
-func (s *Service) recordResourceEvent(ctx context.Context, access resourceAccess, id string, result gatewaydb.EventTrailResult) error {
+// auditAction names the operation in the event trail.
+func (access resourceAccess) auditAction() string {
 	_, action, _ := access.operation.Permission()
 	switch access.operation {
-	case authorization.OperationCreateInferenceProviderOAuthTicket, authorization.OperationReauthenticateInferenceProviderOAuthTicket:
-		action = "create_oauth_ticket"
 	case authorization.OperationReauthenticateMCPConnection:
 		action = "reauthenticate"
 	case authorization.OperationUpdateAgent:
@@ -414,7 +478,11 @@ func (s *Service) recordResourceEvent(ctx context.Context, access resourceAccess
 	case authorization.OperationDeleteAgent:
 		action = gatewaydb.PermissionActionDelete
 	}
-	return s.createResourceEventTrail(ctx, access, access.eventTarget, id, cmp.Or(access.eventAction, string(action), "unmapped"), result)
+	return cmp.Or(access.eventAction, string(action), "unmapped")
+}
+
+func (s *Service) recordResourceEvent(ctx context.Context, access resourceAccess, id string, result gatewaydb.EventTrailResult) error {
+	return s.createResourceEventTrail(ctx, access, access.eventTarget, id, access.auditAction(), result)
 }
 
 func listScopedWithInherited[T any](ctx context.Context, s *Service, access resourceAccess, kind agentzv1alpha1.OrganizationResourceKind, list func(resourceAccess, map[string]struct{}) ([]T, error), readOnly func(*T)) ([]T, error) {
@@ -426,10 +494,7 @@ func listScopedWithInherited[T any](ctx context.Context, s *Service, access reso
 	if err != nil || len(selected) == 0 {
 		return local, err
 	}
-	org := access
-	org.workspaceID = ""
-	org.namespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.organizationID)
-	inherited, err := list(org, selected)
+	inherited, err := list(access.organization(), selected)
 	if err != nil {
 		return nil, err
 	}
@@ -437,37 +502,6 @@ func listScopedWithInherited[T any](ctx context.Context, s *Service, access reso
 		readOnly(&inherited[i])
 	}
 	return append(local, inherited...), nil
-}
-
-func (s *Service) deleteScopedResource(w http.ResponseWriter, r *http.Request, access resourceAccess, name string, obj ctrlclient.Object) {
-	obj.SetName(name)
-	obj.SetNamespace(access.namespace)
-	if err := s.kube.client.Delete(r.Context(), obj); err != nil {
-		s.rejectResource(w, r, access, name, mapKubeHTTPError("delete "+string(access.eventTarget), err))
-		return
-	}
-	if apiErr := s.recordResourceSuccess(r.Context(), access, name); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func patchScopedResource[T any, P interface {
-	*T
-	ctrlclient.Object
-}](ctx context.Context, kube *kubeClients, access resourceAccess, name string, edit func(P)) (P, error) {
-	key := ctrlclient.ObjectKey{Namespace: access.namespace, Name: name}
-	var updated P
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		updated = P(new(T))
-		if err := kube.authorityReader().Get(ctx, key, updated); err != nil {
-			return err
-		}
-		edit(updated)
-		return kube.client.Update(ctx, updated)
-	})
-	return updated, err
 }
 
 func (s *Service) rejectResource(w http.ResponseWriter, r *http.Request, access resourceAccess, id string, apiErr *apiutil.APIError) {
@@ -487,23 +521,6 @@ func (s *Service) recordRejection(ctx context.Context, access resourceAccess, id
 	return apiErr
 }
 
-func (s *Service) recordUnfinishedMutation(ctx context.Context, access *resourceAccess, name string, eventRecorded *bool) {
-	if *eventRecorded {
-		return
-	}
-	err := s.recordResourceEvent(context.WithoutCancel(ctx), *access, name, gatewaydb.EventTrailResultFailed)
-	if err != nil {
-		slog.ErrorContext(ctx, "record failed resource operation", "operation", access.operation, "error", err)
-	}
-}
-
-func (s *Service) recordResourceFailure(ctx context.Context, access resourceAccess, id string, cause error) error {
-	if err := s.recordResourceEvent(ctx, access, id, gatewaydb.EventTrailResultFailed); err != nil {
-		return errors.Join(cause, err)
-	}
-	return cause
-}
-
 func (s *Service) recordResourceSuccess(ctx context.Context, access resourceAccess, id string) *apiutil.APIError {
 	err := s.recordResourceEvent(ctx, access, id, gatewaydb.EventTrailResultSucceeded)
 	if err != nil {
@@ -513,12 +530,32 @@ func (s *Service) recordResourceSuccess(ctx context.Context, access resourceAcce
 }
 
 func (s *Service) createResourceEventTrail(ctx context.Context, access resourceAccess, target gatewaydb.EventTrailTarget, id, action string, result gatewaydb.EventTrailResult) error {
-	category := string(target)
-	fields, err := json.Marshal([]gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: id}})
+	params, err := resourceEvent(access, target, id, "", action, result)
 	if err != nil {
-		return fmt.Errorf("encode %s event trail summary: %w", category, err)
+		return err
 	}
-	params := gatewaydb.GatewayCreateEventTrailEventParams{
+	if _, err := s.db.queries.GatewayCreateEventTrailEvent(ctx, params); err != nil {
+		return fmt.Errorf("create %s event trail event: %w", target, err)
+	}
+	return nil
+}
+
+// resourceEvent describes a change to one resource. resourceID tells it apart
+// from a later resource with the same name.
+func resourceEvent(access resourceAccess, target gatewaydb.EventTrailTarget, id, resourceID, action string, result gatewaydb.EventTrailResult) (gatewaydb.GatewayCreateEventTrailEventParams, error) {
+	category := string(target)
+	identity := []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: id}}
+	if resourceID != "" {
+		identity = append(identity, gatewayapi.EventTrailField{
+			Field: gatewayapi.EventTrailFieldResourceID,
+			Value: resourceID,
+		})
+	}
+	fields, err := json.Marshal(identity)
+	if err != nil {
+		return gatewaydb.GatewayCreateEventTrailEventParams{}, fmt.Errorf("encode %s event trail summary: %w", category, err)
+	}
+	return gatewaydb.GatewayCreateEventTrailEventParams{
 		ID:             "event-trail-" + uuid.NewString(),
 		OrganizationID: access.organizationID,
 		WorkspaceID:    pgtype.Text{String: access.workspaceID, Valid: access.workspaceID != ""},
@@ -530,10 +567,5 @@ func (s *Service) createResourceEventTrail(ctx context.Context, access resourceA
 		Action:         category + "." + action,
 		Result:         result,
 		After:          fields,
-	}
-	_, err = s.db.queries.GatewayCreateEventTrailEvent(ctx, params)
-	if err != nil {
-		return fmt.Errorf("create %s event trail event: %w", category, err)
-	}
-	return nil
+	}, nil
 }

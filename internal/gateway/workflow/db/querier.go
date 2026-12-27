@@ -9,15 +9,17 @@ import (
 )
 
 type Querier interface {
-	RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaimParams) (WorkflowRunEvaluation, error)
+	RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaimParams) (RunEvaluationClaimRow, error)
 	RunEvaluationCreate(ctx context.Context, arg RunEvaluationCreateParams) (WorkflowRunEvaluation, error)
 	RunEvaluationDelete(ctx context.Context, arg RunEvaluationDeleteParams) (int64, error)
-	RunEvaluationGet(ctx context.Context, arg RunEvaluationGetParams) (WorkflowRunEvaluation, error)
+	RunEvaluationGet(ctx context.Context, arg RunEvaluationGetParams) (RunEvaluationGetRow, error)
+	RunEvaluationIssue(ctx context.Context, arg RunEvaluationIssueParams) (int64, error)
 	RunEvaluationList(ctx context.Context, arg RunEvaluationListParams) ([][]byte, error)
 	RunEvaluationRelease(ctx context.Context, arg RunEvaluationReleaseParams) error
 	RunEvaluationRequestDeletion(ctx context.Context, arg RunEvaluationRequestDeletionParams) error
 	RunEvaluationRetryJudge(ctx context.Context, arg RunEvaluationRetryJudgeParams) (int64, error)
 	RunEvaluationSave(ctx context.Context, arg RunEvaluationSaveParams) (int64, error)
+	RunEvaluationUndelivered(ctx context.Context, arg RunEvaluationUndeliveredParams) error
 	RunEvaluationView(ctx context.Context, arg RunEvaluationViewParams) (RunEvaluationViewRow, error)
 	WorkflowClearNodes(ctx context.Context, arg WorkflowClearNodesParams) error
 	WorkflowCreate(ctx context.Context, arg WorkflowCreateParams) (Workflow, error)

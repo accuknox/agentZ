@@ -36,7 +36,7 @@ import (
 )
 
 func (r *Reconciler) reconcileEgressPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) error {
-	spec, err := r.buildEgressPolicySpec(agt, envCfg)
+	spec, err := r.buildEgressPolicySpec(ctx, agt, envCfg)
 	if err != nil {
 		return err
 	}
@@ -53,8 +53,8 @@ func (r *Reconciler) reconcileEgressPolicy(ctx context.Context, agt *agentzv1alp
 	})
 }
 
-func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) (*ciliumapi.Rule, error) {
-	hosts, err := sandboxutil.ParseHostList(envCfg.AllowedHosts)
+func (r *Reconciler) buildEgressPolicySpec(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) (*ciliumapi.Rule, error) {
+	hosts, err := sandboxutil.ParseHostList(envCfg.AllowedHosts, r.Config.Destinations)
 	if err != nil {
 		return nil, err
 	}
@@ -79,6 +79,11 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 	}
 
 	egress := buildHostEgressRules(uniqueHosts(egressHosts), uniqueHosts(dnsHosts))
+	private, err := r.privateServiceRules(ctx, hosts)
+	if err != nil {
+		return nil, err
+	}
+	egress = append(egress, private...)
 	egress = append(egress, serviceEgressRules(services...)...)
 	egress = append(egress, serviceEgressRules(envCfg.MCPURL)...)
 	egress = append(egress, serviceEgressRules(envCfg.InferenceURL)...)
@@ -91,9 +96,11 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 		Egress: egress,
 		// A public CIDR also selects an apiserver or node outside private space.
 		EgressDeny: append(networkpolicy.MetadataEgressDeny(), ciliumapi.EgressDenyRule{
-			EgressCommonRule: ciliumapi.EgressCommonRule{ToEntities: ciliumapi.EntitySlice{
-				ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode,
-			}},
+			EgressCommonRule: ciliumapi.EgressCommonRule{
+				ToEntities: ciliumapi.EntitySlice{
+					ciliumapi.EntityKubeAPIServer, ciliumapi.EntityHost, ciliumapi.EntityRemoteNode,
+				},
+			},
 		}),
 	}, nil
 }
@@ -138,6 +145,23 @@ func egressDenyExceptAPI() []ciliumapi.EgressDenyRule {
 			EgressCommonRule: networkpolicy.KubeAPIServerEgress().EgressCommonRule,
 			ToPorts:          ciliumapi.PortDenyRules{{Ports: blocked}},
 		})
+}
+
+// privateServiceRules opens the in-cluster Services a sandbox names. A Service
+// that appears or changes later enqueues its Agents again.
+func (r *Reconciler) privateServiceRules(ctx context.Context, hosts []sandboxutil.Host) ([]ciliumapi.EgressRule, error) {
+	var rules []ciliumapi.EgressRule
+	for _, host := range hosts {
+		if host.Kind != sandboxutil.HostKindService {
+			continue
+		}
+		service, err := r.Config.Destinations.ServiceEgress(ctx, r.Client, host.Value, 0)
+		if err != nil {
+			return nil, err
+		}
+		rules = append(rules, service...)
+	}
+	return rules, nil
 }
 
 func buildHostEgressRules(hosts, dnsHosts []sandboxutil.Host) []ciliumapi.EgressRule {

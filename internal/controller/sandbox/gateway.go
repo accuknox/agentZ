@@ -42,6 +42,7 @@ import (
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -151,6 +152,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 		return err
 	}
 	targets := make([]agentgatewayv1alpha1.McpTargetSelector, 0, len(conns)+1)
+	uids := make([]string, 0, len(conns))
 	matchExpressions := make([]agentgatewayv1alpha1.CELExpression, 0, len(sandbox.Spec.MCPConnectionRefs))
 	for _, conn := range conns {
 		target, err := mcp.ParseTarget(&conn)
@@ -178,6 +180,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 			policies = nil
 		}
 
+		uids = append(uids, string(conn.UID))
 		targets = append(targets, agentgatewayv1alpha1.McpTargetSelector{
 			Name: gwv1.SectionName(conn.Name),
 			Static: &agentgatewayv1alpha1.McpTarget{
@@ -220,6 +223,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 		},
 	}
 	_, err = controllerutil.CreateOrPatch(ctx, r.Client, backend, func() error {
+		metav1.SetMetaDataAnnotation(&backend.ObjectMeta, mcp.BackendConnectionsAnnotation, strings.Join(uids, ","))
 		backend.Spec = agentgatewayv1alpha1.AgentgatewayBackendSpec{
 			MCP: &agentgatewayv1alpha1.MCPBackend{
 				Targets:        targets,
@@ -384,7 +388,7 @@ func gatewayOwners(ctx context.Context, reader client.Reader, namespace string) 
 
 	owners := make([]agentzv1alpha1.Sandbox, 0, len(sandboxes.Items))
 	for _, sandbox := range sandboxes.Items {
-		if !sandbox.DeletionTimestamp.IsZero() {
+		if !configuration.Live(&sandbox) {
 			continue
 		}
 		conns, err := mcp.LoadConnections(ctx, reader, &sandbox)
@@ -572,8 +576,12 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, reader c
 		policy.OwnerReferences = sandboxOwnerReferences(owners)
 		policy.Spec = gatewayNetworkPolicySpec(namespace, mcp.GatewayName, r.TraceBackend)
 		policy.Spec.Ingress = ingress
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(targets)...)
-		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
+		tenantEgress, err := r.Destinations.Egress(ctx, reader, targets)
+		if err != nil {
+			return fmt.Errorf("resolve MCP destinations: %w", err)
+		}
+		policy.Spec.Egress = append(policy.Spec.Egress, tenantEgress...)
+		policy.Spec.EgressDeny = r.Destinations.EgressDeny()
 		slices.Sort(extAuthNamespaces)
 		for _, authNamespace := range slices.Compact(extAuthNamespaces) {
 			egress := networkpolicy.ServiceEgress(authNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort, mcp.ExtAuthMCPPort)
@@ -624,10 +632,7 @@ func (r *Reconciler) ensureAgentgatewayParameters(ctx context.Context, namespace
 		// A tenant backend name may resolve to loopback, which Cilium cannot
 		// see. Without the admin listener, such a backend cannot reconfigure
 		// or stop the proxy.
-		parameters.Spec.Env = slices.DeleteFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
-			return variable.Name == "ADMIN_ADDR"
-		})
-		parameters.Spec.Env = append(parameters.Spec.Env, corev1.EnvVar{Name: "ADMIN_ADDR", Value: "off"})
+		ctrlutil.SetGatewayEnv(parameters, corev1.EnvVar{Name: "ADMIN_ADDR", Value: "off"})
 		return nil
 	})
 	return err

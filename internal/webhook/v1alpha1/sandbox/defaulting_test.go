@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -63,7 +64,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	if !apiequality.Semantic.DeepEqual(old.Spec, updated.Spec) {
 		t.Fatal("metadata update changed the stored spec")
 	}
-	if _, err := NewValidator(nil).ValidateUpdate(ctx, old, updated); err != nil {
+	if _, err := NewValidator(nil, networkpolicy.Destinations{}).ValidateUpdate(ctx, old, updated); err != nil {
 		t.Fatalf("finalizer removal: %v", err)
 	}
 }

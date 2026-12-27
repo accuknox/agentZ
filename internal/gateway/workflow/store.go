@@ -83,6 +83,20 @@ func ListSummaries(ctx context.Context, pool *pgxpool.Pool, tenantNamespace stri
 	return workflows, nil
 }
 
+// Replaceable reports whether req replaces one of an agent's locked rows, and
+// refuses a replacement that was not asked for or is locked.
+func Replaceable(rows []workflowdb.WorkflowLockDefinitionsRow, req gatewayapi.CreateWorkflowRequest) (bool, error) {
+	i := slices.IndexFunc(rows, func(row workflowdb.WorkflowLockDefinitionsRow) bool { return row.WorkflowName == req.WorkflowName })
+	if i < 0 {
+		return false, nil
+	}
+	if req.Replace == nil || !*req.Replace {
+		message := "workflow already exists. Read it and use replace: true to submit a complete replacement"
+		return true, apiutil.Conflict(message, nil)
+	}
+	return true, RequireUnlocked(rows[i : i+1])
+}
+
 // Create stores a workflow and its graph.
 func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, tenantNamespace, agtName string, req gatewayapi.CreateWorkflowRequest) (workflowdb.Workflow, error) {
 	tx, err := pool.Begin(ctx)
@@ -91,23 +105,15 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 	}
 	defer tx.Rollback(ctx)
 
-	queries := workflowdb.New(tx)
 	rows, err := LockDefinitions(ctx, tx, tenantNamespace, agtName, nil)
 	if err != nil {
 		return workflowdb.Workflow{}, err
 	}
-	replace := req.Replace != nil && *req.Replace
-	for _, existing := range rows {
-		if existing.WorkflowName != req.WorkflowName {
-			continue
-		}
-		if !replace {
-			message := "workflow already exists. Read it and use replace: true to submit a complete replacement"
-			return workflowdb.Workflow{}, apiutil.Conflict(message, nil)
-		}
-		if err := RequireUnlocked([]workflowdb.WorkflowLockDefinitionsRow{existing}); err != nil {
-			return workflowdb.Workflow{}, err
-		}
+	exists, err := Replaceable(rows, req)
+	if err != nil {
+		return workflowdb.Workflow{}, err
+	}
+	if exists {
 		schedules := &agentzv1alpha1.WorkflowScheduleList{}
 		err := k8sClient.List(ctx, schedules, ctrlclient.InNamespace(tenantNamespace))
 		if err != nil {
@@ -139,6 +145,23 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 			)
 		}
 	}
+	row, err := Save(ctx, tx, tenantNamespace, agtName, req)
+	if err != nil {
+		return workflowdb.Workflow{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return workflowdb.Workflow{}, fmt.Errorf("commit tx: %w", err)
+	}
+
+	return row, nil
+}
+
+// Save writes a workflow and its graph while the caller holds the workflow
+// mutation lock.
+func Save(ctx context.Context, tx pgx.Tx, tenantNamespace, agtName string, req gatewayapi.CreateWorkflowRequest) (workflowdb.Workflow, error) {
+	queries := workflowdb.New(tx)
+	replace := req.Replace != nil && *req.Replace
 	inputsJSON, err := inputContractJSON(req.Inputs, req.ArbitraryJson)
 	if err != nil {
 		return workflowdb.Workflow{}, err
@@ -221,10 +244,6 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 		if err != nil {
 			return workflowdb.Workflow{}, fmt.Errorf("create workflow edges: %w", err)
 		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return workflowdb.Workflow{}, fmt.Errorf("commit tx: %w", err)
 	}
 
 	return row, nil

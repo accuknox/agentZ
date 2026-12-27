@@ -109,12 +109,14 @@ func (r *resolver) probeSecret(ctx context.Context, secret *agentzv1alpha1.Secre
 	r.probeTimesMu.Lock()
 	r.probeTimes[secret.Name] = now
 	r.probeTimesMu.Unlock()
-	return r.writeSecretStatus(ctx, secret.Namespace, secret.Name, status)
+	return r.writeSecretStatus(ctx, secret, status)
 }
 
 func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alpha1.Secret) secretRuntimeStatus {
-	path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
-	rawSecret, err := r.kv.Get(ctx, path)
+	if secret.Spec.Revision == "" {
+		return acceptedSecretStatus()
+	}
+	rawSecret, err := r.kv.Get(ctx, secretstore.SecretPath(secret, secret.Spec.Revision))
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
 		return acceptedSecretStatus()
 	}
@@ -137,22 +139,22 @@ func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alph
 				fmt.Sprintf("runtime record type %q does not match secret type %q", record.Type, secret.Spec.Type),
 			)
 		}
-		if _, err := ParseSecretHosts(record.Hosts); err != nil {
+		if _, err := ParseSecretHosts(record.Hosts, r.private); err != nil {
 			return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
 		}
-		if err := validateSecretValue(record.Value); err != nil {
+		if err := ValidateSecretValue(record.Value); err != nil {
 			return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
 		}
 		return readySecretStatus(nil, nil)
 	case agentzv1alpha1.SecretTypeOAuth:
-		return r.oauthRuntimeStatus(ctx, secret, rawSecret.Data)
+		return r.oauthRuntimeStatus(ctx, secret, rawSecret)
 	default:
 		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, fmt.Sprintf("unsupported secret type %q", secret.Spec.Type))
 	}
 }
 
-func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha1.Secret, raw map[string]any) secretRuntimeStatus {
-	record, err := secretstore.DecodeRecord[secretstore.OAuthRecord](raw)
+func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha1.Secret, raw *baoapi.KVSecret) secretRuntimeStatus {
+	record, err := secretstore.DecodeRecord[secretstore.OAuthRecord](raw.Data)
 	if err != nil {
 		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
 	}
@@ -162,7 +164,7 @@ func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha
 			fmt.Sprintf("runtime record type %q does not match secret type %q", record.Type, secret.Spec.Type),
 		)
 	}
-	if _, err := ParseSecretHosts(record.Hosts); err != nil {
+	if _, err := ParseSecretHosts(record.Hosts, r.private); err != nil {
 		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error())
 	}
 	if record.Token == nil || strings.TrimSpace(record.Token.AccessToken) == "" {
@@ -171,35 +173,24 @@ func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha
 
 	if oauth.TokenUsable(record.Token, time.Now().UTC()) {
 		expiry := record.Token.Expiry.UTC()
-		return readySecretStatus(&expiry, nil)
+		return r.oauthReadyStatus(record, &expiry, nil)
 	}
 
-	refreshed, err := r.refreshOAuth(ctx, secret.Spec.Key, record)
-	if err != nil {
-		return degradedSecretStatus(agentzv1alpha1.SecretReasonRefreshFailed, err.Error())
-	}
-	if refreshed.Token == nil || strings.TrimSpace(refreshed.Token.AccessToken) == "" {
-		return acceptedSecretStatus()
-	}
-	expiry := refreshed.Token.Expiry.UTC()
-	refreshTime := time.Now().UTC()
-	return readySecretStatus(&expiry, &refreshTime)
+	_, status, _ := r.renewOAuth(ctx, secret, record)
+	return status
 }
 
-func (r *resolver) writeStatusForKey(ctx context.Context, key string, status secretRuntimeStatus) {
-	secret, err := r.secretForKey(ctx, key)
-	if err != nil {
-		slog.WarnContext(ctx, "load secret for runtime status", slog.String("key", key), slog.Any("err", err))
-		return
-	}
-	if err := r.writeSecretStatus(ctx, secret.Namespace, secret.Name, status); err != nil {
+func (r *resolver) recordStatus(ctx context.Context, secret *agentzv1alpha1.Secret, status secretRuntimeStatus) {
+	if err := r.writeSecretStatus(ctx, secret, status); err != nil {
 		slog.WarnContext(ctx, "update secret runtime status", slog.String("secret", secret.Name), slog.Any("err", err))
 	}
 }
 
+// secretForKey returns the cached object, which callers must not change.
 func (r *resolver) secretForKey(ctx context.Context, key string) (*agentzv1alpha1.Secret, error) {
 	list := &agentzv1alpha1.SecretList{}
-	if err := r.secrets.List(ctx, list, ctrlclient.InNamespace(r.namespace)); err != nil {
+	err := r.secrets.List(ctx, list, ctrlclient.InNamespace(r.namespace), ctrlclient.UnsafeDisableDeepCopy)
+	if err != nil {
 		return nil, err
 	}
 	for i := range list.Items {
@@ -210,15 +201,19 @@ func (r *resolver) secretForKey(ctx context.Context, key string) (*agentzv1alpha
 	return nil, fmt.Errorf("secret key %q not found", key)
 }
 
-func (r *resolver) writeSecretStatus(ctx context.Context, namespace, name string, next secretRuntimeStatus) error {
+// writeSecretStatus reports what this proxy observed of one revision. Its
+// report lets the controller remove the revisions that one replaced.
+func (r *resolver) writeSecretStatus(ctx context.Context, observed *agentzv1alpha1.Secret, next secretRuntimeStatus) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		secret := &agentzv1alpha1.Secret{}
-		key := ctrlclient.ObjectKey{Namespace: namespace, Name: name}
-		if err := r.k8sClient.Get(ctx, key, secret); err != nil {
+		if err := r.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(observed), secret); err != nil {
 			return ctrlclient.IgnoreNotFound(err)
 		}
+		if secret.UID != observed.UID || secret.Spec.Revision != observed.Spec.Revision {
+			return nil
+		}
 
-		path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
+		path := secretstore.SecretPath(secret, secret.Spec.Revision)
 		now := metav1.NewTime(time.Now().UTC())
 		secret.Status.State = next.state
 		secret.Status.ObservedGeneration = secret.Generation

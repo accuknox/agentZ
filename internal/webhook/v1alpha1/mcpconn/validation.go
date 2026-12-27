@@ -31,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -45,29 +46,29 @@ var reservedAuthHeaders = map[string]struct{}{
 	"Connection":          {},
 }
 
-// +kubebuilder:webhook:path=/validate-agentz-accuknox-com-v1alpha1-mcpconnection,mutating=false,failurePolicy=fail,sideEffects=None,groups=agentz.accuknox.com,resources=mcpconnections,verbs=create;update,versions=v1alpha1,name=vmcpconnection-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-agentz-accuknox-com-v1alpha1-mcpconnection,mutating=false,failurePolicy=fail,sideEffects=None,groups=agentz.accuknox.com,resources=mcpconnections,verbs=create;update;delete,versions=v1alpha1,name=vmcpconnection-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // Validator validates MCPConnection resources.
 //
 // +kubebuilder:object:generate=false
 type Validator struct {
-	kubeClient client.Client
+	kubeClient   client.Client
+	destinations networkpolicy.Destinations
 }
 
 var _ admission.Validator[*agentzv1alpha1.MCPConnection] = &Validator{}
 
 // NewValidator builds an MCPConnection validator.
-func NewValidator(kubeClient client.Client) *Validator {
-	return &Validator{kubeClient: kubeClient}
+func NewValidator(kubeClient client.Client, destinations networkpolicy.Destinations) *Validator {
+	return &Validator{kubeClient: kubeClient, destinations: destinations}
 }
 
-// Validate checks one MCPConnection resource against the admission rules.
-func Validate(conn *agentzv1alpha1.MCPConnection) error {
+func (v *Validator) validate(conn *agentzv1alpha1.MCPConnection) error {
 	fields := field.ErrorList{}
 	specPath := field.NewPath("spec")
 
-	fields = append(fields, validateEndpoint(conn.Spec.Endpoint, specPath.Child("endpoint"))...)
-	fields = append(fields, validateAuth(conn.Namespace, conn.Name, conn.Spec.Auth, specPath.Child("auth"))...)
+	fields = append(fields, v.validateEndpoint(conn.Spec.Endpoint, specPath.Child("endpoint"))...)
+	fields = append(fields, v.validateAuth(conn.Namespace, conn.Name, conn.Spec.Auth, specPath.Child("auth"))...)
 	fields = append(fields, validateAuthHeaderConflicts(conn.Spec.Endpoint.Headers, conn.Spec.Auth, specPath)...)
 
 	if len(fields) == 0 {
@@ -78,7 +79,7 @@ func Validate(conn *agentzv1alpha1.MCPConnection) error {
 
 // ValidateCreate validates MCPConnection creation.
 func (v *Validator) ValidateCreate(_ context.Context, conn *agentzv1alpha1.MCPConnection) (admission.Warnings, error) {
-	return nil, Validate(conn)
+	return nil, v.validate(conn)
 }
 
 // ValidateUpdate validates MCPConnection updates.
@@ -87,7 +88,7 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldConn, newConn *agentzv1
 	if apiequality.Semantic.DeepEqual(oldConn.Spec, newConn.Spec) {
 		return nil, nil
 	}
-	if err := Validate(newConn); err != nil {
+	if err := v.validate(newConn); err != nil {
 		return nil, err
 	}
 
@@ -114,30 +115,28 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldConn, newConn *agentzv1
 
 // ValidateDelete validates MCPConnection deletion.
 func (v *Validator) ValidateDelete(ctx context.Context, conn *agentzv1alpha1.MCPConnection) (admission.Warnings, error) {
-	sandboxes := &agentzv1alpha1.SandboxList{}
-	selector := client.MatchingFields{mcp.SandboxByMCPConnectionIndex: conn.Name}
-	err := v.kubeClient.List(ctx, sandboxes, client.InNamespace(conn.Namespace), selector)
+	sandboxes, err := ctrlutil.MCPConnectionSandboxes(ctx, v.kubeClient, client.ObjectKeyFromObject(conn))
 	if err != nil {
 		return nil, fmt.Errorf("list referencing sandboxes: %w", err)
 	}
-	if len(sandboxes.Items) == 0 {
+	if len(sandboxes) == 0 {
 		return nil, nil
 	}
 
-	names := make([]string, 0, len(sandboxes.Items))
-	for _, sandbox := range sandboxes.Items {
+	names := make([]string, 0, len(sandboxes))
+	for _, sandbox := range sandboxes {
 		names = append(names, sandbox.Name)
 	}
 	return nil, fmt.Errorf("mcp connection is referenced by sandboxes: %s", strings.Join(names, ", "))
 }
 
-func validateEndpoint(endpoint agentzv1alpha1.MCPConnectionEndpoint, path *field.Path) field.ErrorList {
+func (v *Validator) validateEndpoint(endpoint agentzv1alpha1.MCPConnectionEndpoint, path *field.Path) field.ErrorList {
 	fields := field.ErrorList{}
 
 	if strings.TrimSpace(endpoint.URL) == "" {
 		return append(fields, field.Required(path.Child("url"), "field is required"))
 	}
-	fields = append(fields, validateOptionalHTTPSURL(endpoint.URL, path.Child("url"))...)
+	fields = append(fields, v.validateOptionalHTTPSURL(endpoint.URL, path.Child("url"))...)
 
 	for name, value := range endpoint.Headers {
 		canonicalName := textproto.CanonicalMIMEHeaderKey(strings.TrimSpace(name))
@@ -164,7 +163,7 @@ func validateEndpoint(endpoint agentzv1alpha1.MCPConnectionEndpoint, path *field
 	return fields
 }
 
-func validateAuth(namespace, name string, auth *agentzv1alpha1.MCPConnectionAuth, path *field.Path) field.ErrorList {
+func (v *Validator) validateAuth(namespace, name string, auth *agentzv1alpha1.MCPConnectionAuth, path *field.Path) field.ErrorList {
 	fields := field.ErrorList{}
 	if auth == nil {
 		return fields
@@ -177,7 +176,7 @@ func validateAuth(namespace, name string, auth *agentzv1alpha1.MCPConnectionAuth
 	}
 	if auth.OAuth != nil {
 		authModes++
-		fields = append(fields, validateOAuthAuth(namespace, name, auth.OAuth, path.Child("oauth"))...)
+		fields = append(fields, v.validateOAuthAuth(namespace, name, auth.OAuth, path.Child("oauth"))...)
 	}
 	if authModes > 1 {
 		fields = append(fields, field.Invalid(path, "multiple auth modes", "exactly one auth mode may be configured"))
@@ -195,13 +194,13 @@ func validateBearerAuth(namespace, name string, auth *agentzv1alpha1.MCPConnecti
 	return fields
 }
 
-func validateOAuthAuth(namespace, name string, auth *agentzv1alpha1.MCPConnectionOAuthAuth, path *field.Path) field.ErrorList {
+func (v *Validator) validateOAuthAuth(namespace, name string, auth *agentzv1alpha1.MCPConnectionOAuthAuth, path *field.Path) field.ErrorList {
 	fields := field.ErrorList{}
-	fields = append(fields, validateOptionalHTTPSURL(auth.Issuer, path.Child("issuer"))...)
-	fields = append(fields, validateOptionalHTTPSURL(auth.AuthorizationEndpoint, path.Child("authorizationEndpoint"))...)
-	fields = append(fields, validateOptionalHTTPSURL(auth.TokenEndpoint, path.Child("tokenEndpoint"))...)
-	fields = append(fields, validateOptionalHTTPSURL(auth.RegistrationEndpoint, path.Child("registrationEndpoint"))...)
-	fields = append(fields, validateOptionalHTTPSURL(auth.Resource, path.Child("resource"))...)
+	fields = append(fields, v.validateOptionalHTTPSURL(auth.Issuer, path.Child("issuer"))...)
+	fields = append(fields, v.validateOptionalHTTPSURL(auth.AuthorizationEndpoint, path.Child("authorizationEndpoint"))...)
+	fields = append(fields, v.validateOptionalHTTPSURL(auth.TokenEndpoint, path.Child("tokenEndpoint"))...)
+	fields = append(fields, v.validateOptionalHTTPSURL(auth.RegistrationEndpoint, path.Child("registrationEndpoint"))...)
+	fields = append(fields, v.validateOptionalHTTPSURL(auth.Resource, path.Child("resource"))...)
 
 	for i, scope := range auth.Scopes {
 		if strings.TrimSpace(scope) == "" {
@@ -286,7 +285,7 @@ func validateAuthLocation(location *agentzv1alpha1.MCPConnectionAuthLocation, pa
 	return fields
 }
 
-func validateOptionalHTTPSURL(raw string, path *field.Path) field.ErrorList {
+func (v *Validator) validateOptionalHTTPSURL(raw string, path *field.Path) field.ErrorList {
 	fields := field.ErrorList{}
 	if strings.TrimSpace(raw) == "" {
 		return fields
@@ -313,11 +312,8 @@ func validateOptionalHTTPSURL(raw string, path *field.Path) field.ErrorList {
 	if host == "" {
 		return fields
 	}
-	if err := networkpolicy.CheckHost(host); err != nil {
-		return append(fields, field.Invalid(path, raw, "host "+err.Error()))
-	}
-	if networkpolicy.IsPrivateHost(host) {
-		fields = append(fields, field.Invalid(path, raw, "host must be public"))
+	if err := v.destinations.CheckHost(host); err != nil {
+		fields = append(fields, field.Invalid(path, raw, "host "+err.Error()))
 	}
 
 	return fields

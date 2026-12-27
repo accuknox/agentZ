@@ -1,12 +1,14 @@
 -- name: InsertGuardrailEvent :execrows
 INSERT INTO observer_guardrail_events (
   id, organization_id, workspace_id, occurred_at, expires_at, sandbox_name, agent_name,
-  client_id, session_id, model, trace_id, span_id, revision, phase, action, evaluation
+  client_id, session_id, model, trace_id, span_id, revision, phase, action, evaluation,
+  installation_id, detail_expires_at
 ) VALUES (
   sqlc.arg(id), sqlc.arg(organization_id), sqlc.arg(workspace_id), sqlc.arg(occurred_at),
   sqlc.arg(expires_at), sqlc.arg(sandbox_name), sqlc.arg(agent_name), sqlc.arg(client_id),
   sqlc.arg(session_id), sqlc.arg(model), sqlc.arg(trace_id), sqlc.arg(span_id),
-  sqlc.arg(revision), sqlc.arg(phase), sqlc.arg(action), sqlc.arg(evaluation)
+  sqlc.arg(revision), sqlc.arg(phase), sqlc.arg(action), sqlc.arg(evaluation),
+  sqlc.narg(installation_id), sqlc.narg(detail_expires_at)
 )
 ON CONFLICT (id) DO NOTHING;
 
@@ -152,7 +154,9 @@ INSERT INTO observer_trace_spans(
   cost_usd,
   llm_finish_reason,
   resource_attributes,
-  span_attributes
+  span_attributes,
+  installation_id,
+  detail_expires_at
 ) VALUES (
   sqlc.arg(tenant_namespace),
   sqlc.arg(agent_name),
@@ -179,7 +183,9 @@ INSERT INTO observer_trace_spans(
   sqlc.arg(cost_usd),
   sqlc.arg(llm_finish_reason),
   sqlc.arg(resource_attributes),
-  sqlc.arg(span_attributes)
+  sqlc.arg(span_attributes),
+  sqlc.narg(installation_id),
+  sqlc.narg(detail_expires_at)
 )
 ON CONFLICT(trace_id, span_id, start_time) DO NOTHING;
 
@@ -398,6 +404,28 @@ ON CONFLICT(trace_id, session_id) DO UPDATE SET
   status_code = EXCLUDED.status_code,
   updated_at = now();
 
+-- name: ListAppObservationTargets :many
+-- Keep the original approval interval. A worker can report an authorized call
+-- after revocation, but a replacement grant cannot stand in for a deleted one.
+SELECT g.id AS grant_id, g.client_id, g.user_id, w.organization_id, w.id AS workspace_id,
+  g.approved_at, g.revoked_at, k.expires_at, COALESCE(k.id, '')::text AS api_key_id,
+  COALESCE(a.kind::text, '')::text AS agent_kind, COALESCE(c.name, c.client_id)::text AS app_name,
+  (target->>'id')::text AS target_id, (target->'owner'->>'uid')::text AS resource_uid,
+  (target->>'scope')::text AS scope, COALESCE(target->>'provider', target->>'connection')::text AS resource_name,
+  CASE WHEN target ? 'provider' THEN 'inference' ELSE 'mcp' END::text AS resource_kind
+FROM delegation_grants g
+JOIN oauth_clients c ON c.client_id = g.client_id
+LEFT JOIN delegation_api_keys k ON k.grant_id = g.id
+LEFT JOIN external_agents a ON a.client_id = g.client_id
+CROSS JOIN LATERAL jsonb_array_elements((g.selection->'models') || (g.selection->'mcp')) AS target
+JOIN workspaces w ON w.id = target->>'workspace_id' AND w.organization_id = g.organization_id
+WHERE g.id = ANY(sqlc.arg(grant_ids)::text[]) AND g.approved_at IS NOT NULL
+  AND w.installation_id = sqlc.arg(installation_id)::uuid AND w.deleted_at IS NULL
+  AND target->'owner'->>'uid' <> ''
+  AND (CASE WHEN target ? 'provider' THEN 'inference:use' ELSE 'mcp:use' END) = ANY(g.scopes)
+  AND (a.client_id IS NULL OR (a.organization_id = w.organization_id AND a.workspace_id = w.id AND a.user_id = g.user_id))
+FOR KEY SHARE OF g, c;
+
 -- name: InsertAppOperation :batchone
 WITH operation AS (
   INSERT INTO observer_app_operations (
@@ -436,7 +464,9 @@ WITH operation AS (
     reasoning_tokens,
     cached_input_tokens,
     cached_write_tokens,
-    cost_usd
+    cost_usd,
+    installation_id,
+    detail_expires_at
   ) VALUES (
     sqlc.arg(organization_id),
     sqlc.arg(workspace_id),
@@ -473,7 +503,9 @@ WITH operation AS (
     sqlc.narg(reasoning_tokens),
     sqlc.narg(cached_input_tokens),
     sqlc.narg(cached_write_tokens),
-    sqlc.narg(cost_usd)
+    sqlc.narg(cost_usd),
+    sqlc.narg(installation_id),
+    sqlc.narg(detail_expires_at)
   )
   ON CONFLICT (organization_id, workspace_id, client_id, trace_id, span_id, start_time) DO NOTHING
   RETURNING *
@@ -513,19 +545,21 @@ WITH operation AS (
     organization_id, workspace_id, client_id, app_name, grant_id, api_key_id, user_id,
     resource_kind, resource_namespace, resource_name, resource_uid, target_id,
     trace_id, span_id, parent_span_id, start_time, end_time, duration_ns, name, span_class, operation_name,
-    status_code, tool_name, session_id, turn_id, agent_kind, tool_call_id, source_operation_id
+    status_code, tool_name, session_id, turn_id, agent_kind, tool_call_id, source_operation_id,
+    installation_id, detail_expires_at
   )
   SELECT op.organization_id, op.workspace_id, op.client_id, op.app_name, op.grant_id, op.api_key_id, op.user_id,
     'tool', op.resource_namespace, op.resource_name, op.resource_uid, op.target_id,
     op.trace_id, substring(uuid_send(gen_random_uuid()) from 1 for 8), op.span_id, op.end_time, op.end_time, 0,
     call.name, 'tool', 'execute_tool', 'UNSET', call.name, op.session_id, op.turn_id,
-    op.agent_kind, call.call_id, op.id
+    op.agent_kind, call.call_id, op.id, op.installation_id, op.detail_expires_at
   FROM operation op CROSS JOIN output_calls call
   ON CONFLICT DO NOTHING
-  RETURNING id, tool_call_id
+  RETURNING id, tool_call_id, installation_id
 ), tool_payloads AS (
   INSERT INTO observer_app_operation_payloads (operation_id, tool_arguments)
   SELECT tools.id, COALESCE(call.arguments, 'null'::jsonb) FROM tools JOIN output_calls call ON call.call_id = tools.tool_call_id
+  WHERE tools.installation_id IS NULL
 ), input_results AS MATERIALIZED (
   SELECT block.value->>'tool_use_id' AS call_id,
     COALESCE(block.value->'is_error' = 'true'::jsonb, false) AS is_error, block.ordinal, 'messages'::text AS protocol
@@ -555,7 +589,7 @@ WITH operation AS (
 ), payload AS (
   INSERT INTO observer_app_operation_payloads (operation_id, input_messages, output_messages, tool_arguments, tool_result, tool_error)
   SELECT id, sqlc.arg(input_messages), sqlc.arg(output_messages), sqlc.arg(tool_arguments), sqlc.arg(tool_result), sqlc.arg(tool_error)
-  FROM operation
+  FROM operation WHERE installation_id IS NULL
 )
 SELECT COALESCE((SELECT id FROM operation), 0)::bigint AS id;
 
@@ -596,6 +630,14 @@ WITH affected AS MATERIALIZED (
     AND tool.client_id = mcp.client_id AND tool.user_id = mcp.user_id AND tool.tool_call_id = mcp.tool_call_id
     AND tool.resource_kind = 'tool' AND tool.agent_kind = mcp.agent_kind
     AND tool.tool_call_id <> ''
+    -- Inference and MCP can have separate grants. A replacement grant
+    -- cannot claim a call from an earlier authorization.
+    AND (tool.grant_id = mcp.grant_id OR EXISTS (
+      SELECT 1 FROM delegation_grants model, delegation_grants server
+      WHERE model.id = tool.grant_id AND server.id = mcp.grant_id
+        AND (model.revoked_at IS NULL OR mcp.start_time < model.revoked_at)
+        AND (server.revoked_at IS NULL OR tool.start_time < server.revoked_at)
+    ))
     AND (mcp.session_id = '' OR tool.session_id = mcp.session_id)
     AND (mcp.turn_id = '' OR tool.turn_id = mcp.turn_id)
   GROUP BY mcp.id
@@ -609,7 +651,7 @@ WITH affected AS MATERIALIZED (
     key->>'client_id' AS client_id, key->>'user_id' AS user_id, key->>'call_id' AS call_id
   FROM jsonb_array_elements(sqlc.arg(invocations)::jsonb) AS key
 ), calls AS MATERIALIZED (
-  SELECT tool.id, tool.organization_id, tool.workspace_id, tool.client_id, tool.user_id,
+  SELECT tool.id, tool.organization_id, tool.workspace_id, tool.client_id, tool.user_id, tool.grant_id,
     tool.session_id, tool.tool_call_id, tool.source_operation_id, source.start_time AS emitted_source_time
   FROM affected key JOIN observer_app_operations tool
     ON tool.organization_id = key.organization_id AND tool.workspace_id = key.workspace_id
@@ -619,6 +661,7 @@ WITH affected AS MATERIALIZED (
 ), matches AS (
   SELECT tool.id, (
     SELECT result.id FROM observer_app_tool_results result
+    JOIN observer_app_operations request ON request.id = result.source_operation_id AND request.grant_id = tool.grant_id
     WHERE result.organization_id = tool.organization_id AND result.workspace_id = tool.workspace_id
       AND result.client_id = tool.client_id AND result.user_id = tool.user_id
       AND result.session_id = tool.session_id AND result.tool_call_id = tool.tool_call_id
@@ -630,10 +673,11 @@ WITH affected AS MATERIALIZED (
       AND (SELECT COUNT(*) FROM calls other
         WHERE other.organization_id = tool.organization_id AND other.workspace_id = tool.workspace_id
           AND other.client_id = tool.client_id AND other.user_id = tool.user_id
+          AND other.grant_id = tool.grant_id
           AND other.session_id = tool.session_id AND other.tool_call_id = tool.tool_call_id
           AND other.source_operation_id <> result.source_operation_id
           AND other.emitted_source_time < result.source_start_time) = 1
-    ORDER BY result.source_start_time, result.source_ordinal, result.source_operation_id, result.id LIMIT 1
+    ORDER BY result.source_start_time, request.trace_id, request.span_id, result.protocol, result.source_ordinal LIMIT 1
   ) AS result_id FROM calls tool
 )
 UPDATE observer_app_operations tool SET result_id = matches.result_id
@@ -786,5 +830,48 @@ WHERE root.organization_id = sqlc.arg(organization_id) AND root.workspace_id = s
   AND root.native AND root.resource_kind = 'turn'
   AND op.organization_id = root.organization_id AND op.workspace_id = root.workspace_id
   AND op.client_id = root.client_id AND op.user_id = root.user_id
+  AND op.grant_id = root.grant_id
   AND op.trace_id = root.trace_id AND op.session_id = root.session_id
-  AND op.native AND op.id <> root.id AND op.run_id IS DISTINCT FROM root.id;
+  AND op.native AND op.resource_kind <> 'turn' AND op.run_id IS DISTINCT FROM root.id;
+
+-- name: LockObserverSource :one
+-- Holds the enrollment, so a disconnect either precedes this report or waits.
+INSERT INTO observer_sources (installation_id, source_id)
+SELECT connection.installation_id, sqlc.arg(source_id)::uuid
+FROM cluster_connections connection
+JOIN cluster_enrollments enrollment ON enrollment.id = connection.enrollment_id
+WHERE connection.installation_id = sqlc.arg(installation_id)
+  AND connection.enrollment_id = sqlc.arg(enrollment_id)
+  AND connection.generation = sqlc.arg(generation)
+  AND connection.expires_at > now()
+  AND enrollment.retired_at IS NULL
+FOR SHARE OF enrollment
+ON CONFLICT (installation_id, source_id) DO UPDATE SET source_id = EXCLUDED.source_id
+RETURNING sequence;
+
+-- name: AdvanceObserverSource :exec
+UPDATE observer_sources SET sequence = sqlc.arg(sequence), captured_at = sqlc.arg(captured_at)
+WHERE installation_id = sqlc.arg(installation_id) AND source_id = sqlc.arg(source_id);
+
+-- name: ListInstallationScopes :many
+SELECT w.namespace FROM workspaces w
+WHERE w.installation_id = sqlc.arg(installation_id) AND w.deleted_at IS NULL
+  AND w.namespace = ANY(sqlc.arg(namespaces)::text[])
+UNION ALL
+SELECT requested.namespace FROM installations i
+CROSS JOIN unnest(sqlc.arg(namespaces)::text[]) AS requested(namespace)
+-- As in GetGuardrailSubjectScope, an organization's namespace hashes its ID.
+WHERE i.id = sqlc.arg(installation_id) AND 'org-' || substring(encode(sha256(
+  convert_to('Organisation', 'UTF8') || decode('00', 'hex') || convert_to(i.organization_id, 'UTF8')
+), 'hex'), 1, 32) = requested.namespace;
+
+-- name: ListForeignTraces :many
+-- Trace IDs are unique across tenants, so a cluster must not extend another's.
+SELECT trace_id FROM observer_traces
+WHERE trace_id = ANY(sqlc.arg(trace_ids)::bytea[])
+  AND tenant_namespace <> ALL(sqlc.arg(namespaces)::text[]);
+
+-- name: InsertObserverGaps :copyfrom
+INSERT INTO observer_gaps (tenant_namespace, agent_name, kind, started_at, ended_at, dropped)
+VALUES (sqlc.arg(tenant_namespace), sqlc.arg(agent_name), sqlc.arg(kind),
+  sqlc.arg(started_at), sqlc.arg(ended_at), sqlc.arg(dropped));

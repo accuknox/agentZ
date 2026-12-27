@@ -16,10 +16,10 @@ import (
 
 var namePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 
-// DeletionActions names the permission checks issued by the deletion tools.
+// DestructiveActions names permission checks for tools that can discard saved data.
 // Workflow and schedule tools skip the check for an explicit deletion request.
-func DeletionActions() []string {
-	return []string{"delete_workflows", "delete_workflow_schedule", "dashboard.delete"}
+func DestructiveActions() []string {
+	return []string{"delete_workflows", "delete_workflow_schedule", "dashboard.delete", "dashboard.update"}
 }
 
 // BrowserMutations lists browser actions that require execution mode.
@@ -51,7 +51,7 @@ var reserved = append(BrowserNames(),
 	"list_workflow_schedules", "list_workflow_runs", "get_workflow_run", "start_workflow_run",
 	"cancel_workflow_run", "set_workflowrun_status", "run_steps", "get_steps", "wait_steps",
 	"cancel_steps", "artifact_get", "artifact_put", "create_dashboard",
-	"get_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
+	"get_dashboard", "query_dashboard", "update_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
 	"list_mcp_resources", "read_mcp_resource",
 )
 

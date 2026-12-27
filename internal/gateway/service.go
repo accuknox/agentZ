@@ -20,16 +20,24 @@ import (
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	lru "github.com/hashicorp/golang-lru/v2"
 	"github.com/jackc/pgx/v5"
 	baoapi "github.com/openbao/openbao/api/v2"
 	"github.com/riverqueue/river"
+	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
+	"github.com/accuknox/agentz/internal/agentexec"
+	"github.com/accuknox/agentz/internal/compute"
+	"github.com/accuknox/agentz/internal/enrollment"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/oauth"
 	baoclient "github.com/accuknox/agentz/internal/openbao"
+	"github.com/accuknox/agentz/internal/runtime"
 	"github.com/accuknox/agentz/internal/skill"
 )
 
@@ -38,8 +46,6 @@ const DefaultListenAddr = "localhost:8090"
 
 // DefaultMCPProbeStaleAfter bounds how long an MCP probe remains fresh.
 const DefaultMCPProbeStaleAfter = 5 * time.Minute
-
-const labelManagedBy = "app.kubernetes.io/managed-by"
 
 var (
 	errAgentNotFound = errors.New("agent not found")
@@ -78,6 +84,15 @@ type Config struct {
 	MCPProbeStaleAfter             time.Duration
 	AllowedWebOrigins              []string
 	SkillStore                     skill.Config
+	// SPIFFEWorkloadAPI supplies the identity gateways present to customer
+	// clusters. Empty disables cluster enrollment and connections.
+	SPIFFEWorkloadAPI string
+	Enrollment        enrollment.AuthorityConfig
+	// ClusterAddr accepts workers, and ClusterRelayAddr the other replicas,
+	// which reach this one at ClusterAdvertiseAddr.
+	ClusterAddr          string
+	ClusterRelayAddr     string
+	ClusterAdvertiseAddr string
 	// FilesPublicEndpoint is where browsers reach the step file bucket,
 	// when that differs from SkillStore.Endpoint.
 	FilesPublicEndpoint string
@@ -85,23 +100,33 @@ type Config struct {
 
 // Service implements the agent gateway HTTP API.
 type Service struct {
-	compute            *computeClient
+	worker             *workerTools
+	compute            *compute.Client
 	ctx                context.Context
 	cfg                Config
 	openAPI            *openapi3.T
 	externalJWTKeyfunc func(context.Context) jwt.Keyfunc
 	outboundHTTP       *http.Client
-	baoKV              *baoapi.KVv2
-	catalog            *inference.Catalog
-	db                 database
-	cleanup            *river.Client[pgx.Tx]
-	kube               kubeClients
-	storage            objectStorage
-	delegation         delegationProxy
-	streams            streamHub
-	chat               chatWorkers
-	agents             agentConnections
-	copilot            copilotKeyCache
+	// oauthHTTP reaches only public authorization servers.
+	oauthHTTP    *http.Client
+	baoKV        *baoapi.KVv2
+	catalog      *inference.Catalog
+	db           database
+	cleanup      *river.Client[pgx.Tx]
+	kube         kubeClients
+	storage      objectStorage
+	delegation   delegationProxy
+	streams      streamHub
+	chat         chatWorkers
+	agents       agentConnections
+	placedAgents placedAgentViews
+	placedRuns   placedRunViews
+	copilot      copilotKeyCache
+	// authority is nil until the gateway receives its SPIFFE identity.
+	authority atomic.Pointer[enrollment.Authority]
+	clusters  clusterLink
+	// statusReads holds the viewers that wait for an agent's status lock.
+	statusReads singleflight.Group
 }
 
 type objectStorage struct {
@@ -113,12 +138,14 @@ type objectStorage struct {
 }
 
 type delegationProxy struct {
-	target    *url.URL
-	transport http.RoundTripper
-	upgrades  http.RoundTripper
-	requests  chan struct{}
-	bodies    *semaphore.Weighted
-	wake      chan struct{}
+	secretStore  string
+	destinations networkpolicy.Destinations
+	target       *url.URL
+	transport    http.RoundTripper
+	upgrades     http.RoundTripper
+	requests     chan struct{}
+	bodies       *semaphore.Weighted
+	wake         chan struct{}
 }
 
 func newDelegationProxy(target *url.URL) delegationProxy {
@@ -154,17 +181,21 @@ type streamHub struct {
 	chat           topicEvents
 	coding         topicEvents
 	externalAgents topicEvents
+	clusters       topicEvents
 }
 
 type chatWorkers struct {
 	inputWake     chan struct{}
+	cleanupWake   chan struct{}
 	expiryWake    chan struct{}
 	policiesDirty atomic.Bool
+	// stops holds the pending Stops whose steps a read saw running.
+	stops *lru.Cache[int64, *sync.Once]
 }
 
 type agentConnections struct {
 	http      *http.Client
-	wakes     sync.Map // types.NamespacedName to *agentWake
+	activity  agentexec.Activity
 	loads     singleflight.Group
 	mu        sync.Mutex
 	passwords map[string]openCodeCredential
@@ -255,6 +286,19 @@ func Serve(ctx context.Context, cfg Config) error {
 			return errors.New("delegation requires gateway service account identity")
 		}
 	}
+	if cfg.SPIFFEWorkloadAPI != "" {
+		if err := workloadapi.ValidateAddress(cfg.SPIFFEWorkloadAPI); err != nil {
+			return fmt.Errorf("spiffe workload api: %w", err)
+		}
+		if err := cfg.Enrollment.Validate(); err != nil {
+			return err
+		}
+		for _, addr := range []string{cfg.ClusterAddr, cfg.ClusterRelayAddr, cfg.ClusterAdvertiseAddr} {
+			if _, _, err := net.SplitHostPort(addr); err != nil {
+				return fmt.Errorf("cluster listen and advertise addresses: %w", err)
+			}
+		}
+	}
 	allowedWebOrigins, err := validateWebOrigins(cfg.AllowedWebOrigins)
 	if err != nil {
 		return err
@@ -315,12 +359,16 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("load gateway OpenAPI schema: %w", err)
 	}
 
-	compute, err := newComputeClient(cfg.PrometheusURL)
+	metrics, err := compute.New(cfg.PrometheusURL)
+	if err != nil {
+		return err
+	}
+	stops, err := lru.New[int64, *sync.Once](1024)
 	if err != nil {
 		return err
 	}
 	svc := &Service{
-		compute: compute,
+		compute: metrics,
 		db:      db,
 		kube:    kube,
 		storage: objectStorage{
@@ -331,11 +379,13 @@ func Serve(ctx context.Context, cfg Config) error {
 		},
 		delegation: newDelegationProxy(delegationTarget),
 		chat: chatWorkers{
-			inputWake:  make(chan struct{}, 1),
-			expiryWake: make(chan struct{}, 1),
+			inputWake:   make(chan struct{}, 1),
+			cleanupWake: make(chan struct{}, 1),
+			expiryWake:  make(chan struct{}, 1),
+			stops:       stops,
 		},
 		agents: agentConnections{
-			http: &http.Client{Timeout: 10 * time.Second, Transport: agentTransport()},
+			http: &http.Client{Timeout: 10 * time.Second, Transport: runtime.NewAgentTransport()},
 		},
 		ctx:                ctx,
 		cfg:                cfg,
@@ -344,7 +394,9 @@ func Serve(ctx context.Context, cfg Config) error {
 		catalog:            inference.NewCatalog(nil),
 		openAPI:            openAPISpec,
 		outboundHTTP:       &http.Client{Timeout: 10 * time.Second},
+		oauthHTTP:          oauth.NewHTTPClient(networkpolicy.Destinations{}),
 	}
+	svc.clusters = svc.newClusters()
 	defer svc.delegation.close()
 	if err := svc.recoverWorkspaceProvisioning(ctx); err != nil {
 		return err
@@ -378,6 +430,12 @@ func Serve(ctx context.Context, cfg Config) error {
 		workers.Go(func() { svc.runEvaluations(runCtx, cleanup) })
 	}
 
+	// Requests in flight at shutdown still need their clusters.
+	clustersCtx, stopClusters := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopClusters()
+	if cfg.SPIFFEWorkloadAPI != "" {
+		workers.Go(func() { svc.runClusterIdentity(clustersCtx) })
+	}
 	if cfg.DelegationNamespace != "" {
 		workers.Go(func() { svc.runDelegationRuntime(runCtx) })
 		if cfg.CopilotStudioAudience != "" {
@@ -430,6 +488,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		})
 	}
 	err = errors.Join(err, shutdown.Wait(), serving.Wait())
+	stopClusters()
 	cancel()
 	<-svc.cleanup.Stopped()
 	workers.Wait()

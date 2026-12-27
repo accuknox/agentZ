@@ -20,13 +20,14 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // RegisterWithManager registers the MCPConnection webhook with the manager.
-func RegisterWithManager(mgr ctrl.Manager, kubeClient client.Client) error {
+func RegisterWithManager(mgr ctrl.Manager, kubeClient client.Client, destinations networkpolicy.Destinations) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.MCPConnection{}).
-		WithValidator(NewValidator(kubeClient)).
+		WithValidator(NewValidator(kubeClient, destinations)).
 		WithDefaulter(&Defaulter{}).
 		Complete()
 }

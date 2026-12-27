@@ -399,10 +399,12 @@ func testTemplates() *wfv1.WorkflowTemplate {
 						Container: corev1.Container{
 							Image:   "agent:v2",
 							Command: []string{"{{inputs.parameters.interpreter}}"},
-							Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
-								corev1.ResourceCPU:    resource.MustParse("300m"),
-								corev1.ResourceMemory: resource.MustParse("512Mi"),
-							}},
+							Resources: corev1.ResourceRequirements{
+								Requests: corev1.ResourceList{
+									corev1.ResourceCPU:    resource.MustParse("300m"),
+									corev1.ResourceMemory: resource.MustParse("512Mi"),
+								},
+							},
 						},
 					},
 				},
@@ -415,9 +417,11 @@ func testTemplates() *wfv1.WorkflowTemplate {
 					},
 					Volumes: append(environmentVolume(), corev1.Volume{
 						Name: agentzv1alpha1.StepConfigVolume,
-						VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-							LocalObjectReference: corev1.LocalObjectReference{Name: "helper.chat-worker"},
-						}},
+						VolumeSource: corev1.VolumeSource{
+							ConfigMap: &corev1.ConfigMapVolumeSource{
+								LocalObjectReference: corev1.LocalObjectReference{Name: "helper.chat-worker"},
+							},
+						},
 					}),
 					Inputs: wfv1.Inputs{
 						Parameters: []wfv1.Parameter{{
@@ -500,11 +504,13 @@ func TestCompile(t *testing.T) {
 	if !ownedByRun || owner[0].Controller == nil || !*owner[0].Controller {
 		t.Fatalf("owner = %#v", owner)
 	}
+	if wf.Spec.Suspend == nil || !*wf.Spec.Suspend || !Held(wf) {
+		t.Fatal("a new batch can run before its release")
+	}
 	wantLabels := map[string]string{
-		"workflows.argoproj.io/controller-instanceid": "agentz",
-		"agentz.accuknox.com/tenant":                  "acme",
-		"agentz.accuknox.com/agent":                   "helper",
-		"agentz.accuknox.com/step-run-uid":            "run-uid",
+		"agentz.accuknox.com/tenant":       "acme",
+		"agentz.accuknox.com/agent":        "helper",
+		"agentz.accuknox.com/step-run-uid": "run-uid",
 	}
 	if !maps.Equal(wf.Labels, wantLabels) {
 		t.Fatalf("labels = %v", wf.Labels)
@@ -1236,21 +1242,25 @@ func TestOverQuota(t *testing.T) {
 		t.Fatalf("a fitting step is over quota: %s", got)
 	}
 	got := OverQuota(b, testTemplates(), queue("250m", 2))
-	if got != "script steps need 300m cpu each, but this Organisation's whole step quota allows 250m. Ask an administrator to raise it" {
+	if got != `Insufficient CPU to start step "a". Requested 0.3 CPU. All steps together can use 0.25 CPU. Ask an administrator to raise the limit.` {
 		t.Fatalf("too little cpu = %q", got)
 	}
 	got = OverQuota(b, testTemplates(), queue("4", 0))
-	if !strings.Contains(got, "need 1 pods each") {
+	if got != "This organization does not allow script steps. Ask an administrator to raise the limit." {
 		t.Fatalf("no script pods = %q", got)
 	}
 	initSized := testTemplates()
-	initSized.Spec.Templates[0].InitContainers = []wfv1.UserContainer{{Container: corev1.Container{
-		Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
-			corev1.ResourceMemory: resource.MustParse("8Gi"),
-		}},
-	}}}
+	initSized.Spec.Templates[0].InitContainers = []wfv1.UserContainer{{
+		Container: corev1.Container{
+			Resources: corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{
+					corev1.ResourceMemory: resource.MustParse("8Gi"),
+				},
+			},
+		},
+	}}
 	got = OverQuota(b, initSized, queue("4", 2))
-	if !strings.Contains(got, "need 8Gi memory each") {
+	if !strings.Contains(got, `Insufficient memory to start step "a". Requested 8 GiB. All steps together can use 4 GiB.`) {
 		t.Fatalf("larger init container = %q", got)
 	}
 }
@@ -1287,6 +1297,29 @@ func TestStatusSubagent(t *testing.T) {
 	}
 	if a.Model != nil || a.Tokens != nil {
 		t.Fatalf("script step = model %v tokens %v", a.Model, a.Tokens)
+	}
+}
+
+// TestStatusSubagentTokens keeps a reported zero and treats a negative count
+// like a malformed one: as unreported.
+func TestStatusSubagentTokens(t *testing.T) {
+	t.Parallel()
+	for value, want := range map[string]*int64{"0": new(int64(0)), "-5": nil, "1.5": nil} {
+		wf := compile(batch(subagent("s", "summarise", nil)))
+		id := stepID(wf, "s")
+		params := []wfv1.Parameter{{Name: "tokens", Value: wfv1.AnyStringPtr(value)}}
+		wf.Status.Nodes = wfv1.Nodes{
+			id: {
+				ID:      id,
+				Name:    id,
+				Phase:   wfv1.NodeSucceeded,
+				Outputs: &wfv1.Outputs{Parameters: params},
+			},
+		}
+		got := status(t, []wfv1.Workflow{*wf}, nil, nil).Steps[0].Tokens
+		if (got == nil) != (want == nil) || got != nil && *got != *want {
+			t.Errorf("tokens %q = %v, want %v", value, got, want)
+		}
 	}
 }
 
@@ -1327,7 +1360,7 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(wf).Build()
 	for range 2 {
-		if err := RecordTimes(t.Context(), c, wf, pods); err != nil {
+		if err := RecordTimes(t.Context(), c, wf, pods, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1548,8 +1581,12 @@ func TestStatusFailures(t *testing.T) {
 			name:    "never admitted",
 			phase:   wfv1.NodeFailed,
 			message: "couldn't assign flavors to pod set main: insufficient quota for cpu in flavor agentz-step, request > maximum capacity (24 > 8)",
-			pod:     pod(InadmissibleReason, waiting("main", "PodInitializing")),
-			want:    "Can never start because it needs more than the organization's whole step quota",
+			pod: func() *corev1.Pod {
+				p := pod(InadmissibleReason, waiting("main", "PodInitializing"))
+				p.Status.Message = "Insufficient memory to start this step. Requested 4 GiB."
+				return p
+			}(),
+			want: "Insufficient memory to start this step. Requested 4 GiB.",
 		},
 		{
 			name:    "pod deleted",

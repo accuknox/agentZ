@@ -100,7 +100,7 @@ func (r *Reconciler) recordMissedTicks(ctx context.Context, schedule *agentzv1al
 	case skip != nil:
 		err = r.extendSkip(ctx, skip, missed.last, location)
 	default:
-		run := workflow.ScheduledRun(schedule, workflow.TickRunName(cronJob.Name, missed.last))
+		run := workflow.TickRun(schedule, workflow.TickRunName(cronJob.Name, missed.last), missed.last)
 		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] = missed.reason(blockingRun(runs, missed.first), location)
 		run.Annotations[agentzv1alpha1.WorkflowRunAnnotationSkippedThrough] = missed.last.UTC().Format(time.RFC3339)
 		err = client.IgnoreAlreadyExists(r.Create(ctx, run))

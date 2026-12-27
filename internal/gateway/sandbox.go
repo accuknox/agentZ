@@ -3,14 +3,15 @@ package gateway
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -18,7 +19,9 @@ import (
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/guardrails"
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -27,7 +30,7 @@ import (
 // ListSandboxes handles GET /api/sandbox.
 func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params gatewayapi.ListSandboxesParams) {
 	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
-	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListSandboxes)
+	access, apiErr := s.sandboxAccess(r.Context(), workspaceID, "", authorization.OperationListSandboxes, false)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -39,20 +42,30 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 		return
 	}
 
-	refs, err := sandboxutil.AgentReferences(r.Context(), s.kube.client, access.namespace)
+	refs := map[agentzv1alpha1.ResourceReference]bool{}
+	var err error
+	if access.installationID == "" {
+		refs, err = sandboxutil.AgentReferences(r.Context(), s.kube.client, access.namespace)
+	}
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("list sandbox references: %w", err)))
 		return
 	}
 	list := func(scope resourceAccess, selected map[string]struct{}) ([]gatewayapi.Sandbox, error) {
+		if scope.installationID != "" {
+			return s.listWorkerSandboxes(r.Context(), scope, selected)
+		}
 		sandboxes := &agentzv1alpha1.SandboxList{}
-		err := s.kube.client.List(r.Context(), sandboxes, ctrlclient.InNamespace(scope.namespace))
+		err := s.kube.authorityReader().List(r.Context(), sandboxes, ctrlclient.InNamespace(scope.namespace))
 		if err != nil {
 			return nil, err
 		}
 		userIDs := make([]string, 0, len(sandboxes.Items)*2)
 		visible := sandboxes.Items[:0]
 		for _, item := range sandboxes.Items {
+			if !configuration.Live(&item) {
+				continue
+			}
 			if _, ok := selected[item.Name]; selected != nil && !ok {
 				continue
 			}
@@ -76,6 +89,15 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 		item.CanModify = false
 	}
 	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindSandbox, list, readOnly)
+	if err != nil && access.installationID != "" {
+		failure := configurationError(err)
+		if failure.Status == http.StatusServiceUnavailable && ptr.Deref(params.AllowSummary, false) {
+			s.sandboxSummaries(w, r, access, offset, limit)
+			return
+		}
+		apiutil.WriteError(w, r, failure)
+		return
+	}
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -110,248 +132,137 @@ func (s *Service) CreateSandbox(w http.ResponseWriter, r *http.Request, params g
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-
-	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
-	name, fields := validateCreateSandboxRequest(req, workspaceID != "")
-	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationCreateSandbox)
-	if apiErr != nil {
-		s.rejectResource(w, r, access, name, apiErr)
-		return
+	input := gatewayapi.UpdateSandboxRequest{
+		Packages:          ptr.Deref(req.Packages, []string{}),
+		AllowedHosts:      ptr.Deref(req.AllowedHosts, nil),
+		Guardrails:        req.Guardrails,
+		McpConnectionRefs: ptr.Deref(req.McpConnectionRefs, nil),
+		Inference:         req.Inference,
+		Skills:            ptr.Deref(req.Skills, nil),
 	}
-	if len(fields) > 0 {
-		s.rejectResource(w, r, access, name, invalidRequest(fields...))
-		return
-	}
-	skills, fields, err := s.validateSkillRefs(r.Context(), access.namespace, ptr.Deref(req.Skills, nil))
-	if err != nil {
-		s.rejectResource(w, r, access, name, apiutil.RequestFailed(err))
-		return
-	}
-	if len(fields) > 0 {
-		s.rejectResource(w, r, access, name, invalidRequest(fields...))
-		return
-	}
-	allowedHosts, apiErr := sandboxAllowedHosts(ptr.Deref(req.AllowedHosts, nil))
-	if apiErr != nil {
-		s.rejectResource(w, r, access, name, apiErr)
-		return
-	}
-	mcpConnectionRefs := sandboxMCPConnectionRefs(ptr.Deref(req.McpConnectionRefs, nil))
-	fields = s.validateSandboxMCPConnections(r.Context(), access.namespace, mcpConnectionRefs)
-	if len(fields) > 0 {
-		s.rejectResource(w, r, access, name, invalidRequest(fields...))
-		return
-	}
-
-	sandbox := &agentzv1alpha1.Sandbox{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
-			Kind:       "Sandbox",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:            name,
-			Namespace:       access.namespace,
-			OwnerReferences: []metav1.OwnerReference{access.owner},
-		},
-		Spec: agentzv1alpha1.SandboxSpec{
-			ResourceAudit: agentzv1alpha1.ResourceAudit{
-				CreatedByUserID:      access.userID,
-				LastModifiedByUserID: access.userID,
-			},
-			Packages:          ptr.Deref(req.Packages, []string{}),
-			AllowedHosts:      allowedHosts,
-			MCPConnectionRefs: mcpConnectionRefs,
-			Skills:            resourceReferencesToCRD(skills),
-			Inference:         sandboxInferenceFromAPI(req.Inference),
-		},
-	}
-	if req.Guardrails != nil {
-		sandbox.Spec.Guardrails = *req.Guardrails
-	}
-	fields, err = s.validateSandboxDependencies(r.Context(), access, sandbox)
-	if err != nil {
-		s.rejectResource(w, r, access, name, apiutil.RequestFailed(err))
-		return
-	}
-	if len(fields) > 0 {
-		s.rejectResource(w, r, access, name, invalidRequest(fields...))
-		return
-	}
-
-	if err := s.kube.client.Create(r.Context(), sandbox); err != nil {
-		s.rejectResource(w, r, access, name, mapKubeHTTPError("create sandbox", err))
-		return
-	}
-	if apiErr := s.recordResourceSuccess(r.Context(), access, name); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-
-	actors, err := s.resourceActors(r.Context(), sandbox.Spec.CreatedByUserID, sandbox.Spec.LastModifiedByUserID)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-		return
-	}
-	apiutil.WriteJSON(w, http.StatusCreated, sandboxFromCRD(*sandbox, false, access, actors))
-}
-
-// DeleteSandbox handles DELETE /api/sandbox/{sandboxName}.
-func (s *Service) DeleteSandbox(w http.ResponseWriter, r *http.Request, sandboxName gatewayapi.SandboxName, params gatewayapi.DeleteSandboxParams) {
-	name := strings.TrimSpace(sandboxName)
-	if name == "" {
-		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: "name", Message: "required"}))
-		return
-	}
-	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
-	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, name, authorization.OperationDeleteSandbox)
-	if apiErr != nil {
-		s.rejectResource(w, r, access, name, apiErr)
-		return
-	}
-	conflict, err := s.selectedOrganizationResourceConflict(r.Context(), access, agentzv1alpha1.OrganizationResourceKindSandbox, name)
-	if err != nil {
-		s.rejectResource(w, r, access, name, apiutil.RequestFailed(err))
-		return
-	}
-	if conflict != nil {
-		s.rejectResource(w, r, access, name, conflict)
-		return
-	}
-
-	// Scope resolution needs Namespace and Workspace reads outside the usage cache.
-	agentNames, err := sandboxutil.ReferencingAgentNames(r.Context(), s.kube.client, access.namespace, name)
-	if err != nil {
-		s.rejectResource(w, r, access, name, apiutil.RequestFailed(fmt.Errorf("check sandbox references: %w", err)))
-		return
-	}
-	if len(agentNames) > 0 {
-		message := "sandbox is referenced by agent " + agentNames[0]
-		referenced := apiutil.NewError(http.StatusConflict, "sandbox_referenced", message, errBadRequest)
-		s.rejectResource(w, r, access, name, referenced)
-		return
-	}
-	access, apiErr = s.resolveScopedAccess(r.Context(), workspaceID, name, authorization.OperationDeleteSandbox)
-	if apiErr != nil {
-		s.rejectResource(w, r, access, name, apiErr)
-		return
-	}
-
-	s.deleteScopedResource(w, r, access, name, &agentzv1alpha1.Sandbox{})
+	s.writeSandbox(w, r, ptr.Deref(params.XAgentZWorkspaceID, ""), strings.TrimSpace(req.Name), params.IdempotencyKey, "", input)
 }
 
 // UpdateSandbox handles PUT /api/sandbox/{sandboxName}.
-func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxName gatewayapi.SandboxName, params gatewayapi.UpdateSandboxParams) {
+func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, name gatewayapi.SandboxName, params gatewayapi.UpdateSandboxParams) {
 	var req gatewayapi.UpdateSandboxRequest
 	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-
-	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
-	name := strings.TrimSpace(sandboxName)
-	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, name, authorization.OperationUpdateSandbox)
-	if apiErr != nil {
-		s.rejectResource(w, r, access, name, apiErr)
+	if params.IfMatch == "" {
+		apiutil.WriteError(w, r, configurationConflict())
 		return
 	}
-	fields := validateSandboxInferenceScopes(req.Inference, workspaceID != "")
+	s.writeSandbox(w, r, ptr.Deref(params.XAgentZWorkspaceID, ""), name, params.IdempotencyKey, params.IfMatch, req)
+}
+
+func (s *Service) writeSandbox(w http.ResponseWriter, r *http.Request, workspaceID, name string, id uuid.UUID, revision string, req gatewayapi.UpdateSandboxRequest) {
+	op := authorization.OperationUpdateSandbox
+	code := http.StatusOK
+	if revision == "" {
+		op = authorization.OperationCreateSandbox
+		code = http.StatusCreated
+	}
+	ctx := r.Context()
+	a, apiErr := s.sandboxAccess(ctx, workspaceID, name, op, false)
+	if apiErr != nil {
+		s.rejectResource(w, r, a, name, apiErr)
+		return
+	}
+	fields := validateSandboxName(name)
+	fields = append(fields, validateSandboxInferenceScopes(req.Inference, workspaceID != "")...)
 	fields = append(fields, validateMCPConnectionRefList(req.McpConnectionRefs, workspaceID != "")...)
 	if len(fields) > 0 {
-		s.rejectResource(w, r, access, name, invalidRequest(fields...))
+		s.rejectResource(w, r, a, name, invalidRequest(fields...))
 		return
 	}
-	allowedHosts, apiErr := sandboxAllowedHosts(req.AllowedHosts)
+	hosts, apiErr := sandboxAllowedHosts(req.AllowedHosts, a.destinations())
 	if apiErr != nil {
-		s.rejectResource(w, r, access, name, apiErr)
+		s.rejectResource(w, r, a, name, apiErr)
 		return
 	}
-	mcpConnectionRefs := sandboxMCPConnectionRefs(req.McpConnectionRefs)
-	skills, fields, err := s.validateSkillRefs(r.Context(), access.namespace, req.Skills)
-	if err != nil {
-		s.rejectResource(w, r, access, name, apiutil.RequestFailed(err))
-		return
+	spec := agentzv1alpha1.SandboxSpec{
+		Packages:          req.Packages,
+		AllowedHosts:      hosts,
+		MCPConnectionRefs: sandboxMCPConnectionRefs(req.McpConnectionRefs),
+		Skills:            resourceReferencesToCRD(req.Skills),
+		Inference:         sandboxInferenceFromAPI(req.Inference),
 	}
-	fields = append(fields, s.validateSandboxMCPConnections(r.Context(), access.namespace, mcpConnectionRefs)...)
-	if len(fields) > 0 {
-		s.rejectResource(w, r, access, name, invalidRequest(fields...))
-		return
+	if req.Guardrails != nil {
+		spec.Guardrails = *req.Guardrails
 	}
-	access, apiErr = s.resolveScopedAccess(r.Context(), workspaceID, name, authorization.OperationUpdateSandbox)
-	if apiErr != nil {
-		s.rejectResource(w, r, access, name, apiErr)
-		return
-	}
-	assignment := req.Guardrails
-	if assignment == nil {
-		current := &agentzv1alpha1.Sandbox{}
-		key := ctrlclient.ObjectKey{Name: name, Namespace: access.namespace}
-		if err := s.kube.client.Get(r.Context(), key, current); err != nil {
-			apiutil.WriteError(w, r, mapKubeHTTPError("get sandbox", err))
+	if a.installationID == "" {
+		fields, err := s.validateSkillRefs(ctx, a.namespace, req.Skills)
+		if err != nil {
+			s.rejectResource(w, r, a, name, apiutil.RequestFailed(err))
 			return
 		}
-		assignment = &current.Spec.Guardrails
+		fields = append(fields, s.validateSandboxMCPConnections(ctx, a.namespace, spec.MCPConnectionRefs)...)
+		if len(fields) > 0 {
+			s.rejectResource(w, r, a, name, invalidRequest(fields...))
+			return
+		}
 	}
-	inference := sandboxInferenceFromAPI(req.Inference)
-	dependencies := &agentzv1alpha1.Sandbox{
-		ObjectMeta: metav1.ObjectMeta{Namespace: access.namespace},
-		Spec: agentzv1alpha1.SandboxSpec{
-			Guardrails:        *assignment,
-			MCPConnectionRefs: mcpConnectionRefs,
-			Skills:            resourceReferencesToCRD(skills),
-			Inference:         inference,
-		},
-	}
-	fields, err = s.validateSandboxDependencies(r.Context(), access, dependencies)
+	fields, err := s.validateSandboxDependencies(ctx, a, &agentzv1alpha1.Sandbox{Spec: spec})
 	if err != nil {
-		s.rejectResource(w, r, access, name, apiutil.RequestFailed(err))
+		s.rejectResource(w, r, a, name, apiutil.RequestFailed(err))
 		return
 	}
 	if len(fields) > 0 {
-		s.rejectResource(w, r, access, name, invalidRequest(fields...))
+		s.rejectResource(w, r, a, name, invalidRequest(fields...))
 		return
 	}
+	data, err := json.Marshal(spec)
+	if err != nil {
+		s.rejectResource(w, r, a, name, apiutil.RequestFailed(err))
+		return
+	}
+	write := &pb.SandboxWrite{SpecJson: data, PreserveGuardrails: req.Guardrails == nil}
+	result, apiErr := s.saveSandbox(ctx, a, name, id, revision, write)
+	if apiErr != nil {
+		s.rejectResource(w, r, a, name, apiErr)
+		return
+	}
+	apiutil.WriteJSON(w, code, result)
+}
 
-	updated, err := patchScopedResource(r.Context(), &s.kube, access, name, func(sandbox *agentzv1alpha1.Sandbox) {
-		sandbox.Spec.Packages = req.Packages
-		sandbox.Spec.AllowedHosts = allowedHosts
-		sandbox.Spec.MCPConnectionRefs = mcpConnectionRefs
-		sandbox.Spec.Skills = resourceReferencesToCRD(skills)
-		sandbox.Spec.Inference = inference
-		if req.Guardrails != nil {
-			sandbox.Spec.Guardrails = *req.Guardrails
-		}
-		sandbox.Spec.LastModifiedByUserID = access.userID
-	})
-	if err != nil {
-		s.rejectResource(w, r, access, name, mapKubeHTTPError("update sandbox", err))
+// DeleteSandbox handles DELETE /api/sandbox/{sandboxName}.
+func (s *Service) DeleteSandbox(w http.ResponseWriter, r *http.Request, name gatewayapi.SandboxName, params gatewayapi.DeleteSandboxParams) {
+	ctx := r.Context()
+	a, apiErr := s.sandboxAccess(ctx, ptr.Deref(params.XAgentZWorkspaceID, ""), name, authorization.OperationDeleteSandbox, false)
+	if apiErr != nil {
+		s.rejectResource(w, r, a, name, apiErr)
 		return
 	}
-
-	// Scope resolution needs Namespace and Workspace reads outside the usage cache.
-	agentNames, err := sandboxutil.ReferencingAgentNames(r.Context(), s.kube.client, access.namespace, updated.Name)
-	if err != nil {
-		s.rejectResource(w, r, access, name, apiutil.RequestFailed(fmt.Errorf("check sandbox references: %w", err)))
+	if fields := validateSandboxName(name); len(fields) > 0 {
+		s.rejectResource(w, r, a, name, invalidRequest(fields...))
 		return
 	}
-	if apiErr := s.recordResourceSuccess(r.Context(), access, name); apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
+	row, apiErr := s.reserveConfigurationDelete(ctx, a, "Sandbox", name, params.IdempotencyKey, params.IfMatch)
+	if apiErr != nil {
+		s.rejectResource(w, r, a, name, apiErr)
 		return
 	}
-	actors, err := s.resourceActors(r.Context(), updated.Spec.CreatedByUserID, updated.Spec.LastModifiedByUserID)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+	apiErr = s.removeSandbox(ctx, a, row)
+	if apiErr != nil && apiErr.Status == 503 {
+		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	apiutil.WriteJSON(w, http.StatusOK, sandboxFromCRD(*updated, len(agentNames) > 0, access, actors))
+	if apiErr != nil {
+		s.rejectResource(w, r, a, name, apiErr)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // sandboxAllowedHosts canonicalises egress hosts and drops duplicates.
-func sandboxAllowedHosts(entries []string) ([]string, *apiutil.APIError) {
+func sandboxAllowedHosts(entries []string, allowed networkpolicy.Destinations) ([]string, *apiutil.APIError) {
 	hosts := make([]string, 0, len(entries))
 	seen := make(map[string]struct{}, len(entries))
 	var fields []gatewayapi.FieldError
 	for _, entry := range entries {
-		host, err := sandboxutil.ParseHost(entry)
+		host, err := sandboxutil.ParseHost(entry, allowed)
 		if err != nil {
 			message := fmt.Sprintf("%s: %v", strings.TrimSpace(entry), err)
 			fields = append(fields, gatewayapi.FieldError{Field: "allowed_hosts", Message: message})
@@ -415,6 +326,8 @@ func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceA
 		})
 	}
 	out := gatewayapi.Sandbox{
+		Revision:          configuration.Revision(&sb),
+		State:             gatewayapi.SandboxSaved,
 		Scope:             resourceScope(access.workspaceID),
 		Name:              sb.Name,
 		Guardrails:        &sb.Spec.Guardrails,
@@ -427,14 +340,10 @@ func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceA
 		CreatedAt:         sb.CreationTimestamp.Time,
 		Inference:         sandboxInferenceToAPI(sb.Spec.Inference),
 	}
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
 	creator := sb.Spec.CreatedByUserID == access.userID &&
-		access.effective.Allows(scope, authorization.OperationCreateSandbox)
-	out.CanModify = access.effective.Allows(scope, authorization.OperationUpdateSandbox) || creator
-	out.CanDelete = access.effective.Allows(scope, authorization.OperationDeleteSandbox) || creator
+		access.allows(authorization.OperationCreateSandbox)
+	out.CanModify = access.allows(authorization.OperationUpdateSandbox) || creator
+	out.CanDelete = access.allows(authorization.OperationDeleteSandbox) || creator
 	out.Metadata.PackageCount = int32(len(packages))
 	out.Metadata.AllowedHostCount = int32(len(allowedHosts))
 	out.Metadata.SkillCount = int32(len(sb.Spec.Skills))
@@ -442,12 +351,17 @@ func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceA
 	out.Environment.State = gatewayapi.SandboxEnvironmentBuilding
 	condition := apimeta.FindStatusCondition(sb.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
 	if condition != nil && condition.ObservedGeneration == sb.Generation {
+		out.State = gatewayapi.SandboxApplying
 		out.Environment.Message = condition.Message
 		switch condition.Reason {
 		case agentzv1alpha1.SandboxReasonEnvironmentBuilt:
 			out.Environment.State = gatewayapi.SandboxEnvironmentReady
+			if sb.Status.InferenceReady {
+				out.State = gatewayapi.SandboxReady
+			}
 		case agentzv1alpha1.SandboxReasonEnvironmentBuildFailed:
 			out.Environment.State = gatewayapi.SandboxEnvironmentFailed
+			out.State = gatewayapi.SandboxFailed
 		}
 	}
 	return out
@@ -499,16 +413,6 @@ func sandboxInferenceToAPI(value agentzv1alpha1.SandboxInference) gatewayapi.San
 		out.AttachmentModel = new(ref(*value.AttachmentModel))
 	}
 	return out
-}
-
-func validateCreateSandboxRequest(req gatewayapi.CreateSandboxRequest, workspace bool) (string, []gatewayapi.FieldError) {
-	name := strings.TrimSpace(req.Name)
-	fields := validateSandboxName(name)
-	fields = append(fields, validateSandboxInferenceScopes(req.Inference, workspace)...)
-	if req.McpConnectionRefs != nil {
-		fields = append(fields, validateMCPConnectionRefList(*req.McpConnectionRefs, workspace)...)
-	}
-	return name, fields
 }
 
 func validateSandboxInferenceScopes(inference gatewayapi.SandboxInference, workspace bool) []gatewayapi.FieldError {
@@ -672,22 +576,13 @@ func (s *Service) validateSandboxMCPConnections(ctx context.Context, current str
 }
 
 func (s *Service) validateSandboxDependencies(ctx context.Context, access resourceAccess, sandbox *agentzv1alpha1.Sandbox) ([]gatewayapi.FieldError, error) {
-	_, err := guardrails.Resolve(ctx, s.kube.client, access.namespace, sandbox.Spec.Guardrails)
-	if err != nil {
-		return []gatewayapi.FieldError{{Field: "guardrails", Message: err.Error()}}, nil
-	}
 	fields := []gatewayapi.FieldError{}
-	workspaceScope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
 	organizationScope := authorization.Scope{OrganizationID: access.organizationID}
 	allowsRead := func(scope agentzv1alpha1.ResourceScope, operation authorization.Operation) bool {
 		if scope == agentzv1alpha1.ResourceScopeWorkspace {
-			return access.workspaceID != "" && access.effective.Allows(workspaceScope, operation)
+			return access.workspaceID != "" && access.allows(operation)
 		}
-		return access.effective.Allows(workspaceScope, operation) ||
-			access.effective.Allows(organizationScope, operation)
+		return access.allows(operation) || access.effective.Allows(organizationScope, operation)
 	}
 	for i, ref := range sandbox.Spec.Skills {
 		if allowsRead(ref.Scope, authorization.OperationListSkills) {
@@ -708,6 +603,19 @@ func (s *Service) validateSandboxDependencies(ctx context.Context, access resour
 		})
 	}
 	for i, ref := range sandbox.Spec.Inference.Models {
+		if access.installationID != "" {
+			allowed := allowsRead(ref.Scope, authorization.OperationGetInferenceProvider)
+			if ref.Provider == agentzv1alpha1.InferencePoolProvider {
+				allowed = ref.Scope == agentzv1alpha1.ResourceScopeWorkspace && access.allows(authorization.OperationGetInferencePool)
+			}
+			if !allowed {
+				fields = append(fields, gatewayapi.FieldError{
+					Field:   fmt.Sprintf("inference.models[%d]", i),
+					Message: "Read permission is required in the referenced scope",
+				})
+			}
+			continue
+		}
 		ns, err := scope.Namespace(ctx, s.kube.client, access.namespace, ref.Scope)
 		if err != nil {
 			fields = append(fields, gatewayapi.FieldError{
@@ -719,7 +627,7 @@ func (s *Service) validateSandboxDependencies(ctx context.Context, access resour
 		if ref.Provider == agentzv1alpha1.InferencePoolProvider {
 			poolScope := organizationScope
 			if ref.Scope == agentzv1alpha1.ResourceScopeWorkspace {
-				poolScope = workspaceScope
+				poolScope = access.scope()
 			}
 			if !access.effective.Allows(poolScope, authorization.OperationGetInferencePool) {
 				fields = append(fields, gatewayapi.FieldError{

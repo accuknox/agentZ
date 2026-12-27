@@ -32,9 +32,18 @@ type openCodeKeyQueries struct {
 	tickets map[string]openCodeTicketRow
 }
 
+// GatewayRetiredScope reports a live organization and cluster.
+func (*openCodeKeyQueries) GatewayRetiredScope(context.Context, gatewaydb.GatewayRetiredScopeParams) (gatewaydb.GatewayRetiredScopeRow, error) {
+	return gatewaydb.GatewayRetiredScopeRow{}, nil
+}
+
 type openCodeTicketRow struct {
 	gatewaydb.GatewayCreateOpenCodeTicketParams
 	expires time.Time
+}
+
+func (q *openCodeKeyQueries) GatewayGetChatSession(context.Context, gatewaydb.GatewayGetChatSessionParams) (gatewaydb.ChatSession, error) {
+	return gatewaydb.ChatSession{}, pgx.ErrNoRows
 }
 
 func (q *openCodeKeyQueries) GatewayCreateOpenCodeTicket(_ context.Context, arg gatewaydb.GatewayCreateOpenCodeTicketParams) error {
@@ -85,6 +94,12 @@ func (q *openCodeKeyQueries) GatewayListAPIKeyTargets(context.Context, string) (
 // to a key that reaches it and the other Agent.
 func openCodeRoutesFixture(t *testing.T) (*openCodeKeyQueries, http.Handler, http.Handler) {
 	t.Helper()
+	q, s := openCodeServiceFixture(t)
+	return q, s.routes(), s.openCodeRoutes()
+}
+
+func openCodeServiceFixture(t *testing.T) (*openCodeKeyQueries, *Service) {
+	t.Helper()
 	var issued atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, ok := r.BasicAuth()
@@ -95,7 +110,7 @@ func openCodeRoutesFixture(t *testing.T) (*openCodeKeyQueries, http.Handler, htt
 			fmt.Fprintf(w, `{"data":{"ticket":"ticket-%d","expires_in":60}}`, issued.Add(1))
 			return
 		}
-		if strings.HasSuffix(r.URL.Path, "/connect") && (r.URL.Query().Get("ticket") == "" || r.Header.Get("Upgrade") != "websocket") {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/connect") && (r.URL.Query().Get("ticket") == "" || r.Header.Get("Upgrade") != "websocket") {
 			t.Error("missing OpenCode ticket or WebSocket upgrade")
 		}
 		w.Write([]byte(r.URL.Path))
@@ -103,6 +118,7 @@ func openCodeRoutesFixture(t *testing.T) (*openCodeKeyQueries, http.Handler, htt
 	t.Cleanup(upstream.Close)
 	s := proxyTestService(t, upstream.Listener.Addr().String(), "agent-uid")
 	s.kube.clientset = fake.NewClientset()
+	s.streams.resetAuthority(t.Context())
 	s.cfg.AllowedWebOrigins = []string{"https://app.example.com"}
 	org := api.ScopeNamespace(api.ResourceScopeOrganisation, testOrganizationID)
 	ready := metav1.Condition{Type: api.TenantConditionReady, Status: metav1.ConditionTrue}
@@ -146,7 +162,7 @@ func openCodeRoutesFixture(t *testing.T) (*openCodeKeyQueries, http.Handler, htt
 	}
 	q.permissions = []gatewaydb.GatewayResolvePermissionsRow{{Active: true, Superadmin: true}}
 	s.db.queries = q
-	return q, s.routes(), s.openCodeRoutes()
+	return q, s
 }
 
 func TestOpenCodeRoutes(t *testing.T) {
@@ -257,7 +273,8 @@ func TestOpenCodeTerminalTickets(t *testing.T) {
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, req)
 		var token openCodeTicketResponse
-		if err := json.Unmarshal(res.Body.Bytes(), &token); err != nil || res.Code != http.StatusOK || token.Data.Ticket == "" {
+		err := json.Unmarshal(res.Body.Bytes(), &token)
+		if err != nil || res.Code != http.StatusOK || token.Data.Ticket == "" {
 			t.Fatalf("POST %s/connect-token = %d %s", path, res.Code, res.Body)
 		}
 		return token.Data.Ticket
@@ -342,5 +359,78 @@ func TestOpenCodeTerminalTickets(t *testing.T) {
 	main.ServeHTTP(res, req)
 	if res.Code != http.StatusForbidden {
 		t.Errorf("unticketed desktop upgrade = %d, want the web-only origin rule", res.Code)
+	}
+}
+
+type reviewedClient struct {
+	handler      http.Handler
+	prefix, user string
+}
+
+func TestOpenCodeReviewedOperations(t *testing.T) {
+	_, main, mobile := openCodeRoutesFixture(t)
+	clients := []reviewedClient{
+		{main, "/api/opencode/coder", "opencode"},
+		{mobile, "", "coder"},
+	}
+	for _, client := range clients {
+		call := func(method, path string, status int, kind string) {
+			t.Helper()
+			body := "{}"
+			if strings.HasPrefix(path, "rpc/") {
+				body = `{"input":{"sessionID":"ses_1","connectionID":"connection","version":4,"state":{"tabs":[],"focusedTabID":null},"requestID":"request","outcome":{"type":"failure","code":"closed","message":"closed"},"target":{"host":"example.test","port":443},"tunnelID":"tunnel","protocol":1,"data":"YQ=="}}`
+			}
+			req := httptest.NewRequest(method, client.prefix+"/api/"+path, strings.NewReader(body))
+			req.SetBasicAuth(client.user, "client-key")
+			req.Header.Set("Content-Type", "application/json")
+			res := httptest.NewRecorder()
+			client.handler.ServeHTTP(res, req)
+			switch {
+			case res.Code != status:
+				t.Errorf("%s %s = %d, want %d", method, req.URL.Path, res.Code, status)
+			case status == http.StatusOK && res.Body.String() != "/api/"+path:
+				t.Errorf("%s reached %q", req.URL.Path, res.Body)
+			case kind != "":
+				var failure gatewayapi.OpencodeRpcErrorEncoded
+				err := json.Unmarshal(res.Body.Bytes(), &failure)
+				if err != nil || failure.Type != kind || failure.UnderscoreTag != "RpcError" {
+					t.Errorf("%s: expected native %s, got %s", req.URL.Path, kind, res.Body)
+				}
+			}
+		}
+		allowed := []string{
+			"GET credential", "POST debug/heap-dump", "DELETE debug/location", "GET debug/location",
+			"GET experimental/automation", "POST experimental/automation", "DELETE experimental/automation/a",
+			"GET experimental/automation/a", "POST experimental/automation/a/pause", "POST experimental/automation/a/resume",
+			"GET experimental/browser/tunnel", "GET experimental/client-mcp", "POST experimental/client-mcp/token",
+			"PATCH experimental/config", "GET experimental/machine", "POST experimental/machine",
+			"GET experimental/machine/link", "DELETE experimental/machine/a",
+			"POST experimental/mcp/server/connect", "POST experimental/mcp/server/disconnect",
+			"POST experimental/space/reset", "POST experimental/space/subscribe", "POST experimental/space/sync",
+			"POST experimental/space/unsubscribe", "POST experimental/space/write",
+			"POST rpc/opencode.goal/get", "POST rpc/experimental.browser/attach", "POST rpc/experimental.browser/state",
+			"POST rpc/experimental.browser/command", "POST rpc/experimental.browser/result",
+			"POST rpc/experimental.browser/tunnel.ticket", "POST rpc/experimental.browser/tunnel.grant",
+			"POST rpc/experimental.browser/tunnel.open", "POST rpc/experimental.browser/tunnel.read",
+			"POST rpc/experimental.browser/tunnel.write", "POST rpc/experimental.browser/tunnel.close",
+		}
+		for _, path := range allowed {
+			method, route, _ := strings.Cut(path, " ")
+			call(method, route, http.StatusOK, "")
+		}
+		refused := []string{
+			"POST credential", "DELETE credential/a", "PATCH credential/a", "POST credential/a/activate",
+			"POST experimental/integration/wellknown", "DELETE experimental/mcp/server", "PUT experimental/mcp/server",
+			"POST integration/a/connect/command", "DELETE integration/a/connect/command/b", "GET integration/a/connect/command/b",
+			"POST integration/a/connect/external", "POST integration/a/connect/key", "POST integration/a/connect/oauth",
+			"DELETE integration/a/connect/oauth/b", "GET integration/a/connect/oauth/b", "POST integration/a/connect/oauth/b/complete",
+		}
+		for _, path := range refused {
+			method, route, _ := strings.Cut(path, " ")
+			call(method, route, http.StatusForbidden, "")
+		}
+		call("POST", "rpc/unreviewed/get", http.StatusBadRequest, "rpc.unavailable")
+		call("POST", "rpc/opencode.goal/attach", http.StatusBadRequest, "rpc.method_not_found")
+		call("POST", "rpc/experimental.browser/get", http.StatusBadRequest, "rpc.method_not_found")
 	}
 }

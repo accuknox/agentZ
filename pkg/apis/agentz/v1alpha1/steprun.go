@@ -27,10 +27,20 @@ type StepRunSpec struct {
 	Environment SandboxEnvironment `json:"environment"`
 }
 
+// ChatStepReceipt tracks an inline tool receipt or the continuing input
+// that owns a finished attempt on a worker.
+type ChatStepReceipt struct {
+	// +kubebuilder:validation:Enum=Receiving;Received;Pending;Sending;Queued;Suppressed
+	State   string `json:"state"`
+	Message string `json:"message,omitempty"`
+	Call    string `json:"call,omitempty"`
+}
+
 // StepRunStatus reports whether a StepRun still has batches running.
 type StepRunStatus struct {
-	Active    bool         `json:"active,omitempty"`
-	IdleSince *metav1.Time `json:"idleSince,omitempty"`
+	Receipts  map[string]ChatStepReceipt `json:"receipts,omitempty"`
+	Active    bool                       `json:"active,omitempty"`
+	IdleSince *metav1.Time               `json:"idleSince,omitempty"`
 }
 
 // +kubebuilder:object:root=true

@@ -362,6 +362,188 @@ func (ns NullChatStepDeliveryState) Value() (driver.Value, error) {
 	return string(ns.ChatStepDeliveryState), nil
 }
 
+type ClusterEnrollmentRetirement string
+
+const (
+	ClusterEnrollmentRetirementReplaced     ClusterEnrollmentRetirement = "replaced"
+	ClusterEnrollmentRetirementDisconnected ClusterEnrollmentRetirement = "disconnected"
+	ClusterEnrollmentRetirementClusterInUse ClusterEnrollmentRetirement = "cluster_in_use"
+	ClusterEnrollmentRetirementWrongCluster ClusterEnrollmentRetirement = "wrong_cluster"
+)
+
+func (e *ClusterEnrollmentRetirement) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = ClusterEnrollmentRetirement(s)
+	case string:
+		*e = ClusterEnrollmentRetirement(s)
+	default:
+		return fmt.Errorf("unsupported scan type for ClusterEnrollmentRetirement: %T", src)
+	}
+	return nil
+}
+
+type NullClusterEnrollmentRetirement struct {
+	ClusterEnrollmentRetirement ClusterEnrollmentRetirement `json:"cluster_enrollment_retirement"`
+	Valid                       bool                        `json:"valid"` // Valid is true if ClusterEnrollmentRetirement is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullClusterEnrollmentRetirement) Scan(value interface{}) error {
+	if value == nil {
+		ns.ClusterEnrollmentRetirement, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.ClusterEnrollmentRetirement.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullClusterEnrollmentRetirement) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.ClusterEnrollmentRetirement), nil
+}
+
+type CredentialProblem string
+
+const (
+	CredentialProblemInvalidEnvelope   CredentialProblem = "invalid_envelope"
+	CredentialProblemInvalidCredential CredentialProblem = "invalid_credential"
+	CredentialProblemKeyUnavailable    CredentialProblem = "key_unavailable"
+	CredentialProblemResourceGone      CredentialProblem = "resource_gone"
+	CredentialProblemConflict          CredentialProblem = "conflict"
+	CredentialProblemAccessWithdrawn   CredentialProblem = "access_withdrawn"
+)
+
+func (e *CredentialProblem) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CredentialProblem(s)
+	case string:
+		*e = CredentialProblem(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CredentialProblem: %T", src)
+	}
+	return nil
+}
+
+type NullCredentialProblem struct {
+	CredentialProblem CredentialProblem `json:"credential_problem"`
+	Valid             bool              `json:"valid"` // Valid is true if CredentialProblem is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCredentialProblem) Scan(value interface{}) error {
+	if value == nil {
+		ns.CredentialProblem, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CredentialProblem.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCredentialProblem) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CredentialProblem), nil
+}
+
+type CredentialPurpose string
+
+const (
+	CredentialPurposeCreate  CredentialPurpose = "create"
+	CredentialPurposeReplace CredentialPurpose = "replace"
+)
+
+func (e *CredentialPurpose) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CredentialPurpose(s)
+	case string:
+		*e = CredentialPurpose(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CredentialPurpose: %T", src)
+	}
+	return nil
+}
+
+type NullCredentialPurpose struct {
+	CredentialPurpose CredentialPurpose `json:"credential_purpose"`
+	Valid             bool              `json:"valid"` // Valid is true if CredentialPurpose is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCredentialPurpose) Scan(value interface{}) error {
+	if value == nil {
+		ns.CredentialPurpose, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CredentialPurpose.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCredentialPurpose) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CredentialPurpose), nil
+}
+
+type CredentialState string
+
+const (
+	CredentialStateReserved  CredentialState = "reserved"
+	CredentialStateQueued    CredentialState = "queued"
+	CredentialStateAccepted  CredentialState = "accepted"
+	CredentialStateActive    CredentialState = "active"
+	CredentialStateReplaced  CredentialState = "replaced"
+	CredentialStateClosing   CredentialState = "closing"
+	CredentialStateClosed    CredentialState = "closed"
+	CredentialStateRemoving  CredentialState = "removing"
+	CredentialStateRemoved   CredentialState = "removed"
+	CredentialStateAbandoned CredentialState = "abandoned"
+)
+
+func (e *CredentialState) Scan(src interface{}) error {
+	switch s := src.(type) {
+	case []byte:
+		*e = CredentialState(s)
+	case string:
+		*e = CredentialState(s)
+	default:
+		return fmt.Errorf("unsupported scan type for CredentialState: %T", src)
+	}
+	return nil
+}
+
+type NullCredentialState struct {
+	CredentialState CredentialState `json:"credential_state"`
+	Valid           bool            `json:"valid"` // Valid is true if CredentialState is not NULL
+}
+
+// Scan implements the Scanner interface.
+func (ns *NullCredentialState) Scan(value interface{}) error {
+	if value == nil {
+		ns.CredentialState, ns.Valid = "", false
+		return nil
+	}
+	ns.Valid = true
+	return ns.CredentialState.Scan(value)
+}
+
+// Value implements the driver Valuer interface.
+func (ns NullCredentialState) Value() (driver.Value, error) {
+	if !ns.Valid {
+		return nil, nil
+	}
+	return string(ns.CredentialState), nil
+}
+
 type DestructiveOperation string
 
 const (
@@ -515,6 +697,7 @@ const (
 	EventTrailTargetGuardrailSettings        EventTrailTarget = "guardrail_settings"
 	EventTrailTargetExternalAccessGuardrails EventTrailTarget = "external_access_guardrails"
 	EventTrailTargetWorkflow                 EventTrailTarget = "workflow"
+	EventTrailTargetCluster                  EventTrailTarget = "cluster"
 )
 
 func (e *EventTrailTarget) Scan(src interface{}) error {
@@ -838,6 +1021,9 @@ type Agent struct {
 	KubernetesUid   string             `json:"kubernetes_uid"`
 	DeletingAt      pgtype.Timestamptz `json:"deleting_at"`
 	DeletionJobID   pgtype.Int8        `json:"deletion_job_id"`
+	ResourceID      string             `json:"resource_id"`
+	Observation     []byte             `json:"observation"`
+	ObservedAt      pgtype.Timestamptz `json:"observed_at"`
 }
 
 type AgentOwner struct {
@@ -893,6 +1079,21 @@ type ChatInput struct {
 	WorkflowName    pgtype.Text               `json:"workflow_name"`
 	WorkflowRunName pgtype.Text               `json:"workflow_run_name"`
 	Stopped         bool                      `json:"stopped"`
+	AgentUid        string                    `json:"agent_uid"`
+	RequestHash     []byte                    `json:"request_hash"`
+	DispatchID      int64                     `json:"dispatch_id"`
+}
+
+type ChatInputSession struct {
+	WorkspaceID    string             `json:"workspace_id"`
+	AgentName      string             `json:"agent_name"`
+	SessionID      string             `json:"session_id"`
+	Stopping       bool               `json:"stopping"`
+	StopThrough    int64              `json:"stop_through"`
+	StopActor      string             `json:"stop_actor"`
+	StopAgentUid   string             `json:"stop_agent_uid"`
+	StopGeneration int64              `json:"stop_generation"`
+	StoppedAt      pgtype.Timestamptz `json:"stopped_at"`
 }
 
 type ChatSession struct {
@@ -986,6 +1187,29 @@ type CodingWorktree struct {
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 }
 
+type ConfigurationChange struct {
+	Sequence       int64     `json:"sequence"`
+	OperationID    uuid.UUID `json:"operation_id"`
+	OrganizationID string    `json:"organization_id"`
+	InstallationID string    `json:"installation_id"`
+	WorkspaceID    string    `json:"workspace_id"`
+	OwnerUid       string    `json:"owner_uid"`
+	ActorID        string    `json:"actor_id"`
+	Kind           string    `json:"kind"`
+	Name           string    `json:"name"`
+	ResourceID     string    `json:"resource_id"`
+	Action         string    `json:"action"`
+	Digest         string    `json:"digest"`
+	Uid            string    `json:"uid"`
+	Generation     int64     `json:"generation"`
+	Predecessor    string    `json:"predecessor"`
+	Outcome        string    `json:"outcome"`
+	Revision       string    `json:"revision"`
+	State          string    `json:"state"`
+	ConfirmedAt    time.Time `json:"confirmed_at"`
+	RetryAt        time.Time `json:"retry_at"`
+}
+
 type CopilotStudioIntegration struct {
 	ID             string                       `json:"id"`
 	OrganizationID string                       `json:"organization_id"`
@@ -1002,6 +1226,35 @@ type CopilotStudioIntegration struct {
 	ValidatedAt    pgtype.Timestamptz           `json:"validated_at"`
 	LastSeenAt     pgtype.Timestamptz           `json:"last_seen_at"`
 	RuntimeError   string                       `json:"runtime_error"`
+}
+
+type CredentialOperation struct {
+	ID               uuid.UUID             `json:"id"`
+	InstallationID   uuid.UUID             `json:"installation_id"`
+	OrganizationID   string                `json:"organization_id"`
+	WorkspaceID      pgtype.Text           `json:"workspace_id"`
+	Kind             string                `json:"kind"`
+	ResourceID       uuid.UUID             `json:"resource_id"`
+	ResourceName     string                `json:"resource_name"`
+	ResourceUid      string                `json:"resource_uid"`
+	AgentName        string                `json:"agent_name"`
+	AgentUid         string                `json:"agent_uid"`
+	Configuration    []byte                `json:"configuration"`
+	ActorID          string                `json:"actor_id"`
+	Purpose          CredentialPurpose     `json:"purpose"`
+	ExpectedRevision pgtype.UUID           `json:"expected_revision"`
+	KeyID            string                `json:"key_id"`
+	State            CredentialState       `json:"state"`
+	Problem          NullCredentialProblem `json:"problem"`
+	Descriptor       []byte                `json:"descriptor"`
+	Envelope         []byte                `json:"envelope"`
+	EnvelopeSha256   string                `json:"envelope_sha256"`
+	Receipt          []byte                `json:"receipt"`
+	CreatedAt        time.Time             `json:"created_at"`
+	SubmittedAt      pgtype.Timestamptz    `json:"submitted_at"`
+	AcceptedAt       pgtype.Timestamptz    `json:"accepted_at"`
+	ActivatedAt      pgtype.Timestamptz    `json:"activated_at"`
+	SettledAt        pgtype.Timestamptz    `json:"settled_at"`
 }
 
 type DelegationGrant struct {
@@ -1054,68 +1307,106 @@ type GithubConnection struct {
 }
 
 type ObserverAppSpan struct {
-	ID                int64         `json:"id"`
-	OrganizationID    string        `json:"organization_id"`
-	WorkspaceID       string        `json:"workspace_id"`
-	ClientID          string        `json:"client_id"`
-	AppName           string        `json:"app_name"`
-	GrantID           string        `json:"grant_id"`
-	UserID            string        `json:"user_id"`
-	ResourceKind      string        `json:"resource_kind"`
-	ResourceNamespace string        `json:"resource_namespace"`
-	ResourceName      string        `json:"resource_name"`
-	ResourceUid       string        `json:"resource_uid"`
-	TargetID          string        `json:"target_id"`
-	TraceID           []byte        `json:"trace_id"`
-	SpanID            []byte        `json:"span_id"`
-	ParentSpanID      []byte        `json:"parent_span_id"`
-	StartTime         time.Time     `json:"start_time"`
-	EndTime           time.Time     `json:"end_time"`
-	DurationNs        int64         `json:"duration_ns"`
-	Name              string        `json:"name"`
-	SpanClass         string        `json:"span_class"`
-	OperationName     string        `json:"operation_name"`
-	StatusCode        string        `json:"status_code"`
-	ErrorType         string        `json:"error_type"`
-	ErrorMessage      string        `json:"error_message"`
-	Model             string        `json:"model"`
-	ToolName          string        `json:"tool_name"`
-	SessionID         string        `json:"session_id"`
-	InputTokens       pgtype.Int8   `json:"input_tokens"`
-	OutputTokens      pgtype.Int8   `json:"output_tokens"`
-	ReasoningTokens   pgtype.Int8   `json:"reasoning_tokens"`
-	CachedInputTokens pgtype.Int8   `json:"cached_input_tokens"`
-	CachedWriteTokens pgtype.Int8   `json:"cached_write_tokens"`
-	CostUsd           pgtype.Float8 `json:"cost_usd"`
-	IngestedAt        time.Time     `json:"ingested_at"`
-	AgentKind         string        `json:"agent_kind"`
-	TurnID            string        `json:"turn_id"`
-	ToolCallID        string        `json:"tool_call_id"`
-	RunID             pgtype.Int8   `json:"run_id"`
-	SourceOperationID pgtype.Int8   `json:"source_operation_id"`
-	ResultID          pgtype.Int8   `json:"result_id"`
-	Visible           pgtype.Bool   `json:"visible"`
-	Native            bool          `json:"native"`
-	ApiKeyID          string        `json:"api_key_id"`
+	ID                int64              `json:"id"`
+	OrganizationID    string             `json:"organization_id"`
+	WorkspaceID       string             `json:"workspace_id"`
+	ClientID          string             `json:"client_id"`
+	AppName           string             `json:"app_name"`
+	GrantID           string             `json:"grant_id"`
+	UserID            string             `json:"user_id"`
+	ResourceKind      string             `json:"resource_kind"`
+	ResourceNamespace string             `json:"resource_namespace"`
+	ResourceName      string             `json:"resource_name"`
+	ResourceUid       string             `json:"resource_uid"`
+	TargetID          string             `json:"target_id"`
+	TraceID           []byte             `json:"trace_id"`
+	SpanID            []byte             `json:"span_id"`
+	ParentSpanID      []byte             `json:"parent_span_id"`
+	StartTime         time.Time          `json:"start_time"`
+	EndTime           time.Time          `json:"end_time"`
+	DurationNs        int64              `json:"duration_ns"`
+	Name              string             `json:"name"`
+	SpanClass         string             `json:"span_class"`
+	OperationName     string             `json:"operation_name"`
+	StatusCode        string             `json:"status_code"`
+	ErrorType         string             `json:"error_type"`
+	ErrorMessage      string             `json:"error_message"`
+	Model             string             `json:"model"`
+	ToolName          string             `json:"tool_name"`
+	SessionID         string             `json:"session_id"`
+	InputTokens       pgtype.Int8        `json:"input_tokens"`
+	OutputTokens      pgtype.Int8        `json:"output_tokens"`
+	ReasoningTokens   pgtype.Int8        `json:"reasoning_tokens"`
+	CachedInputTokens pgtype.Int8        `json:"cached_input_tokens"`
+	CachedWriteTokens pgtype.Int8        `json:"cached_write_tokens"`
+	CostUsd           pgtype.Float8      `json:"cost_usd"`
+	IngestedAt        time.Time          `json:"ingested_at"`
+	AgentKind         string             `json:"agent_kind"`
+	TurnID            string             `json:"turn_id"`
+	ToolCallID        string             `json:"tool_call_id"`
+	RunID             pgtype.Int8        `json:"run_id"`
+	SourceOperationID pgtype.Int8        `json:"source_operation_id"`
+	ResultID          pgtype.Int8        `json:"result_id"`
+	Visible           pgtype.Bool        `json:"visible"`
+	Native            bool               `json:"native"`
+	ApiKeyID          string             `json:"api_key_id"`
+	InstallationID    pgtype.UUID        `json:"installation_id"`
+	DetailExpiresAt   pgtype.Timestamptz `json:"detail_expires_at"`
 }
 
 type ObserverGuardrailEvent struct {
-	ID             string    `json:"id"`
-	OrganizationID string    `json:"organization_id"`
-	WorkspaceID    string    `json:"workspace_id"`
-	OccurredAt     time.Time `json:"occurred_at"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	SandboxName    string    `json:"sandbox_name"`
-	AgentName      string    `json:"agent_name"`
-	ClientID       string    `json:"client_id"`
-	SessionID      string    `json:"session_id"`
-	Model          string    `json:"model"`
-	TraceID        []byte    `json:"trace_id"`
-	SpanID         []byte    `json:"span_id"`
-	Revision       string    `json:"revision"`
-	Phase          string    `json:"phase"`
-	Action         string    `json:"action"`
-	Evaluation     []byte    `json:"evaluation"`
+	ID              string             `json:"id"`
+	OrganizationID  string             `json:"organization_id"`
+	WorkspaceID     string             `json:"workspace_id"`
+	OccurredAt      time.Time          `json:"occurred_at"`
+	ExpiresAt       time.Time          `json:"expires_at"`
+	SandboxName     string             `json:"sandbox_name"`
+	AgentName       string             `json:"agent_name"`
+	ClientID        string             `json:"client_id"`
+	SessionID       string             `json:"session_id"`
+	Model           string             `json:"model"`
+	TraceID         []byte             `json:"trace_id"`
+	SpanID          []byte             `json:"span_id"`
+	Revision        string             `json:"revision"`
+	Phase           string             `json:"phase"`
+	Action          string             `json:"action"`
+	Evaluation      []byte             `json:"evaluation"`
+	InstallationID  pgtype.UUID        `json:"installation_id"`
+	DetailExpiresAt pgtype.Timestamptz `json:"detail_expires_at"`
+}
+
+type OrganizationRemoval struct {
+	OrganizationID string             `json:"organization_id"`
+	RequestedBy    string             `json:"requested_by"`
+	RequestedAt    time.Time          `json:"requested_at"`
+	Evidence       []byte             `json:"evidence"`
+	Problem        string             `json:"problem"`
+	CompletedAt    pgtype.Timestamptz `json:"completed_at"`
+}
+
+type ProviderAuthorization struct {
+	ID               uuid.UUID          `json:"id"`
+	StateSha256      []byte             `json:"state_sha256"`
+	OrganizationID   string             `json:"organization_id"`
+	WorkspaceID      string             `json:"workspace_id"`
+	InstallationID   pgtype.UUID        `json:"installation_id"`
+	ActorID          string             `json:"actor_id"`
+	BrowserSessionID string             `json:"browser_session_id"`
+	ResourceName     string             `json:"resource_name"`
+	Intent           []byte             `json:"intent"`
+	Request          []byte             `json:"request"`
+	AnsweredAt       pgtype.Timestamptz `json:"answered_at"`
+	ExpiresAt        time.Time          `json:"expires_at"`
+}
+
+type RecipientKey struct {
+	ID             string             `json:"id"`
+	InstallationID uuid.UUID          `json:"installation_id"`
+	PublicKey      []byte             `json:"public_key"`
+	ProvenAt       time.Time          `json:"proven_at"`
+	ApprovedAt     pgtype.Timestamptz `json:"approved_at"`
+	ApprovedBy     pgtype.Text        `json:"approved_by"`
+	RetiredAt      pgtype.Timestamptz `json:"retired_at"`
 }
 
 type RoleScope struct {
@@ -1129,15 +1420,61 @@ type RoleScope struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
+type WorkflowResultReceipt struct {
+	InstallationID uuid.UUID `json:"installation_id"`
+	RunUid         string    `json:"run_uid"`
+	Digest         []byte    `json:"digest"`
+	Outcome        string    `json:"outcome"`
+}
+
+type WorkflowRun struct {
+	InstallationID    uuid.UUID   `json:"installation_id"`
+	RunUid            string      `json:"run_uid"`
+	WorkspaceID       string      `json:"workspace_id"`
+	TenantNamespace   string      `json:"tenant_namespace"`
+	AgentName         string      `json:"agent_name"`
+	WorkflowName      string      `json:"workflow_name"`
+	RunName           string      `json:"run_name"`
+	ScheduleUid       string      `json:"schedule_uid"`
+	DeliveryStatus    pgtype.Text `json:"delivery_status"`
+	Detail            []byte      `json:"detail"`
+	Delivery          []byte      `json:"delivery"`
+	CreatedAt         time.Time   `json:"created_at"`
+	ObservedAt        time.Time   `json:"observed_at"`
+	CancelRequestedBy pgtype.Text `json:"cancel_requested_by"`
+	DeleteRequested   bool        `json:"delete_requested"`
+}
+
+type WorkflowSchedule struct {
+	ID                  uuid.UUID          `json:"id"`
+	OrganizationID      string             `json:"organization_id"`
+	WorkspaceID         string             `json:"workspace_id"`
+	InstallationID      uuid.UUID          `json:"installation_id"`
+	AgentName           string             `json:"agent_name"`
+	WorkflowName        string             `json:"workflow_name"`
+	Name                string             `json:"name"`
+	KubernetesUid       string             `json:"kubernetes_uid"`
+	Observation         []byte             `json:"observation"`
+	ObservedAt          time.Time          `json:"observed_at"`
+	Restriction         string             `json:"restriction"`
+	RestrictionSequence int64              `json:"restriction_sequence"`
+	RestrictedBy        string             `json:"restricted_by"`
+	RestrictedAt        pgtype.Timestamptz `json:"restricted_at"`
+	DeletedAt           pgtype.Timestamptz `json:"deleted_at"`
+}
+
 type Workspace struct {
 	ID                  string             `json:"id"`
 	OrganizationID      string             `json:"organization_id"`
 	Name                string             `json:"name"`
 	Slug                string             `json:"slug"`
 	Namespace           string             `json:"namespace"`
+	InstallationID      pgtype.UUID        `json:"installation_id"`
+	WorkerUid           pgtype.Text        `json:"worker_uid"`
 	Type                WorkspaceType      `json:"type"`
 	State               WorkspaceState     `json:"state"`
 	ProvisioningAttempt int64              `json:"provisioning_attempt"`
+	InheritanceRevision int64              `json:"inheritance_revision"`
 	FailureReason       pgtype.Text        `json:"failure_reason"`
 	DeletedAt           pgtype.Timestamptz `json:"deleted_at"`
 	CreatedAt           pgtype.Timestamptz `json:"created_at"`
@@ -1154,4 +1491,14 @@ type WorkspaceChatPreference struct {
 	CreatedAt           pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
 	GroupBy             ChatSessionGroupBy `json:"group_by"`
+}
+
+type WorkspaceRemoval struct {
+	WorkspaceID    string      `json:"workspace_id"`
+	InstallationID pgtype.UUID `json:"installation_id"`
+	Namespace      string      `json:"namespace"`
+	Uid            string      `json:"uid"`
+	Evidence       []byte      `json:"evidence"`
+	Phase          string      `json:"phase"`
+	Problem        string      `json:"problem"`
 }

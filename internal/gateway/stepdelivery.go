@@ -23,6 +23,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/runtime"
 	"github.com/accuknox/agentz/internal/steps"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -55,6 +56,9 @@ func (s *Service) receiveChatSteps(ctx context.Context, target stepTarget, finis
 	if len(finished) == 0 {
 		return []string{}, nil
 	}
+	if s.worker != nil {
+		return s.receiveLocalSteps(ctx, target, finished, *message, *call)
+	}
 	// A queued handoff may have released the run before this call took
 	// its results back. Keep reconciling until the receipt is durable.
 	if err := s.activateSteps(ctx, target.run); err != nil {
@@ -63,7 +67,7 @@ func (s *Service) receiveChatSteps(ctx context.Context, target stepTarget, finis
 	notified, err := s.db.queries.GatewayReceiveSteps(ctx, gatewaydb.GatewayReceiveStepsParams{
 		RunUid:    string(target.run.UID),
 		StepIds:   finished,
-		InputID:   target.input,
+		InputID:   target.input.ID,
 		MessageID: *message,
 		CallID:    *call,
 	})
@@ -86,7 +90,11 @@ func (s *Service) runStepDelivery(ctx context.Context) {
 		case <-ticker.C:
 		}
 		var runs agentzv1alpha1.StepRunList
-		err := s.kube.cache.List(ctx, &runs, ctrlclient.MatchingFields{activeChatIndex: "*"})
+		reader := s.kube.cache
+		if s.worker != nil {
+			reader = s.worker.runs
+		}
+		err := reader.List(ctx, &runs, ctrlclient.MatchingFields{runtime.ActiveChatIndex: "*"})
 		if err != nil {
 			slog.ErrorContext(ctx, "list step runs", "error", err)
 			continue
@@ -111,6 +119,9 @@ func (s *Service) runStepDelivery(ctx context.Context) {
 }
 
 func (s *Service) deliverSteps(ctx context.Context, run *agentzv1alpha1.StepRun) error {
+	if s.worker != nil {
+		return s.deliverLocalSteps(ctx, run)
+	}
 	batches, pods, err := steps.List(ctx, s.kube.cache, run)
 	if err != nil {
 		return err
@@ -358,33 +369,19 @@ func (s *Service) confirmReceipts(ctx context.Context, run *agentzv1alpha1.StepR
 	if err != nil {
 		return nil, err
 	}
-	settled, err := inputworkflow.SessionSettled(ctx, client, agent, session)
-	if errors.Is(err, inputworkflow.ErrSessionNotFound) {
-		settled, err = true, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	for call, ids := range calls {
-		received, done, err := toolReceipt(ctx, client, agent, session, call.message, call.id)
-		if err != nil {
-			return nil, err
-		}
-		if !done && !settled {
-			continue
-		}
+	err = confirmToolReceipts(ctx, client, agent, session, calls, func(call toolCall, ids, received []string) error {
 		// SQL ANY(NULL) would leave interrupted calls pending.
 		if received == nil {
 			received = []string{}
 		}
-		err = s.db.queries.GatewaySettleReceipt(ctx, gatewaydb.GatewaySettleReceiptParams{
+		err := s.db.queries.GatewaySettleReceipt(ctx, gatewaydb.GatewaySettleReceiptParams{
 			RunUid:    string(run.UID),
 			MessageID: call.message,
 			CallID:    call.id,
 			Received:  received,
 		})
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, id := range ids {
 			if !slices.Contains(received, id) {
@@ -393,8 +390,32 @@ func (s *Service) confirmReceipts(ctx context.Context, run *agentzv1alpha1.StepR
 			}
 			claims[id] = gatewaydb.ChatStepDeliveryStateReceived
 		}
+		return nil
+	})
+	return claims, err
+}
+
+func confirmToolReceipts(ctx context.Context, client gatewayapi.ClientWithResponsesInterface, agent, session string, calls map[toolCall][]string, settle func(toolCall, []string, []string) error) error {
+	settled, err := inputworkflow.SessionSettled(ctx, client, agent, session)
+	if errors.Is(err, inputworkflow.ErrSessionNotFound) {
+		settled, err = true, nil
 	}
-	return claims, nil
+	if err != nil {
+		return err
+	}
+	for call, ids := range calls {
+		received, done, err := toolReceipt(ctx, client, agent, session, call.message, call.id)
+		if err != nil {
+			return err
+		}
+		if !done && !settled {
+			continue
+		}
+		if err := settle(call, ids, received); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // toolReceipt reads the steps a tool call recorded as returned to the model.
@@ -476,7 +497,11 @@ func (s *Service) stepResults(ctx context.Context, namespace string, input uuid.
 		return nil, err
 	}
 	summary, _ := steps.Summary(claim.StepIds, status.Steps)
-	content := queuedContent{StepIDs: claim.StepIds}
+	return stepResultContent(claim.StepIds, summary)
+}
+
+func stepResultContent(ids []string, summary string) ([]byte, error) {
+	content := queuedContent{StepIDs: ids}
 	content.Text = strings.TrimSpace(stepResultsInstruction) + "\n\n" + summary
 	return json.Marshal(content)
 }

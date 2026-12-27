@@ -153,6 +153,11 @@ type SandboxStatus struct {
 	// +optional
 	InferenceReady bool `json:"inferenceReady,omitempty"`
 
+	// GuardrailRevision is the effective guardrail configuration the model
+	// gateway last accepted for this Sandbox.
+	// +optional
+	GuardrailRevision string `json:"guardrailRevision,omitempty"`
+
 	// PackageCount is the number of nix packages configured.
 	PackageCount int `json:"packageCount"`
 

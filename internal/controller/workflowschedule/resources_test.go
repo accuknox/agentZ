@@ -3,12 +3,15 @@ package workflowschedule
 import (
 	"slices"
 	"testing"
+	"time"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -71,5 +74,21 @@ func TestScheduleSkipsMissedSlots(t *testing.T) {
 	}
 	if deadline := job.Spec.StartingDeadlineSeconds; deadline == nil || *deadline > 60 {
 		t.Fatalf("starting deadline = %v, want at most a minute", deadline)
+	}
+}
+
+func TestAbandonedScheduleIsCollected(t *testing.T) {
+	r, schedule := newSchedule("0 0 * * *")
+	schedule.Annotations = map[string]string{"agentz.accuknox.com/stage": "operation.digest"}
+	schedule.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+	if err := r.Create(t.Context(), schedule); err != nil {
+		t.Fatal(err)
+	}
+	key := client.ObjectKeyFromObject(schedule)
+	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(t.Context(), key, schedule); !apierrors.IsNotFound(err) {
+		t.Fatalf("get abandoned schedule = %v, want not found", err)
 	}
 }

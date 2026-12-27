@@ -31,6 +31,9 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/net/http/httpguts"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
@@ -43,12 +46,13 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/link"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
-
-var errDelegationLookup = errors.New("delegation lookup failed")
 
 // Empty grants have no upstream routes or MCP session state. The SDK still
 // handles initialization, empty discovery, and rejected execution requests.
@@ -185,9 +189,22 @@ func (s *Service) GetDelegationCatalog(w http.ResponseWriter, r *http.Request, p
 	}
 	claims := auth.claims
 	includeUnavailable := ptr.Deref(params.IncludeUnavailable, false)
+	if params.RefreshGrantId != nil || params.ClientId != nil {
+		if params.RefreshGrantId == nil || params.ClientId == nil || includeUnavailable {
+			apiutil.WriteError(w, r, apiutil.BadRequest("Specify a grant and client for renewal.", nil))
+			return
+		}
+		catalog, apiErr := s.copilotRefreshCatalog(r.Context(), claims, *params.ClientId, *params.RefreshGrantId)
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+		apiutil.WriteJSON(w, http.StatusOK, catalog)
+		return
+	}
 	catalog, err := s.delegationCatalog(r.Context(), claims.UserID, claims.OrganizationID, claims.WorkspaceID, includeUnavailable)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		apiutil.WriteError(w, r, clusterCallError(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, catalog)
@@ -216,6 +233,63 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 		return catalog, err
 	}
 	selectedScope := authorization.Scope{OrganizationID: organizationID, WorkspaceID: workspaceID}
+	query := &pb.DelegationQuery{
+		Workspace:          &pb.WorkspaceRef{OrganizationId: organizationID, WorkspaceId: workspaceID},
+		Inference:          effective.CanDelegate(selectedScope, gatewaydb.PermissionResourceInferenceProvider),
+		Mcp:                effective.CanDelegate(selectedScope, gatewaydb.PermissionResourceMcpConnection),
+		IncludeUnavailable: includeUnavailable,
+	}
+	if !workspace.InstallationID.Valid {
+		return s.localCatalog(ctx, query)
+	}
+	query.Workspace = workerWorkspaceRef(workspace)
+	if s.clusters == nil {
+		return catalog, status.Error(codes.Unavailable, "Delegation catalog unavailable")
+	}
+	client := pb.NewDelegationsClient(s.clusters.Conn(workspace.InstallationID.Bytes))
+	stream, err := client.Catalog(ctx, query)
+	if err != nil {
+		return catalog, err
+	}
+	var data bytes.Buffer
+	for {
+		part, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return catalog, err
+		}
+		if data.Len()+len(part.CatalogJson) > 32<<20 {
+			return catalog, errors.New("delegation catalog too large")
+		}
+		data.Write(part.CatalogJson)
+	}
+	if err := json.Unmarshal(data.Bytes(), &catalog); err != nil {
+		return catalog, err
+	}
+	if !includeUnavailable && slices.ContainsFunc(catalog.Models, claudeSubscriptionModel) {
+		allowed, err := s.claudeSubscriptionAllowed(ctx, organizationID)
+		if err != nil {
+			return catalog, err
+		}
+		if !allowed {
+			catalog.Models = slices.DeleteFunc(catalog.Models, claudeSubscriptionModel)
+		}
+	}
+	return catalog, nil
+}
+
+func claudeSubscriptionModel(model gatewayapi.DelegationModel) bool {
+	return ptr.Deref(model.ProviderKind, "") == gatewayapi.InferenceProviderKindClaudeSubscription
+}
+
+func (s *Service) localCatalog(ctx context.Context, query *pb.DelegationQuery) (gatewayapi.DelegationCatalog, error) {
+	catalog := gatewayapi.DelegationCatalog{
+		Models: []gatewayapi.DelegationModel{},
+		Mcp:    []gatewayapi.DelegationMCP{},
+	}
+	workspaceID, organizationID, includeUnavailable := query.Workspace.WorkspaceId, query.Workspace.OrganizationId, query.IncludeUnavailable
 	workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
 	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
 	reader := scope.Snapshot(s.kube.client)
@@ -225,7 +299,7 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 		if namespace == organizationNamespace {
 			resourceScope = agentzv1alpha1.ResourceScopeOrganisation
 		}
-		if effective.CanDelegate(selectedScope, gatewaydb.PermissionResourceInferenceProvider) {
+		if query.Inference {
 			providers := &agentzv1alpha1.InferenceProviderList{}
 			err := s.kube.client.List(ctx, providers, ctrlclient.InNamespace(namespace))
 			if err != nil {
@@ -233,7 +307,7 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 			}
 			for _, provider := range providers.Items {
 				unavailable := !includeUnavailable && provider.Status.State != agentzv1alpha1.InferenceProviderStateReady
-				if !provider.DeletionTimestamp.IsZero() || unavailable {
+				if !configuration.Live(&provider) || unavailable {
 					continue
 				}
 				_, err := scope.SelectedNamespace(ctx, reader, workspaceNamespace, scope.Selection{
@@ -261,7 +335,8 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 					compatibility := delegatedModelCompatibility(provider.Spec, model)
 					metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
 					catalog.Models = append(catalog.Models, gatewayapi.DelegationModel{
-						Id:                  delegationModelID(workspaceID, provider.UID, model.ID),
+						Owner:               delegationCatalogOwner(query.Workspace, &provider),
+						Id:                  delegationModelID(workspaceID, delegationOwner(query.Workspace, &provider), model.ID),
 						WorkspaceId:         workspaceID,
 						Scope:               gatewayapi.ResourceScope(resourceScope),
 						Provider:            provider.Name,
@@ -275,7 +350,7 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 				}
 			}
 		}
-		if !effective.CanDelegate(selectedScope, gatewaydb.PermissionResourceMcpConnection) {
+		if !query.Mcp {
 			continue
 		}
 		connections := &agentzv1alpha1.MCPConnectionList{}
@@ -287,7 +362,7 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 			probe := meta.FindStatusCondition(connection.Status.Conditions, mcp.ConditionProbeHealthy)
 			currentCatalog := probe != nil && probe.ObservedGeneration == connection.Generation
 			unavailable := !includeUnavailable && (!connection.Status.ToolCatalogReady || !currentCatalog)
-			unusableConnection := !connection.DeletionTimestamp.IsZero() ||
+			unusableConnection := !configuration.Live(&connection) ||
 				connection.Spec.Endpoint.InsecureSkipVerify || unavailable
 			if unusableConnection {
 				continue
@@ -309,7 +384,8 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 				tools = append(tools, tool.Name)
 			}
 			catalog.Mcp = append(catalog.Mcp, gatewayapi.DelegationMCP{
-				Id:          delegationMCPID(workspaceID, connection.UID),
+				Owner:       delegationCatalogOwner(query.Workspace, &connection),
+				Id:          delegationMCPID(workspaceID, delegationOwner(query.Workspace, &connection)),
 				WorkspaceId: workspaceID,
 				Scope:       gatewayapi.ResourceScope(resourceScope),
 				Connection:  connection.Name,
@@ -320,6 +396,23 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 		}
 	}
 	return catalog, nil
+}
+
+func delegationCatalogOwner(ref *pb.WorkspaceRef, obj ctrlclient.Object) *gatewayapi.DelegationOwner {
+	if ref.GetInstallationId() == "" {
+		return nil
+	}
+	return &gatewayapi.DelegationOwner{
+		Uid:        string(obj.GetUID()),
+		Generation: obj.GetGeneration(),
+	}
+}
+
+func delegationOwner(ref *pb.WorkspaceRef, obj ctrlclient.Object) types.UID {
+	if ref.GetInstallationId() == "" {
+		return obj.GetUID()
+	}
+	return types.UID(fmt.Sprintf("%s/%s/%s/%d", ref.InstallationId, ref.Uid, obj.GetUID(), obj.GetGeneration()))
 }
 
 // delegationTargetID binds a delegated target to one incarnation of its owner
@@ -340,107 +433,19 @@ func delegationMCPID(workspaceID string, uid types.UID) string {
 // delegationResources keeps the same owner objects, by selected ID, through
 // validation and projection.
 type delegationResources struct {
+	access    *pb.DelegationAccess
 	reader    ctrlclient.Reader
 	providers map[string]*agentzv1alpha1.InferenceProvider
 	mcp       map[string]*agentzv1alpha1.MCPConnection
 }
 
-func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.DelegationGrant, selection gatewayapi.DelegationCatalog) (*delegationResources, error) {
-	agent, agentErr := s.db.queries.GatewayGetDelegationAgent(ctx, grant.ClientID)
-	if agentErr != nil && !errors.Is(agentErr, pgx.ErrNoRows) {
-		return nil, errors.Join(errDelegationLookup, agentErr)
-	}
-	registered := agentErr == nil
-	empty := len(selection.Models) == 0 && len(selection.Mcp) == 0
-	if empty && !registered {
-		return &delegationResources{}, nil
-	}
-	organizationID := grant.OrganizationID.String
-	if registered {
-		organizationID = agent.OrganizationID
-	}
-	effective, err := authorization.New(s.db.queries).Resolve(ctx, authorization.Subject{
-		UserID:         grant.UserID,
-		OrganizationID: organizationID,
-	})
-	if err != nil {
-		return nil, errors.Join(errDelegationLookup, err)
-	}
-	workspaces := map[string]bool{}
-	if registered {
-		workspaces[agent.WorkspaceID] = true
-	}
-	allowed := func(workspaceID string, resource gatewaydb.PermissionResource) (bool, error) {
-		scope := authorization.Scope{OrganizationID: organizationID, WorkspaceID: workspaceID}
-		if !effective.CanDelegate(scope, resource) {
-			return false, nil
-		}
-		if !workspaces[workspaceID] {
-			workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
-				ID:             workspaceID,
-				OrganizationID: grant.OrganizationID.String,
-			})
-			if err != nil {
-				if errors.Is(err, pgx.ErrNoRows) {
-					return false, err
-				}
-				return false, errors.Join(errDelegationLookup, err)
-			}
-			if workspace.DeletedAt.Valid || workspace.State != gatewaydb.WorkspaceStateReady {
-				return false, errors.New("workspace is unavailable")
-			}
-			workspaces[workspaceID] = true
-		}
-		return true, nil
-	}
-	return s.resolveSelection(ctx, grant, selection, agent, registered, allowed)
-}
-
-func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.DelegationGrant, selection gatewayapi.DelegationCatalog, agent gatewaydb.GatewayGetDelegationAgentRow, registered bool, allowed func(string, gatewaydb.PermissionResource) (bool, error)) (*delegationResources, error) {
-	empty := len(selection.Models) == 0 && len(selection.Mcp) == 0
-	if registered {
-		if !agent.WorkspaceReady {
-			return nil, errors.New("external agent workspace is unavailable")
-		}
-		delegate, err := allowed(agent.WorkspaceID, gatewaydb.PermissionResourceInferenceProvider)
-		if err != nil {
-			return nil, err
-		}
-		if !delegate {
-			delegate, err = allowed(agent.WorkspaceID, gatewaydb.PermissionResourceMcpConnection)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if agent.UserID != grant.UserID || !delegate {
-			return nil, errors.New("external agent access is no longer allowed")
-		}
-		if !empty && grant.OrganizationID.String != agent.OrganizationID {
-			return nil, errors.New("external agent organization does not match")
-		}
-		for _, model := range selection.Models {
-			if model.WorkspaceId != agent.WorkspaceID {
-				return nil, errors.New("external agent model belongs to another workspace")
-			}
-		}
-		for _, connection := range selection.Mcp {
-			if connection.WorkspaceId != agent.WorkspaceID {
-				return nil, errors.New("external agent MCP connection belongs to another workspace")
-			}
-		}
-	}
-	if empty {
-		return &delegationResources{}, nil
-	}
+func (s *Service) localSelection(ctx context.Context, selection gatewayapi.DelegationCatalog, a *pb.DelegationAccess, refs map[string]*pb.WorkspaceRef) (*delegationResources, error) {
+	kind := gatewaydb.ExternalAgentKind(a.AgentKind)
 	reader := scope.Snapshot(s.kube.authorityReader())
 	// Health affects execution, not consent. Recheck ownership and permissions
 	// without coupling a healthy target to another target's catalog probe.
-	selectedKey := func(workspaceID string, resourceScope gatewayapi.ResourceScope, name string, kind agentzv1alpha1.OrganizationResourceKind, resource gatewaydb.PermissionResource) (ctrlclient.ObjectKey, error) {
-		ok, err := allowed(workspaceID, resource)
-		if err != nil {
-			return ctrlclient.ObjectKey{}, err
-		}
-		if !ok {
+	selectedKey := func(workspaceID string, resourceScope gatewayapi.ResourceScope, name string, kind agentzv1alpha1.OrganizationResourceKind) (ctrlclient.ObjectKey, error) {
+		if refs[workspaceID] == nil {
 			return ctrlclient.ObjectKey{}, errors.New("resource delegation is no longer allowed")
 		}
 		workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
@@ -452,6 +457,7 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 		return ctrlclient.ObjectKey{Namespace: namespace, Name: name}, err
 	}
 	resources := &delegationResources{
+		access:    a,
 		reader:    reader,
 		providers: make(map[string]*agentzv1alpha1.InferenceProvider, len(selection.Models)),
 		mcp:       make(map[string]*agentzv1alpha1.MCPConnection, len(selection.Mcp)),
@@ -460,7 +466,7 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 	for _, model := range selection.Models {
 		key, err := selectedKey(
 			model.WorkspaceId, model.Scope, model.Provider,
-			agentzv1alpha1.OrganizationResourceKindInferenceProvider, gatewaydb.PermissionResourceInferenceProvider,
+			agentzv1alpha1.OrganizationResourceKindInferenceProvider,
 		)
 		if err != nil {
 			return nil, err
@@ -472,9 +478,9 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 				return nil, err
 			}
 			if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-				isClaude := agent.Kind == gatewaydb.ExternalAgentKindClaude ||
-					agent.Kind == gatewaydb.ExternalAgentKindClaudeDesktop
-				if !registered || !isClaude {
+				isClaude := kind == gatewaydb.ExternalAgentKindClaude ||
+					kind == gatewaydb.ExternalAgentKindClaudeDesktop
+				if !isClaude {
 					return nil, errors.New("claude subscriptions require an external Claude Code or Desktop agent")
 				}
 				err := inference.AuthorizeClaudeSubscription(ctx, reader, provider.Namespace)
@@ -484,11 +490,16 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 			}
 			providers[key] = provider
 		}
+		if refs[model.WorkspaceId].InstallationId != "" && provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription && !claudeSubscriptionModel(model) {
+			return nil, errors.New("approved selection is missing the Claude subscription")
+		}
 		currentModel := slices.ContainsFunc(provider.Spec.Models, func(current agentzv1alpha1.InferenceModel) bool {
 			return current.ID == model.Model
 		})
-		changed := model.Id != delegationModelID(model.WorkspaceId, provider.UID, model.Model) || !currentModel
-		if !provider.DeletionTimestamp.IsZero() || changed {
+		changed := model.Id != delegationModelID(
+			model.WorkspaceId, delegationOwner(refs[model.WorkspaceId], provider), model.Model,
+		) || !currentModel
+		if !configuration.Live(provider) || changed {
 			return nil, errors.New("model delegation is no longer allowed")
 		}
 		if err := inference.ValidateDelegatedTarget(provider, model.Model); err != nil {
@@ -499,7 +510,7 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 	for _, selected := range selection.Mcp {
 		key, err := selectedKey(
 			selected.WorkspaceId, selected.Scope, selected.Connection,
-			agentzv1alpha1.OrganizationResourceKindMCPConnection, gatewaydb.PermissionResourceMcpConnection,
+			agentzv1alpha1.OrganizationResourceKindMCPConnection,
 		)
 		if err != nil {
 			return nil, err
@@ -515,7 +526,7 @@ func (s *Service) resolveSelection(ctx context.Context, grant gatewaydb.Delegati
 		if !target.Secure || connection.Spec.Endpoint.InsecureSkipVerify {
 			return nil, errors.New("delegated MCP requires verified upstream TLS")
 		}
-		if !connection.DeletionTimestamp.IsZero() || selected.Id != delegationMCPID(selected.WorkspaceId, connection.UID) {
+		if !configuration.Live(connection) || selected.Id != delegationMCPID(selected.WorkspaceId, delegationOwner(refs[selected.WorkspaceId], connection)) {
 			return nil, errors.New("MCP delegation is no longer allowed")
 		}
 		resources.mcp[selected.Id] = connection
@@ -592,9 +603,11 @@ type delegatedGzipReader struct {
 	gzip.Reader
 }
 
-var delegatedGzipReaders = sync.Pool{New: func() any {
-	return &delegatedGzipReader{input: bufio.NewReader(nil)}
-}}
+var delegatedGzipReaders = sync.Pool{
+	New: func() any {
+		return &delegatedGzipReader{input: bufio.NewReader(nil)}
+	},
+}
 
 // Limit both the received body and the decoded body before validation.
 func readDelegatedBody(body io.Reader, length, limit int64, compressed bool) ([]byte, error) {
@@ -673,7 +686,7 @@ func (s *Service) inferenceTarget(namespace string) *url.URL {
 
 func delegationUnavailable(err error) bool {
 	var networkError net.Error
-	return errors.Is(err, errDelegationLookup) || errors.As(err, &networkError) ||
+	return errors.As(err, &networkError) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 		apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) ||
 		apierrors.IsTooManyRequests(err) || apierrors.IsInternalError(err)
@@ -862,14 +875,15 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	if slices.Contains(claimedScopes, "offline_access") {
 		sessionID = ""
 	}
-	row, err := s.db.queries.GatewayGetDelegationGrant(r.Context(), gatewaydb.GatewayGetDelegationGrantParams{
+	params := gatewaydb.GatewayGetDelegationGrantParams{
 		SessionID: sessionID,
 		KeyHash:   keyHash,
 		ID:        claims.GrantID,
 		ClientID:  claims.ClientID,
 		UserID:    claims.Subject,
 		Origin:    r.Header.Get("Origin"),
-	})
+	}
+	row, err := s.db.queries.GatewayGetDelegationGrant(r.Context(), params)
 	if err != nil {
 		deny(err, !errors.Is(err, pgx.ErrNoRows))
 		return
@@ -883,25 +897,6 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	grant := row.DelegationGrant
-	agent := gatewaydb.GatewayGetDelegationAgentRow{
-		OrganizationID: row.AgentOrganizationID.String,
-		WorkspaceID:    row.WorkspaceID.String,
-		UserID:         row.AgentUserID.String,
-		Kind:           row.Kind.ExternalAgentKind,
-		WorkspaceReady: row.WorkspaceReady,
-	}
-	resolve := func(selection gatewayapi.DelegationCatalog) (*delegationResources, error) {
-		valid := row.WorkspaceID.Valid
-		return s.resolveSelection(r.Context(), grant, selection, agent, valid, func(id string, resource gatewaydb.PermissionResource) (bool, error) {
-			switch resource {
-			case gatewaydb.PermissionResourceInferenceProvider:
-				return id != "" && slices.Contains(row.InferenceWorkspaces, id), nil
-			case gatewaydb.PermissionResourceMcpConnection:
-				return id != "" && slices.Contains(row.McpWorkspaces, id), nil
-			}
-			return false, nil
-		})
-	}
 	selection := gatewayapi.DelegationCatalog{}
 	if err := json.Unmarshal(grant.Selection, &selection); err != nil {
 		deny(err, true)
@@ -917,148 +912,64 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "The gateway resource was not granted.")
 		return
 	}
+	access, err := delegationAccess(row, selection)
+	if err != nil {
+		deny(err, false)
+		return
+	}
 	if r.URL.Path == "/api/inference/v1/traces" {
-		resources, err := resolve(gatewayapi.DelegationCatalog{Models: selection.Models})
-		if err != nil {
-			deny(err, false)
-			return
-		}
-		s.ingestCopilot(w, r, grant, selection.Models, resources.providers)
-		return
-	}
-	if r.URL.Path == "/api/inference/v1/models" || r.URL.Path == "/api/inference/v1/catalog" {
-		resources, err := resolve(gatewayapi.DelegationCatalog{Models: selection.Models})
-		if err != nil {
-			deny(err, false)
-			return
-		}
-		if r.URL.Path == "/api/inference/v1/catalog" {
-			for i := range selection.Models {
-				selected := &selection.Models[i]
-				provider := resources.providers[selected.Id]
-				for _, model := range provider.Spec.Models {
-					if model.ID == selected.Model {
-						compatibility := delegatedModelCompatibility(provider.Spec, model)
-						selected.ApiCompatibility = &compatibility
-						metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
-						selected.ModelInfo = &metadata
-						break
-					}
-				}
+		var providers map[string]*agentzv1alpha1.InferenceProvider
+		if len(access.Workspaces) == 0 || access.Workspaces[0].InstallationId == "" {
+			resolved, err := s.grantedResources(r.Context(), access, gatewayapi.DelegationCatalog{Models: selection.Models})
+			if err != nil {
+				deny(err, false)
+				return
 			}
-			selection.Mcp = []gatewayapi.DelegationMCP{}
-			apiutil.WriteJSON(w, http.StatusOK, selection)
-			return
+			providers = resolved.providers
 		}
-		models := openAIModels{Object: "list", Data: []openAIModel{}}
-		for _, selected := range selection.Models {
-			provider := resources.providers[selected.Id]
-			index := slices.IndexFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
-				return model.ID == selected.Model
-			})
-			model := provider.Spec.Models[index]
-			models.Data = append(models.Data, openAIModel{
-				ID:                 selected.Id,
-				Object:             "model",
-				Created:            grant.CreatedAt.Time.Unix(),
-				OwnedBy:            selected.Provider,
-				SupportedEndpoints: inference.ProviderOperations(provider.Spec),
-				StreamingOnly:      provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
-				PreferredEndpoints: inference.PreferredEndpoints(provider.Spec, model),
-			})
-		}
-		apiutil.WriteJSON(w, http.StatusOK, models)
+		s.ingestCopilot(w, r, row, selection.Models, providers)
 		return
 	}
-	var resources *delegationResources
-	if mcpRequest {
-		var err error
-		resources, err = resolve(gatewayapi.DelegationCatalog{Mcp: selection.Mcp})
-		if err != nil {
-			deny(err, false)
-			return
-		}
+	call := &pb.DelegatedCall{
+		Access:    access,
+		Operation: string(operation),
+		Length:    int64(len(body)),
 	}
-	selectionHash := fmt.Sprintf("%x", sha256.Sum256(grant.Selection))
-	claudeSubscription := false
+	open := &pb.InteractiveOpen{Service: &pb.InteractiveOpen_Delegated{Delegated: call}}
+	targets := gatewayapi.DelegationCatalog{}
 	initializingMCP := false
-	path := "/delegations/" + claims.GrantID + "/mcp"
-	query, delegatedTarget := "", ""
-	target := s.delegation.target
-	transport := s.delegation.transport
-	if !mcpRequest {
-		upgrade := r.ContentLength == 0 && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") &&
-			httpguts.HeaderValuesContainsToken(r.Header["Connection"], "Upgrade")
+	catalog := operation == inference.Models || operation == "/catalog"
+	var input *inference.DelegatedRequest
+	if catalog {
+		targets.Models = selection.Models
+	} else if !mcpRequest {
+		upgrade := r.ContentLength == 0 && strings.EqualFold(
+			r.Header.Get("Upgrade"), "websocket",
+		) && httpguts.HeaderValuesContainsToken(r.Header["Connection"], "Upgrade")
 		if operation == inference.Realtime && !upgrade {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", "Open Realtime with a WebSocket upgrade and no body.")
 			return
 		}
-		input, err := inference.ValidateDelegated(endpoint, r.URL.Query(), r.Header.Get("Content-Type"), body)
+		input, err = inference.ValidateDelegated(endpoint, r.URL.Query(), r.Header.Get("Content-Type"), body)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
 		}
-		index := slices.IndexFunc(selection.Models, func(selected gatewayapi.DelegationModel) bool {
-			return selected.Id == input.Model
-		})
+		index := slices.IndexFunc(selection.Models, func(m gatewayapi.DelegationModel) bool { return m.Id == input.Model })
 		if index < 0 {
 			s.delegationError(w, r, http.StatusNotFound, "model_not_found", "The requested model is not available.")
 			return
 		}
-		selected := selection.Models[index]
-		delegatedTarget = url.QueryEscape(selected.Id)
-		resources, err := resolve(gatewayapi.DelegationCatalog{Models: []gatewayapi.DelegationModel{selected}})
-		if err != nil {
-			deny(err, false)
-			return
-		}
-		provider := resources.providers[selected.Id]
-		claudeSubscription = provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription
-		err = input.ValidateProvider(provider.Spec)
-		if err != nil {
-			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
-			return
-		}
-		if claudeSubscription && countTokens {
-			body, err = claudeTokenCountBody(body)
-			if err != nil {
-				s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", "Invalid token count request.")
-				return
-			}
-			reserved.reader.Reset(body)
-			r.ContentLength = int64(len(body))
-			r.TransferEncoding = nil
-		}
-		name := fmt.Sprintf("d-%s-model-%d", grant.ID, index)
-		policies := row.Policies
-		app := policies == nil && row.AppPolicies != nil
-		if app {
-			policies = row.AppPolicies
-		}
-		bundle, err := clientGuardrails(r.Context(), resources.reader, grant.OrganizationID.String, selected.WorkspaceId, policies, app)
-		if err == nil {
-			revision := ""
-			if bundle.Guard != nil {
-				revision = bundle.Revision
-			}
-			err = s.delegationReady(r.Context(), selectionHash, provider.Namespace, inference.GatewayName, name, revision)
-		}
-		if err != nil {
-			s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The delegated inference route is not ready.")
-			return
-		}
-		target = s.inferenceTarget(provider.Namespace)
-		if addressed {
-			suffix = endpoint.Path(provider)
-		}
-		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, suffix)
+		targets.Models = selection.Models[index : index+1]
+		call.Index = uint32(index)
+		call.Model = input.Model
+		call.Publisher = endpoint.Publisher
+		call.Sse = r.URL.Query().Get("alt") == "sse"
 		if operation == inference.Realtime {
-			query = url.Values{"model": {input.Model}}.Encode()
-			transport = s.delegation.upgrades
-		}
-		// Gemini streams SSE only when asked, otherwise it streams a JSON array.
-		if operation == inference.StreamGenerateContent && r.URL.Query().Get("alt") == "sse" {
-			query = "alt=sse"
+			open.Upgrade = &pb.WebSocketHandshake{
+				Key:     r.Header.Get("Sec-WebSocket-Key"),
+				Version: r.Header.Get("Sec-WebSocket-Version"),
+			}
 		}
 	}
 	if mcpRequest {
@@ -1103,6 +1014,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			emptyDelegationMCP.ServeHTTP(w, r)
 			return
 		}
+		if len(r.Header.Values("Mcp-Session-Id")) > 1 {
+			s.delegationError(w, r, 400, "invalid_session", "Send a single MCP session ID.")
+			return
+		}
 		if session := r.Header.Get("Mcp-Session-Id"); session != "" {
 			params := gatewaydb.GatewayCheckDelegationMCPSessionParams{
 				ID:      session,
@@ -1118,21 +1033,45 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				return
 			}
 		}
-		var checks errgroup.Group
-		checks.SetLimit(4)
-		checks.Go(func() error {
-			return s.delegationReady(r.Context(), selectionHash, s.cfg.DelegationNamespace, "delegations", "d-"+grant.ID+"-mcp", "")
-		})
-		for index, selected := range selection.Mcp {
-			name := fmt.Sprintf("d-%s-mcp-%d", grant.ID, index)
-			namespace := resources.mcp[selected.Id].Namespace
-			checks.Go(func() error {
-				return s.delegationReady(r.Context(), selectionHash, namespace, mcp.GatewayName, name, "")
-			})
-		}
-		err := checks.Wait()
+		targets.Mcp = selection.Mcp
+		call.Operation = "mcp." + r.Method
+	}
+	// A worker can still have the previous policy while a projection is in flight.
+	checkClaude := len(
+		access.Workspaces,
+	) > 0 && access.Workspaces[0].InstallationId != "" && slices.ContainsFunc(targets.Models, claudeSubscriptionModel)
+	if checkClaude {
+		allowed, err := s.claudeSubscriptionAllowed(r.Context(), grant.OrganizationID.String)
 		if err != nil {
-			s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The delegated MCP route is not ready.")
+			deny(err, true)
+			return
+		}
+		if !allowed {
+			deny(inference.ErrClaudeSubscriptionDisabled, false)
+			return
+		}
+	}
+	if !catalog && r.Method == http.MethodPost && len(r.Header.Values("Idempotency-Key")) != 0 {
+		key := r.Header.Get("Idempotency-Key")
+		if key == "" || len(key) > 255 || len(r.Header.Values("Idempotency-Key")) != 1 {
+			s.delegationError(w, r, 400, "invalid_request", "Send one idempotency key of at most 255 bytes.")
+			return
+		}
+		hash := sha256.Sum256([]byte(key))
+		n, err := s.db.queries.GatewayReserveDelegatedRequest(r.Context(), gatewaydb.GatewayReserveDelegatedRequestParams{
+			GrantID: grant.ID,
+			KeyHash: hash[:],
+		})
+		if err != nil {
+			deny(err, true)
+			return
+		}
+		if n == 0 {
+			w.Header().Set("X-Should-Retry", "false")
+			s.delegationError(
+				w, r, 409, "request_already_submitted",
+				"This request was already submitted. Its outcome may be unknown. It was not sent again.",
+			)
 			return
 		}
 	}
@@ -1142,6 +1081,9 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	deadline := time.Now().Add(10 * time.Minute)
+	if claims.ExpiresAt != nil && claims.ExpiresAt.Before(deadline) {
+		deadline = claims.ExpiresAt.Time
+	}
 	err = controller.SetWriteDeadline(deadline)
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
 		s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The gateway is unavailable.")
@@ -1150,19 +1092,39 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	ctx, cancel := context.WithDeadline(requestContext, deadline)
 	cancelAdmission()
 	defer cancel()
+	if !catalog {
+		go monitorDelegation(ctx, cancel, func(check context.Context) bool {
+			row, err := s.db.queries.GatewayGetDelegationGrant(check, params)
+			if err != nil || !row.SessionActive || !row.KeyActive {
+				return false
+			}
+			if checkClaude {
+				allowed, err := s.claudeSubscriptionAllowed(check, grant.OrganizationID.String)
+				if err != nil || !allowed {
+					return false
+				}
+			}
+			current, err := delegationAccess(row, selection)
+			return err == nil && proto.Equal(
+				access, current,
+			) && slices.Equal(grant.Scopes, row.DelegationGrant.Scopes) && slices.Equal(grant.Resources, row.DelegationGrant.Resources)
+		})
+	}
 	proxy := &httputil.ReverseProxy{
 		BufferPool: &proxyBuffers,
-		Transport:  transport,
+		Transport: &delegatedTransport{
+			service:   s,
+			open:      open,
+			selection: targets,
+			body:      body,
+			input:     input,
+			cancel:    cancel,
+		},
 		Rewrite: func(req *httputil.ProxyRequest) {
-			req.SetURL(target)
-			req.Out.URL.RawQuery = query
-			req.Out.URL.Path = path
-			req.Out.URL.RawPath = ""
-			// Let the transport negotiate and decode compression before inspecting errors.
 			req.Out.Header.Del("Accept-Encoding")
-			if claudeSubscription {
-				configureClaudeSubscriptionRequest(req)
-			}
+			req.Out.Header.Del("Idempotency-Key")
+			req.Out.Header.Del("X-Idempotency-Key")
+			req.Out.Trailer = nil
 			req.Out.Header.Del("Authorization")
 			req.Out.Header.Del("Cookie")
 			req.Out.Header.Del("Origin")
@@ -1192,121 +1154,14 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 					req.Out.Header.Del(key)
 				}
 			}
-			if delegatedTarget != "" {
-				req.Out.Header.Set(inference.DelegatedTargetHeader, delegatedTarget)
-			}
 		},
 		FlushInterval: -1,
 		ModifyResponse: func(response *http.Response) error {
-			for header := range response.Header {
-				if strings.HasPrefix(strings.ToLower(header), "access-control-") {
-					delete(response.Header, header)
-				}
+			if !mcpRequest && !catalog && response.StatusCode >= 200 && response.StatusCode < 300 && response.ContentLength < 0 {
+				// A partial streamed result cannot be retried as an unstarted generation.
+				response.Header.Set("X-Should-Retry", "false")
 			}
-			response.Header.Del("Set-Cookie")
-			// Intermediary compression must not buffer streamed inference or MCP events.
-			response.Header.Set("Cache-Control", "no-store, no-transform")
-			gatewayGuardrail := !mcpRequest && response.Header.Get("X-Agentgateway-Guardrail-Error") == "true"
-			response.Header.Del("X-Agentgateway-Guardrail-Error")
-			failed := response.StatusCode >= http.StatusMultipleChoices
-			chat := operation == inference.ChatCompletions || operation == inference.Responses || operation == inference.Messages
-			mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
-			if !failed && chat && mediaType == "application/json" {
-				// agentgateway forwards a unary provider error envelope with its
-				// success status. Envelopes are small, and larger results pass unread.
-				head, err := io.ReadAll(io.LimitReader(response.Body, providerFailureLimit+1))
-				if err != nil {
-					return err
-				}
-				response.Body = replayedBody{
-					Reader: io.MultiReader(bytes.NewReader(head), response.Body),
-					Closer: response.Body,
-				}
-				if len(head) <= providerFailureLimit {
-					// agentgateway serializes every unary result it forwards as JSON.
-					var result providerFailure
-					err := json.Unmarshal(head, &result)
-					envelope := result.Message != nil || result.Error != nil && result.Error.Message != nil
-					failed = err != nil || envelope && len(result.Choices) == 0 && result.Object != "response"
-				}
-			}
-			if failed {
-				var policyError *gatewayapi.GuardrailError
-				if gatewayGuardrail {
-					var rejection gatewayapi.GuardrailRejection
-					decodeErr := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&rejection)
-					violation := response.StatusCode == http.StatusUnprocessableEntity &&
-						rejection.Error.Code == gatewayapi.ContentPolicyViolation
-					unavailable := response.StatusCode == http.StatusServiceUnavailable &&
-						rejection.Error.Code == gatewayapi.GuardrailUnavailable
-					if decodeErr == nil && (violation || unavailable) {
-						policyError = &rejection.Error
-					}
-				}
-				if err := response.Body.Close(); err != nil {
-					return err
-				}
-				// Providers may include their API key or account details in errors.
-				// Preserve the HTTP status while keeping credential-bearing diagnostics private.
-				// Resource clients must not follow upstream redirects with their bearer.
-				if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
-					response.StatusCode = http.StatusBadGateway
-				}
-				retryAfter := response.Header.Get("Retry-After")
-				response.Header = http.Header{"Cache-Control": {"no-store, no-transform"}}
-				response.Trailer = nil
-				failure := inferenceError{
-					Error: inferenceErrorDetail{
-						Message: "The upstream service could not complete this request.",
-						Type:    "server_error",
-						Code:    "upstream_error",
-					},
-				}
-				if messages {
-					failure.Type = "error"
-					failure.Error.Type = "api_error"
-				}
-				if claudeSubscription {
-					failure.Error.Type = anthropicErrorType(response.StatusCode)
-					switch response.StatusCode {
-					case http.StatusUnauthorized, http.StatusForbidden:
-						response.Header.Set("X-Should-Retry", "false")
-						failure.Error.Message = "The upstream service denied access. Check the Claude subscription and model access."
-					case http.StatusTooManyRequests, http.StatusServiceUnavailable, 529:
-						seconds, err := strconv.ParseUint(retryAfter, 10, 32)
-						if err == nil {
-							response.Header.Set("Retry-After", strconv.FormatUint(seconds, 10))
-							break
-						}
-						if when, err := http.ParseTime(retryAfter); err == nil {
-							response.Header.Set("Retry-After", when.UTC().Format(http.TimeFormat))
-						}
-					}
-				}
-				if !mcpRequest && response.StatusCode == http.StatusUnprocessableEntity {
-					failure.Error.Message = "The model gateway rejected this request. Review your input and assigned policies, then try again."
-					failure.Error.Type = "invalid_request_error"
-					failure.Error.Code = "request_rejected"
-				}
-				if policyError != nil {
-					failure.Error = inferenceErrorDetail{
-						Message:   policyError.Message,
-						Type:      string(policyError.Type),
-						Code:      string(policyError.Code),
-						Param:     policyError.Param,
-						Guardrail: &policyError.Guardrail,
-					}
-				}
-				body, err := json.Marshal(failure)
-				if err != nil {
-					return err
-				}
-				response.Body = io.NopCloser(bytes.NewReader(body))
-				response.ContentLength = int64(len(body))
-				response.Header.Set("Content-Type", "application/json")
-				return nil
-			}
-			if !mcpRequest {
+			if !mcpRequest || response.StatusCode >= 300 {
 				return nil
 			}
 			if r.Method == http.MethodDelete {
@@ -1339,11 +1194,342 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			slog.ErrorContext(r.Context(), "proxy delegated request", "grant", grant.ID, "target", target.Host, "error", err)
-			s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The delegated gateway is unavailable.")
+			switch status.Code(err) {
+			case codes.InvalidArgument:
+				s.delegationError(w, r, 400, "invalid_request_error", status.Convert(err).Message())
+			case codes.PermissionDenied:
+				deny(err, false)
+			case codes.FailedPrecondition, codes.ResourceExhausted, codes.Unimplemented:
+				s.delegationError(
+					w, r, 503, "service_unavailable",
+					"The delegated route is not ready. Check the cluster connection and assigned policies.",
+				)
+			default:
+				if link.Undelivered(err) || catalog {
+					s.delegationError(w, r, 503, "service_unavailable", "The delegated gateway is unavailable.")
+					return
+				}
+				w.Header().Set("X-Should-Retry", "false")
+				s.delegationError(
+					w, r, 502, "outcome_unknown",
+					"The connection ended. The provider may have accepted this request. Check the outcome before sending it again.",
+				)
+			}
 		},
 	}
 	proxy.ServeHTTP(w, r.WithContext(ctx))
+}
+
+func delegatedJSON(value any) (*http.Response, error) {
+	data, err := json.Marshal(value)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		StatusCode:    200,
+		Header:        http.Header{"Content-Type": {"application/json"}},
+		ContentLength: int64(len(data)),
+		Body:          io.NopCloser(bytes.NewReader(data)),
+	}, nil
+}
+
+func (s *Service) invokeDelegated(r *http.Request, cancel context.CancelFunc, call *pb.DelegatedCall, selection gatewayapi.DelegationCatalog, body []byte, input *inference.DelegatedRequest) (*http.Response, error) {
+	a := call.Access
+	operation := inference.Operation(call.Operation)
+	resources, err := s.grantedResources(r.Context(), a, selection)
+	if err != nil {
+		if delegationUnavailable(err) {
+			return nil, status.Error(codes.FailedPrecondition, "Resource unavailable")
+		}
+		return nil, status.Error(codes.PermissionDenied, "Access changed")
+	}
+	if operation == inference.Models || operation == "/catalog" {
+		if operation == "/catalog" {
+			for i := range selection.Models {
+				selected := &selection.Models[i]
+				provider := resources.providers[selected.Id]
+				for _, model := range provider.Spec.Models {
+					if model.ID == selected.Model {
+						compatibility := delegatedModelCompatibility(provider.Spec, model)
+						selected.ApiCompatibility = &compatibility
+						selected.ModelDisplayName, selected.ProviderDisplayName = model.DisplayName, provider.Spec.DisplayName
+						selected.ProviderKind = new(gatewayapi.InferenceProviderKind(provider.Spec.Kind))
+						metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
+						selected.ModelInfo = &metadata
+						break
+					}
+				}
+			}
+			selection.Mcp = []gatewayapi.DelegationMCP{}
+			return delegatedJSON(selection)
+		}
+		models := openAIModels{Object: "list", Data: []openAIModel{}}
+		for _, selected := range selection.Models {
+			provider := resources.providers[selected.Id]
+			index := slices.IndexFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
+				return model.ID == selected.Model
+			})
+			model := provider.Spec.Models[index]
+			models.Data = append(models.Data, openAIModel{
+				ID:                 selected.Id,
+				Object:             "model",
+				Created:            a.CreatedAt,
+				OwnedBy:            selected.Provider,
+				SupportedEndpoints: inference.ProviderOperations(provider.Spec),
+				StreamingOnly:      provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
+				PreferredEndpoints: inference.PreferredEndpoints(provider.Spec, model),
+			})
+		}
+		return delegatedJSON(models)
+	}
+	selectionHash := fmt.Sprintf("%x", a.Revision)
+	mcpRequest := strings.HasPrefix(call.Operation, "mcp.")
+	claudeSubscription := false
+	path := "/delegations/" + a.GrantId + "/mcp"
+	query := ""
+	target := s.delegation.target
+	transport := s.delegation.transport
+	pending := status.Error(codes.FailedPrecondition, "The delegated route is not ready")
+	invalid := status.Error(codes.InvalidArgument, "Invalid delegated request")
+	var guardRevision string
+	if mcpRequest {
+		r.Method = strings.TrimPrefix(call.Operation, "mcp.")
+		if len(selection.Mcp) == 0 || (r.Method != "POST" && r.Method != "DELETE" && r.Method != "GET") {
+			return nil, invalid
+		}
+		var checks errgroup.Group
+		checks.SetLimit(4)
+		checks.Go(func() error {
+			return s.delegationReady(r.Context(), selectionHash, s.cfg.DelegationNamespace, "delegations", "d-"+a.GrantId+"-mcp", "")
+		})
+		for index, selected := range selection.Mcp {
+			name := fmt.Sprintf("d-%s-mcp-%d", a.GrantId, index)
+			namespace := resources.mcp[selected.Id].Namespace
+			checks.Go(func() error {
+				return s.delegationReady(r.Context(), selectionHash, namespace, mcp.GatewayName, name, "")
+			})
+		}
+		if checks.Wait() != nil {
+			return nil, pending
+		}
+	} else {
+		if len(selection.Models) != 1 || selection.Models[0].Id != call.Model {
+			return nil, invalid
+		}
+		selected := selection.Models[0]
+		provider := resources.providers[selected.Id]
+		r.Method = operation.Method()
+		endpoint := inference.ModelPath{Operation: operation}
+		suffix := string(operation)
+		if slices.Contains(inference.ModelPathOperations, operation) {
+			endpoint.Model, endpoint.Publisher = call.Model, call.Publisher
+			suffix = endpoint.Path(provider)
+		} else if !slices.Contains(inference.DelegatedOperations, operation) {
+			return nil, invalid
+		}
+		q := url.Values{}
+		if operation == inference.Realtime {
+			q.Set("model", call.Model)
+			query = q.Encode()
+			transport = s.delegation.upgrades
+		}
+		if operation == inference.StreamGenerateContent && call.Sse {
+			query = "alt=sse"
+		}
+		if input == nil {
+			input, err = inference.ValidateDelegated(endpoint, q, r.Header.Get("Content-Type"), body)
+		}
+		if err != nil || input.Model != selected.Id {
+			return nil, invalid
+		}
+		if err := input.ValidateProvider(provider.Spec); err != nil {
+			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		claudeSubscription = provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription
+		if claudeSubscription {
+			r.URL.Path = suffix
+			configureClaudeSubscriptionRequest(&httputil.ProxyRequest{In: r, Out: r})
+			query = r.URL.RawQuery
+			if operation == inference.AnthropicTokenCount {
+				body, err = claudeTokenCountBody(body)
+				if err != nil {
+					return nil, invalid
+				}
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				r.ContentLength = int64(len(body))
+				r.TransferEncoding = nil
+			}
+		}
+		policies, err := delegationPolicies(a)
+		if err != nil {
+			return nil, pending
+		}
+		bundle, err := clientGuardrails(
+			r.Context(), resources.reader, a.Workspaces[0].OrganizationId, selected.WorkspaceId, policies,
+			a.Application,
+		)
+		if err != nil {
+			return nil, pending
+		}
+		guardRevision = bundle.Revision
+		revision := ""
+		if bundle.Guard != nil {
+			revision = bundle.Revision
+		}
+		name := fmt.Sprintf("d-%s-model-%d", a.GrantId, call.Index)
+		if err := s.delegationReady(r.Context(), selectionHash, provider.Namespace, inference.GatewayName, name, revision); err != nil {
+			return nil, pending
+		}
+		r.Header.Set(inference.DelegatedTargetHeader, url.QueryEscape(selected.Id))
+		target = s.inferenceTarget(provider.Namespace)
+		path = fmt.Sprintf("/delegations/%s/models/%d%s", a.GrantId, call.Index, suffix)
+	}
+	r.URL = &url.URL{Scheme: target.Scheme, Host: target.Host, Path: path, RawQuery: query}
+	r.Host = ""
+	go monitorDelegation(r.Context(), cancel, func(ctx context.Context) bool {
+		current, err := s.grantedResources(ctx, a, selection)
+		if err != nil {
+			return false
+		}
+		for id, connection := range resources.mcp {
+			if current.mcp[id].Generation != connection.Generation {
+				return false
+			}
+		}
+		if mcpRequest {
+			return true
+		}
+		selected := selection.Models[0]
+		if current.providers[selected.Id].Generation != resources.providers[selected.Id].Generation {
+			return false
+		}
+		policies, err := delegationPolicies(a)
+		if err != nil {
+			return false
+		}
+		bundle, err := clientGuardrails(ctx, current.reader, a.Workspaces[0].OrganizationId, selected.WorkspaceId, policies, a.Application)
+		return err == nil && bundle.Revision == guardRevision
+	})
+	response, err := transport.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	if err := sanitizeDelegatedResponse(response, operation, mcpRequest, claudeSubscription); err != nil {
+		response.Body.Close()
+		return nil, err
+	}
+	return response, nil
+}
+
+func sanitizeDelegatedResponse(response *http.Response, operation inference.Operation, mcpRequest, claudeSubscription bool) error {
+	messages := operation == inference.Messages || operation == inference.AnthropicTokenCount
+	for header := range response.Header {
+		if strings.HasPrefix(strings.ToLower(header), "access-control-") {
+			delete(response.Header, header)
+		}
+	}
+	response.Header.Del("Set-Cookie")
+	// Intermediary compression must not buffer streamed inference or MCP events.
+	response.Header.Set("Cache-Control", "no-store, no-transform")
+	gatewayGuardrail := !mcpRequest && response.Header.Get("X-Agentgateway-Guardrail-Error") == "true"
+	response.Header.Del("X-Agentgateway-Guardrail-Error")
+	failed := response.StatusCode >= http.StatusMultipleChoices
+	chat := operation == inference.ChatCompletions || operation == inference.Responses || operation == inference.Messages
+	mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+	if !failed && chat && mediaType == "application/json" {
+		// agentgateway forwards a unary provider error envelope with its
+		// success status. Envelopes are small, and larger results pass unread.
+		head, err := io.ReadAll(io.LimitReader(response.Body, providerFailureLimit+1))
+		if err != nil {
+			return err
+		}
+		response.Body = replayedBody{
+			Reader: io.MultiReader(bytes.NewReader(head), response.Body),
+			Closer: response.Body,
+		}
+		if len(head) <= providerFailureLimit {
+			// agentgateway serializes every unary result it forwards as JSON.
+			var result providerFailure
+			err := json.Unmarshal(head, &result)
+			envelope := result.Message != nil || result.Error != nil && result.Error.Message != nil
+			failed = err != nil || envelope && len(result.Choices) == 0 && result.Object != "response"
+		}
+	}
+	if failed {
+		var policyError *gatewayapi.GuardrailError
+		if gatewayGuardrail {
+			var rejection gatewayapi.GuardrailRejection
+			decodeErr := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&rejection)
+			violation := response.StatusCode == http.StatusUnprocessableEntity &&
+				rejection.Error.Code == gatewayapi.ContentPolicyViolation
+			unavailable := response.StatusCode == http.StatusServiceUnavailable &&
+				rejection.Error.Code == gatewayapi.GuardrailUnavailable
+			if decodeErr == nil && (violation || unavailable) {
+				policyError = &rejection.Error
+			}
+		}
+		if err := response.Body.Close(); err != nil {
+			return err
+		}
+		// Providers may include their API key or account details in errors.
+		// Preserve the HTTP status while keeping credential-bearing diagnostics private.
+		// Resource clients must not follow upstream redirects with their bearer.
+		if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
+			response.StatusCode = http.StatusBadGateway
+		}
+		retryAfter := response.Header.Get("Retry-After")
+		response.Header = http.Header{"Cache-Control": {"no-store, no-transform"}}
+		response.Trailer = nil
+		failure := inferenceError{
+			Error: inferenceErrorDetail{
+				Message: "The upstream service could not complete this request.",
+				Type:    "server_error",
+				Code:    "upstream_error",
+			},
+		}
+		if messages {
+			failure.Type = "error"
+			failure.Error.Type = "api_error"
+		}
+		if claudeSubscription {
+			failure.Error.Type = anthropicErrorType(response.StatusCode)
+			if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+				response.Header.Set("X-Should-Retry", "false")
+				failure.Error.Message = "The upstream service denied access. Check the Claude subscription and model access."
+			}
+		}
+		switch response.StatusCode {
+		case http.StatusTooManyRequests, http.StatusServiceUnavailable, 529:
+			if seconds, err := strconv.ParseUint(retryAfter, 10, 32); err == nil {
+				response.Header.Set("Retry-After", strconv.FormatUint(seconds, 10))
+			} else if when, err := http.ParseTime(retryAfter); err == nil {
+				response.Header.Set("Retry-After", when.UTC().Format(http.TimeFormat))
+			}
+		}
+		if !mcpRequest && response.StatusCode == http.StatusUnprocessableEntity {
+			failure.Error.Message = "The model gateway rejected this request. Review your input and assigned policies, then try again."
+			failure.Error.Type = "invalid_request_error"
+			failure.Error.Code = "request_rejected"
+		}
+		if policyError != nil {
+			failure.Error = inferenceErrorDetail{
+				Message:   policyError.Message,
+				Type:      string(policyError.Type),
+				Code:      string(policyError.Code),
+				Param:     policyError.Param,
+				Guardrail: &policyError.Guardrail,
+			}
+		}
+		body, err := json.Marshal(failure)
+		if err != nil {
+			return err
+		}
+		response.Body = io.NopCloser(bytes.NewReader(body))
+		response.ContentLength = int64(len(body))
+		response.Header.Set("Content-Type", "application/json")
+		return nil
+	}
+	return nil
 }
 
 func anthropicErrorType(status int) string {
@@ -1424,7 +1610,10 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Expose-Headers", "MCP-Session-Id, MCP-Protocol-Version, WWW-Authenticate, Retry-After, X-Request-Id")
+		w.Header().Set(
+			"Access-Control-Expose-Headers",
+			"MCP-Session-Id, MCP-Protocol-Version, WWW-Authenticate, Retry-After, X-Request-Id, X-Should-Retry",
+		)
 		if r.Method == http.MethodOptions {
 			var methods []string
 			switch r.URL.Path {

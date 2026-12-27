@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -89,6 +90,8 @@ func (s *Service) openCodeKeyAuth(ctx context.Context, key gatewaydb.GatewayGetA
 	return requestAuth{
 		apiKeyID:        key.ID,
 		apiKeyAgent:     agentName,
+		installationID:  scope.installationID,
+		workspaceUID:    scope.workspaceUID,
 		apiKeyExpiry:    key.ExpiresAt.Time,
 		userID:          scope.CreatorUserID,
 		userName:        scope.CreatorUserName,
@@ -131,6 +134,8 @@ func (s *Service) resolveWebhookAPIKeyAuth(r *http.Request) (requestAuth, error)
 	}
 	return requestAuth{
 		apiKeyID:        key.ID,
+		installationID:  scope.installationID,
+		workspaceUID:    scope.workspaceUID,
 		apiKeyExpiry:    key.ExpiresAt.Time,
 		userID:          scope.CreatorUserID,
 		userName:        scope.CreatorUserName,
@@ -152,6 +157,8 @@ func (s *Service) getAPIKeyByHash(ctx context.Context, rawKey string, configID s
 type apiKeyScope struct {
 	gatewaydb.GatewayGetAPIKeyScopeByKeyRow
 	TenantNamespace string
+	installationID  string
+	workspaceUID    types.UID
 }
 
 func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKeyByHashRow) (apiKeyScope, error) {
@@ -176,10 +183,18 @@ func (s *Service) apiKeyScope(ctx context.Context, key gatewaydb.GatewayGetAPIKe
 		}
 		return apiKeyScope{}, fmt.Errorf("api key scope revoked: %s", reason)
 	}
-	return apiKeyScope{
+	result := apiKeyScope{
 		GatewayGetAPIKeyScopeByKeyRow: scope,
 		TenantNamespace:               workspace.Namespace,
-	}, nil
+	}
+	if workspace.InstallationID.Valid {
+		if workspace.DeletedAt.Valid || workspace.State != gatewaydb.WorkspaceStateReady || workspace.WorkerUid.String == "" {
+			return apiKeyScope{}, errors.New("self-hosted workspace is unavailable")
+		}
+		result.installationID = uuid.UUID(workspace.InstallationID.Bytes).String()
+		result.workspaceUID = types.UID(workspace.WorkerUid.String)
+	}
+	return result, nil
 }
 
 func (s *Service) resolveAPIKeyTargets(ctx context.Context, key gatewaydb.GatewayGetAPIKeyByHashRow, targetType gatewaydb.ApiKeyTargetType) (apiKeyScope, []gatewaydb.GatewayListAPIKeyTargetsRow, error) {

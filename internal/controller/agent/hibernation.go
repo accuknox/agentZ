@@ -27,14 +27,18 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
+	resourcehelper "k8s.io/component-helpers/resource"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/accuknox/agentz/internal/gwreq"
+	"github.com/accuknox/agentz/internal/resources"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -65,6 +69,9 @@ var PodLabels = func() labels.Selector {
 // the Agent stays up a full idle timeout after the work ends. It returns when
 // the decision must be made again. Everything derives from the Lease and
 // cluster state, so a restart neither strands nor wrongly sleeps an Agent.
+//
+// On a customer cluster an Agent whose images are held sleeps as soon as
+// nothing is in flight, and wakes on its new images.
 func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.Agent, idle time.Duration) (int32, time.Duration, error) {
 	lease := &coordinationv1.Lease{}
 	key := activityLeaseKey(agt)
@@ -88,7 +95,11 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 	if err != nil {
 		return 1, 0, fmt.Errorf("ensure activity lease: %w", err)
 	}
-	if idle == 0 {
+	held, err := r.imagesHeld(ctx, agt)
+	if err != nil {
+		return 1, 0, err
+	}
+	if idle == 0 && !held {
 		return 1, 0, nil
 	}
 	var renewed time.Time
@@ -96,27 +107,38 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 		renewed = lease.Spec.RenewTime.Time
 	}
 	age := time.Since(renewed)
-	recheck := min(idle, inFlightRecheck)
+	recheck := inFlightRecheck
+	if idle > 0 {
+		recheck = min(idle, recheck)
+	}
 	if age < recheck {
 		return 1, recheck - age, nil
 	}
 
-	expired := age >= idle
-	if expired {
+	expired := idle > 0 && age >= idle
+	ask := true
+	if expired || r.CustomerCluster {
 		dep := &appsv1.Deployment{}
 		err = r.Get(ctx, client.ObjectKeyFromObject(agt), dep)
-		// Without pods only a queued prompt can be in flight, and the
-		// gateway's queue worker wakes the Agent for that.
-		switch {
-		case apierr.IsNotFound(err):
-			return 0, 0, nil
-		case err != nil:
+		if client.IgnoreNotFound(err) != nil {
 			return 1, 0, fmt.Errorf("get deployment: %w", err)
-		case *dep.Spec.Replicas == 0:
+		}
+		up := ptr.Deref(dep.Spec.Replicas, 0) > 0
+		// Without pods only a queued prompt can be in flight, and the gateway's
+		// queue worker wakes the Agent for that.
+		if expired && !up {
 			return 0, 0, nil
 		}
+		// A held Agent restarts before its idle timeout. While it stops or starts
+		// it cannot report its turns, so it is only asked when the answer could
+		// stop it.
+		ready := up && apimeta.IsStatusConditionTrue(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
+		ask = ready || expired || held
 	}
-	busy, err := r.inFlight(ctx, agt)
+	busy, err := r.stepsInFlight(ctx, agt)
+	if err == nil && !busy && ask {
+		busy, err = r.turnInFlight(ctx, agt)
+	}
 	if err != nil {
 		slog.WarnContext(ctx, "keep Agent awake: cannot confirm it is idle",
 			slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.Any("err", err))
@@ -130,7 +152,7 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 			return 1, 0, fmt.Errorf("renew activity lease: %w", err)
 		}
 		return 1, recheck, nil
-	case expired:
+	case expired, held:
 		// The gateway renews the Lease before it sends the Agent work, so
 		// marking the Lease as read orders the sleep with that work: a renewal
 		// since the read fails this write, and a later one finds the mark.
@@ -170,7 +192,7 @@ func activeStepsAgent(obj client.Object) []string {
 }
 
 // A chat can end its turn while its steps still need the Agent's proxy.
-func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
+func (r *Reconciler) stepsInFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
 	runs := &agentzv1alpha1.WorkflowRunList{}
 	err := r.List(ctx, runs, client.InNamespace(agt.Namespace), client.MatchingFields{runningRunAgentIndex: agt.Name})
 	if err != nil {
@@ -184,9 +206,11 @@ func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (b
 	if err != nil {
 		return false, fmt.Errorf("list active step runs: %w", err)
 	}
-	if len(steps.Items) > 0 {
-		return true, nil
-	}
+	return len(steps.Items) > 0, nil
+}
+
+// turnInFlight asks the gateway for a queued prompt or a running turn.
+func (r *Reconciler) turnInFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
 	resp, err := r.GatewayClient.GetAgentActivityWithResponse(ctx, agt.Name, gwreq.RequestEditor(r.TokenPath, agt.Namespace))
 	if err != nil {
 		return false, err
@@ -269,9 +293,6 @@ func activityLeaseKey(agt *agentzv1alpha1.Agent) client.ObjectKey {
 }
 
 const (
-	// unschedulableLimit is how long a waking Agent's pod may wait for a node
-	// before the wake fails. It leaves a cluster autoscaler time to add one.
-	unschedulableLimit = 5 * time.Minute
 	// stuckLimit is how long after its pod starts a container may wait for one
 	// of stuckReasons before the wake fails, so a failure the kubelet's next
 	// attempt clears is not reported.
@@ -293,11 +314,12 @@ var stuckReasons = []string{
 
 // wakeProgress reports how far a waking Agent's pods have come as its
 // Progressing reason, or ReasonWakeFailed and the cause once a pod cannot
-// become ready without help. A failed wake stays failed while a pod remains,
+// become ready without help. A cause no node can take the pod for also comes as
+// a shortage in the user's terms. A failed wake stays failed while a pod remains,
 // because a crash loop keeps leaving its failing state for a moment. Pods on
 // their way out are ignored. The Agent's pods start only once its sinjector is
 // ready, so a sinjector pod that cannot become ready fails the wake too.
-func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) (string, string) {
+func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) (reason, shortage, cause string) {
 	for _, pod := range sinjectorPods {
 		ready := slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
@@ -305,8 +327,8 @@ func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) 
 		if ready || podLeaving(&pod) {
 			continue
 		}
-		if cause := podFailure(&pod, now); cause != "" {
-			return agentzv1alpha1.ReasonWakeFailed, pod.Name + ": " + cause
+		if shortage, cause := podFailure(&pod, now); cause != "" {
+			return agentzv1alpha1.ReasonWakeFailed, shortage, pod.Name + ": " + cause
 		}
 	}
 	stages := []string{agentzv1alpha1.ReasonScheduling, agentzv1alpha1.ReasonLoading, agentzv1alpha1.ReasonStarting}
@@ -316,10 +338,10 @@ func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) 
 			continue
 		}
 		if failed {
-			return agentzv1alpha1.ReasonWakeFailed, ""
+			return agentzv1alpha1.ReasonWakeFailed, "", ""
 		}
-		if cause := podFailure(&pod, now); cause != "" {
-			return agentzv1alpha1.ReasonWakeFailed, pod.Name + ": " + cause
+		if shortage, cause := podFailure(&pod, now); cause != "" {
+			return agentzv1alpha1.ReasonWakeFailed, shortage, pod.Name + ": " + cause
 		}
 		if pod.Spec.NodeName == "" {
 			continue
@@ -336,32 +358,35 @@ func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) 
 			stage = 2
 		}
 	}
-	return stages[stage], ""
+	return stages[stage], "", ""
 }
 
 func podLeaving(pod *corev1.Pod) bool {
 	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
 }
 
-func podFailure(pod *corev1.Pod, now time.Time) string {
+// podFailure is why a pod cannot become ready without help, and for a pod no
+// node takes also the shortage in the user's terms.
+func podFailure(pod *corev1.Pod, now time.Time) (shortage, cause string) {
 	for _, c := range pod.Status.Conditions {
 		unschedulable := c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable
-		if unschedulable && now.Sub(c.LastTransitionTime.Time) >= unschedulableLimit {
-			return "unschedulable: " + c.Message
+		if unschedulable && now.Sub(c.LastTransitionTime.Time) >= resources.UnschedulableLimit {
+			requests := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})
+			return resources.Unschedulable("this agent", pod, requests), "unschedulable: " + c.Message
 		}
 	}
 	if pod.Status.StartTime != nil && now.Sub(pod.Status.StartTime.Time) >= stuckLimit {
 		for _, c := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
 			waiting := c.State.Waiting
 			if waiting != nil && slices.Contains(stuckReasons, waiting.Reason) {
-				return c.Name + ": " + waiting.Reason + ": " + waiting.Message
+				return "", c.Name + ": " + waiting.Reason + ": " + waiting.Message
 			}
 		}
 	}
 	if now.Sub(pod.CreationTimestamp.Time) >= wakeLimit {
-		return "not ready after " + wakeLimit.String()
+		return "", "not ready after " + wakeLimit.String()
 	}
-	return ""
+	return "", ""
 }
 
 // agentStopping reports whether the Agent's last sleep is still under way.

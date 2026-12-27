@@ -112,10 +112,12 @@ func TestStartedTickBeforeItsJobIsCached(t *testing.T) {
 func TestBlockingRunIsTheOneStillGoing(t *testing.T) {
 	tick := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
 	run := func(name string, created time.Time, completed *time.Time) agentzv1alpha1.WorkflowRun {
-		r := agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{
-			Name:              name,
-			CreationTimestamp: metav1.NewTime(created),
-		}}
+		r := agentzv1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				CreationTimestamp: metav1.NewTime(created),
+			},
+		}
 		r.Status.Phase = agentzv1alpha1.WorkflowRunPhaseRunning
 		if completed != nil {
 			r.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
@@ -266,9 +268,28 @@ func TestOneOffScheduleRunsOnce(t *testing.T) {
 	}
 }
 
+func TestOneOffPastStartDeadline(t *testing.T) {
+	r, schedule := newSchedule("")
+	schedule.Spec.RunAt = new(metav1.NewTime(time.Now().Add(-61 * time.Second)))
+	if err := r.Create(t.Context(), schedule); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcileOnce(t.Context(), schedule); err != nil {
+		t.Fatal(err)
+	}
+	var runs agentzv1alpha1.WorkflowRunList
+	if err := r.List(t.Context(), &runs, client.InNamespace(schedule.Namespace)); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.Items) != 1 || runs.Items[0].Annotations[agentzv1alpha1.WorkflowRunAnnotationSkipped] == "" {
+		t.Fatal("a one-off run missed its 60-second deadline without a skip record")
+	}
+}
+
 type lateOneOffCase struct {
 	name     string
 	observed int64
+	created  time.Duration
 	want     string
 }
 
@@ -282,8 +303,14 @@ func TestLateOneOffIsSkipped(t *testing.T) {
 			want:     "Skipped the run due Mon 22 Dec 09:00 UTC because it could not start within a minute of its time",
 		},
 		{
+			name:    "outage before it was first seen",
+			created: -time.Hour,
+			want:    "Skipped the run due Mon 22 Dec 09:00 UTC because it could not start within a minute of its time",
+		},
+		{
 			name:     "edit",
 			observed: 0,
+			created:  time.Hour,
 			want:     "Skipped the run due Mon 22 Dec 09:00 UTC because that time had passed when the schedule was last changed.",
 		},
 	}
@@ -291,7 +318,9 @@ func TestLateOneOffIsSkipped(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r, schedule := newSchedule("")
 			schedule.Generation, schedule.Status.ObservedGeneration = 1, tc.observed
-			schedule.Spec.RunAt = new(metav1.NewTime(time.Date(2025, 12, 22, 9, 0, 0, 0, time.UTC)))
+			at := time.Date(2025, 12, 22, 9, 0, 0, 0, time.UTC)
+			schedule.Spec.RunAt = new(metav1.NewTime(at))
+			schedule.CreationTimestamp = metav1.NewTime(at.Add(tc.created))
 			if err := r.Create(t.Context(), schedule); err != nil {
 				t.Fatal(err)
 			}

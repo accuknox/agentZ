@@ -18,57 +18,87 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 )
 
 const mcpGraphAgentNodePrefix = "agent:"
 
-func (s *Service) authorizeObservability(ctx context.Context, agentName string, sessionID *string) (string, *apiutil.APIError) {
+func (s *Service) authorizeObservability(ctx context.Context, agentName string, sessionID *string) (resourceAccess, *apiutil.APIError) {
 	if _, apiErr := validAgentName(agentName, "agentName"); apiErr != nil {
-		return "", apiErr
+		return resourceAccess{}, apiErr
 	}
 	access, apiErr := s.resolveAgentAccess(ctx, agentName, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
-		return "", apiErr
+		return resourceAccess{}, apiErr
 	}
 
-	scope := authorization.Scope{
-		OrganizationID: access.organizationID,
-		WorkspaceID:    access.workspaceID,
-	}
-	if !access.effective.Allows(scope, authorization.OperationReadObservability) {
-		return "", resourceForbidden(errors.New("effective Observability permission is missing"))
+	if !access.allows(authorization.OperationReadObservability) {
+		return resourceAccess{}, resourceForbidden(errors.New("effective Observability permission is missing"))
 	}
 	if sessionID == nil {
-		return access.namespace, nil
+		return access, nil
 	}
 	_, _, err := s.authorizeChat(ctx, access, agentName, strings.TrimSpace(*sessionID))
 	if err != nil {
-		return "", mapGatewayStoreError("get conversation", err)
+		return resourceAccess{}, mapGatewayStoreError("get conversation", err)
 	}
-	workspace, err := s.db.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
-		ID:             access.workspaceID,
-		OrganizationID: access.organizationID,
-	})
-	if err != nil {
-		return "", apiutil.RequestFailed(err)
-	}
-	if workspace.Type != gatewaydb.WorkspaceTypeCoding {
-		return access.namespace, nil
+	if access.workspaceType != gatewaydb.WorkspaceTypeCoding {
+		return access, nil
 	}
 	session := strings.TrimSpace(*sessionID)
 	if session == "" {
-		return "", resourceForbidden(errors.New("a coding conversation is required for observability"))
+		return resourceAccess{}, resourceForbidden(errors.New("a coding conversation is required for observability"))
 	}
 	_, err = s.resolveCodingSession(ctx, access, agentName, session)
 	if err != nil {
-		return "", mapGatewayStoreError("get conversation", err)
+		return resourceAccess{}, mapGatewayStoreError("get conversation", err)
 	}
-	return access.namespace, nil
+	return access, nil
+}
+
+type playbackAgent struct {
+	uid       string
+	createdAt time.Time
+}
+
+func (s *Service) contentOwner(ctx context.Context, access resourceAccess, name string) (playbackAgent, *apiutil.APIError) {
+	row, apiErr := s.activeAgent(ctx, access, name, access.installationID != "")
+	if apiErr != nil {
+		return playbackAgent{}, apiErr
+	}
+	return playbackAgent{uid: row.KubernetesUid, createdAt: row.CreatedAt}, nil
+}
+
+func (s *Service) stillObserves(agentName, sessionID string, before playbackAgent) func(context.Context) *apiutil.APIError {
+	return func(ctx context.Context) *apiutil.APIError {
+		access, apiErr := s.authorizeObservability(ctx, agentName, &sessionID)
+		if apiErr != nil {
+			return apiErr
+		}
+		after, apiErr := s.contentOwner(ctx, access, agentName)
+		if apiErr != nil {
+			return apiErr
+		}
+		// Older Hosted agents acquire a UID on the first edit. Their creation time stays fixed.
+		if !before.createdAt.Equal(after.createdAt) || (before.uid != "" && before.uid != after.uid) {
+			return agentNotFound(agentName)
+		}
+		return nil
+	}
+}
+
+// fullError replaces an error message that was shortened to synchronize it.
+func fullError(message *string) func([]byte) {
+	return func(data []byte) {
+		if len(data) > 0 {
+			*message = string(data)
+		}
+	}
 }
 
 // ListTraceSessions handles GET /api/lens/{agentName}/{sessionID}/trace.
 func (s *Service) ListTraceSessions(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, sessionID string, params gatewayapi.ListTraceSessionsParams) {
-	ns, apiErr := s.authorizeObservability(r.Context(), agentName, &sessionID)
+	access, apiErr := s.authorizeObservability(r.Context(), agentName, &sessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -104,7 +134,7 @@ func (s *Service) ListTraceSessions(w http.ResponseWriter, r *http.Request, agen
 	}
 
 	rows, err := s.db.queries.GatewayListTraceSessions(r.Context(), gatewaydb.GatewayListTraceSessionsParams{
-		TenantNamespace: ns,
+		TenantNamespace: access.namespace,
 		AgentName:       agentName,
 		SessionID:       sessionID,
 		StartedAfter:    startedAfter,
@@ -134,7 +164,7 @@ func (s *Service) ListTraceSessions(w http.ResponseWriter, r *http.Request, agen
 
 // ListSpans handles GET /api/lens/{agentName}/{sessionID}/trace/{traceID}/span.
 func (s *Service) ListSpans(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, sessionID string, traceID gatewayapi.TraceID, params gatewayapi.ListSpansParams) {
-	ns, apiErr := s.authorizeObservability(r.Context(), agentName, &sessionID)
+	access, apiErr := s.authorizeObservability(r.Context(), agentName, &sessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -157,9 +187,17 @@ func (s *Service) ListSpans(w http.ResponseWriter, r *http.Request, agentName ga
 	}
 
 	recording := ptr.Deref(params.IncludeRecording, false)
+	var owner playbackAgent
+	if recording {
+		owner, apiErr = s.contentOwner(r.Context(), access, agentName)
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+	}
 	rows, err := s.db.queries.GatewayListSpans(r.Context(), gatewaydb.GatewayListSpansParams{
 		IncludeRecording: recording,
-		TenantNamespace:  ns,
+		TenantNamespace:  access.namespace,
 		AgentName:        agentName,
 		SessionID:        sessionID,
 		TraceID:          traceIDBytes,
@@ -225,6 +263,37 @@ func (s *Service) ListSpans(w http.ResponseWriter, r *http.Request, agentName ga
 			ToolError: "null",
 		})
 	}
+	var missing contentRequest
+	for i := range content {
+		row, item := rows[i], &content[i]
+		if !row.InstallationID.Valid {
+			continue
+		}
+		from := contentSource{
+			kind:    pb.ObservedValue_TRACE,
+			owner:   owner.uid,
+			traceID: row.TraceID,
+			spanID:  row.SpanID,
+			start:   row.StartTime,
+			expires: row.DetailExpiresAt,
+		}
+		if row.SpanClass == "tool" {
+			missing.field(from, pb.ObservedValue_TOOL_ARGUMENTS, &item.Gap, func(data []byte) { item.Payload.ToolArguments = string(data) })
+			missing.field(from, pb.ObservedValue_TOOL_RESULT, &item.Gap, func(data []byte) { item.Payload.ToolResult = string(data) })
+			continue
+		}
+		if row.RecordsPrompt {
+			missing.field(from, pb.ObservedValue_INPUT_MESSAGES, &item.Gap, func(data []byte) { item.Payload.InputMessages = string(data) })
+		}
+		missing.field(from, pb.ObservedValue_OUTPUT_MESSAGES, &item.Gap, func(data []byte) { item.Payload.OutputMessages = string(data) })
+	}
+	if len(content) > 0 {
+		apiErr = s.readContent(r.Context(), access, missing, s.stillObserves(agentName, sessionID, owner))
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+	}
 
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListSpansResponse{
 		Spans:         items,
@@ -235,7 +304,7 @@ func (s *Service) ListSpans(w http.ResponseWriter, r *http.Request, agentName ga
 
 // GetSpanDetail handles GET /api/lens/{agentName}/{sessionID}/trace/{traceID}/span/{spanID}.
 func (s *Service) GetSpanDetail(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, sessionID string, traceID gatewayapi.TraceID, spanID gatewayapi.SpanID) {
-	ns, apiErr := s.authorizeObservability(r.Context(), agentName, &sessionID)
+	access, apiErr := s.authorizeObservability(r.Context(), agentName, &sessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -256,8 +325,13 @@ func (s *Service) GetSpanDetail(w http.ResponseWriter, r *http.Request, agentNam
 		return
 	}
 
+	owner, apiErr := s.contentOwner(r.Context(), access, agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
 	row, err := s.db.queries.GatewayGetSpanDetail(r.Context(), gatewaydb.GatewayGetSpanDetailParams{
-		TenantNamespace: ns,
+		TenantNamespace: access.namespace,
 		AgentName:       agentName,
 		SessionID:       sessionID,
 		TraceID:         traceIDBytes,
@@ -272,25 +346,57 @@ func (s *Service) GetSpanDetail(w http.ResponseWriter, r *http.Request, agentNam
 		return
 	}
 
+	var gap *gatewayapi.CapturedContentGap
+	var missing contentRequest
+	if row.InstallationID.Valid {
+		from := contentSource{
+			kind:    pb.ObservedValue_TRACE,
+			owner:   owner.uid,
+			traceID: row.TraceID,
+			spanID:  row.SpanID,
+			start:   row.StartTime,
+			expires: row.DetailExpiresAt,
+		}
+		if row.SpanClass == "tool" {
+			missing.field(from, pb.ObservedValue_TOOL_ARGUMENTS, &gap, func(data []byte) { row.ToolArguments = data })
+			missing.field(from, pb.ObservedValue_TOOL_RESULT, &gap, func(data []byte) { row.ToolResult = data })
+		} else {
+			missing.field(from, pb.ObservedValue_INPUT_MESSAGES, &gap, func(data []byte) { row.InputMessages = data })
+			missing.field(from, pb.ObservedValue_OUTPUT_MESSAGES, &gap, func(data []byte) { row.OutputMessages = data })
+		}
+		if row.ErrorMessage != "" {
+			missing.field(from, pb.ObservedValue_ERROR_MESSAGE, &gap, fullError(&row.ErrorMessage))
+		}
+	}
+	apiErr = s.readContent(r.Context(), access, missing, s.stillObserves(agentName, sessionID, owner))
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+
 	payload, apiErr := spanPayload(row)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.SpanDetailResponse{Span: spanDetailFromRow(row), Payload: payload})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.SpanDetailResponse{
+		Span:    spanDetailFromRow(row),
+		Payload: payload,
+		Gap:     gap,
+	})
 }
 
 // GetMCPGraph handles GET /api/lens/{agentName}/mcp/graph.
 func (s *Service) GetMCPGraph(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.GetMCPGraphParams) {
 	sessionID := ptr.Deref(params.SessionId, "")
-	ns, apiErr := s.authorizeObservability(r.Context(), agentName, &sessionID)
+	access, apiErr := s.authorizeObservability(r.Context(), agentName, &sessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	exists, err := s.db.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{
-		TenantNamespace: ns,
+		TenantNamespace: access.namespace,
 		AgentName:       agentName,
 	})
 	if err != nil {
@@ -310,7 +416,7 @@ func (s *Service) GetMCPGraph(w http.ResponseWriter, r *http.Request, agentName 
 	}
 
 	rows, err := s.db.queries.GatewayGetMCPGraph(r.Context(), gatewaydb.GatewayGetMCPGraphParams{
-		TenantNamespace: ns,
+		TenantNamespace: access.namespace,
 		AgentName:       agentName,
 		SessionID:       sessionID,
 		StartTimeAfter:  startTime,
@@ -322,7 +428,7 @@ func (s *Service) GetMCPGraph(w http.ResponseWriter, r *http.Request, agentName 
 	}
 
 	agentID := mcpGraphAgentNodePrefix + agentName
-	connectionURLs, err := s.mcpConnectionURLsByName(r.Context(), ns, rows)
+	connectionURLs, err := s.mcpConnectionURLsByName(r.Context(), access.namespace, rows)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
@@ -402,6 +508,7 @@ func (s *Service) mcpConnectionURLsByName(ctx context.Context, namespace string,
 // ListProcessObservability handles raw process events for one Agent.
 func (s *Service) ListProcessObservability(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListProcessObservabilityParams) {
 	query := observabilityQuery{
+		kind:   "process",
 		after:  params.EventTimeAfter,
 		before: params.EventTimeBefore,
 		action: params.Action,
@@ -412,7 +519,7 @@ func (s *Service) ListProcessObservability(w http.ResponseWriter, r *http.Reques
 	cursor := func(row gatewaydb.GatewayListProcessEventsRow) eventPageCursor {
 		return eventPageCursor{EventTime: row.EventTime, ID: row.ID}
 	}
-	items, next, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
+	items, next, gap, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
 		list, processEvent, cursor)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -421,12 +528,14 @@ func (s *Service) ListProcessObservability(w http.ResponseWriter, r *http.Reques
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListProcessObservabilityResponse{
 		Events:        items,
 		NextPageToken: next,
+		Gap:           gap,
 	})
 }
 
 // ListProcessObservabilitySummary handles aggregated process events for one Agent.
 func (s *Service) ListProcessObservabilitySummary(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListProcessObservabilitySummaryParams) {
 	query := observabilityQuery{
+		kind:   "process",
 		after:  &params.EventTimeAfter,
 		before: &params.EventTimeBefore,
 		action: params.Action,
@@ -437,7 +546,7 @@ func (s *Service) ListProcessObservabilitySummary(w http.ResponseWriter, r *http
 	cursor := func(row gatewaydb.GatewayListProcessEventsAggregatedRow) aggregatedEventPageCursor {
 		return aggregatedEventPageCursor{LastSeen: row.LastSeen}
 	}
-	items, next, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
+	items, next, gap, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
 		list, processAggregatedEvent, cursor)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -446,12 +555,14 @@ func (s *Service) ListProcessObservabilitySummary(w http.ResponseWriter, r *http
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListProcessObservabilitySummaryResponse{
 		Events:        items,
 		NextPageToken: next,
+		Gap:           gap,
 	})
 }
 
 // ListFileObservability handles raw file events for one Agent.
 func (s *Service) ListFileObservability(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListFileObservabilityParams) {
 	query := observabilityQuery{
+		kind:   "file",
 		after:  params.EventTimeAfter,
 		before: params.EventTimeBefore,
 		action: params.Action,
@@ -462,7 +573,7 @@ func (s *Service) ListFileObservability(w http.ResponseWriter, r *http.Request, 
 	cursor := func(row gatewaydb.GatewayListFileEventsRow) eventPageCursor {
 		return eventPageCursor{EventTime: row.EventTime, ID: row.ID}
 	}
-	items, next, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
+	items, next, gap, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
 		list, fileEvent, cursor)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -471,12 +582,14 @@ func (s *Service) ListFileObservability(w http.ResponseWriter, r *http.Request, 
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListFileObservabilityResponse{
 		Events:        items,
 		NextPageToken: next,
+		Gap:           gap,
 	})
 }
 
 // ListFileObservabilitySummary handles aggregated file events for one Agent.
 func (s *Service) ListFileObservabilitySummary(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListFileObservabilitySummaryParams) {
 	query := observabilityQuery{
+		kind:   "file",
 		after:  &params.EventTimeAfter,
 		before: &params.EventTimeBefore,
 		action: params.Action,
@@ -488,7 +601,7 @@ func (s *Service) ListFileObservabilitySummary(w http.ResponseWriter, r *http.Re
 	cursor := func(row gatewaydb.GatewayListFileEventsAggregatedRow) aggregatedEventPageCursor {
 		return aggregatedEventPageCursor{LastSeen: row.LastSeen}
 	}
-	items, next, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
+	items, next, gap, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
 		list, fileAggregatedEvent, cursor)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -497,12 +610,14 @@ func (s *Service) ListFileObservabilitySummary(w http.ResponseWriter, r *http.Re
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListFileObservabilitySummaryResponse{
 		Events:        items,
 		NextPageToken: next,
+		Gap:           gap,
 	})
 }
 
 // ListNetworkObservability handles raw network events for one Agent.
 func (s *Service) ListNetworkObservability(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListNetworkObservabilityParams) {
 	query := observabilityQuery{
+		kind:   "network",
 		after:  params.EventTimeAfter,
 		before: params.EventTimeBefore,
 		action: params.Action,
@@ -513,7 +628,7 @@ func (s *Service) ListNetworkObservability(w http.ResponseWriter, r *http.Reques
 	cursor := func(row gatewaydb.GatewayListNetworkEventsRow) eventPageCursor {
 		return eventPageCursor{EventTime: row.EventTime, ID: row.ID}
 	}
-	items, next, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
+	items, next, gap, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
 		list, networkEvent, cursor)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -522,12 +637,14 @@ func (s *Service) ListNetworkObservability(w http.ResponseWriter, r *http.Reques
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListNetworkObservabilityResponse{
 		Events:        items,
 		NextPageToken: next,
+		Gap:           gap,
 	})
 }
 
 // ListNetworkObservabilitySummary handles aggregated network events for one Agent.
 func (s *Service) ListNetworkObservabilitySummary(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListNetworkObservabilitySummaryParams) {
 	query := observabilityQuery{
+		kind:   "network",
 		after:  &params.EventTimeAfter,
 		before: &params.EventTimeBefore,
 		action: params.Action,
@@ -539,7 +656,7 @@ func (s *Service) ListNetworkObservabilitySummary(w http.ResponseWriter, r *http
 	cursor := func(row gatewaydb.GatewayListNetworkEventsAggregatedRow) aggregatedEventPageCursor {
 		return aggregatedEventPageCursor{LastSeen: row.LastSeen}
 	}
-	items, next, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
+	items, next, gap, apiErr := listObservabilityEvents(r.Context(), s, agentName, params.Limit, params.PageToken, query,
 		list, networkAggregatedEvent, cursor)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -548,6 +665,7 @@ func (s *Service) ListNetworkObservabilitySummary(w http.ResponseWriter, r *http
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListNetworkObservabilitySummaryResponse{
 		Events:        items,
 		NextPageToken: next,
+		Gap:           gap,
 	})
 }
 
@@ -560,30 +678,60 @@ type eventPage[C any] struct {
 	cursorSet bool
 }
 
-func listObservabilityEvents[C pageCursor, Row, Item any](ctx context.Context, s *Service, agentName string, limit *gatewayapi.LimitQuery, token *gatewayapi.PageTokenQuery, query observabilityQuery, list func(context.Context, eventPage[C]) ([]Row, error), convert func(Row) Item, cursor func(Row) C) ([]Item, string, *apiutil.APIError) {
-	namespace, apiErr := s.authorizeObservability(ctx, agentName, nil)
+func listObservabilityEvents[C pageCursor, Row, Item any](ctx context.Context, s *Service, agentName string, limit *gatewayapi.LimitQuery, token *gatewayapi.PageTokenQuery, query observabilityQuery, list func(context.Context, eventPage[C]) ([]Row, error), convert func(Row) Item, cursor func(Row) C) ([]Item, string, *gatewayapi.ObservabilityGap, *apiutil.APIError) {
+	access, apiErr := s.authorizeObservability(ctx, agentName, nil)
 	if apiErr != nil {
-		return nil, "", apiErr
+		return nil, "", nil, apiErr
 	}
 	page := eventPage[C]{
 		agentName: agentName,
-		namespace: namespace,
+		namespace: access.namespace,
 		limit:     pageLimit(limit),
 	}
 	page.observabilityFilter, apiErr = decodeObservabilityQuery(query)
 	if apiErr != nil {
-		return nil, "", apiErr
+		return nil, "", nil, apiErr
 	}
 	page.cursor, page.cursorSet, apiErr = decodeCursorPageToken[C](token)
 	if apiErr != nil {
-		return nil, "", apiErr
+		return nil, "", nil, apiErr
 	}
 	rows, err := list(ctx, page)
 	if err != nil {
-		return nil, "", apiutil.RequestFailed(err)
+		return nil, "", nil, apiutil.RequestFailed(err)
 	}
 	items, next := cursorPage(rows, page.limit, convert, cursor)
-	return items, next, nil
+	gap, err := s.observabilityGap(ctx, access, agentName, query.kind, page.observabilityFilter)
+	if err != nil {
+		return nil, "", nil, apiutil.RequestFailed(err)
+	}
+	return items, next, gap, nil
+}
+
+// observabilityGap reports activity a cluster dropped. Hosted keeps no such record.
+func (s *Service) observabilityGap(ctx context.Context, access resourceAccess, agentName, kind string, filter observabilityFilter) (*gatewayapi.ObservabilityGap, error) {
+	if access.installationID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.queries.GatewayListObserverGaps(ctx, gatewaydb.GatewayListObserverGapsParams{
+		TenantNamespace: access.namespace,
+		AgentName:       agentName,
+		Kind:            kind,
+		EventTimeAfter:  filter.after,
+		EventTimeBefore: filter.before,
+	})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	gap := &gatewayapi.ObservabilityGap{Dropped: rows[0].Total}
+	for _, row := range rows {
+		gap.Intervals = append(gap.Intervals, gatewayapi.ObservabilityGapInterval{
+			StartedAt: row.StartedAt,
+			EndedAt:   row.EndedAt,
+			Dropped:   row.Dropped,
+		})
+	}
+	return gap, nil
 }
 
 func rawEventParams(p eventPage[eventPageCursor]) gatewaydb.GatewayListProcessEventsParams {

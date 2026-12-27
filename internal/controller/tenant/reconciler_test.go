@@ -7,6 +7,7 @@ import (
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
@@ -19,6 +20,28 @@ import (
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
+
+func TestTenantCreatedBeforeAdmissionIsReady(t *testing.T) {
+	scheme := runtime.NewScheme()
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	tenant := &agentzv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "acme"),
+		},
+		Spec: agentzv1alpha1.TenantSpec{OrganizationID: "acme"},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).WithStatusSubresource(tenant).Build()
+	r := &Reconciler{Client: c, Direct: c, Scheme: scheme}
+	if _, err := r.reconcileSpec(t.Context(), tenant); err == nil {
+		t.Fatal("expected a missing quota to block bootstrap")
+	}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(tenant), tenant); err != nil {
+		t.Fatal(err)
+	}
+	if !apimeta.IsStatusConditionTrue(tenant.Status.Conditions, agentzv1alpha1.TenantConditionDegraded) {
+		t.Fatalf("missing degraded condition: %v", tenant.Status.Conditions)
+	}
+}
 
 // TestTenantIsolationExcludesPrivateRuntimes leaves private runtimes to their
 // own default-deny policy, owned by the namespace, instead of the broad one.

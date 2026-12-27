@@ -1,13 +1,16 @@
 package mcpconn
 
 import (
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
+	"github.com/google/uuid"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -23,6 +26,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/authorization"
 	sandboxcontroller "github.com/accuknox/agentz/internal/controller/sandbox"
+	"github.com/accuknox/agentz/internal/custody/custodytest"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -121,7 +125,10 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 	if len(guardrailRole.OwnerReferences) != 1 || guardrailRole.OwnerReferences[0].Name != org {
 		t.Fatal("guardrail access must follow the runtime namespace lifecycle")
 	}
-	grantKey := client.ObjectKey{Namespace: org, Name: mcp.ExtAuthServiceName + "-" + allowed.Name}
+	grantKey := client.ObjectKey{
+		Namespace: org,
+		Name:      mcp.ExtAuthServiceName + "-" + allowed.Name,
+	}
 	if err := c.Get(t.Context(), grantKey, &gwv1.ReferenceGrant{}); err != nil {
 		t.Fatal(err)
 	}
@@ -381,9 +388,11 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 			Env: []corev1.EnvVar{
 				{Name: "OPERATOR_VARIABLE", Value: "keep"},
 				{Name: batchSizeEnv, Value: "32"},
+				{Name: "ADMIN_ADDR", Value: "off"},
 			},
 		},
 	}
+	originalEnv := slices.Clone(parameters.Spec.Env)
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, normal, delegated, parameters).Build()
 	r := &ExtAuthRuntimeReconciler{
 		Client: c,
@@ -404,8 +413,10 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	if !equality.Semantic.DeepEqual(parameters.Spec.Image, originalImage) {
 		t.Fatal("delegation changed the operator's image")
 	}
-	if len(parameters.Spec.Env) != 2 || parameters.Spec.Env[1].Value != "1" {
-		t.Fatalf("full-content exports were not isolated into one-span batches: %+v", parameters.Spec.Env)
+	wantEnv := slices.Clone(originalEnv)
+	wantEnv[1].Value = "1"
+	if !slices.Equal(parameters.Spec.Env, wantEnv) {
+		t.Fatalf("delegation env = %+v, want %+v", parameters.Spec.Env, wantEnv)
 	}
 	// Operator changes during delegation must survive revocation.
 	parameters.Spec.Image.Tag = new("updated")
@@ -424,8 +435,7 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 		t.Fatal(err)
 	}
 	restored := equality.Semantic.DeepEqual(parameters.Spec.Image, originalImage) &&
-		len(parameters.Spec.Env) == 2 && parameters.Spec.Env[1].Value == "32" &&
-		parameters.Spec.Env[0].Value == "keep"
+		slices.Equal(parameters.Spec.Env, originalEnv)
 	if !restored {
 		t.Fatalf("final app removal changed Agent settings: %+v", parameters.Spec)
 	}
@@ -471,7 +481,8 @@ func TestPruneAuthPoliciesRespectsConnectionScope(t *testing.T) {
 	sandbox := agentzv1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "workspace"},
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&sandbox).Build()
+	conn.UID = "original"
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&sandbox, renderedBackend(&sandbox, conn)).Build()
 	r := &MCPConnectionReconciler{Client: c, Scheme: scheme}
 	for range 2 {
 		_, err := r.reconcileConnectionPolicies(t.Context(), conn, []agentzv1alpha1.Sandbox{sandbox})
@@ -496,6 +507,151 @@ func TestPruneAuthPoliciesRespectsConnectionScope(t *testing.T) {
 	}
 	if err := r.Get(t.Context(), key, &agw.AgentgatewayPolicy{}); !apierrors.IsNotFound(err) {
 		t.Fatalf("owner cleanup left stale policy: %v", err)
+	}
+}
+
+func renderedBackend(sandbox *agentzv1alpha1.Sandbox, conn *agentzv1alpha1.MCPConnection) *agw.AgentgatewayBackend {
+	return &agw.AgentgatewayBackend{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        mcp.SandboxBackendName(sandbox.Name),
+			Namespace:   sandbox.Namespace,
+			Annotations: map[string]string{mcp.BackendConnectionsAnnotation: string(conn.UID)},
+		},
+	}
+}
+
+// TestReplacedConnectionWaitsForItsBackend recreates a connection under the
+// same name while the sandbox's backend still names the deleted one's server.
+// The new credential must not be offered to that server.
+func TestReplacedConnectionWaitsForItsBackend(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	if err := errors.Join(agw.Install(scheme), agentzv1alpha1.AddToScheme(scheme)); err != nil {
+		t.Fatal(err)
+	}
+	original := &agentzv1alpha1.MCPConnection{
+		ObjectMeta: metav1.ObjectMeta{Name: "tracker", Namespace: "workspace", UID: "original"},
+		Spec: agentzv1alpha1.MCPConnectionSpec{
+			Auth: &agentzv1alpha1.MCPConnectionAuth{
+				Bearer: &agentzv1alpha1.MCPConnectionBearerAuth{},
+			},
+		},
+	}
+	sandbox := agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "workspace"},
+	}
+	backend := renderedBackend(&sandbox, original)
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&sandbox, backend).Build()
+	r := &MCPConnectionReconciler{Client: c, Scheme: scheme}
+	policy := &agw.AgentgatewayPolicy{}
+	key := client.ObjectKey{
+		Namespace: "workspace",
+		Name:      mcp.SandboxAuthPolicyName("sandbox", "tracker"),
+	}
+	reconcile := func(conn *agentzv1alpha1.MCPConnection) error {
+		t.Helper()
+		_, err := r.reconcileConnectionPolicies(t.Context(), conn, []agentzv1alpha1.Sandbox{sandbox})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.Get(t.Context(), key, policy)
+	}
+
+	if err := reconcile(original); err != nil {
+		t.Fatalf("rendered connection has no policy: %v", err)
+	}
+	replacement := original.DeepCopy()
+	replacement.UID = "replacement"
+	if err := reconcile(replacement); !apierrors.IsNotFound(err) {
+		t.Fatalf("policy for a backend that names the old server = %v, want none", err)
+	}
+	backend.Annotations[mcp.BackendConnectionsAnnotation] = "replacement"
+	if err := r.Update(t.Context(), backend); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcile(replacement); err != nil {
+		t.Fatalf("rerendered connection has no policy: %v", err)
+	}
+	uid := policy.Spec.Backend.ExtAuth.GRPC.ContextExtensions["agentz.mcp_connection_uid"]
+	if uid != "replacement" {
+		t.Fatalf("policy names connection %q", uid)
+	}
+}
+
+type retirementCase struct {
+	name    string
+	healthy metav1.ConditionStatus
+	// observed is the generation discovery last checked.
+	observed int64
+	retired  bool
+}
+
+// TestReplacedCredentialOutlivesDiscovery keeps the previous credential until
+// the server has accepted the current one.
+func TestReplacedCredentialOutlivesDiscovery(t *testing.T) {
+	t.Parallel()
+	cases := []retirementCase{
+		{name: "not checked", healthy: metav1.ConditionUnknown, observed: 2},
+		{name: "rejected", healthy: metav1.ConditionFalse, observed: 2},
+		{
+			name:     "only the previous one was checked",
+			healthy:  metav1.ConditionTrue,
+			observed: 1,
+		},
+		{name: "accepted", healthy: metav1.ConditionTrue, observed: 2, retired: true},
+	}
+	previous, current := uuid.NewString(), uuid.NewString()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			scheme := runtime.NewScheme()
+			if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+				t.Fatal(err)
+			}
+			bao, kv := custodytest.New(t)
+			conn := &agentzv1alpha1.MCPConnection{
+				ObjectMeta: metav1.ObjectMeta{Name: "tracker", Namespace: "workspace", Generation: 2},
+				Spec: agentzv1alpha1.MCPConnectionSpec{
+					Auth: &agentzv1alpha1.MCPConnectionAuth{
+						Bearer: &agentzv1alpha1.MCPConnectionBearerAuth{},
+					},
+				},
+			}
+			for _, revision := range []string{previous, current} {
+				mcp.UseRevision(conn, revision)
+				_, err := kv.Put(t.Context(), mcp.RevisionPath(conn, revision), map[string]any{"value": revision})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			conn.Status.SetCondition(metav1.Condition{
+				Type:               mcp.ConditionProbeHealthy,
+				Status:             tc.healthy,
+				Reason:             "Checked",
+				ObservedGeneration: tc.observed,
+			})
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(conn).Build()
+			r := &MCPConnectionReconciler{
+				Client:                 c,
+				Bao:                    bao.Client(t),
+				OpenBaoSecretMountPath: custodytest.Mount,
+			}
+			if err := r.Get(t.Context(), client.ObjectKeyFromObject(conn), conn); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.retireSuperseded(t.Context(), conn); err != nil {
+				t.Fatal(err)
+			}
+			if stored := strings.Contains(bao.Dump(), previous); stored == tc.retired {
+				t.Fatalf("previous credential stored = %v, want retired %v", stored, tc.retired)
+			}
+			if !strings.Contains(bao.Dump(), current) {
+				t.Fatal("the credential in use was removed")
+			}
+			if left := len(mcp.SupersededRevisions(conn)); (left == 0) != tc.retired {
+				t.Fatalf("%d superseded revisions recorded, want retired %v", left, tc.retired)
+			}
+		})
 	}
 }
 

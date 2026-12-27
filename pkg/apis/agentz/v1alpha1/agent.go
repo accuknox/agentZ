@@ -23,6 +23,7 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // ConditionType identifies a high-level Agent condition.
@@ -34,6 +35,9 @@ func (c ConditionType) String() string {
 }
 
 const (
+	// AgentUIDAnnotation binds a native pod to one incarnation of its Agent.
+	AgentUIDAnnotation = "agentz.accuknox.com/agent-uid"
+
 	// ConditionTypeReady indicates that the Agent service is ready.
 	ConditionTypeReady ConditionType = "Ready"
 	// ConditionTypeProgressing indicates that the Agent is being reconciled.
@@ -47,6 +51,8 @@ const (
 	AgentNameMCPConnection = "mcp-connection"
 	// AgentSkillsJobLabel selects immutable skill sync Jobs and their Pods.
 	AgentSkillsJobLabel = "agentz.accuknox.com/agent-skills-job"
+	// AgentHomeSuffix names the claim that holds an Agent's home.
+	AgentHomeSuffix = "-nix"
 	// AgentActivityLeaseLabel selects Agent activity Leases.
 	AgentActivityLeaseLabel = "agentz.accuknox.com/agent-activity"
 	// AgentActivityLeaseSuffix names the Agent-owned Lease whose renewTime
@@ -73,6 +79,14 @@ const (
 	ReasonSkillsSyncing = "SkillsSyncing"
 	// ReasonSkillsSyncFailed indicates the immutable skill sync Job failed.
 	ReasonSkillsSyncFailed = "SkillsSyncFailed"
+	// ReasonHomeBinding indicates the Agent's new home has no volume yet.
+	ReasonHomeBinding = "HomeBinding"
+	// ReasonHomeUnavailable indicates the Agent's original home volume is
+	// missing, replaced or being deleted.
+	ReasonHomeUnavailable = "HomeUnavailable"
+	// ReasonHomeRegressed indicates the home volume holds state from before the
+	// Agent's last start.
+	ReasonHomeRegressed = "HomeRegressed"
 	// ReasonDeploymentCreating indicates the deployment is being created.
 	ReasonDeploymentCreating = "DeploymentCreating"
 	// ReasonDeploymentUpdating indicates the deployment is rolling out.
@@ -243,8 +257,30 @@ type TelemetryConfig struct {
 	TraceEndpoint string `json:"traceEndpoint,omitempty"`
 }
 
+// AgentHome identifies the volume an Agent was provisioned with. It outlives
+// the claim, so a missing home is never mistaken for a new Agent.
+// +kubebuilder:validation:XValidation:rule="self.volumeName == oldSelf.volumeName && self.volumeUID == oldSelf.volumeUID",message="the home volume is immutable"
+type AgentHome struct {
+	// VolumeName names the original PersistentVolume.
+	VolumeName string `json:"volumeName"`
+	// VolumeUID identifies the original PersistentVolume.
+	VolumeUID types.UID `json:"volumeUID"`
+	// LastStart is the UID of the last pod that found the home intact. The
+	// volume records it too, which older state restored to it does not.
+	// +optional
+	LastStart types.UID `json:"lastStart,omitempty"`
+	// LastStartTime is when LastStart was recorded.
+	// +optional
+	LastStartTime *metav1.Time `json:"lastStartTime,omitempty"`
+}
+
 // AgentStatus defines the observed state of Agent.
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.home) || has(self.home)",message="the home volume cannot be cleared"
 type AgentStatus struct {
+	// Home binds the Agent to its original volume.
+	// +optional
+	Home *AgentHome `json:"home,omitempty"`
+
 	// Conditions represent the current state of the Agent resource.
 	// +listType=map
 	// +listMapKey=type
@@ -270,11 +306,13 @@ func (s *AgentStatus) SetCondition(cond metav1.Condition) {
 }
 
 // FailedWake identifies the Agent's failed wake by when it failed, or returns
-// "" when no wake failed.
+// "" when no wake failed. A regressed home fails a wake too.
 func (s *AgentStatus) FailedWake() string {
 	degraded := apimeta.FindStatusCondition(s.Conditions, ConditionTypeDegraded.String())
-	wakeFailed := degraded != nil && degraded.Status == metav1.ConditionTrue && degraded.Reason == ReasonWakeFailed
-	if !wakeFailed {
+	if degraded == nil || degraded.Status != metav1.ConditionTrue {
+		return ""
+	}
+	if degraded.Reason != ReasonWakeFailed && degraded.Reason != ReasonHomeRegressed {
 		return ""
 	}
 	return degraded.LastTransitionTime.UTC().Format(time.RFC3339)

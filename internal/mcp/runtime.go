@@ -16,6 +16,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -49,6 +50,10 @@ const (
 	MCPHelperTargetName = "agentz-internal"
 	// AppProtocolMCP marks Services that expose the MCP protocol.
 	AppProtocolMCP = "agentgateway.dev/mcp"
+	// BackendConnectionsAnnotation lists the UIDs of the connections a sandbox
+	// backend was rendered from. A credential policy must match them, because
+	// another connection can take over a deleted one's name.
+	BackendConnectionsAnnotation = "agentz.accuknox.com/mcp-connections"
 	// AgentgatewayParametersName is the name of the AgentgatewayParameters
 	// resource that configures the Gateway proxy Service type.
 	AgentgatewayParametersName = "mcp-clusterip"
@@ -186,7 +191,7 @@ func ConsentActions(refs []agentzv1alpha1.MCPConnectionRef) []string {
 
 // LoadConnections returns live MCPConnection objects referenced by env.
 //
-// Missing references are ignored so callers can converge runtime state from
+// Missing and staged references are ignored so callers can converge runtime state from
 // currently resolvable connections.
 func LoadConnections(ctx context.Context, c client.Reader, env *agentzv1alpha1.Sandbox) ([]agentzv1alpha1.MCPConnection, error) {
 	conns := make([]agentzv1alpha1.MCPConnection, 0, len(env.Spec.MCPConnectionRefs))
@@ -208,7 +213,9 @@ func LoadConnections(ctx context.Context, c client.Reader, env *agentzv1alpha1.S
 		if err != nil {
 			return nil, fmt.Errorf("get mcp connection %q: %w", ref.Name, err)
 		}
-		conns = append(conns, *conn)
+		if !configuration.Staged(conn) {
+			conns = append(conns, *conn)
+		}
 	}
 	return conns, nil
 }

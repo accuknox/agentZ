@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path"
 	"slices"
 	"strings"
@@ -111,37 +110,21 @@ func ParseCanonicalZIP(r io.Reader) (Bundle, error) {
 	return parse("skills.zip", r, maxCanonicalBytes)
 }
 
-func parse(name string, r io.Reader, maxBytes int64) (_ Bundle, retErr error) {
-	spool, err := os.CreateTemp("", "agentz-skill-import-*")
+func parse(name string, r io.Reader, maxBytes int64) (Bundle, error) {
+	content, err := io.ReadAll(io.LimitReader(r, maxBytes+1))
 	if err != nil {
-		return Bundle{}, fmt.Errorf("create skill import spool: %w", err)
+		return Bundle{}, fmt.Errorf("read skill import: %w", err)
 	}
-	spoolName := spool.Name()
-	defer func() {
-		retErr = errors.Join(retErr, spool.Close(), os.Remove(spoolName))
-	}()
-
-	size, err := io.Copy(spool, io.LimitReader(r, maxBytes+1))
-	if err != nil {
-		return Bundle{}, fmt.Errorf("spool skill import: %w", err)
-	}
-	if size > maxBytes {
+	if int64(len(content)) > maxBytes {
 		return Bundle{}, &ImportIssue{
 			Kind:    ImportIssueLimitExceeded,
 			Path:    name,
 			Message: "Upload exceeds the 10 MiB limit.",
 		}
 	}
-	if _, err := spool.Seek(0, io.SeekStart); err != nil {
-		return Bundle{}, fmt.Errorf("rewind skill import: %w", err)
-	}
 
 	switch strings.ToLower(path.Ext(name)) {
 	case ".md":
-		content, err := io.ReadAll(io.LimitReader(spool, maxSkillBytes+1))
-		if err != nil {
-			return Bundle{}, fmt.Errorf("read skill markdown: %w", err)
-		}
 		if len(content) > maxSkillBytes {
 			return Bundle{}, &ImportIssue{
 				Kind:    ImportIssueLimitExceeded,
@@ -151,7 +134,7 @@ func parse(name string, r io.Reader, maxBytes int64) (_ Bundle, retErr error) {
 		}
 		return parseMarkdown(name, content)
 	case ".zip":
-		return parseZIP(name, spool, size)
+		return parseZIP(name, bytes.NewReader(content), int64(len(content)))
 	default:
 		return Bundle{}, &ImportIssue{
 			Kind:    ImportIssueUnsupportedFileType,

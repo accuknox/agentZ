@@ -40,7 +40,10 @@ import (
 
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/oauth"
 	baoclient "github.com/accuknox/agentz/internal/openbao"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	mcpconnwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/mcpconn"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -61,6 +64,7 @@ const (
 	contextSandboxKey             = "agentz.sandbox"
 	contextConnectionKey          = "agentz.mcp_connection"
 	contextConnectionNamespaceKey = "agentz.mcp_connection_namespace"
+	contextConnectionUIDKey       = "agentz.mcp_connection_uid"
 	contextProviderKey            = "agentz.inference_provider"
 	contextPoolKey                = "agentz.inference_pool"
 	kubeRequestTimeout            = 5 * time.Second
@@ -88,6 +92,7 @@ type Config struct {
 	OpenBaoK8sAuthMountPath string
 	OpenBaoK8sAuthTokenPath string
 	DelegationEnabled       bool
+	Destinations            networkpolicy.Destinations
 }
 
 // Serve starts the Envoy-compatible ext-auth gRPC service.
@@ -210,11 +215,16 @@ func Serve(ctx context.Context, cfg Config) error {
 		kube:          kubeClient,
 		liveReader:    direct,
 		kv:            baoClient.KVv2(cfg.OpenBaoSecretMountPath),
-		http:          &http.Client{Timeout: httpClientTimeout},
+		http:          oauth.NewHTTPClient(cfg.Destinations),
 		probeQueue:    workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{Name: probeQueueName}),
 		probeTimes:    map[string]time.Time{},
+		destinations:  cfg.Destinations,
 	}
 
+	discovery, err := svc.watchDiscovery(ctx, kubeCache)
+	if err != nil {
+		return err
+	}
 	mcpInformer, err := kubeCache.GetInformer(ctx, &agentzv1alpha1.MCPConnection{})
 	if err != nil {
 		return err
@@ -229,7 +239,11 @@ func Serve(ctx context.Context, cfg Config) error {
 		UpdateFunc: func(oldObj, newObj any) {
 			oldConn, oldOK := oldObj.(*agentzv1alpha1.MCPConnection)
 			newConn, newOK := newObj.(*agentzv1alpha1.MCPConnection)
-			if oldOK && newOK && oldConn.Generation != newConn.Generation {
+			if !oldOK || !newOK {
+				return
+			}
+			activated := configuration.Staged(oldConn) && !configuration.Staged(newConn)
+			if activated || oldConn.Generation != newConn.Generation {
 				svc.probeQueue.Add(newConn.Name)
 			}
 		},
@@ -315,6 +329,11 @@ func Serve(ctx context.Context, cfg Config) error {
 		}
 		return fmt.Errorf("serve ext auth mcp helper: %w", err)
 	})
+	// One hanging provider must not make the others look unavailable. The queue
+	// never gives the same provider to two workers.
+	for range 4 {
+		bg.Go(func() { svc.runDiscovery(ctx, discovery) })
+	}
 	bg.Go(func() {
 		svc.runMCPProbes(ctx)
 	})
@@ -327,6 +346,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	cancel()
 	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 	svc.probeQueue.ShutDown()
+	discovery.ShutDown()
 	if delegatedServer != nil {
 		delegatedServer.Stop()
 	}
@@ -362,6 +382,7 @@ type Service struct {
 	kv            *baoapi.KVv2
 	http          *http.Client
 	oauthRefresh  singleflight.Group
+	destinations  networkpolicy.Destinations
 
 	probeQueue   workqueue.TypedInterface[string]
 	probeTimes   map[string]time.Time
@@ -418,13 +439,7 @@ func (s *Service) inferenceCredentials(ctx context.Context, provider *agentzv1al
 	if !provider.Spec.Kind.IsSubscription() {
 		return response, nil
 	}
-	if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		err := inference.AuthorizeClaudeSubscription(ctx, s.authorityReader(), provider.Namespace)
-		if err != nil {
-			return nil, err
-		}
-	}
-	record, _, err := inference.ResolveSubscription(ctx, s.http, s.kv, provider)
+	record, _, err := inference.ResolveSubscription(ctx, s.authorityReader(), s.http, s.kv, provider)
 	if err != nil {
 		return nil, err
 	}
@@ -461,8 +476,8 @@ func (s *Service) Check(ctx context.Context, req *authv3.CheckRequest) (*authv3.
 		slog.String("session_id", attrs.sessionID),
 		slog.String("outcome", decision.outcome),
 		slog.String("reason", decision.reason),
-		slog.Bool("refresh_attempted", attrs.refreshAttempted),
-		slog.Bool("refresh_succeeded", attrs.refreshSucceeded),
+		slog.Bool("refresh_attempted", attrs.refresh.attempted),
+		slog.Bool("refresh_succeeded", attrs.refresh.succeeded),
 	}
 
 	slog.LogAttrs(ctx, decision.level, "ext auth request completed", logAttrs...)
@@ -475,12 +490,12 @@ type requestAttrs struct {
 	sandbox             string
 	connection          string
 	connectionNamespace string
+	connectionUID       string
 	provider            string
 	pool                string
 	sourceIP            string
 	sessionID           string
-	refreshAttempted    bool
-	refreshSucceeded    bool
+	refresh             refreshStatus
 }
 
 type checkDecision struct {
@@ -535,6 +550,8 @@ func (s *Service) evaluate(ctx context.Context, req *authv3.CheckRequest) (check
 		), attrs
 	}
 
+	attrs.connectionUID = checkAttrs.GetContextExtensions()[contextConnectionUIDKey]
+
 	sandboxName := strings.TrimSpace(checkAttrs.GetContextExtensions()[contextSandboxKey])
 	if sandboxName == "" {
 		return denyDecision(
@@ -578,6 +595,11 @@ func (s *Service) evaluate(ctx context.Context, req *authv3.CheckRequest) (check
 	attrs.sourceIP = sourceIP
 
 	conn, err := s.authorizeMCPTarget(ctx, attrs.namespace, sandboxName, attrs.connectionNamespace, connName)
+	if err == nil && (string(conn.UID) != attrs.connectionUID || !configuration.Live(conn)) {
+		// The route may still lead to the server of an earlier connection with
+		// this name, which must not receive the current credential.
+		err = fmt.Errorf("mcp connection %q was replaced: %w", connName, errCredentialUnavailable)
+	}
 	if err != nil {
 		if errors.Is(err, errCredentialUnavailable) {
 			return denyDecision(
@@ -839,7 +861,7 @@ type delegationServer struct {
 
 // Check authorizes native gateway requests against owner-scoped delegation grants.
 func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckRequest) (*authv3.CheckResponse, error) {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, checkBudget)
 	defer cancel()
 	extensions := request.GetAttributes().GetContextExtensions()
 	if extensions["agentz.namespace"] != s.namespace {

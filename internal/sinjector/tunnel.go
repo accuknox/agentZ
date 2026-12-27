@@ -35,9 +35,9 @@ func (c *readBufferedConn) Read(p []byte) (int, error) {
 // or raw passthrough.
 func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	network := p.allowed.network(r.Host)
-	if network == "" {
-		http.Error(w, "destination is not allowed by the sandbox", http.StatusForbidden)
+	if _, ok := p.allowed.route(r.Host); !ok {
+		message := stripPort(r.Host) + " is not in this sandbox's allowed hosts. A sandbox administrator can add it."
+		http.Error(w, message, http.StatusForbidden)
 		return
 	}
 
@@ -59,10 +59,15 @@ func (p *proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		host += ":443"
 	}
 
-	upstream, err := p.dialer.DialContext(ctx, network, host)
+	upstream, err := p.allowed.dial(ctx, host)
 	if err != nil {
 		slog.ErrorContext(ctx, "dial upstream failed", slog.Any("err", err))
-		_, _ = client.Write([]byte("HTTP/1.1 502 Bad Gateway\r\n\r\n"))
+		message := "Could not connect to " + stripPort(host) + ". Check that it is running and reachable from this cluster.\n"
+		_, _ = fmt.Fprintf(
+			client,
+			"HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s",
+			len(message), message,
+		)
 		return
 	}
 	defer upstream.Close()

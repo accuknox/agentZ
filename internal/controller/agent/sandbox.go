@@ -30,6 +30,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	skillpkg "github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -308,6 +309,9 @@ func (r *Reconciler) agentSandbox(ctx context.Context, agt *agentzv1alpha1.Agent
 	if err != nil {
 		return nil, fmt.Errorf("get sandbox %q: %w", ref.Name, err)
 	}
+	if configuration.Staged(sandbox) {
+		return nil, fmt.Errorf("sandbox %q is awaiting activation", ref.Name)
+	}
 	return sandbox, nil
 }
 
@@ -351,6 +355,9 @@ func (r *Reconciler) resolveImmutableSkills(ctx context.Context, keys []types.Na
 		skill := &agentzv1alpha1.Skill{}
 		if err := r.Get(ctx, key, skill); err != nil {
 			return nil, fmt.Errorf("get immutable skill %q: %w", key.Name, err)
+		}
+		if configuration.Staged(skill) {
+			return nil, fmt.Errorf("immutable skill %q is awaiting activation", key.Name)
 		}
 		skills = append(skills, skillpkg.ManifestSkill{
 			Namespace:   skill.Namespace,

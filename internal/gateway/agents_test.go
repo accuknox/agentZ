@@ -16,6 +16,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/runtime"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -124,7 +125,7 @@ func TestAgentModelCatalog(t *testing.T) {
 					},
 				},
 			}
-			got, err := agentModelCatalog(t.Context(), s.kube.client, sandbox)
+			got, err := runtime.AgentModelCatalog(t.Context(), s.kube.client, sandbox)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -161,7 +162,7 @@ func TestAgentModelCatalog(t *testing.T) {
 				},
 			},
 		}
-		if _, err := agentModelCatalog(t.Context(), s.kube.client, sandbox); err == nil {
+		if _, err := runtime.AgentModelCatalog(t.Context(), s.kube.client, sandbox); err == nil {
 			t.Fatal("catalog exposed an organization provider not selected by the workspace")
 		}
 	})

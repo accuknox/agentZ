@@ -33,6 +33,7 @@ import (
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
@@ -118,6 +119,8 @@ func podCreateFailure(dep *appsv1.Deployment) error {
 
 // RuntimeConfig configures controller-side launch defaults.
 type RuntimeConfig struct {
+	// Destinations decides which private hosts a Sandbox may name.
+	Destinations          networkpolicy.Destinations
 	BrowserImage          string
 	BrowserSeccompProfile string
 	AgentDefaultImage     string
@@ -340,7 +343,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 			"create_workflow", "get_workflow", "list_workflows", "delete_workflows",
 			"create_workflow_schedule", "list_workflow_schedules", "delete_workflow_schedule", "update_workflow_schedule",
 			"list_workflow_runs", "get_workflow_run", "start_workflow_run", "cancel_workflow_run",
-			"create_dashboard", "get_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
+			"create_dashboard", "get_dashboard", "query_dashboard", "update_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
 		)
 	}
 	if !general || !agt.Spec.Memory.Enabled {
@@ -355,7 +358,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	}
 	consent := mcp.ConsentActions(envCfg.MCPRefs)
 	if general {
-		consent = append(consent, tool.DeletionActions()...)
+		consent = append(consent, tool.DestructiveActions()...)
 	}
 	for _, action := range consent {
 		cfg.Permissions = append(cfg.Permissions, gatewayapi.OpencodePermissionRule{

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -11,9 +12,12 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gwreq"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 var workflowScheduleParser = cron.NewParser(cron.Minute | cron.Hour | cron.Dom | cron.Month | cron.Dow)
@@ -43,13 +47,31 @@ func ValidateTimeZone(name string) error {
 	return nil
 }
 
-// Load reads one tenant's saved workflow definition through the gateway,
-// reporting failures as admission errors on path.
-func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tokenPath, ns string, gk schema.GroupKind, name, agent, workflow string, path *field.Path) (*gatewayapi.Workflow, error) {
-	resp, err := c.GetWorkflowWithResponse(ctx, agent, workflow, gwreq.RequestEditor(tokenPath, ns))
+// Definitions loads the workflows that admission validates and freezes. It
+// reports failures as admission errors on path.
+type Definitions interface {
+	Load(ctx context.Context, ns string, gk schema.GroupKind, name, agent, workflow string, path *field.Path) (Published, error)
+}
+
+// Published is a workflow as new runs execute it.
+type Published struct {
+	*gatewayapi.Workflow
+	// Revision is empty for a workflow the control plane runs itself.
+	Revision string
+}
+
+// GatewayDefinitions reads saved workflows through the gateway.
+type GatewayDefinitions struct {
+	Client    *gatewayapi.ClientWithResponses
+	TokenPath string
+}
+
+// Load implements Definitions.
+func (d GatewayDefinitions) Load(ctx context.Context, ns string, gk schema.GroupKind, name, agent, workflow string, path *field.Path) (Published, error) {
+	resp, err := d.Client.GetWorkflowWithResponse(ctx, agent, workflow, gwreq.RequestEditor(d.TokenPath, ns))
 	if err != nil {
 		err = fmt.Errorf("get workflow definition: %w", err)
-		return nil, apierrors.NewInvalid(gk, name, field.ErrorList{field.InternalError(path, err)})
+		return Published{}, apierrors.NewInvalid(gk, name, field.ErrorList{field.InternalError(path, err)})
 	}
 
 	if resp.JSON200 == nil {
@@ -68,10 +90,54 @@ func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tokenPath, ns 
 		}
 
 		fields := field.ErrorList{field.Invalid(path, workflow, message)}
-		return nil, apierrors.NewInvalid(gk, name, fields)
+		return Published{}, apierrors.NewInvalid(gk, name, fields)
 	}
 
-	return resp.JSON200, nil
+	return Published{Workflow: resp.JSON200}, nil
+}
+
+// LocalDefinitions reads the workflows published to this cluster, so work
+// starts without the control plane. Reader must not lag behind publications.
+type LocalDefinitions struct{ Reader client.Reader }
+
+// Load implements Definitions.
+func (d LocalDefinitions) Load(ctx context.Context, ns string, gk schema.GroupKind, name, agent, workflow string, path *field.Path) (Published, error) {
+	published, err := ActiveDefinition(ctx, d.Reader, ns, agent, workflow)
+	if apierrors.IsNotFound(err) {
+		fields := field.ErrorList{field.Invalid(path, workflow, "referenced workflow was not found")}
+		return Published{}, apierrors.NewInvalid(gk, name, fields)
+	}
+	if err != nil {
+		// Invalid would reject the request for good; this one can be retried.
+		return Published{}, apierrors.NewInternalError(fmt.Errorf("get published workflow: %w", err))
+	}
+	return DecodeDefinition(published)
+}
+
+// ActiveDefinition reads the revision of a workflow that new runs on this
+// cluster use. A workflow still being created or deleted is not found.
+func ActiveDefinition(ctx context.Context, reader client.Reader, ns, agent, workflow string) (*agentzv1alpha1.WorkflowDefinition, error) {
+	definition := &agentzv1alpha1.WorkflowDefinition{}
+	key := client.ObjectKey{
+		Namespace: ns,
+		Name:      agentzv1alpha1.WorkflowDefinitionName(agent, workflow),
+	}
+	if err := reader.Get(ctx, key, definition); err != nil {
+		return nil, err
+	}
+	if !configuration.Live(definition) {
+		return nil, apierrors.NewNotFound(agentzv1alpha1.Resource("workflowdefinitions"), key.Name)
+	}
+	return definition, nil
+}
+
+// DecodeDefinition decodes the revision a cluster runs.
+func DecodeDefinition(definition *agentzv1alpha1.WorkflowDefinition) (Published, error) {
+	published := Published{Workflow: &gatewayapi.Workflow{}, Revision: definition.Spec.Revision}
+	if err := json.Unmarshal(definition.Spec.Definition.Raw, published.Workflow); err != nil {
+		return Published{}, fmt.Errorf("decode workflow %s: %w", definition.Name, err)
+	}
+	return published, nil
 }
 
 // ValidateWorkflowInputs checks inputs against the supplied definition so frozen

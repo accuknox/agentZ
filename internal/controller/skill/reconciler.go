@@ -26,6 +26,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	skillpkg "github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -73,7 +74,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 		return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, skill, skillFinalizer)
 	}
-	return ctrl.Result{}, ctrlutil.AddFinalizer(ctx, r.Client, skill, skillFinalizer)
+	// A stage already owns the files it stored, so it needs the finalizer too.
+	if err := ctrlutil.AddFinalizer(ctx, r.Client, skill, skillFinalizer); err != nil {
+		return ctrl.Result{}, err
+	}
+	if !configuration.Staged(skill) {
+		return ctrl.Result{}, nil
+	}
+	return ctrlutil.CollectStage(ctx, r.Client, skill)
 }
 
 // SetupWithManager sets up the controller with the Manager.

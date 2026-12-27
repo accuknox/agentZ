@@ -8,7 +8,32 @@ package observerdb
 import (
 	"context"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
+
+const advanceObserverSource = `-- name: AdvanceObserverSource :exec
+UPDATE observer_sources SET sequence = $1, captured_at = $2
+WHERE installation_id = $3 AND source_id = $4
+`
+
+type AdvanceObserverSourceParams struct {
+	Sequence       int64              `json:"sequence"`
+	CapturedAt     pgtype.Timestamptz `json:"captured_at"`
+	InstallationID uuid.UUID          `json:"installation_id"`
+	SourceID       uuid.UUID          `json:"source_id"`
+}
+
+func (q *Queries) AdvanceObserverSource(ctx context.Context, arg AdvanceObserverSourceParams) error {
+	_, err := q.db.Exec(ctx, advanceObserverSource,
+		arg.Sequence,
+		arg.CapturedAt,
+		arg.InstallationID,
+		arg.SourceID,
+	)
+	return err
+}
 
 const assignAppRuns = `-- name: AssignAppRuns :exec
 UPDATE observer_app_operations op SET run_id = run.id
@@ -46,8 +71,9 @@ WHERE root.organization_id = $1 AND root.workspace_id = $2
   AND root.native AND root.resource_kind = 'turn'
   AND op.organization_id = root.organization_id AND op.workspace_id = root.workspace_id
   AND op.client_id = root.client_id AND op.user_id = root.user_id
+  AND op.grant_id = root.grant_id
   AND op.trace_id = root.trace_id AND op.session_id = root.session_id
-  AND op.native AND op.id <> root.id AND op.run_id IS DISTINCT FROM root.id
+  AND op.native AND op.resource_kind <> 'turn' AND op.run_id IS DISTINCT FROM root.id
 `
 
 type AssignNativeRunsParams struct {
@@ -140,33 +166,37 @@ type InsertFileEventsParams struct {
 const insertGuardrailEvent = `-- name: InsertGuardrailEvent :execrows
 INSERT INTO observer_guardrail_events (
   id, organization_id, workspace_id, occurred_at, expires_at, sandbox_name, agent_name,
-  client_id, session_id, model, trace_id, span_id, revision, phase, action, evaluation
+  client_id, session_id, model, trace_id, span_id, revision, phase, action, evaluation,
+  installation_id, detail_expires_at
 ) VALUES (
   $1, $2, $3, $4,
   $5, $6, $7, $8,
   $9, $10, $11, $12,
-  $13, $14, $15, $16
+  $13, $14, $15, $16,
+  $17, $18
 )
 ON CONFLICT (id) DO NOTHING
 `
 
 type InsertGuardrailEventParams struct {
-	ID             string    `json:"id"`
-	OrganizationID string    `json:"organization_id"`
-	WorkspaceID    string    `json:"workspace_id"`
-	OccurredAt     time.Time `json:"occurred_at"`
-	ExpiresAt      time.Time `json:"expires_at"`
-	SandboxName    string    `json:"sandbox_name"`
-	AgentName      string    `json:"agent_name"`
-	ClientID       string    `json:"client_id"`
-	SessionID      string    `json:"session_id"`
-	Model          string    `json:"model"`
-	TraceID        []byte    `json:"trace_id"`
-	SpanID         []byte    `json:"span_id"`
-	Revision       string    `json:"revision"`
-	Phase          string    `json:"phase"`
-	Action         string    `json:"action"`
-	Evaluation     []byte    `json:"evaluation"`
+	ID              string             `json:"id"`
+	OrganizationID  string             `json:"organization_id"`
+	WorkspaceID     string             `json:"workspace_id"`
+	OccurredAt      time.Time          `json:"occurred_at"`
+	ExpiresAt       time.Time          `json:"expires_at"`
+	SandboxName     string             `json:"sandbox_name"`
+	AgentName       string             `json:"agent_name"`
+	ClientID        string             `json:"client_id"`
+	SessionID       string             `json:"session_id"`
+	Model           string             `json:"model"`
+	TraceID         []byte             `json:"trace_id"`
+	SpanID          []byte             `json:"span_id"`
+	Revision        string             `json:"revision"`
+	Phase           string             `json:"phase"`
+	Action          string             `json:"action"`
+	Evaluation      []byte             `json:"evaluation"`
+	InstallationID  pgtype.UUID        `json:"installation_id"`
+	DetailExpiresAt pgtype.Timestamptz `json:"detail_expires_at"`
 }
 
 func (q *Queries) InsertGuardrailEvent(ctx context.Context, arg InsertGuardrailEventParams) (int64, error) {
@@ -187,6 +217,8 @@ func (q *Queries) InsertGuardrailEvent(ctx context.Context, arg InsertGuardrailE
 		arg.Phase,
 		arg.Action,
 		arg.Evaluation,
+		arg.InstallationID,
+		arg.DetailExpiresAt,
 	)
 	if err != nil {
 		return 0, err
@@ -231,6 +263,15 @@ type InsertNetworkEventsParams struct {
 	Source            string    `json:"source"`
 }
 
+type InsertObserverGapsParams struct {
+	TenantNamespace string    `json:"tenant_namespace"`
+	AgentName       string    `json:"agent_name"`
+	Kind            string    `json:"kind"`
+	StartedAt       time.Time `json:"started_at"`
+	EndedAt         time.Time `json:"ended_at"`
+	Dropped         int64     `json:"dropped"`
+}
+
 type InsertProcessEventsParams struct {
 	TenantNamespace   string    `json:"tenant_namespace"`
 	AgentName         string    `json:"agent_name"`
@@ -242,6 +283,160 @@ type InsertProcessEventsParams struct {
 	CommandInvocation string    `json:"command_invocation"`
 	Action            string    `json:"action"`
 	Source            string    `json:"source"`
+}
+
+const listAppObservationTargets = `-- name: ListAppObservationTargets :many
+SELECT g.id AS grant_id, g.client_id, g.user_id, w.organization_id, w.id AS workspace_id,
+  g.approved_at, g.revoked_at, k.expires_at, COALESCE(k.id, '')::text AS api_key_id,
+  COALESCE(a.kind::text, '')::text AS agent_kind, COALESCE(c.name, c.client_id)::text AS app_name,
+  (target->>'id')::text AS target_id, (target->'owner'->>'uid')::text AS resource_uid,
+  (target->>'scope')::text AS scope, COALESCE(target->>'provider', target->>'connection')::text AS resource_name,
+  CASE WHEN target ? 'provider' THEN 'inference' ELSE 'mcp' END::text AS resource_kind
+FROM delegation_grants g
+JOIN oauth_clients c ON c.client_id = g.client_id
+LEFT JOIN delegation_api_keys k ON k.grant_id = g.id
+LEFT JOIN external_agents a ON a.client_id = g.client_id
+CROSS JOIN LATERAL jsonb_array_elements((g.selection->'models') || (g.selection->'mcp')) AS target
+JOIN workspaces w ON w.id = target->>'workspace_id' AND w.organization_id = g.organization_id
+WHERE g.id = ANY($1::text[]) AND g.approved_at IS NOT NULL
+  AND w.installation_id = $2::uuid AND w.deleted_at IS NULL
+  AND target->'owner'->>'uid' <> ''
+  AND (CASE WHEN target ? 'provider' THEN 'inference:use' ELSE 'mcp:use' END) = ANY(g.scopes)
+  AND (a.client_id IS NULL OR (a.organization_id = w.organization_id AND a.workspace_id = w.id AND a.user_id = g.user_id))
+FOR KEY SHARE OF g, c
+`
+
+type ListAppObservationTargetsParams struct {
+	GrantIds       []string  `json:"grant_ids"`
+	InstallationID uuid.UUID `json:"installation_id"`
+}
+
+type ListAppObservationTargetsRow struct {
+	GrantID        string             `json:"grant_id"`
+	ClientID       string             `json:"client_id"`
+	UserID         string             `json:"user_id"`
+	OrganizationID string             `json:"organization_id"`
+	WorkspaceID    string             `json:"workspace_id"`
+	ApprovedAt     pgtype.Timestamptz `json:"approved_at"`
+	RevokedAt      pgtype.Timestamptz `json:"revoked_at"`
+	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
+	ApiKeyID       string             `json:"api_key_id"`
+	AgentKind      string             `json:"agent_kind"`
+	AppName        string             `json:"app_name"`
+	TargetID       string             `json:"target_id"`
+	ResourceUid    string             `json:"resource_uid"`
+	Scope          string             `json:"scope"`
+	ResourceName   string             `json:"resource_name"`
+	ResourceKind   string             `json:"resource_kind"`
+}
+
+// Keep the original approval interval. A worker can report an authorized call
+// after revocation, but a replacement grant cannot stand in for a deleted one.
+func (q *Queries) ListAppObservationTargets(ctx context.Context, arg ListAppObservationTargetsParams) ([]ListAppObservationTargetsRow, error) {
+	rows, err := q.db.Query(ctx, listAppObservationTargets, arg.GrantIds, arg.InstallationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAppObservationTargetsRow{}
+	for rows.Next() {
+		var i ListAppObservationTargetsRow
+		if err := rows.Scan(
+			&i.GrantID,
+			&i.ClientID,
+			&i.UserID,
+			&i.OrganizationID,
+			&i.WorkspaceID,
+			&i.ApprovedAt,
+			&i.RevokedAt,
+			&i.ExpiresAt,
+			&i.ApiKeyID,
+			&i.AgentKind,
+			&i.AppName,
+			&i.TargetID,
+			&i.ResourceUid,
+			&i.Scope,
+			&i.ResourceName,
+			&i.ResourceKind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listForeignTraces = `-- name: ListForeignTraces :many
+SELECT trace_id FROM observer_traces
+WHERE trace_id = ANY($1::bytea[])
+  AND tenant_namespace <> ALL($2::text[])
+`
+
+type ListForeignTracesParams struct {
+	TraceIds   [][]byte `json:"trace_ids"`
+	Namespaces []string `json:"namespaces"`
+}
+
+// Trace IDs are unique across tenants, so a cluster must not extend another's.
+func (q *Queries) ListForeignTraces(ctx context.Context, arg ListForeignTracesParams) ([][]byte, error) {
+	rows, err := q.db.Query(ctx, listForeignTraces, arg.TraceIds, arg.Namespaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := [][]byte{}
+	for rows.Next() {
+		var trace_id []byte
+		if err := rows.Scan(&trace_id); err != nil {
+			return nil, err
+		}
+		items = append(items, trace_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listInstallationScopes = `-- name: ListInstallationScopes :many
+SELECT w.namespace FROM workspaces w
+WHERE w.installation_id = $1 AND w.deleted_at IS NULL
+  AND w.namespace = ANY($2::text[])
+UNION ALL
+SELECT requested.namespace FROM installations i
+CROSS JOIN unnest($2::text[]) AS requested(namespace)
+WHERE i.id = $1 AND 'org-' || substring(encode(sha256(
+  convert_to('Organisation', 'UTF8') || decode('00', 'hex') || convert_to(i.organization_id, 'UTF8')
+), 'hex'), 1, 32) = requested.namespace
+`
+
+type ListInstallationScopesParams struct {
+	InstallationID pgtype.UUID `json:"installation_id"`
+	Namespaces     []string    `json:"namespaces"`
+}
+
+// As in GetGuardrailSubjectScope, an organization's namespace hashes its ID.
+func (q *Queries) ListInstallationScopes(ctx context.Context, arg ListInstallationScopesParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listInstallationScopes, arg.InstallationID, arg.Namespaces)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var namespace string
+		if err := rows.Scan(&namespace); err != nil {
+			return nil, err
+		}
+		items = append(items, namespace)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const lockActiveAgents = `-- name: LockActiveAgents :many
@@ -304,6 +499,41 @@ func (q *Queries) LockAppInvocationKeys(ctx context.Context, keys []string) erro
 	return err
 }
 
+const lockObserverSource = `-- name: LockObserverSource :one
+INSERT INTO observer_sources (installation_id, source_id)
+SELECT connection.installation_id, $1::uuid
+FROM cluster_connections connection
+JOIN cluster_enrollments enrollment ON enrollment.id = connection.enrollment_id
+WHERE connection.installation_id = $2
+  AND connection.enrollment_id = $3
+  AND connection.generation = $4
+  AND connection.expires_at > now()
+  AND enrollment.retired_at IS NULL
+FOR SHARE OF enrollment
+ON CONFLICT (installation_id, source_id) DO UPDATE SET source_id = EXCLUDED.source_id
+RETURNING sequence
+`
+
+type LockObserverSourceParams struct {
+	SourceID       uuid.UUID `json:"source_id"`
+	InstallationID uuid.UUID `json:"installation_id"`
+	EnrollmentID   uuid.UUID `json:"enrollment_id"`
+	Generation     int64     `json:"generation"`
+}
+
+// Holds the enrollment, so a disconnect either precedes this report or waits.
+func (q *Queries) LockObserverSource(ctx context.Context, arg LockObserverSourceParams) (int64, error) {
+	row := q.db.QueryRow(ctx, lockObserverSource,
+		arg.SourceID,
+		arg.InstallationID,
+		arg.EnrollmentID,
+		arg.Generation,
+	)
+	var sequence int64
+	err := row.Scan(&sequence)
+	return sequence, err
+}
+
 const refreshAppRunCorrelations = `-- name: RefreshAppRunCorrelations :exec
 WITH affected AS MATERIALIZED (
   SELECT key->>'organization_id' AS organization_id, key->>'workspace_id' AS workspace_id,
@@ -322,6 +552,14 @@ WITH affected AS MATERIALIZED (
     AND tool.client_id = mcp.client_id AND tool.user_id = mcp.user_id AND tool.tool_call_id = mcp.tool_call_id
     AND tool.resource_kind = 'tool' AND tool.agent_kind = mcp.agent_kind
     AND tool.tool_call_id <> ''
+    -- Inference and MCP can have separate grants. A replacement grant
+    -- cannot claim a call from an earlier authorization.
+    AND (tool.grant_id = mcp.grant_id OR EXISTS (
+      SELECT 1 FROM delegation_grants model, delegation_grants server
+      WHERE model.id = tool.grant_id AND server.id = mcp.grant_id
+        AND (model.revoked_at IS NULL OR mcp.start_time < model.revoked_at)
+        AND (server.revoked_at IS NULL OR tool.start_time < server.revoked_at)
+    ))
     AND (mcp.session_id = '' OR tool.session_id = mcp.session_id)
     AND (mcp.turn_id = '' OR tool.turn_id = mcp.turn_id)
   GROUP BY mcp.id
@@ -380,7 +618,7 @@ WITH affected AS MATERIALIZED (
     key->>'client_id' AS client_id, key->>'user_id' AS user_id, key->>'call_id' AS call_id
   FROM jsonb_array_elements($1::jsonb) AS key
 ), calls AS MATERIALIZED (
-  SELECT tool.id, tool.organization_id, tool.workspace_id, tool.client_id, tool.user_id,
+  SELECT tool.id, tool.organization_id, tool.workspace_id, tool.client_id, tool.user_id, tool.grant_id,
     tool.session_id, tool.tool_call_id, tool.source_operation_id, source.start_time AS emitted_source_time
   FROM affected key JOIN observer_app_operations tool
     ON tool.organization_id = key.organization_id AND tool.workspace_id = key.workspace_id
@@ -390,6 +628,7 @@ WITH affected AS MATERIALIZED (
 ), matches AS (
   SELECT tool.id, (
     SELECT result.id FROM observer_app_tool_results result
+    JOIN observer_app_operations request ON request.id = result.source_operation_id AND request.grant_id = tool.grant_id
     WHERE result.organization_id = tool.organization_id AND result.workspace_id = tool.workspace_id
       AND result.client_id = tool.client_id AND result.user_id = tool.user_id
       AND result.session_id = tool.session_id AND result.tool_call_id = tool.tool_call_id
@@ -401,10 +640,11 @@ WITH affected AS MATERIALIZED (
       AND (SELECT COUNT(*) FROM calls other
         WHERE other.organization_id = tool.organization_id AND other.workspace_id = tool.workspace_id
           AND other.client_id = tool.client_id AND other.user_id = tool.user_id
+          AND other.grant_id = tool.grant_id
           AND other.session_id = tool.session_id AND other.tool_call_id = tool.tool_call_id
           AND other.source_operation_id <> result.source_operation_id
           AND other.emitted_source_time < result.source_start_time) = 1
-    ORDER BY result.source_start_time, result.source_ordinal, result.source_operation_id, result.id LIMIT 1
+    ORDER BY result.source_start_time, request.trace_id, request.span_id, result.protocol, result.source_ordinal LIMIT 1
   ) AS result_id FROM calls tool
 )
 UPDATE observer_app_operations tool SET result_id = matches.result_id

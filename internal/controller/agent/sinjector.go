@@ -46,7 +46,7 @@ const sinjectorProvisionInterval = 15 * time.Minute
 var errOpenBaoUnconfigured = errors.New("openbao provisioner is not configured")
 
 func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, allowedHosts []string) error {
-	hosts, err := sandboxutil.ParseHostList(allowedHosts)
+	hosts, err := sandboxutil.ParseHostList(allowedHosts, r.Config.Destinations)
 	if err != nil {
 		return err
 	}
@@ -73,7 +73,14 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 	if err := r.reconcileSinjectorService(ctx, agt); err != nil {
 		return err
 	}
-	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas, hosts); err != nil {
+	private := r.Config.Destinations
+	if private.Private {
+		private.ProtectedAddrs, err = networkpolicy.APIServerAddrs(ctx, r.APIReader)
+		if err != nil {
+			return err
+		}
+	}
+	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas, hosts, private); err != nil {
 		return err
 	}
 	return r.reconcileSinjectorPolicy(ctx, agt, hosts)
@@ -136,10 +143,12 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, agt *agentzv1al
 				"list-workflows",
 				"publish-dashboard-data",
 				"put-artifact",
+				"query-dashboard",
 				"receive-steps",
 				"set-workflowrun-status",
 				"start-workflow-run",
 				"submit-steps",
+				"update-dashboard",
 				"update-workflow-schedule",
 			},
 		}}
@@ -174,8 +183,8 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 	})
 }
 
-func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host) error {
-	desired := r.buildSinjectorDeployment(agt, tier, replicas, hosts)
+func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host, private networkpolicy.Destinations) error {
+	desired := r.buildSinjectorDeployment(agt, tier, replicas, hosts, private)
 	_, err := r.applyDeployment(ctx, agt, desired, corev1.TLSCertKey)
 	if err != nil {
 		return fmt.Errorf("create or patch sinjector deployment: %w", err)
@@ -218,6 +227,11 @@ func (r *Reconciler) reconcileSinjectorAccess(ctx context.Context, agt *agentzv1
 func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1alpha1.Agent, hosts []sandboxutil.Host) error {
 	dnsHosts := slices.Concat(hosts, dnsHostForEndpoint(r.Config.OpenBaoAddr))
 	egress := buildHostEgressRules(hosts, uniqueHosts(dnsHosts))
+	private, err := r.privateServiceRules(ctx, hosts)
+	if err != nil {
+		return err
+	}
+	egress = append(egress, private...)
 	egress = append(egress, openBaoEgressRule(), networkpolicy.KubeAPIServerEgress())
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: agt.Namespace},
@@ -270,7 +284,7 @@ func openBaoEgressRule() ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host) *appsv1.Deployment {
+func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hosts []sandboxutil.Host, private networkpolicy.Destinations) *appsv1.Deployment {
 	labels := sinjectorLabels(agt)
 	baoName := openBaoSinjectorName(agt)
 
@@ -288,6 +302,12 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 	)
 	for _, host := range hosts {
 		args = append(args, "--allowed-host", host.Value)
+	}
+	if private.Private {
+		args = append(args, "--private-destinations")
+		for _, addr := range private.ProtectedAddrs {
+			args = append(args, "--protected-address", addr.String())
+		}
 	}
 
 	name := sinjectorName(agt)
@@ -316,13 +336,15 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 	spec.Template.Spec.PriorityClassName = tier.Agents.PriorityClassName
 	spec.Template.Spec.Volumes = []corev1.Volume{{
 		Name: sinjectorCAVolume,
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: r.Config.SinjectorCASecretName,
-			Items: []corev1.KeyToPath{
-				{Key: "tls.crt", Path: "tls.crt"},
-				{Key: "tls.key", Path: "tls.key"},
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: r.Config.SinjectorCASecretName,
+				Items: []corev1.KeyToPath{
+					{Key: "tls.crt", Path: "tls.crt"},
+					{Key: "tls.key", Path: "tls.key"},
+				},
 			},
-		}},
+		},
 	}}
 	return &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{

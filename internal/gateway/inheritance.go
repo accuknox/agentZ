@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -18,6 +19,8 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/runtime"
+	"github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -84,9 +87,9 @@ func (s *Service) ListWorkspaceInheritedResources(w http.ResponseWriter, r *http
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	resources, err := s.workspaceInheritedResources(r.Context(), workspace, resourceType)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+	resources, unavailable, apiErr := s.readWorkspaceInheritance(r.Context(), workspace, resourceType)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	byStatus := ptr.Deref(params.SortBy, "") == gatewayapi.ListWorkspaceInheritedResourcesParamsSortByInheritedResourceSortByStatus
@@ -107,6 +110,7 @@ func (s *Service) ListWorkspaceInheritedResources(w http.ResponseWriter, r *http
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListWorkspaceInheritedResourcesResponse{
 		ResourceType: resourceType,
 		Resources:    resources,
+		Unavailable:  unavailable,
 	})
 }
 
@@ -144,7 +148,7 @@ func (s *Service) ReplaceWorkspaceInheritedResources(w http.ResponseWriter, r *h
 	resources, err := s.workspaceInheritedResources(r.Context(), workspace, resourceType)
 	if err != nil {
 		s.recordWorkspaceInheritanceFailure(r, claims, workspaceID, resourceType)
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+		apiutil.WriteError(w, r, inheritanceError(err))
 		return
 	}
 	available := make(map[string]gatewayapi.WorkspaceInheritedResource, len(resources))
@@ -176,6 +180,15 @@ func (s *Service) ReplaceWorkspaceInheritedResources(w http.ResponseWriter, r *h
 		return
 	}
 
+	if workspace.InstallationID.Valid {
+		apiErr := s.replaceWorkerInheritance(r, claims, workspace, resourceType, names)
+		if apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+		s.writeWorkspaceInheritance(w, r, workspace, resourceType)
+		return
+	}
 	previous, err := s.workspaceResourceSelection(r.Context(), workspaceID, claims.OrganizationID)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -199,14 +212,19 @@ func (s *Service) ReplaceWorkspaceInheritedResources(w http.ResponseWriter, r *h
 		apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, compensationErr)))
 		return
 	}
-	resources, err = s.workspaceInheritedResources(r.Context(), workspace, resourceType)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+	s.writeWorkspaceInheritance(w, r, workspace, resourceType)
+}
+
+func (s *Service) writeWorkspaceInheritance(w http.ResponseWriter, r *http.Request, workspace gatewaydb.Workspace, resourceType gatewayapi.InheritedResourceType) {
+	resources, unavailable, apiErr := s.readWorkspaceInheritance(r.Context(), workspace, resourceType)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListWorkspaceInheritedResourcesResponse{
 		ResourceType: resourceType,
 		Resources:    resources,
+		Unavailable:  unavailable,
 	})
 }
 
@@ -345,6 +363,7 @@ func (s *Service) persistWorkspaceResourceSelection(ctx context.Context, claims 
 		OrganizationID: claims.OrganizationID,
 		Resource:       resource,
 		ResourceNames:  names,
+		Applied:        true,
 	})
 	if err != nil {
 		return fmt.Errorf("replace Workspace inheritance: %w", err)
@@ -423,7 +442,9 @@ func (s *Service) validateOrganizationResourceSelection(ctx context.Context, org
 	return fields, nil
 }
 
-func insertWorkspaceResourceSelection(ctx context.Context, q gatewaydb.Querier, workspaceID, organizationID string, selected agentzv1alpha1.SelectedOrganizationResources) error {
+// insertWorkspaceResourceSelection records what a new Workspace inherits. On a
+// customer cluster, applied stays false until the cluster confirms it.
+func insertWorkspaceResourceSelection(ctx context.Context, q gatewaydb.Querier, workspaceID, organizationID string, selected agentzv1alpha1.SelectedOrganizationResources, applied bool) error {
 	for _, item := range inheritedKinds {
 		names := selected.Names(item.kind)
 		inserted, err := q.GatewayInsertWorkspaceInheritedResources(ctx, gatewaydb.GatewayInsertWorkspaceInheritedResourcesParams{
@@ -431,6 +452,7 @@ func insertWorkspaceResourceSelection(ctx context.Context, q gatewaydb.Querier, 
 			OrganizationID: organizationID,
 			Resource:       item.resource,
 			ResourceNames:  names,
+			Applied:        applied,
 		})
 		if err != nil {
 			return fmt.Errorf("insert Workspace inherited %s: %w", item.resource, err)
@@ -443,6 +465,13 @@ func insertWorkspaceResourceSelection(ctx context.Context, q gatewaydb.Querier, 
 }
 
 func (s *Service) selectedOrganizationResourceConflict(ctx context.Context, access resourceAccess, kind agentzv1alpha1.OrganizationResourceKind, name string) (*apiutil.APIError, error) {
+	return organizationResourceConflict(ctx, s.db.queries, access, kind, name)
+}
+
+// organizationResourceConflict refuses to delete a resource that a Workspace on
+// the same target inherits. Call it under GatewayLockOrganization with the delete
+// it guards: replaceWorkerInheritance takes that lock to look for the delete.
+func organizationResourceConflict(ctx context.Context, q gatewaydb.Querier, access resourceAccess, kind agentzv1alpha1.OrganizationResourceKind, name string) (*apiutil.APIError, error) {
 	if access.workspaceID != "" {
 		return nil, nil
 	}
@@ -456,12 +485,19 @@ func (s *Service) selectedOrganizationResourceConflict(ctx context.Context, acce
 	if resource == "" {
 		return nil, fmt.Errorf("unknown Organisation resource kind %q", kind)
 	}
-	rows, err := s.db.queries.GatewayListWorkspacesSelectingOrganizationResource(
+	var installation pgtype.UUID
+	if access.installationID != "" {
+		if err := installation.Scan(access.installationID); err != nil {
+			return nil, fmt.Errorf("parse resource installation: %w", err)
+		}
+	}
+	rows, err := q.GatewayListWorkspacesSelectingOrganizationResource(
 		ctx,
 		gatewaydb.GatewayListWorkspacesSelectingOrganizationResourceParams{
 			OrganizationID: access.organizationID,
 			Resource:       resource,
 			ResourceName:   name,
+			InstallationID: installation,
 		},
 	)
 	if err != nil {
@@ -492,8 +528,10 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		return nil, fmt.Errorf("unknown inherited resource type %q", resourceType)
 	}
 	selectedNames := selected.Names(kind)
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.OrganizationID)
-	inOrganization := ctrlclient.InNamespace(organizationNamespace)
+	load, consumers, displayNames, err := s.inheritanceSource(ctx, workspace, kind)
+	if err != nil {
+		return nil, err
+	}
 	resources := []gatewayapi.WorkspaceInheritedResource{}
 	appendResource := func(name string, status gatewayapi.ResourceLifecycle, message string) {
 		resource := gatewayapi.WorkspaceInheritedResource{
@@ -505,12 +543,15 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		if message != "" {
 			resource.Message = &message
 		}
+		if displayName := displayNames[name]; displayName != "" {
+			resource.DisplayName = &displayName
+		}
 		resources = append(resources, resource)
 	}
 	switch resourceType {
 	case gatewayapi.InheritedResourceTypeGuardrailConnection:
 		list := &agentzv1alpha1.GuardrailConnectionList{}
-		if err := s.kube.client.List(ctx, list, inOrganization); err != nil {
+		if err := load(list); err != nil {
 			return nil, err
 		}
 		for _, item := range list.Items {
@@ -522,7 +563,7 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		}
 	case gatewayapi.InheritedResourceTypeGuardrailPolicy:
 		list := &agentzv1alpha1.GuardrailPolicyList{}
-		if err := s.kube.client.List(ctx, list, inOrganization); err != nil {
+		if err := load(list); err != nil {
 			return nil, err
 		}
 		for _, item := range list.Items {
@@ -534,7 +575,7 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		}
 	case gatewayapi.InheritedResourceTypeSkill:
 		var list agentzv1alpha1.SkillList
-		err := s.kube.client.List(ctx, &list, inOrganization)
+		err := load(&list)
 		if err != nil {
 			return nil, fmt.Errorf("list Organisation Skills: %w", err)
 		}
@@ -543,7 +584,7 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		}
 	case gatewayapi.InheritedResourceTypeSandbox:
 		var list agentzv1alpha1.SandboxList
-		err := s.kube.client.List(ctx, &list, inOrganization)
+		err := load(&list)
 		if err != nil {
 			return nil, fmt.Errorf("list Organisation Sandboxes: %w", err)
 		}
@@ -556,7 +597,7 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		}
 	case gatewayapi.InheritedResourceTypeMCPConnection:
 		var list agentzv1alpha1.MCPConnectionList
-		err := s.kube.client.List(ctx, &list, inOrganization)
+		err := load(&list)
 		if err != nil {
 			return nil, fmt.Errorf("list Organisation MCP Connections: %w", err)
 		}
@@ -577,7 +618,7 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		}
 	case gatewayapi.InheritedResourceTypeInferenceProvider:
 		var list agentzv1alpha1.InferenceProviderList
-		err := s.kube.client.List(ctx, &list, inOrganization)
+		err := load(&list)
 		if err != nil {
 			return nil, fmt.Errorf("list Organisation Inference Providers: %w", err)
 		}
@@ -606,9 +647,10 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		return nil, fmt.Errorf("unknown inherited resource type %q", resourceType)
 	}
 
-	consumers, err := s.inheritedResourceConsumers(ctx, workspace, resourceType)
-	if err != nil {
-		return nil, err
+	if resourceType == gatewayapi.InheritedResourceTypeGuardrailPolicy {
+		if err := s.addExternalAgentConsumers(ctx, workspace, consumers); err != nil {
+			return nil, err
+		}
 	}
 	for i := range resources {
 		if resourceConsumers, ok := consumers[resources[i].Name]; ok {
@@ -622,111 +664,67 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 	return resources, nil
 }
 
-func (s *Service) inheritedResourceConsumers(ctx context.Context, workspace gatewaydb.Workspace, resourceType gatewayapi.InheritedResourceType) (map[string][]gatewayapi.InheritedResourceConsumer, error) {
-	consumers := map[string][]gatewayapi.InheritedResourceConsumer{}
-	add := func(name string, kind gatewayapi.InheritedResourceConsumerKind, consumerName string) {
-		consumer := gatewayapi.InheritedResourceConsumer{Kind: kind, Name: consumerName}
-		if !slices.Contains(consumers[name], consumer) {
-			consumers[name] = append(consumers[name], consumer)
+type inheritedConsumers map[string][]gatewayapi.InheritedResourceConsumer
+
+// inheritanceSource reads organization resources and their consumers from the
+// cluster the Workspace runs on. Only a customer cluster supplies display names,
+// since clients already read Hosted's.
+func (s *Service) inheritanceSource(ctx context.Context, workspace gatewaydb.Workspace, kind agentzv1alpha1.OrganizationResourceKind) (func(ctrlclient.ObjectList) error, inheritedConsumers, map[string]string, error) {
+	if workspace.InstallationID.Valid {
+		items, err := s.listWorkerInheritance(ctx, workspace.InstallationID.Bytes, workerWorkspaceRef(workspace), kind)
+		if err != nil {
+			return nil, nil, nil, err
 		}
+		consumers, displayNames := inheritedConsumers{}, map[string]string{}
+		for _, item := range items {
+			consumers.add(item.Name, item.Consumers)
+			displayNames[item.Name] = item.DisplayName
+		}
+		return func(list ctrlclient.ObjectList) error { return decodeInheritance(items, list) }, consumers, displayNames, nil
 	}
-	var agents agentzv1alpha1.AgentList
-	err := s.kube.client.List(ctx, &agents, ctrlclient.InNamespace(workspace.Namespace))
+	found, err := runtime.InheritedConsumers(ctx, s.kube.client, workspace.Namespace, kind)
 	if err != nil {
-		return nil, fmt.Errorf("list inherited resource Agent consumers: %w", err)
+		return nil, nil, nil, err
 	}
-	var sandboxes agentzv1alpha1.SandboxList
-	err = s.kube.client.List(ctx, &sandboxes, ctrlclient.InNamespace(workspace.Namespace))
+	consumers := inheritedConsumers{}
+	for name, items := range found {
+		consumers.add(name, items)
+	}
+	namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.OrganizationID)
+	load := func(list ctrlclient.ObjectList) error {
+		return s.kube.client.List(ctx, list, ctrlclient.InNamespace(namespace))
+	}
+	return load, consumers, nil, nil
+}
+
+func (c inheritedConsumers) add(name string, items []*runtimepb.InheritedConsumer) {
+	for _, item := range items {
+		c[name] = append(c[name], gatewayapi.InheritedResourceConsumer{
+			Kind: gatewayapi.InheritedResourceConsumerKind(item.Kind),
+			Name: item.Name,
+		})
+	}
+}
+
+// addExternalAgentConsumers adds policy assignments, which only the control plane holds.
+func (s *Service) addExternalAgentConsumers(ctx context.Context, workspace gatewaydb.Workspace, consumers inheritedConsumers) error {
+	assignments, err := s.db.queries.GatewayListExternalAgentGuardrails(ctx, gatewaydb.GatewayListExternalAgentGuardrailsParams{
+		OrganizationID: workspace.OrganizationID,
+		WorkspaceID:    workspace.ID,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("list inherited resource Sandbox consumers: %w", err)
+		return fmt.Errorf("list External Agents that inherit resources: %w", err)
 	}
-	for _, agent := range agents.Items {
-		isSandbox := resourceType == gatewayapi.InheritedResourceTypeSandbox
-		usesOrganizationSandbox := agent.Spec.SandboxRef.Scope == agentzv1alpha1.ResourceScopeOrganisation
-		if isSandbox && usesOrganizationSandbox {
-			add(agent.Spec.SandboxRef.Name, "Agent", agent.Name)
-		}
-		if resourceType == gatewayapi.InheritedResourceTypeSkill {
-			for _, ref := range agent.Spec.Skills {
-				if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
-					add(ref.Name, "Agent", agent.Name)
-				}
+	for _, assignment := range assignments {
+		for _, ref := range assignment.Policies {
+			consumer := gatewayapi.InheritedResourceConsumer{
+				Kind: gatewayapi.InheritedResourceConsumerKindExternalAgent,
+				Name: assignment.ClientID,
+			}
+			if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation && !slices.Contains(consumers[ref.Name], consumer) {
+				consumers[ref.Name] = append(consumers[ref.Name], consumer)
 			}
 		}
 	}
-	for _, sandbox := range sandboxes.Items {
-		switch resourceType {
-		case gatewayapi.InheritedResourceTypeGuardrailPolicy:
-			for _, ref := range sandbox.Spec.Guardrails.Policies {
-				if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
-					add(ref.Name, "Sandbox", sandbox.Name)
-				}
-			}
-		case gatewayapi.InheritedResourceTypeSkill:
-			for _, ref := range sandbox.Spec.Skills {
-				if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
-					add(ref.Name, "Sandbox", sandbox.Name)
-				}
-			}
-		case gatewayapi.InheritedResourceTypeMCPConnection:
-			for _, ref := range sandbox.Spec.MCPConnectionRefs {
-				if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
-					add(ref.Name, "Sandbox", sandbox.Name)
-				}
-			}
-		case gatewayapi.InheritedResourceTypeInferenceProvider:
-			for _, ref := range sandbox.Spec.Inference.Models {
-				if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
-					add(ref.Provider, "Sandbox", sandbox.Name)
-				}
-			}
-		}
-	}
-	if resourceType == gatewayapi.InheritedResourceTypeGuardrailConnection {
-		policies := &agentzv1alpha1.GuardrailPolicyList{}
-		err := s.kube.client.List(ctx, policies, ctrlclient.InNamespace(workspace.Namespace))
-		if err != nil {
-			return nil, err
-		}
-		for _, policy := range policies.Items {
-			for _, check := range policy.Spec.Checks {
-				inherited := check.Connection != nil && check.Connection.Scope == agentzv1alpha1.ResourceScopeOrganisation
-				if inherited {
-					add(check.Connection.Name, "Guardrail Policy", policy.Name)
-				}
-			}
-		}
-	}
-	if resourceType == gatewayapi.InheritedResourceTypeGuardrailPolicy {
-		params := gatewaydb.GatewayListExternalAgentGuardrailsParams{
-			OrganizationID: workspace.OrganizationID,
-			WorkspaceID:    workspace.ID,
-		}
-		assignments, err := s.db.queries.GatewayListExternalAgentGuardrails(ctx, params)
-		if err != nil {
-			return nil, err
-		}
-		for _, assignment := range assignments {
-			for _, ref := range assignment.Policies {
-				if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
-					add(ref.Name, gatewayapi.InheritedResourceConsumerKindExternalAgent, assignment.ClientID)
-				}
-			}
-		}
-	}
-	if resourceType == gatewayapi.InheritedResourceTypeInferenceProvider {
-		var pools agentzv1alpha1.InferencePoolList
-		err := s.kube.client.List(ctx, &pools, ctrlclient.InNamespace(workspace.Namespace))
-		if err != nil {
-			return nil, fmt.Errorf("list inherited resource Pool consumers: %w", err)
-		}
-		for _, pool := range pools.Items {
-			for _, ref := range pool.Spec.Members {
-				if ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
-					add(ref.Provider, "Inference Pool", pool.Name)
-				}
-			}
-		}
-	}
-	return consumers, nil
+	return nil
 }

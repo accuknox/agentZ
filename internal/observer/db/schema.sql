@@ -226,6 +226,8 @@ CREATE INDEX observer_trace_sessions_agent_session_started_idx
 CREATE INDEX observer_trace_sessions_started_brin_idx
   ON observer_trace_sessions USING BRIN(started_at);
 
+-- installation_id names the customer cluster that holds a record's captured
+-- content until detail_expires_at. NULL means the payload tables here hold it.
 CREATE TABLE observer_trace_spans(
   id BIGINT GENERATED ALWAYS AS IDENTITY,
   tenant_namespace TEXT NOT NULL,
@@ -258,6 +260,8 @@ CREATE TABLE observer_trace_spans(
   resource_attributes JSONB NOT NULL DEFAULT '{}'::JSONB,
   span_attributes JSONB NOT NULL DEFAULT '{}'::JSONB,
   ingested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  installation_id UUID,
+  detail_expires_at TIMESTAMPTZ,
   PRIMARY KEY(id, start_time),
   UNIQUE(trace_id, span_id, start_time),
   FOREIGN KEY(tenant_namespace, agent_name)
@@ -440,6 +444,8 @@ CREATE TABLE observer_app_operations (
   ingested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   native BOOLEAN NOT NULL DEFAULT false,
   api_key_id TEXT NOT NULL DEFAULT '',
+  installation_id UUID,
+  detail_expires_at TIMESTAMPTZ,
   UNIQUE (organization_id, workspace_id, client_id, trace_id, span_id, start_time)
 );
 
@@ -462,7 +468,7 @@ CREATE UNIQUE INDEX observer_app_operations_turn_idx
   WHERE resource_kind = 'turn';
 CREATE UNIQUE INDEX observer_app_operations_tool_idx
   ON observer_app_operations (organization_id, workspace_id, client_id, user_id, session_id, turn_id, tool_call_id)
-  WHERE resource_kind = 'tool' AND session_id <> '' AND turn_id <> '';
+  WHERE resource_kind = 'tool' AND agent_kind = 'microsoft-copilot-studio';
 -- Without a native turn, a call ID identifies an occurrence only within the
 -- emitting response. Independent app requests may reuse the same call ID.
 CREATE UNIQUE INDEX observer_app_operations_source_tool_idx
@@ -536,7 +542,7 @@ SELECT op.id, op.organization_id, op.workspace_id, op.client_id, op.app_name, op
       AND mcp.client_id = op.client_id AND mcp.user_id = op.user_id
       AND mcp.resource_kind = 'mcp' AND mcp.tool_call_id = op.tool_call_id AND mcp.run_id = op.run_id
       AND mcp.agent_kind = op.agent_kind
-  ))) AS visible, op.native, op.api_key_id
+  ))) AS visible, op.native, op.api_key_id, op.installation_id, op.detail_expires_at
 FROM observer_app_operations op
 LEFT JOIN observer_app_operations run ON run.id = op.run_id
 LEFT JOIN observer_app_tool_results result ON result.id = op.result_id;
@@ -557,7 +563,9 @@ CREATE TABLE observer_guardrail_events (
   revision TEXT NOT NULL,
   phase TEXT NOT NULL CHECK (phase IN ('request', 'response')),
   action TEXT NOT NULL CHECK (action IN ('failOpen', 'audit', 'mask', 'reject')),
-  evaluation JSONB NOT NULL
+  evaluation JSONB NOT NULL,
+  installation_id UUID,
+  detail_expires_at TIMESTAMPTZ
 );
 
 CREATE INDEX observer_guardrail_events_scope_time_idx
@@ -583,3 +591,27 @@ CREATE TABLE observer_guardrail_requests (
 );
 CREATE INDEX observer_guardrail_requests_expiry_idx
   ON observer_guardrail_requests (expires_at);
+
+-- Each start of a customer cluster's observer is a source that numbers its
+-- reports from one. Everything through sequence is stored here.
+CREATE TABLE observer_sources (
+  installation_id UUID NOT NULL REFERENCES installations(id) ON DELETE CASCADE,
+  source_id UUID NOT NULL,
+  sequence BIGINT NOT NULL DEFAULT 0,
+  captured_at TIMESTAMPTZ,
+  PRIMARY KEY (installation_id, source_id)
+);
+
+-- Activity a customer cluster saw but had no room to keep.
+CREATE TABLE observer_gaps (
+  tenant_namespace TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('process', 'file', 'network')),
+  started_at TIMESTAMPTZ NOT NULL,
+  ended_at TIMESTAMPTZ NOT NULL,
+  dropped BIGINT NOT NULL CHECK (dropped > 0),
+  FOREIGN KEY (tenant_namespace, agent_name)
+    REFERENCES agents(tenant_namespace, agent_name) ON DELETE CASCADE
+);
+CREATE INDEX observer_gaps_agent_idx
+  ON observer_gaps (tenant_namespace, agent_name, kind, ended_at DESC);

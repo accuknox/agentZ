@@ -40,6 +40,7 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gwreq"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/tool"
 	"github.com/accuknox/agentz/internal/workflow"
@@ -176,6 +177,9 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	err = r.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: sandboxNamespace}, sandbox)
 	if err != nil {
 		return reconcile.TerminalError(fmt.Errorf("get sandbox %q for agent %q: %w", ref.Name, run.Spec.AgentName, err))
+	}
+	if configuration.Staged(sandbox) {
+		return fmt.Errorf("sandbox %q is awaiting activation", ref.Name)
 	}
 	if run.Status.Environment.Image == "" {
 		built, err := r.pinEnvironment(ctx, run, sandbox)
@@ -429,7 +433,7 @@ func sessionPermissions(refs []agentzv1alpha1.MCPConnectionRef) gatewayapi.Openc
 	rule := func(action string, effect gatewayapi.OpencodePermissionEffect) gatewayapi.OpencodePermissionRule {
 		return gatewayapi.OpencodePermissionRule{Action: action, Resource: "*", Effect: effect}
 	}
-	consent := append(mcp.ConsentActions(refs), tool.DeletionActions()...)
+	consent := append(mcp.ConsentActions(refs), tool.DestructiveActions()...)
 	rules := make(gatewayapi.OpencodePermissionRuleset, 0, 5+len(consent))
 	rules = append(rules,
 		rule("question", gatewayapi.Deny),

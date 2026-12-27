@@ -78,13 +78,18 @@ func Internal(message string, cause error) *APIError {
 	return NewError(http.StatusInternalServerError, "internal_error", message, cause)
 }
 
-// RecordRequestError records the API error on a compatible response writer.
+// RecordRequestError records the API error on the response writer or one it wraps.
 func RecordRequestError(w http.ResponseWriter, code string, cause error) {
-	rec, ok := w.(interface {
-		SetAPIError(string, error)
-	})
-	if ok {
-		rec.SetAPIError(code, cause)
+	for {
+		if rec, ok := w.(interface{ SetAPIError(string, error) }); ok {
+			rec.SetAPIError(code, cause)
+			return
+		}
+		wrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = wrapper.Unwrap()
 	}
 }
 

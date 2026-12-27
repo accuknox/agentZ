@@ -35,6 +35,7 @@ type eventPageCursor struct {
 }
 
 type observabilityQuery struct {
+	kind   string
 	after  *gatewayapi.EventTimeAfterQuery
 	before *gatewayapi.EventTimeBeforeQuery
 	action *gatewayapi.ActionQuery

@@ -30,6 +30,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -104,7 +105,10 @@ func (q *readinessQueries) GatewayMarkChatSessionBusy(context.Context, gatewaydb
 
 // GatewayListAgentRelationships reports the fixture user as the Agent's owner.
 func (*readinessQueries) GatewayListAgentRelationships(context.Context, gatewaydb.GatewayListAgentRelationshipsParams) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
-	owner := gatewaydb.GatewayListAgentRelationshipsRow{AgentName: readinessAgentName, OwnerUserID: testUserID}
+	owner := gatewaydb.GatewayListAgentRelationshipsRow{
+		AgentName:   readinessAgentName,
+		OwnerUserID: testUserID,
+	}
 	return []gatewaydb.GatewayListAgentRelationshipsRow{owner}, nil
 }
 
@@ -162,6 +166,9 @@ func (q *readinessQueries) GatewayCreateChatInput(_ context.Context, arg gateway
 		OrganizationID: arg.OrganizationID,
 		AuthorID:       arg.AuthorID,
 		AuthorName:     arg.AuthorName,
+		AgentUid:       readinessAgentUID,
+		Generation:     arg.Generation,
+		Directory:      arg.Directory,
 		Content:        arg.Content,
 		Delivery:       arg.Delivery,
 		State:          string(gatewayapi.ChatInputStateQueued),
@@ -188,9 +195,14 @@ func (*readinessQueries) GatewayUnprocessedSteps(context.Context, uuid.UUID) ([]
 
 // GatewayUpdateChatInput applies a delivery transition to the stored input.
 func (q *readinessQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.GatewayUpdateChatInputRow, error) {
+	if q.input.ID != arg.ID || q.input.Revision != arg.Revision {
+		return gatewaydb.GatewayUpdateChatInputRow{}, pgx.ErrNoRows
+	}
 	if arg.State == "sending" {
+		q.input.DispatchID++
 		q.busy = true
 	}
+	q.input.Content = arg.Content
 	q.input.State = arg.State
 	q.input.MessageID = arg.MessageID
 	q.input.Error = arg.Error
@@ -256,6 +268,10 @@ type readinessUpstream struct {
 	*httptest.Server
 	hits           atomic.Int32
 	prompt         atomic.Pointer[string]
+	synthetic      atomic.Pointer[string]
+	sends          atomic.Int32
+	reject         atomic.Bool
+	lose           atomic.Bool
 	projectRemoved atomic.Bool
 	removed        atomic.Pointer[string]
 	mu             sync.Mutex
@@ -296,6 +312,7 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 	static := map[string]string{
 		"GET /api/session/{id}/permission": `{"data":[]}`,
 		"GET /api/session/{id}/form":       `{"data":[]}`,
+		"GET /api/experimental/job":        `{"data":[]}`,
 		"GET /api/info":                    `{"pid":1,"urls":[],"version":"test","paths":{"tmp":"/tmp"}}`,
 	}
 	for pattern, body := range static {
@@ -333,11 +350,46 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 		upstream.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /api/session/{id}/prompt", func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		upstream.prompt.Store(new(string(body)))
-		io.WriteString(w, `{"data":{}}`)
+	mux.HandleFunc("GET /api/session/{id}/message/{message}", func(w http.ResponseWriter, r *http.Request) {
+		body := upstream.prompt.Load()
+		if body == nil {
+			w.WriteHeader(http.StatusNotFound)
+			io.WriteString(w, "{}")
+			return
+		}
+		var message map[string]any
+		json.Unmarshal([]byte(*body), &message)
+		message["type"] = "user"
+		json.NewEncoder(w).Encode(map[string]any{"data": message})
 	})
+	mux.HandleFunc("GET /api/session/{id}/inbox", func(w http.ResponseWriter, _ *http.Request) { io.WriteString(w, `{"data":[]}`) })
+	endpoints := map[string]*atomic.Pointer[string]{
+		"prompt":    &upstream.prompt,
+		"synthetic": &upstream.synthetic,
+	}
+	for path, store := range endpoints {
+		mux.HandleFunc("POST /api/session/{id}/"+path, func(w http.ResponseWriter, r *http.Request) {
+			upstream.sends.Add(1)
+			if upstream.reject.Load() {
+				w.WriteHeader(http.StatusBadRequest)
+				io.WriteString(w, "{}")
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			store.Store(new(string(body)))
+			if upstream.lose.Load() {
+				panic(http.ErrAbortHandler)
+			}
+			var request gatewayapi.SessionPromptJSONRequestBody
+			json.Unmarshal(body, &request)
+			receipt := map[string]any{
+				"id":        request.Id,
+				"sessionID": r.PathValue("id"),
+				"payload":   json.RawMessage(body),
+			}
+			json.NewEncoder(w).Encode(map[string]any{"data": receipt})
+		})
+	}
 	upstream.Server = httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstream.hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
@@ -362,10 +414,12 @@ func readinessAgent(condition agentzv1alpha1.ConditionType) *agentzv1alpha1.Agen
 			Namespace: testWorkspaceNS,
 			UID:       readinessAgentUID,
 		},
-		Status: agentzv1alpha1.AgentStatus{Conditions: []metav1.Condition{{
-			Type:   condition.String(),
-			Status: metav1.ConditionTrue,
-		}}},
+		Status: agentzv1alpha1.AgentStatus{
+			Conditions: []metav1.Condition{{
+				Type:   condition.String(),
+				Status: metav1.ConditionTrue,
+			}},
+		},
 	}
 }
 
@@ -381,27 +435,29 @@ func hibernatingAgent(reason string) *agentzv1alpha1.Agent {
 // traffic to upstream and keeps its activity Lease an hour old.
 func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1alpha1.Agent) (*Service, *readinessQueries, agentStore) {
 	t.Helper()
-	queries := &readinessQueries{sandboxQueries: sandboxQueries{
-		permissions: []gatewaydb.GatewayResolvePermissionsRow{{
-			Active:      true,
-			WorkspaceID: pgtype.Text{String: testWorkspaceID, Valid: true},
-			Resource: gatewaydb.NullPermissionResource{
-				PermissionResource: gatewaydb.PermissionResourceAgent,
-				Valid:              true,
+	queries := &readinessQueries{
+		sandboxQueries: sandboxQueries{
+			permissions: []gatewaydb.GatewayResolvePermissionsRow{{
+				Active:      true,
+				WorkspaceID: pgtype.Text{String: testWorkspaceID, Valid: true},
+				Resource: gatewaydb.NullPermissionResource{
+					PermissionResource: gatewaydb.PermissionResourceAgent,
+					Valid:              true,
+				},
+				Action: gatewaydb.NullPermissionAction{
+					PermissionAction: gatewaydb.PermissionActionUseShared,
+					Valid:            true,
+				},
+			}},
+			workspace: gatewaydb.Workspace{
+				ID:             testWorkspaceID,
+				OrganizationID: testOrganizationID,
+				Namespace:      testWorkspaceNS,
+				State:          gatewaydb.WorkspaceStateReady,
+				Type:           gatewaydb.WorkspaceTypeGeneral,
 			},
-			Action: gatewaydb.NullPermissionAction{
-				PermissionAction: gatewaydb.PermissionActionUseShared,
-				Valid:            true,
-			},
-		}},
-		workspace: gatewaydb.Workspace{
-			ID:             testWorkspaceID,
-			OrganizationID: testOrganizationID,
-			Namespace:      testWorkspaceNS,
-			State:          gatewaydb.WorkspaceStateReady,
-			Type:           gatewaydb.WorkspaceTypeGeneral,
 		},
-	}}
+	}
 	svc := sandboxTestService(t, queries)
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -485,7 +541,11 @@ func callAgent(svc *Service, method, path string) *httptest.ResponseRecorder {
 	router := chi.NewRouter()
 	router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
 	router.HandleFunc("/fs/file", func(w http.ResponseWriter, r *http.Request) {
-		svc.proxyFilesystem(w, r, readinessAgentName, "/file")
+		operation := pb.AgentFileOperation_AGENT_FILE_OPERATION_READ_TEXT
+		if r.Method != http.MethodGet {
+			operation = pb.AgentFileOperation_AGENT_FILE_OPERATION_WRITE_TEXT
+		}
+		svc.serveAgentFile(w, r, readinessAgentName, operation)
 	})
 	res := httptest.NewRecorder()
 	req := systemRequest(httptest.NewRequest(method, path, strings.NewReader("{}")), "")
@@ -636,7 +696,8 @@ func TestRenameChatAfterFailedChat(t *testing.T) {
 	readiness.orphaned = true
 
 	renameChat(t, svc, "Launch plan")
-	if _, err := svc.repairChats(readinessUserContext(t.Context()), gatewaydb.GatewayPendingChatCleanupParams{}); err != nil {
+	_, err := svc.repairChats(readinessUserContext(t.Context()), gatewaydb.GatewayPendingChatCleanupParams{})
+	if err != nil {
 		t.Fatalf("repairChats() error = %v", err)
 	}
 	if got, want := upstream.renames(), []string{"Launch plan"}; !slices.Equal(got, want) {
@@ -707,7 +768,10 @@ func (q *projectQueries) GatewayGetCodingProject(context.Context, gatewaydb.Gate
 
 // GatewayCodingProjectAgents reports the fixture Agent as holding a checkout.
 func (*projectQueries) GatewayCodingProjectAgents(context.Context, gatewaydb.GatewayCodingProjectAgentsParams) ([]gatewaydb.GatewayCodingProjectAgentsRow, error) {
-	agent := gatewaydb.GatewayCodingProjectAgentsRow{AgentName: readinessAgentName, AgentExists: true}
+	agent := gatewaydb.GatewayCodingProjectAgentsRow{
+		AgentName:   readinessAgentName,
+		AgentExists: true,
+	}
 	return []gatewaydb.GatewayCodingProjectAgentsRow{agent}, nil
 }
 
@@ -724,7 +788,10 @@ func (q *projectQueries) GatewayDeletingCodingProjects(context.Context) ([]gatew
 	}
 	project := readinessProject()
 	project.Deleting = true
-	row := gatewaydb.GatewayDeletingCodingProjectsRow{CodingProject: project, Namespace: testWorkspaceNS}
+	row := gatewaydb.GatewayDeletingCodingProjectsRow{
+		CodingProject: project,
+		Namespace:     testWorkspaceNS,
+	}
 	return []gatewaydb.GatewayDeletingCodingProjectsRow{row}, nil
 }
 
@@ -782,7 +849,9 @@ func TestBroadcastCoalescesABurst(t *testing.T) {
 		match := func(run *agentzv1alpha1.WorkflowRun) bool { return run.Name != "skipped" }
 		w := b.watch(ctx, "tenant", match, wake)
 		run := func(namespace, name string, phase agentzv1alpha1.WorkflowRunPhase) *agentzv1alpha1.WorkflowRun {
-			object := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+			object := &agentzv1alpha1.WorkflowRun{
+				ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
+			}
 			object.Status.Phase = phase
 			return object
 		}
@@ -813,4 +882,41 @@ func TestBroadcastCoalescesABurst(t *testing.T) {
 			t.Fatal("canceled watcher was retained")
 		}
 	})
+}
+
+// TestAgentStatusMessage keeps the written explanations when the cluster is
+// offline, and never shows an internal error.
+func TestAgentStatusMessage(t *testing.T) {
+	t.Parallel()
+	reasons := map[string]bool{
+		agentzv1alpha1.ReasonWakeFailed:      true,
+		agentzv1alpha1.ReasonHomeUnavailable: true,
+		agentzv1alpha1.ReasonHomeRegressed:   true,
+		agentzv1alpha1.ReasonReconcileFailed: false,
+	}
+	for reason, shown := range reasons {
+		t.Run(reason, func(t *testing.T) {
+			t.Parallel()
+			agt := &agentzv1alpha1.Agent{}
+			agt.Status.Conditions = []metav1.Condition{{
+				Type:    agentzv1alpha1.ConditionTypeDegraded.String(),
+				Status:  metav1.ConditionTrue,
+				Reason:  reason,
+				Message: "explanation",
+			}}
+			summary, err := agentSummary(agt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for source, target := range map[string]*agentzv1alpha1.Agent{"online": agt, "offline": nil} {
+				view, err := agentView(gatewaydb.Agent{Observation: summary}, target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := ptr.Deref(view.StatusMessage, ""); (got == "explanation") != shown {
+					t.Errorf("%s message = %q, want it shown: %t", source, got, shown)
+				}
+			}
+		})
+	}
 }

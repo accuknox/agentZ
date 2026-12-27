@@ -20,11 +20,13 @@ import (
 	"github.com/urfave/cli/v3"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -36,10 +38,12 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
+	"github.com/accuknox/agentz/internal/agentexec"
 	"github.com/accuknox/agentz/internal/controller/agent"
 	guardrailcontroller "github.com/accuknox/agentz/internal/controller/guardrail"
 	inferencepoolcontroller "github.com/accuknox/agentz/internal/controller/inferencepool"
 	inferenceprovidercontroller "github.com/accuknox/agentz/internal/controller/inferenceprovider"
+	"github.com/accuknox/agentz/internal/controller/installation"
 	"github.com/accuknox/agentz/internal/controller/mcpconn"
 	sandboxcontroller "github.com/accuknox/agentz/internal/controller/sandbox"
 	"github.com/accuknox/agentz/internal/controller/secret"
@@ -68,6 +72,8 @@ import (
 	workflowrunwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/workflowrun"
 	workflowschedulewebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/workflowschedule"
 	workspacewebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/workspace"
+	"github.com/accuknox/agentz/internal/workflow"
+	"github.com/accuknox/agentz/internal/workflow/results"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -75,6 +81,7 @@ import (
 var ManagerCmd = newManagerCmd()
 
 type managerConfig struct {
+	worker                bool
 	metricsAddr           string
 	webhookCertPath       string
 	enableLeaderElection  bool
@@ -175,6 +182,11 @@ func newManagerCmd() *cli.Command {
 		Name:  "manager",
 		Usage: "Kubernetes controller manager for managing agents",
 		Flags: []cli.Flag{
+			&cli.BoolFlag{
+				Name:        "worker",
+				Destination: &cfg.worker,
+				Usage:       "Run controllers on a self-hosted worker",
+			},
 			&cli.StringFlag{
 				Name:        "metrics-bind-address",
 				Value:       "0",
@@ -486,6 +498,13 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		&corev1.Pod{}:           {Label: agent.PodLabels, Transform: cache.TransformStripManagedFields()},
 	}
 
+	if cfg.worker {
+		mgrOptions.Cache.ByObject[&discoveryv1.EndpointSlice{}] = cache.ByObject{
+			Namespaces: map[string]cache.Config{corev1.NamespaceDefault: {}},
+			Label:      labels.SelectorFromSet(labels.Set{discoveryv1.LabelServiceName: "kubernetes"}),
+		}
+	}
+
 	restCfg, err := ctrl.GetConfig()
 	if err != nil {
 		return fmt.Errorf("load Kubernetes config: %w", err)
@@ -637,7 +656,17 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	if invalidLimits {
 		return fmt.Errorf("tenant dashboard size and timeout quotas must be positive")
 	}
+	destinations := networkpolicy.Destinations{Private: cfg.worker}
+	if cfg.worker {
+		destinations.ProtectedNamespaces = networkpolicy.InfrastructureNamespaces(
+			cfg.managerServiceAccountNamespace, cfg.gatewayURL, cfg.openBaoAddr, traceBackend.Endpoint(), skillStoreConfig.Endpoint)
+		destinations.ProtectedAddrs, err = networkpolicy.APIServerAddrs(ctx, mgr.GetAPIReader())
+		if err != nil {
+			return err
+		}
+	}
 	runtimeConfig := agent.RuntimeConfig{
+		Destinations:            destinations,
 		AgentDefaultImage:       cfg.agentImage,
 		BrowserImage:            cfg.browserImage,
 		BrowserSeccompProfile:   cfg.browserSeccompProfile,
@@ -700,8 +729,13 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		Bao:           agent.NewOpenBaoProvisioner(baoClient),
 		GatewayClient: controlClient,
 		TokenPath:     cfg.managerGatewayTokenPath,
+
+		CustomerCluster: cfg.worker,
 	}
+
 	guardrailConnectionReconciler := &guardrailcontroller.ConnectionReconciler{
+		CustomerCluster:        cfg.worker,
+		Destinations:           destinations,
 		Client:                 mgr.GetClient(),
 		StoreName:              cfg.inferenceSecretStoreName,
 		Bao:                    baoClient,
@@ -714,14 +748,18 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		Scheme:   mgr.GetScheme(),
 		Recorder: mgr.GetEventRecorder("inference-provider"),
 		Config: inferenceprovidercontroller.ReconcilerConfig{
+			CustomerCluster:        cfg.worker,
+			Destinations:           destinations,
 			StoreName:              cfg.inferenceSecretStoreName,
 			RefreshInterval:        cfg.inferenceSecretRefreshInterval,
 			OpenBaoSecretMountPath: cfg.openBaoSecretMountPath,
 		},
 	}
 	inferencePoolReconciler := &inferencepoolcontroller.Reconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
+		StoreName:       cfg.inferenceSecretStoreName,
+		RefreshInterval: cfg.inferenceSecretRefreshInterval,
+		Client:          mgr.GetClient(),
+		Scheme:          mgr.GetScheme(),
 	}
 	environments, err := environment.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), environment.Config{
 		Namespace:             cfg.managerServiceAccountNamespace,
@@ -740,6 +778,7 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		return err
 	}
 	sandboxReconciler := &sandboxcontroller.Reconciler{
+		Destinations:           destinations,
 		Client:                 mgr.GetClient(),
 		Scheme:                 mgr.GetScheme(),
 		TraceBackend:           appTraceBackend,
@@ -750,9 +789,12 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		Tiers:                  resourcesConfig.Tiers,
 	}
 	webhooks := []func(ctrl.Manager) error{
-		sandboxwebhook.RegisterWithManager, skillwebhook.RegisterWithManager,
-		inferenceproviderwebhook.RegisterWithManager, inferencepoolwebhook.RegisterWithManager,
-		workspacewebhook.RegisterWithManager, secretwebhook.RegisterWithManager,
+		skillwebhook.RegisterWithManager,
+		inferencepoolwebhook.RegisterWithManager,
+		workspacewebhook.RegisterWithManager,
+		func(mgr ctrl.Manager) error { return inferenceproviderwebhook.RegisterWithManager(mgr, destinations) },
+		func(mgr ctrl.Manager) error { return sandboxwebhook.RegisterWithManager(mgr, destinations) },
+		func(mgr ctrl.Manager) error { return secretwebhook.RegisterWithManager(mgr, destinations) },
 	}
 	for _, register := range webhooks {
 		if err := register(mgr); err != nil {
@@ -762,15 +804,22 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 	if err := agentwebhook.RegisterWithManager(mgr, resourcesConfig.Tiers, agentNixStoreSize); err != nil {
 		return fmt.Errorf("register Agent webhook: %w", err)
 	}
-	err = workflowschedulewebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath)
+	var definitions workflow.Definitions = workflow.GatewayDefinitions{
+		Client:    gwClient,
+		TokenPath: cfg.managerGatewayTokenPath,
+	}
+	if cfg.worker {
+		definitions = workflow.LocalDefinitions{Reader: mgr.GetAPIReader()}
+	}
+	err = workflowschedulewebhook.RegisterWithManager(mgr, definitions)
 	if err != nil {
 		return fmt.Errorf("register WorkflowSchedule webhook: %w", err)
 	}
-	err = workflowrunwebhook.RegisterWithManager(mgr, gwClient, cfg.managerGatewayTokenPath)
+	err = workflowrunwebhook.RegisterWithManager(mgr, definitions)
 	if err != nil {
 		return fmt.Errorf("register WorkflowRun webhook: %w", err)
 	}
-	if err := mcpconnwebhook.RegisterWithManager(mgr, mgr.GetClient()); err != nil {
+	if err := mcpconnwebhook.RegisterWithManager(mgr, mgr.GetClient(), destinations); err != nil {
 		return fmt.Errorf("register MCPConnection webhook: %w", err)
 	}
 	tenantWebhookConfig := tenantwebhook.WebhookConfig{
@@ -788,13 +837,33 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		TriggerResources: resourcesConfig.TenantPods.WorkflowTrigger,
 		Tiers:            resourcesConfig.Tiers,
 	}
+	clientset, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return fmt.Errorf("create Kubernetes clientset: %w", err)
+	}
 	workflowRunReconciler := &workflowruncontroller.Reconciler{
-		Client:          mgr.GetClient(),
-		APIReader:       mgr.GetAPIReader(),
-		GatewayClient:   controlClient,
+		Client:        mgr.GetClient(),
+		APIReader:     mgr.GetAPIReader(),
+		GatewayClient: controlClient,
+		Agents: agentexec.Local{
+			Leases:    clientset.CoordinationV1(),
+			Resources: mgr.GetClient(),
+			Activity:  &agentexec.Activity{},
+		},
 		Environments:    environments,
 		OrphanRetention: cfg.workflowRunOrphanRetention,
 		TokenPath:       cfg.managerGatewayTokenPath,
+	}
+	if cfg.worker {
+		files, err := skillStoreConfig.S3(ctx)
+		if err != nil {
+			return fmt.Errorf("create workflow result store: %w", err)
+		}
+		workflowRunReconciler.Results = &results.Store{
+			Reader: mgr.GetAPIReader(),
+			Files:  files,
+			Bucket: skillStoreConfig.Bucket,
+		}
 	}
 	stepRunReconciler := &workflowruncontroller.StepRunReconciler{
 		Client:    mgr.GetClient(),
@@ -805,12 +874,15 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		APIReader: mgr.GetAPIReader(),
 	}
 	mcpConnReconciler := &mcpconn.MCPConnectionReconciler{
+		CustomerCluster:        cfg.worker,
 		Bao:                    baoClient,
 		Client:                 mgr.GetClient(),
 		Scheme:                 mgr.GetScheme(),
 		OpenBaoSecretMountPath: cfg.openBaoSecretMountPath,
 	}
 	extAuthRuntimeReconciler := &mcpconn.ExtAuthRuntimeReconciler{
+		APIReader:               mgr.GetAPIReader(),
+		Destinations:            destinations,
 		TraceBackend:            appTraceBackend,
 		Bao:                     baoClient,
 		Client:                  mgr.GetClient(),
@@ -841,6 +913,7 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		Tiers:                          resourcesConfig.Tiers,
 	}
 	workspaceReconciler := &workspacecontroller.Reconciler{
+		Worker:                         cfg.worker,
 		Client:                         mgr.GetClient(),
 		Direct:                         directClient,
 		CertClient:                     cmClient,
@@ -858,6 +931,7 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		Bao:                    baoClient,
 		Client:                 mgr.GetClient(),
 		OpenBaoSecretMountPath: cfg.openBaoSecretMountPath,
+		CustomerCluster:        cfg.worker,
 	}
 	skillReconciler := &skill.Reconciler{
 		Client:      mgr.GetClient(),
@@ -870,6 +944,9 @@ func runManager(ctx context.Context, cfg managerConfig) error {
 		workflowScheduleReconciler, workflowRunReconciler, stepRunReconciler, batchReconciler,
 		mcpConnReconciler, extAuthRuntimeReconciler, tenantReconciler,
 		workspaceReconciler, secretReconciler, skillReconciler,
+	}
+	if cfg.worker {
+		controllers = append(controllers, &installation.Reconciler{Client: mgr.GetClient()})
 	}
 	for _, controller := range controllers {
 		if err := controller.SetupWithManager(mgr); err != nil {

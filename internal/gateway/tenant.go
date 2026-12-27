@@ -13,11 +13,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 	jwtrequest "github.com/golang-jwt/jwt/v5/request"
+	"github.com/jackc/pgx/v5"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -41,19 +43,26 @@ const (
 )
 
 type requestAuth struct {
-	authority       *streamAuthority
-	claims          *gatewayClaims
-	apiKeyID        string
-	apiKeyAgent     string
-	apiKeyExpiry    time.Time
-	userID          string
-	userName        string
-	actorType       requestActorType
-	actorID         string
-	actorName       string
-	organizationID  string
-	workspaceID     string
-	workspaceType   agentzv1alpha1.WorkspaceType
+	workerAgent    *agentzv1alpha1.Agent
+	authority      *streamAuthority
+	claims         *gatewayClaims
+	apiKeyID       string
+	apiKeyAgent    string
+	apiKeyExpiry   time.Time
+	userID         string
+	userName       string
+	actorType      requestActorType
+	actorID        string
+	actorName      string
+	organizationID string
+	workspaceID    string
+	workspaceType  agentzv1alpha1.WorkspaceType
+	// installationID and workspaceUID are set once access to an agent on a
+	// customer cluster is authorized.
+	installationID string
+	// targetID is the customer cluster an Organisation request selected.
+	targetID        string
+	workspaceUID    types.UID
 	tenantName      string
 	tenantNamespace string
 }
@@ -90,6 +99,16 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 
 	tenant, err := s.findTenant(r.Context(), auth)
 	if apierrors.IsNotFound(err) {
+		_, removalErr := s.db.queries.GatewayGetOrganizationRemoval(r.Context(), auth.claims.OrganizationID)
+		if removalErr == nil {
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "organization_deleted",
+				"This organization was deleted", errors.New("organization removal was requested")))
+			return
+		}
+		if !errors.Is(removalErr, pgx.ErrNoRows) {
+			apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("read organization removal: %w", removalErr)))
+			return
+		}
 		tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, auth.claims.OrganizationID)
 		tenant = &agentzv1alpha1.Tenant{
 			ObjectMeta: metav1.ObjectMeta{
@@ -140,6 +159,7 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 		return gatewayapi.Tenant{}, err
 	}
 	return gatewayapi.Tenant{
+		ByocEnabled:                     tenant.Spec.Experimental.BYOC,
 		AllowClaudeSubscription:         new(tenant.Spec.AllowClaudeSubscription),
 		SkillCapabilities:               capabilities.skill,
 		McpConnectionCapabilities:       capabilities.mcp,
@@ -162,7 +182,7 @@ func requireTenantRequest(s *Service) func(http.Handler) http.Handler {
 func (s *Service) tenantRequestWithAuth(resolve func(*http.Request) (requestAuth, error)) func(http.Handler) http.Handler {
 	tenant := loadTenant(s)
 	return func(next http.Handler) http.Handler {
-		next = s.requireWorkspaceFeatures(tenant(requireTenantReady(next)))
+		next = s.refuseRetired(s.requireWorkspaceFeatures(tenant(requireTenantReady(next))))
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method == http.MethodOptions {
 				next.ServeHTTP(w, r)
@@ -306,6 +326,7 @@ func (s *Service) repairAgentRows(ctx context.Context) error {
 	for _, namespace := range namespaces {
 		errs = append(errs, s.syncTenantAgentRows(ctx, namespace))
 	}
+	errs = append(errs, s.syncPlacedAgentRows(ctx))
 	return errors.Join(errs...)
 }
 
@@ -511,14 +532,6 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", err)
 	}
 
-	active, err := s.db.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{
-		TenantNamespace: agt.Namespace,
-		AgentName:       agt.Name,
-	})
-	if err != nil || !active {
-		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", err)
-	}
-
 	attributes := authorizationv1.ResourceAttributes{
 		Verb:      verb,
 		Group:     agentzv1alpha1.SchemeGroupVersion.Group,
@@ -529,6 +542,17 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 	err = s.authorizeServiceAccount(r.Context(), review.Status.User, attributes, "agent")
 	if err != nil {
 		return requestAuth{}, err
+	}
+
+	if s.worker != nil {
+		return s.workerIdentity(r.Context(), review.Status.User, agt)
+	}
+	active, err := s.db.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{
+		TenantNamespace: agt.Namespace,
+		AgentName:       agt.Name,
+	})
+	if err != nil || !active {
+		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", err)
 	}
 
 	tenant, workspaceID, err := s.tenantScopeForNamespace(r.Context(), agt.Namespace)
@@ -616,6 +640,9 @@ func serviceAccountUser(username string) (serviceAccountName, error) {
 // agentRouteVerbs maps each method and route an Agent's service account may
 // call to the RBAC verb it needs on that Agent.
 var agentRouteVerbs = map[string]string{
+	"PUT /api/agent/{agentName}/dashboard/{dashboardName}":                                 "update-dashboard",
+	"POST /api/agent/{agentName}/dashboard/{dashboardName}/query":                          "query-dashboard",
+	"GET /api/agent/{agentName}/dashboard/{dashboardName}/widget/{widgetName}/rows":        "query-dashboard",
 	"GET /api/agent/{agentName}/dashboard":                                                 "list-dashboards",
 	"POST /api/agent/{agentName}/dashboard":                                                "create-dashboard",
 	"GET /api/agent/{agentName}/dashboard/{dashboardName}":                                 "get-dashboard",

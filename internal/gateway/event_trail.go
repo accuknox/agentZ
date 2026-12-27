@@ -249,6 +249,7 @@ func compileEventTrailFilters(filters []gatewayapi.EventTrailFilter) (eventTrail
 				switch gatewayapi.EventTrailTargetType(value) {
 				case gatewayapi.EventTrailTargetWorkflow, gatewayapi.EventTrailTargetOrganization,
 					gatewayapi.EventTrailTargetOrganizationMembership,
+					gatewayapi.EventTrailTargetCluster,
 					gatewayapi.EventTrailTargetTeam,
 					gatewayapi.EventTrailTargetMCPConnection,
 					gatewayapi.EventTrailTargetInferenceProvider,

@@ -63,26 +63,32 @@ func TestDelegationCredentialsRequireProjectedResourceRevision(t *testing.T) {
 		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, connection).Build(),
 	}
 	t.Run("stale cache cannot authorize a deleted provider", func(t *testing.T) {
-		server := &delegationServer{Service: &Service{
-			namespace:  service.namespace,
-			kube:       service.kube,
-			liveReader: fake.NewClientBuilder().WithScheme(scheme).Build(),
-		}}
-		check := &authv3.CheckRequest{Attributes: &authv3.AttributeContext{
-			ContextExtensions: map[string]string{
-				"agentz.operation":  "inference",
-				"agentz.namespace":  "owner",
-				"agentz.name":       "selected",
-				"agentz.uid":        "original",
-				"agentz.generation": "2",
-				"agentz.target":     "model",
+		server := &delegationServer{
+			Service: &Service{
+				namespace:  service.namespace,
+				kube:       service.kube,
+				liveReader: fake.NewClientBuilder().WithScheme(scheme).Build(),
 			},
-			Request: &authv3.AttributeContext_Request{Http: &authv3.AttributeContext_HttpRequest{
-				Method:  "POST",
-				Path:    "/v1/chat/completions",
-				Headers: map[string]string{inference.DelegatedTargetHeader: "model"},
-			}},
-		}}
+		}
+		check := &authv3.CheckRequest{
+			Attributes: &authv3.AttributeContext{
+				ContextExtensions: map[string]string{
+					"agentz.operation":  "inference",
+					"agentz.namespace":  "owner",
+					"agentz.name":       "selected",
+					"agentz.uid":        "original",
+					"agentz.generation": "2",
+					"agentz.target":     "model",
+				},
+				Request: &authv3.AttributeContext_Request{
+					Http: &authv3.AttributeContext_HttpRequest{
+						Method:  "POST",
+						Path:    "/v1/chat/completions",
+						Headers: map[string]string{inference.DelegatedTargetHeader: "model"},
+					},
+				},
+			},
+		}
 		result, err := server.Check(t.Context(), check)
 		if err != nil || result.GetStatus().GetCode() != int32(codes.Unavailable) || result.GetOkResponse() != nil {
 			t.Fatalf("stale provider accepted: %v, %v", result, err)
@@ -199,6 +205,7 @@ func testConcurrentRefresh(t *testing.T) {
 	oldStarted := make(chan struct{})
 	var secretsMu sync.Mutex
 	secrets := make(map[string]json.RawMessage)
+	var unavailable bool
 	transport := credentialTransport(func(r *http.Request) (*http.Response, error) {
 		var payload any
 		switch r.URL.Host {
@@ -242,6 +249,10 @@ func testConcurrentRefresh(t *testing.T) {
 			if identity == "old" {
 				close(oldStarted)
 				<-oldRefresh
+			}
+			if unavailable {
+				payload = map[string]any{"error": "temporarily_unavailable"}
+				break
 			}
 			payload = map[string]any{
 				"access_token": identity + "-access",
@@ -294,7 +305,7 @@ func testConcurrentRefresh(t *testing.T) {
 		oldToken, _, _, oldErr = service.resolveOAuthAccessToken(t.Context(), old)
 	}()
 	<-oldStarted
-	currentToken, _, _, currentErr := service.resolveOAuthAccessToken(t.Context(), current)
+	currentToken, _, refresh, currentErr := service.resolveOAuthAccessToken(t.Context(), current)
 	ctx, cancel := context.WithCancel(t.Context())
 	var waiterErr error
 	go func() {
@@ -316,6 +327,14 @@ func testConcurrentRefresh(t *testing.T) {
 	}
 	if oldToken != "old-access" || currentToken != "current-access" {
 		t.Fatalf("credentials crossed resource revisions: old=%q current=%q", oldToken, currentToken)
+	}
+	if !refresh.attempted || !refresh.succeeded {
+		t.Fatalf("successful renewal reported %+v", refresh)
+	}
+	unavailable = true
+	token, _, refresh, err := service.resolveOAuthAccessToken(t.Context(), current)
+	if err != nil || token != currentToken || !refresh.attempted || refresh.succeeded {
+		t.Fatalf("using previous token reported %+v, %v", refresh, err)
 	}
 }
 
@@ -591,13 +610,15 @@ func TestInferenceSelectionRevokedBeforeWatchUpdate(t *testing.T) {
 	}
 	org := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "org")
 	ns := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, "workspace")
-	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name: ns,
-		Labels: map[string]string{
-			agentzv1alpha1.WorkspaceNameLabel:        ns,
-			agentzv1alpha1.TenantOrganizationIDLabel: org,
+	namespace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: ns,
+			Labels: map[string]string{
+				agentzv1alpha1.WorkspaceNameLabel:        ns,
+				agentzv1alpha1.TenantOrganizationIDLabel: org,
+			},
 		},
-	}}
+	}
 	workspace := &agentzv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
 	workspace.Spec.OrganizationID = "org"
 	workspace.Spec.SelectedOrganizationResources.InferenceProviders = []string{"provider"}

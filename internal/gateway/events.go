@@ -18,6 +18,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -43,9 +44,10 @@ func (c guardrailEventPageCursor) valid() bool { return !c.At.IsZero() && c.ID !
 
 func (s *Service) guardrailEventAccess(r *http.Request, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
 	return s.resolveResourceAccess(r.Context(), resourceAccessRequest{
-		resource:    "Guardrail Event",
-		workspaceID: r.Header.Get("X-AgentZ-Workspace-ID"),
-		operation:   operation,
+		configuration: true,
+		resource:      "Guardrail Event",
+		workspaceID:   r.Header.Get("X-AgentZ-Workspace-ID"),
+		operation:     operation,
 	})
 }
 
@@ -286,6 +288,7 @@ func (s *Service) GetGuardrailEvent(w http.ResponseWriter, r *http.Request, even
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
+	stored := row.ObserverGuardrailEvent
 	event.TraceSource, err = s.guardrailTraceSource(r.Context(), access, eventID)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -294,20 +297,67 @@ func (s *Service) GetGuardrailEvent(w http.ResponseWriter, r *http.Request, even
 	// Request bodies require the same workspace, agent/session, and Lens
 	// permissions as the correlated model call. List responses stay metadata-only.
 	if event.TraceSource != nil && event.Evaluation.Phase == gatewayapi.GuardrailRuntimeEvaluationPhaseRequest {
+		if apiErr := s.readGuardrailRequest(r, access, stored, &event); apiErr != nil {
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+	}
+	apiutil.WriteJSON(w, http.StatusOK, event)
+}
+
+// readGuardrailRequest reads the request body from the control plane or from
+// the cluster of the event's workspace, which an Organisation viewer has not
+// selected. Either read takes time, so the body is withheld unless the caller
+// may still read the correlated model call afterwards.
+func (s *Service) readGuardrailRequest(r *http.Request, access resourceAccess, row gatewaydb.ObserverGuardrailEvent, event *gatewayapi.GuardrailEvent) *apiutil.APIError {
+	stillReadable := func(ctx context.Context) *apiutil.APIError {
+		access, apiErr := s.guardrailEventAccess(r.WithContext(ctx), authorization.OperationGetGuardrailEvent)
+		if apiErr != nil {
+			return apiErr
+		}
+		source, err := s.guardrailTraceSource(ctx, access, row.ID)
+		if err != nil {
+			return apiutil.RequestFailed(err)
+		}
+		if source == nil {
+			return resourceForbidden(errors.New("the correlated model call is no longer readable"))
+		}
+		return nil
+	}
+	if !row.InstallationID.Valid {
 		body, err := s.db.queries.GatewayGetGuardrailRequest(r.Context(), gatewaydb.GatewayGetGuardrailRequestParams{
-			ID:             eventID,
+			ID:             row.ID,
 			OrganizationID: access.organizationID,
 			WorkspaceID:    access.workspaceID,
 		})
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
-			return
+			return apiutil.RequestFailed(err)
 		}
 		if len(body) > 0 {
 			event.RequestBody = new(string(body))
 		}
+		return stillReadable(r.Context())
 	}
-	apiutil.WriteJSON(w, http.StatusOK, event)
+	placed := access
+	placed.workspaceID = row.WorkspaceID
+	if _, apiErr := s.configurationPlacement(r.Context(), &placed); apiErr != nil {
+		return apiErr
+	}
+	from := contentSource{
+		kind:    pb.ObservedValue_GUARDRAIL,
+		owner:   row.ClientID,
+		traceID: row.TraceID,
+		spanID:  row.SpanID,
+		start:   row.OccurredAt,
+		expires: row.DetailExpiresAt,
+	}
+	var missing contentRequest
+	missing.field(from, pb.ObservedValue_GUARDRAIL_REQUEST, &event.RequestGap, func(data []byte) {
+		if string(data) != "null" {
+			event.RequestBody = new(string(data))
+		}
+	})
+	return s.readContent(r.Context(), placed, missing, stillReadable)
 }
 
 func (s *Service) guardrailTraceSource(ctx context.Context, access resourceAccess, eventID string) (*gatewayapi.GuardrailTraceSource, error) {

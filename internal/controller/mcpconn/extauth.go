@@ -35,6 +35,7 @@ import (
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	resourcescope "github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -51,6 +52,7 @@ var extAuthPolicyTemplate string
 var extAuthPolicy = template.Must(template.New("extauth-policy").Parse(extAuthPolicyTemplate))
 
 type extAuthPolicyData struct {
+	DiscoveryPaths        []string
 	MCPDataPath           string
 	MCPMetadataPath       string
 	InferenceDataPath     string
@@ -77,6 +79,7 @@ type extAuthScope struct {
 // namespace that has MCP or subscription-inference consumers.
 type ExtAuthRuntimeReconciler struct {
 	client.Client
+	APIReader               client.Reader
 	Bao                     *baoapi.Client
 	ControllerImage         string
 	OpenBaoAddr             string
@@ -86,6 +89,7 @@ type ExtAuthRuntimeReconciler struct {
 	TraceBackend            sandboxcontroller.TraceBackend
 	Resources               corev1.ResourceRequirements
 	ProxyResources          corev1.ResourceRequirements
+	Destinations            networkpolicy.Destinations
 	Tiers                   resources.Tiers
 }
 
@@ -143,7 +147,7 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 		return false, err
 	}
 	for _, sandbox := range sandboxes.Items {
-		if sandbox.DeletionTimestamp.IsZero() {
+		if !configuration.Staged(&sandbox) && sandbox.DeletionTimestamp.IsZero() {
 			return true, nil
 		}
 	}
@@ -152,7 +156,7 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 		return false, fmt.Errorf("list mcp connections for ext auth runtime: %w", err)
 	}
 	for i := range connections.Items {
-		if connections.Items[i].DeletionTimestamp.IsZero() {
+		if !configuration.Staged(&connections.Items[i]) && connections.Items[i].DeletionTimestamp.IsZero() {
 			return true, nil
 		}
 	}
@@ -162,10 +166,10 @@ func (r *ExtAuthRuntimeReconciler) runtimeNeeded(ctx context.Context, ns string)
 	}
 	for i := range providers.Items {
 		provider := &providers.Items[i]
-		if !provider.DeletionTimestamp.IsZero() {
+		if !configuration.Live(provider) {
 			continue
 		}
-		if provider.Spec.Kind.IsSubscription() || r.DelegationNamespace != "" {
+		if inference.Compatible(provider.Spec) != nil || provider.Spec.Kind.IsSubscription() || r.DelegationNamespace != "" {
 			return true, nil
 		}
 	}
@@ -302,6 +306,16 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 	if r.DelegationNamespace != "" {
 		args = append(args, "--delegation-enabled")
 	}
+	if r.Destinations.Private {
+		protected, err := networkpolicy.APIServerAddrs(ctx, r.APIReader)
+		if err != nil {
+			return err
+		}
+		args = append(args, "--private-destinations")
+		for _, addr := range protected {
+			args = append(args, "--protected-address", addr.String())
+		}
+	}
 	return r.apply(ctx, deployment, labels, ownerRefs, func() {
 		templateAnnotations := maps.Clone(deployment.Spec.Template.Annotations)
 		container := corev1.Container{
@@ -361,6 +375,9 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 	}
 	targets := make([]networkpolicy.Target, 0, len(connections.Items)*2)
 	for i := range connections.Items {
+		if configuration.Staged(&connections.Items[i]) {
+			continue
+		}
 		target, err := mcp.ParseTarget(&connections.Items[i])
 		if err != nil {
 			return fmt.Errorf("resolve ext auth MCP target: %w", err)
@@ -381,8 +398,17 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 		return fmt.Errorf("list ext auth inference providers: %w", err)
 	}
 	for _, provider := range providers.Items {
+		if !configuration.Live(&provider) {
+			continue
+		}
 		var endpoint string
 		switch provider.Spec.Kind {
+		case agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
+			cfg := inference.Compatible(provider.Spec)
+			if cfg == nil {
+				continue
+			}
+			endpoint = cfg.BaseURL
 		case agentzv1alpha1.InferenceProviderKindOpenAICodex:
 			endpoint = inference.OpenAICodexTokenEndpoint
 		case agentzv1alpha1.InferenceProviderKindClaudeSubscription:
@@ -401,6 +427,11 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 		return fmt.Errorf("resolve ext auth OpenBao target: %w", err)
 	}
 
+	tenantEgress, err := r.Destinations.Egress(ctx, r.Client, targets)
+	if err != nil {
+		return fmt.Errorf("resolve ext auth destinations: %w", err)
+	}
+
 	return r.apply(ctx, policy, labels, ownerRefs, func() {
 		policy.Spec = extAuthPolicySpec(ns, workspaces)
 		if r.DelegationNamespace != "" {
@@ -410,7 +441,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 			}
 			policy.Spec.Ingress = append(policy.Spec.Ingress, networkpolicy.TCPIngress(gateways, "18084"))
 		}
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(targets)...)
+		policy.Spec.Egress = append(policy.Spec.Egress, tenantEgress...)
 		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
 		parts := strings.Split(openBao.Host, ".")
 		if len(parts) >= 4 && parts[2] == "svc" {
@@ -477,7 +508,19 @@ func extAuthPolicySpec(ns string, workspaces []workspaceAccess) *ciliumapi.Rule 
 
 func (r *ExtAuthRuntimeReconciler) reconcileExtAuthOpenBao(ctx context.Context, ns string) error {
 	name := mcp.ExtAuthOpenBaoName(ns)
-	policy, err := renderExtAuthPolicy(r.OpenBaoSecretMountPath, ns)
+	var providers agentzv1alpha1.InferenceProviderList
+	if err := r.List(ctx, &providers, client.InNamespace(ns)); err != nil {
+		return err
+	}
+	var paths []string
+	for _, p := range providers.Items {
+		cfg := inference.Compatible(p.Spec)
+		if cfg != nil && cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeAPIKey && p.Spec.CredentialRevision != "" && configuration.Live(&p) {
+			paths = append(paths, inference.CredentialPath(ns, p.Name, p.Spec.Kind, p.Spec.CredentialRevision))
+		}
+	}
+	slices.Sort(paths)
+	policy, err := renderExtAuthPolicy(r.OpenBaoSecretMountPath, ns, paths)
 	if err != nil {
 		return err
 	}
@@ -500,7 +543,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthOpenBao(ctx context.Context, 
 	return nil
 }
 
-func renderExtAuthPolicy(mount, namespace string) (string, error) {
+func renderExtAuthPolicy(mount, namespace string, paths []string) (string, error) {
 	mount = strings.Trim(mount, "/")
 	mcpPrefix := mcp.SecretPath(namespace, "*")
 	inferencePrefix := namespace + "/" + inference.SubscriptionCredentialPathDir + "/*"
@@ -511,6 +554,9 @@ func renderExtAuthPolicy(mount, namespace string) (string, error) {
 		InferenceMetadataPath: mount + "/metadata/" + inferencePrefix,
 	}
 
+	for _, path := range paths {
+		data.DiscoveryPaths = append(data.DiscoveryPaths, mount+"/data/"+path)
+	}
 	var out bytes.Buffer
 	err := extAuthPolicy.Execute(&out, data)
 	if err != nil {

@@ -94,7 +94,7 @@ func corsHandler(allowed func(origin string) bool) func(http.Handler) http.Handl
 		AllowOriginFunc:  func(_ *http.Request, origin string) bool { return allowed(origin) },
 		AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
 		AllowedHeaders:   []string{"*"},
-		ExposedHeaders:   []string{"X-Next-Cursor"},
+		ExposedHeaders:   []string{"X-Next-Cursor", "ETag", "Content-Range", "Accept-Ranges"},
 		AllowCredentials: false,
 		MaxAge:           300,
 	})
@@ -198,6 +198,7 @@ func (s *Service) routes() http.Handler {
 	}
 
 	r.Post(steps.ArtifactRoute, s.stepArtifact)
+	r.With(managementCORS).Get(downloadRoute, s.downloadFile)
 
 	if s.cfg.CopilotStudioAudience != "" {
 		r.Post("/api/copilot-studio/webhooks/{integrationId}/validate", s.copilotStudioWebhook)
@@ -218,22 +219,7 @@ func (s *Service) routes() http.Handler {
 	}
 	apiRouter := chi.NewRouter()
 	apiRouter.Use(managementCORS)
-	apiRouter.Use(nethttpmiddleware.OapiRequestValidatorWithOptions(s.openAPI, &nethttpmiddleware.Options{
-		Options: openapi3filter.Options{
-			AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
-		},
-		ErrorHandlerWithOpts: func(_ context.Context, err error, w http.ResponseWriter, r *http.Request, opts nethttpmiddleware.ErrorHandlerOpts) {
-			converted := openapi3filter.ConvertErrors(err)
-			status := opts.StatusCode
-			if statusErr, ok := converted.(openapi3filter.StatusCoder); ok {
-				status = statusErr.StatusCode()
-			}
-			message := "request does not match the API contract. Correct the listed fields and retry"
-			fields := openAPIRequestFields(err)
-			apiutil.WriteError(w, r, apiutil.NewError(status, "invalid_request", message, err, fields...))
-		},
-		DoNotValidateServers: true,
-	}))
+	apiRouter.Use(s.validateAPI())
 	gatewayapi.HandlerWithOptions(s, gatewayapi.ChiServerOptions{
 		BaseRouter: apiRouter,
 		ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -242,6 +228,8 @@ func (s *Service) routes() http.Handler {
 		Middlewares: []gatewayapi.MiddlewareFunc{
 			requireExplicitCapability,
 			requireTenantRequest(s),
+			s.selectTarget,
+			requirePlacedRoute,
 			requireAgentBoundAccess(s),
 		},
 	})
@@ -370,5 +358,29 @@ func requestLog(next http.Handler) http.Handler {
 			return
 		}
 		slog.LogAttrs(r.Context(), slog.LevelInfo, "gateway request completed", attrs...)
+	})
+}
+
+func (s *Service) validateAPI() func(http.Handler) http.Handler {
+	return nethttpmiddleware.OapiRequestValidatorWithOptions(s.openAPI, &nethttpmiddleware.Options{
+		Options: openapi3filter.Options{
+			AuthenticationFunc: openapi3filter.NoopAuthenticationFunc,
+		},
+		ErrorHandlerWithOpts: func(_ context.Context, err error, w http.ResponseWriter, r *http.Request, opts nethttpmiddleware.ErrorHandlerOpts) {
+			if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
+				message := "request body exceeds the maximum allowed size"
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, err))
+				return
+			}
+			converted := openapi3filter.ConvertErrors(err)
+			status := opts.StatusCode
+			if statusErr, ok := converted.(openapi3filter.StatusCoder); ok {
+				status = statusErr.StatusCode()
+			}
+			message := "request does not match the API contract. Correct the listed fields and retry"
+			fields := openAPIRequestFields(err)
+			apiutil.WriteError(w, r, apiutil.NewError(status, "invalid_request", message, err, fields...))
+		},
+		DoNotValidateServers: true,
 	})
 }

@@ -439,7 +439,6 @@ spec:
                   - message: maximum output tokens cannot exceed context tokens
                     rule: '!has(self.limits.output) || self.limits.output <= self.limits.context'
                 maxItems: 500
-                minItems: 1
                 type: array
                 x-kubernetes-list-map-keys:
                 - id
@@ -675,6 +674,25 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              discovery:
+                description: InferenceDiscovery is a bounded response from the namespace's restricted probe.
+                properties:
+                  error:
+                    type: string
+                  generation:
+                    format: int64
+                    type: integer
+                  models:
+                    items:
+                      type: string
+                    maxItems: 500
+                    type: array
+                  request:
+                    type: string
+                required:
+                - generation
+                - request
+                type: object
               modelCount:
                 description: ModelCount is the number of enabled upstream models.
                 type: integer

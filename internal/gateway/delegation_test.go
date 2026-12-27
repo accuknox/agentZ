@@ -82,36 +82,28 @@ func delegationAPIKeyHash(key string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// GatewayGetClientGuardrails reports no optional client policies for delegation fixtures.
-func (q *delegationQueries) GatewayGetClientGuardrails(context.Context, gatewaydb.GatewayGetClientGuardrailsParams) (gatewaydb.GatewayGetClientGuardrailsRow, error) {
-	return gatewaydb.GatewayGetClientGuardrailsRow{}, pgx.ErrNoRows
-}
-
-// GatewayGetDelegationAgent derives the agent row from the external agent and workspace fixtures.
-func (q *delegationQueries) GatewayGetDelegationAgent(ctx context.Context, id string) (gatewaydb.GatewayGetDelegationAgentRow, error) {
-	a, err := q.GatewayGetExternalAgent(ctx, id)
-	if err != nil {
-		return gatewaydb.GatewayGetDelegationAgentRow{}, err
-	}
-	workspace, err := q.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
-		ID:             a.WorkspaceID,
-		OrganizationID: a.OrganizationID,
-	})
-	return gatewaydb.GatewayGetDelegationAgentRow{
-		UserID:         a.UserID,
-		OrganizationID: a.OrganizationID,
-		WorkspaceID:    a.WorkspaceID,
-		Kind:           a.Kind,
-		WorkspaceReady: err == nil && !workspace.DeletedAt.Valid && workspace.State == gatewaydb.WorkspaceStateReady,
-	}, nil
-}
-
 // GatewayGetExternalAgent returns the configured external agent fixture.
 func (q *delegationQueries) GatewayGetExternalAgent(context.Context, string) (gatewaydb.ExternalAgent, error) {
 	if q.externalAgent == nil {
 		return gatewaydb.ExternalAgent{}, pgx.ErrNoRows
 	}
 	return *q.externalAgent, nil
+}
+
+func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.DelegationGrant, selection gatewayapi.DelegationCatalog) (*delegationResources, error) {
+	row, err := s.db.queries.GatewayGetDelegationGrant(ctx, gatewaydb.GatewayGetDelegationGrantParams{
+		ID:       grant.ID,
+		ClientID: grant.ClientID,
+		UserID:   grant.UserID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	a, err := delegationAccess(row, selection)
+	if err != nil {
+		return nil, err
+	}
+	return s.grantedResources(ctx, a, selection)
 }
 
 func TestExternalAgentRechecksOwnerWorkspaceAndPermission(t *testing.T) {
@@ -143,7 +135,8 @@ func TestExternalAgentRechecksOwnerWorkspaceAndPermission(t *testing.T) {
 		},
 	}
 	service := sandboxTestService(t, queries)
-	grant := gatewaydb.DelegationGrant{ClientID: "native-client", UserID: testUserID}
+	queries.grant = gatewaydb.DelegationGrant{ClientID: "native-client", UserID: testUserID}
+	grant := queries.grant
 	selection := gatewayapi.DelegationCatalog{}
 	if _, err := service.resolveDelegation(t.Context(), grant, selection); err != nil {
 		t.Fatalf("authorized empty grant: %v", err)
@@ -153,6 +146,7 @@ func TestExternalAgentRechecksOwnerWorkspaceAndPermission(t *testing.T) {
 		t.Fatalf("MCP-only delegation permission: %v", err)
 	}
 	grant.OrganizationID = pgtype.Text{String: testOrganizationID, Valid: true}
+	queries.grant = grant
 	foreign := gatewayapi.DelegationCatalog{
 		Models: []gatewayapi.DelegationModel{{WorkspaceId: "another-workspace"}},
 	}
@@ -202,12 +196,12 @@ func (q *delegationQueries) GatewayGetDelegationGrant(ctx context.Context, arg g
 		DelegationGrant: q.grant,
 		AppPolicies:     q.appPolicies,
 	}
-	if agent, err := q.GatewayGetDelegationAgent(ctx, arg.ClientID); err == nil {
+	if agent, err := q.GatewayGetExternalAgent(ctx, arg.ClientID); err == nil {
 		row.AgentOrganizationID = pgtype.Text{String: agent.OrganizationID, Valid: true}
 		row.AgentUserID = pgtype.Text{String: agent.UserID, Valid: true}
 		row.WorkspaceID = pgtype.Text{String: agent.WorkspaceID, Valid: true}
 		row.Kind = gatewaydb.NullExternalAgentKind{ExternalAgentKind: agent.Kind, Valid: true}
-		row.WorkspaceReady = agent.WorkspaceReady
+		row.WorkspaceReady = q.workspace.ID == agent.WorkspaceID && q.workspace.OrganizationID == agent.OrganizationID && !q.workspace.DeletedAt.Valid && q.workspace.State == gatewaydb.WorkspaceStateReady
 	}
 	row.SessionActive = arg.SessionID == ""
 	if !row.SessionActive && q.sessionErr != nil {
@@ -215,6 +209,9 @@ func (q *delegationQueries) GatewayGetDelegationGrant(ctx context.Context, arg g
 	}
 	row.KeyActive = arg.KeyHash == "" || q.apiKeys[arg.KeyHash].ID == arg.ID
 	w := q.workspace
+	row.Placements, _ = json.Marshal(map[string]delegationPlacement{
+		w.ID: {Installation: w.InstallationID.String(), UID: w.WorkerUid.String},
+	})
 	if w.ID != "" && w.State == gatewaydb.WorkspaceStateReady && !w.DeletedAt.Valid {
 		effective, err := authorization.New(q).Resolve(ctx, authorization.Subject{
 			UserID:         arg.UserID,
@@ -1227,22 +1224,24 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		t.Fatal("provider metadata became trusted rejection feedback")
 	}
 
-	rejection := gatewayapi.GuardrailRejection{Error: gatewayapi.GuardrailError{
-		Type:    gatewayapi.GuardrailErrorTypeInvalidRequestError,
-		Code:    gatewayapi.ContentPolicyViolation,
-		Message: "Tool arguments blocked by Sensitive identifiers",
-		Guardrail: gatewayapi.GuardrailContext{
-			Phase:        gatewayapi.GuardrailContextPhaseRequest,
-			Guard:        "regex",
-			PolicyId:     "policy",
-			PolicyName:   "Sensitive data",
-			CheckId:      "check",
-			CheckName:    "Sensitive identifiers",
-			Message:      "Remove identifiers",
-			Scopes:       []gatewayapi.GuardrailContextScopes{gatewayapi.GuardrailContextScopesToolArguments},
-			MatchedScope: new(gatewayapi.GuardrailContextMatchedScopeToolArguments),
+	rejection := gatewayapi.GuardrailRejection{
+		Error: gatewayapi.GuardrailError{
+			Type:    gatewayapi.GuardrailErrorTypeInvalidRequestError,
+			Code:    gatewayapi.ContentPolicyViolation,
+			Message: "Tool arguments blocked by Sensitive identifiers",
+			Guardrail: gatewayapi.GuardrailContext{
+				Phase:        gatewayapi.GuardrailContextPhaseRequest,
+				Guard:        "regex",
+				PolicyId:     "policy",
+				PolicyName:   "Sensitive data",
+				CheckId:      "check",
+				CheckName:    "Sensitive identifiers",
+				Message:      "Remove identifiers",
+				Scopes:       []gatewayapi.GuardrailContextScopes{gatewayapi.GuardrailContextScopesToolArguments},
+				MatchedScope: new(gatewayapi.GuardrailContextMatchedScopeToolArguments),
+			},
 		},
-	}}
+	}
 	encodedRejection, err := json.Marshal(rejection)
 	if err != nil {
 		t.Fatal(err)
@@ -2072,11 +2071,13 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			DelegationGrant: queries.grant,
 			AppName:         "app",
 		}
-		stale := &agw.AgentgatewayBackend{ObjectMeta: metav1.ObjectMeta{
-			Namespace: "private",
-			Name:      "d-grant-1-model-0",
-			Labels:    map[string]string{authorization.DelegationLabel: queries.grant.ID},
-		}}
+		stale := &agw.AgentgatewayBackend{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "private",
+				Name:      "d-grant-1-model-0",
+				Labels:    map[string]string{authorization.DelegationLabel: queries.grant.ID},
+			},
+		}
 		if err := service.kube.client.Create(t.Context(), stale); err != nil {
 			t.Fatal(err)
 		}
@@ -2090,7 +2091,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			},
 		})
 		project := func() {
-			projected, err := service.listProjected(t.Context(), []gatewaydb.GatewayListDelegationGrantsRow{row})
+			projected, err := service.listProjected(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2146,16 +2147,16 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		if err := service.kube.client.Delete(t.Context(), provider); err != nil {
 			t.Fatal(err)
 		}
-		list := []gatewaydb.GatewayListDelegationGrantsRow{row}
-		projected, err := service.listProjected(t.Context(), list)
+
+		projected, err := service.listProjected(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
-		err = service.reconcileGrant(t.Context(), row, projected[row.DelegationGrant.ID])
+		err = service.reconcileGrant(t.Context(), projectedGrant{row: row, access: resources.access}, projected[row.DelegationGrant.ID])
 		if err != nil {
 			t.Fatal(err)
 		}
-		projected, err = service.listProjected(t.Context(), list)
+		projected, err = service.listProjected(t.Context())
 		if err != nil || len(projected[row.DelegationGrant.ID]) != 0 {
 			t.Fatalf("deleted provider left projected objects: %v, %v", projected, err)
 		}

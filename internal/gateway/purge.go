@@ -3,12 +3,12 @@ package gateway
 import (
 	"context"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/riverqueue/river"
-	"k8s.io/apimachinery/pkg/types"
 
 	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -21,6 +21,8 @@ const purgeBatchSize = 1000
 type deleteAgentArgs struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
+	// InstallationID wakes the job when its cluster reconnects.
+	InstallationID string `json:"installation_id,omitempty"`
 }
 
 func (deleteAgentArgs) Kind() string { return "delete_agent" }
@@ -46,7 +48,11 @@ func (w *deleteAgentWorker) preparePurge(ctx context.Context, job *river.Job[del
 	if err != nil {
 		return gatewaydb.Agent{}, err
 	}
-	pending, err := s.deleteAgentResources(ctx, agent.TenantNamespace, agent.AgentName, types.UID(agent.KubernetesUid))
+	pending, err := s.deleteAgentResources(ctx, agent)
+	if err != nil && job.Args.InstallationID != "" && configurationError(err).Status >= http.StatusInternalServerError {
+		// The cluster is away. The deletion stays pending and keeps its slot.
+		return gatewaydb.Agent{}, river.JobSnooze(15 * time.Second)
+	}
 	if err != nil {
 		return gatewaydb.Agent{}, err
 	}
@@ -57,6 +63,11 @@ func (w *deleteAgentWorker) preparePurge(ctx context.Context, job *river.Job[del
 }
 
 func (w *deleteAgentWorker) Work(ctx context.Context, job *river.Job[deleteAgentArgs]) error {
+	abandoned, err := w.service.installationAbandoned(ctx, job.Args.InstallationID)
+	if err != nil || abandoned {
+		// Nobody can confirm this deletion any more, so the agent's record stays.
+		return err
+	}
 	agent, err := w.preparePurge(ctx, job)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -128,6 +139,10 @@ func purgeAgentBatch(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, curs
 		return false, err
 	}
 
+	more, err = q.GatewayPurgeAgentWorkflowHistory(ctx, gatewaydb.GatewayPurgeAgentWorkflowHistoryParams(batch))
+	if err != nil || more {
+		return false, err
+	}
 	wf := workflowdb.New(tx)
 	more, err = wf.WorkflowPurgeAgentData(ctx, workflowdb.WorkflowPurgeAgentDataParams(batch))
 	if err != nil || more {
@@ -254,10 +269,10 @@ func finishAgentPurge(ctx context.Context, tx pgx.Tx, agent gatewaydb.Agent, sco
 	if err != nil {
 		return err
 	}
-	return recordAgentCleanup(ctx, q, scope.OrganizationID, scope.WorkspaceID, agent.AgentName, "agent.delete")
+	return recordAgentCleanup(ctx, q, scope.OrganizationID, scope.WorkspaceID, agent, "agent.delete")
 }
 
-func recordAgentCleanup(ctx context.Context, q *gatewaydb.Queries, organizationID, workspaceID, name, action string) error {
+func recordAgentCleanup(ctx context.Context, q *gatewaydb.Queries, organizationID, workspaceID string, agent gatewaydb.Agent, action string) error {
 	return recordChange(
 		ctx, q,
 		gatewaydb.GatewayCreateEventTrailEventParams{
@@ -265,14 +280,15 @@ func recordAgentCleanup(ctx context.Context, q *gatewaydb.Queries, organizationI
 			WorkspaceID:    pgtype.Text{String: workspaceID, Valid: true},
 			ActorType:      gatewaydb.EventTrailActorSystem,
 			TargetType:     gatewaydb.EventTrailTargetAgent,
-			TargetID:       name,
+			TargetID:       agent.AgentName,
 			Category:       "agent",
 			Action:         action,
 			Result:         gatewaydb.EventTrailResultSucceeded,
 		},
-		[]gatewayapi.EventTrailField{{
-			Field: gatewayapi.EventTrailFieldName, Value: name,
-		}},
+		[]gatewayapi.EventTrailField{
+			{Field: gatewayapi.EventTrailFieldName, Value: agent.AgentName},
+			agentIdentity(agent),
+		},
 		[]gatewayapi.EventTrailField{},
 	)
 }

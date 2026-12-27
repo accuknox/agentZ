@@ -8,13 +8,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/steps"
@@ -325,51 +329,242 @@ func TestRestartedAgentWakesOnNextStep(t *testing.T) {
 	}
 }
 
-// TestQueuedTimeIsNotCounted pauses the run timeout while every outstanding
-// step waits for quota.
+type capacityCase struct {
+	// queued and admitted are how long ago the only step reached the queue and
+	// got capacity. It is still queued without admitted.
+	queued, admitted time.Duration
+	unreachable      bool
+	want             agentzv1alpha1.WorkflowRunPhase
+}
+
+// TestQueuedTimeIsNotCounted reconciles a run for the first time an hour after it
+// started, as after a manager outage. Only its time with capacity counts toward
+// its timeout, whether or not its conversation can be reached.
 func TestQueuedTimeIsNotCounted(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run"},
-		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
-	})
-	run := h.start()
-	h.agent.active[run.Status.SessionID] = true
-	wf := h.batch(run, "a", "b")
-	h.step(wf, "a", wfv1.NodePending)
-	if run = h.mustReconcile(); run.Status.QueuedSince != nil {
-		t.Fatal("paused while a step runs")
+	running, failed := agentzv1alpha1.WorkflowRunPhaseRunning, agentzv1alpha1.WorkflowRunPhaseFailed
+	cases := map[string]capacityCase{
+		"still queued":                       {queued: time.Hour, want: running},
+		"admitted within the timeout":        {queued: time.Hour, admitted: 30 * time.Second, want: running},
+		"admitted longer than the timeout":   {queued: time.Hour, admitted: 90 * time.Second, want: failed},
+		"queued after longer than a timeout": {queued: 50 * time.Minute, want: failed},
+		"queued during a control plane outage": {
+			queued:      time.Hour,
+			unreachable: true,
+			want:        running,
+		},
 	}
-	h.step(wf, "b", wfv1.NodeSucceeded)
-	if run = h.mustReconcile(); run.Status.QueuedSince == nil {
-		t.Fatal("not paused while every outstanding step is queued")
-	}
-
-	// An hour in, all but 30s of it queued.
-	shift := func(by time.Duration) {
-		h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
-			status.StartedAt = &metav1.Time{Time: status.StartedAt.Add(-by)}
-			if status.QueuedSince != nil {
-				status.QueuedSince = &metav1.Time{Time: status.StartedAt.Add(30 * time.Second)}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "run"},
+				Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
+			})
+			run := h.start()
+			h.agent.active[run.Status.SessionID] = true
+			ago := func(d time.Duration) metav1.Time { return metav1.NewTime(time.Now().Add(-d)) }
+			h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) { status.StartedAt = new(ago(time.Hour)) })
+			key := h.gatedBatch("fetch", "a")
+			h.queuedSince(key, "a", ago(tc.queued))
+			if tc.admitted != 0 {
+				h.admit(key, "a", ago(tc.admitted))
+			}
+			if tc.unreachable {
+				run.Spec.Delivery = &agentzv1alpha1.WorkflowDelivery{}
+				h.r.GatewayClient = &unreachableGateway{ClientWithResponsesInterface: h.r.GatewayClient}
+				if _, err := h.r.reconcileDelivery(t.Context(), run); err == nil {
+					t.Fatal("delivered without a control plane")
+				}
+			} else {
+				h.mustReconcile()
+			}
+			if err := h.r.Get(t.Context(), h.key, run); err != nil {
+				t.Fatal(err)
+			}
+			if run.Status.Phase != tc.want {
+				t.Fatalf("phase %q, want %q: %s", run.Status.Phase, tc.want, run.Status.Message)
 			}
 		})
 	}
-	shift(time.Hour)
-	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-		t.Fatalf("timed out while queued: %q", run.Status.Message)
+}
+
+type timeoutStage struct {
+	name  string
+	enter func()
+	lasts time.Duration
+	// left is how much of its timeout the run has on entering the stage, which
+	// uses it up unless it is paused.
+	left   time.Duration
+	paused bool
+}
+
+// TestRestartsKeepTheRemainingTimeout takes a run from waking its Agent to its
+// last step. The manager is down for every transition, and a new one must find
+// exactly the time the run has left.
+func TestRestartsKeepTheRemainingTimeout(t *testing.T) {
+	t.Parallel()
+	const timeout, down = time.Minute, 2 * time.Second
+	timeline := func(h *harness, key *client.ObjectKey) []timeoutStage {
+		ctx := h.t.Context()
+		node := func(task string, change func(*wfv1.NodeStatus)) {
+			wf, id := &wfv1.Workflow{}, key.Name+"-"+task
+			if err := h.r.Get(ctx, *key, wf); err != nil {
+				h.t.Fatal(err)
+			}
+			current := wf.Status.Nodes[id]
+			change(&current)
+			wf.Status.Nodes[id] = current
+			if err := h.r.Update(ctx, wf); err != nil {
+				h.t.Fatal(err)
+			}
+		}
+		run := func(task string) func() {
+			return func() { node(task, func(n *wfv1.NodeStatus) { n.Phase = wfv1.NodeRunning }) }
+		}
+		finish := func(task string) func() {
+			return func() {
+				node(task, func(n *wfv1.NodeStatus) { n.Phase, n.FinishedAt = wfv1.NodeSucceeded, metav1.Now() })
+				pod := metav1.ObjectMeta{Namespace: key.Namespace, Name: key.Name + "-script-" + task}
+				workload := metav1.ObjectMeta{Namespace: key.Namespace, Name: "pod-" + pod.Name}
+				for _, obj := range []client.Object{&corev1.Pod{ObjectMeta: pod}, &kueue.Workload{ObjectMeta: workload}} {
+					if err := h.r.Delete(ctx, obj); err != nil {
+						h.t.Fatal(err)
+					}
+				}
+			}
+		}
+		admit := func(task string) func() { return func() { h.admit(*key, task, metav1.Now()) } }
+		return []timeoutStage{
+			{
+				name:  "waking",
+				enter: func() { h.agent.asleep = true },
+				lasts: 40 * time.Second,
+				left:  timeout,
+			},
+			// The run starts, with a timeout of its own, once the manager is back.
+			{
+				name:  "started",
+				enter: func() { h.agent.asleep = false },
+				lasts: 12 * time.Second,
+				left:  timeout + down,
+			},
+			{
+				name:  "submitted",
+				enter: func() { *key = h.gatedBatch("fetch", "a", "b") },
+				lasts: 5 * time.Second,
+				left:  50 * time.Second,
+			},
+			{
+				name: "both queued",
+				enter: func() {
+					h.queuedSince(*key, "a", metav1.Now())
+					h.queuedSince(*key, "b", metav1.Now())
+				},
+				lasts:  100 * time.Second,
+				paused: true,
+			},
+			{
+				name:  "one starting, one queued",
+				enter: admit("a"),
+				lasts: 5 * time.Second,
+				left:  45 * time.Second,
+			},
+			{
+				name:  "one running, one queued",
+				enter: run("a"),
+				lasts: 10 * time.Second,
+				left:  40 * time.Second,
+			},
+			{
+				name:   "one finished, one queued",
+				enter:  finish("a"),
+				lasts:  200 * time.Second,
+				paused: true,
+			},
+			{
+				name:  "last starting",
+				enter: admit("b"),
+				lasts: 10 * time.Second,
+				left:  30 * time.Second,
+			},
+			{
+				name:  "last running",
+				enter: run("b"),
+				lasts: 5 * time.Second,
+				left:  20 * time.Second,
+			},
+			{name: "all finished", enter: finish("b"), left: 15 * time.Second},
+		}
 	}
-	h.step(wf, "a", wfv1.NodeRunning)
-	run = h.mustReconcile()
-	if run.Status.QueuedSince != nil || run.Status.Queued.Duration < 59*time.Minute {
-		t.Fatalf("queued time not accumulated: %v since %v", run.Status.Queued, run.Status.QueuedSince)
+	for last, stage := range timeline(&harness{t: t}, nil) {
+		t.Run(stage.name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+					ObjectMeta: metav1.ObjectMeta{Name: "run"},
+					Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: int32(timeout / time.Second)},
+				})
+				var key client.ObjectKey
+				reconcile := func() *agentzv1alpha1.WorkflowRun {
+					t.Helper()
+					if key.Name != "" {
+						h.reconcileBatch(key)
+					}
+					run := h.mustReconcile()
+					if run.Status.SessionID != "" {
+						h.agent.active[run.Status.SessionID] = true
+					}
+					return run
+				}
+				for i, s := range timeline(h, &key)[:last+1] {
+					s.enter()
+					time.Sleep(down)
+					h.r = &Reconciler{
+						Client:        h.cluster,
+						APIReader:     h.cluster,
+						GatewayClient: h.agent,
+						TokenPath:     h.r.TokenPath,
+					}
+					// Admitting the run takes more than one reconciliation.
+					for range 3 {
+						reconcile()
+					}
+					if i < last {
+						time.Sleep(s.lasts - down)
+						reconcile()
+					}
+				}
+
+				elapsed := stage.left - down
+				if stage.paused {
+					elapsed = time.Hour
+				}
+				time.Sleep(elapsed)
+				run := reconcile()
+				if run.Status.Phase.Terminal() {
+					t.Fatalf("ended with time left: %s", run.Status.Message)
+				}
+				if stage.paused {
+					return
+				}
+				time.Sleep(time.Second)
+				run = reconcile()
+				ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+				if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
+					t.Fatalf("phase %q (%s) after its timeout", run.Status.Phase, ready.Reason)
+				}
+			})
+		})
 	}
-	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-		t.Fatalf("timed out after 30s of running: %q", run.Status.Message)
-	}
-	shift(time.Minute)
-	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed {
-		t.Fatalf("phase %q after 90s of running", run.Status.Phase)
-	}
+}
+
+type unreachableGateway struct {
+	gatewayapi.ClientWithResponsesInterface
+}
+
+func (*unreachableGateway) DeliverWorkflowSessionWithResponse(context.Context, string, string, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.DeliverWorkflowSessionResp, error) {
+	return nil, errors.New("connection refused")
 }
 
 // TestNotificationSummarizesResults shows each step's outputs and the start of

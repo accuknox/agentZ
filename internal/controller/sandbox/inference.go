@@ -25,6 +25,7 @@ import (
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -87,8 +88,8 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 				return false, err
 			}
 			keep(name, ns)
-			if !pool.DeletionTimestamp.IsZero() {
-				poolErr = fmt.Errorf("inference pool %q is terminating", ref.Model)
+			if !configuration.Live(pool) {
+				poolErr = fmt.Errorf("inference pool %q is not active", ref.Model)
 				continue
 			}
 			switch pool.Status.State {
@@ -155,8 +156,8 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		if err := reader.Get(ctx, key, provider); err != nil {
 			return false, fmt.Errorf("get inference provider %q: %w", key.Name, err)
 		}
-		if !provider.DeletionTimestamp.IsZero() {
-			return false, fmt.Errorf("inference provider %q is terminating", key.Name)
+		if !configuration.Live(provider) {
+			return false, fmt.Errorf("inference provider %q is not active", key.Name)
 		}
 		ready = ready && provider.Status.State == agentzv1alpha1.InferenceProviderStateReady
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
@@ -199,6 +200,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 	if len(agents) == 0 {
 		return ready, nil
 	}
+	enforced := true
 	for _, target := range targets {
 		runtime := inference.RenderSandboxTarget(sandbox.Namespace, sandbox.Name, target, agents, agentgatewayv1alpha1.ExtAuth{
 			PolicyBackendEndpoint: agentgatewayv1alpha1.PolicyBackendEndpoint{
@@ -281,7 +283,12 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		if err != nil {
 			return false, fmt.Errorf("reconcile inference authorization: %w", err)
 		}
-		ready = ready && inferencePolicyReady(currentPolicy)
+		policyReady := inferencePolicyReady(currentPolicy)
+		enforced = enforced && policyReady
+		ready = ready && policyReady
+	}
+	if enforced {
+		sandbox.Status.GuardrailRevision = bundle.Revision
 	}
 	return ready, nil
 }
@@ -355,7 +362,7 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, reader clien
 	}
 	owners := make([]agentzv1alpha1.Sandbox, 0, len(sandboxes.Items))
 	for _, sandbox := range sandboxes.Items {
-		if sandbox.DeletionTimestamp.IsZero() && len(sandbox.Spec.Inference.Models) > 0 {
+		if !configuration.Staged(&sandbox) && sandbox.DeletionTimestamp.IsZero() && len(sandbox.Spec.Inference.Models) > 0 {
 			owners = append(owners, sandbox)
 		}
 	}
@@ -502,6 +509,10 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, reader clien
 	}
 	slices.Sort(extAuthNamespaces)
 	extAuthNamespaces = slices.Compact(extAuthNamespaces)
+	tenantEgress, err := r.Destinations.Egress(ctx, r.Client, egressTargets)
+	if err != nil {
+		return fmt.Errorf("resolve inference gateway egress: %w", err)
+	}
 	_, err = controllerutil.CreateOrPatch(ctx, r.Client, policy, func() error {
 		ingress := make([]ciliumapi.IngressRule, 0, len(owners))
 		for i := range owners {
@@ -527,8 +538,8 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, reader clien
 		policy.OwnerReferences = sandboxOwnerReferences(owners)
 		policy.Spec = gatewayNetworkPolicySpec(namespace, inference.GatewayName, r.TraceBackend)
 		policy.Spec.Ingress = ingress
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.TenantEgress(egressTargets)...)
-		policy.Spec.EgressDeny = networkpolicy.MetadataEgressDeny()
+		policy.Spec.Egress = append(policy.Spec.Egress, tenantEgress...)
+		policy.Spec.EgressDeny = r.Destinations.EgressDeny()
 		for _, authNamespace := range extAuthNamespaces {
 			egress := networkpolicy.ServiceEgress(authNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)
 			policy.Spec.Egress = append(policy.Spec.Egress, egress...)

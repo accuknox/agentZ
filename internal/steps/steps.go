@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,9 +17,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	resourcehelper "k8s.io/component-helpers/resource"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/resources"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -393,7 +394,8 @@ const (
 
 // Compile turns a resolved batch into the Argo Workflow that runs it, named
 // by BatchName. Each step runs a copy of the Agent's template for its kind on
-// the run's environment, so a package edit never reaches a running run.
+// the run's environment, so a package edit never reaches a running run. The
+// Workflow is held: suspended, and assigned to no Argo controller.
 func Compile(run *agentzv1alpha1.StepRun, tenant string, batch Batch, kinds *wfv1.WorkflowTemplate, audience string) *wfv1.Workflow {
 	agent := run.Spec.AgentName
 	worker := agent + agentzv1alpha1.ChatWorkerSuffix
@@ -464,10 +466,9 @@ func Compile(run *agentzv1alpha1.StepRun, tenant string, batch Batch, kinds *wfv
 			Name:      name,
 			Namespace: run.Namespace,
 			Labels: map[string]string{
-				agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID,
-				agentzv1alpha1.TenantNameLabel:     tenant,
-				agentzv1alpha1.AgentLabel:          agent,
-				agentzv1alpha1.StepRunUIDLabel:     string(run.UID),
+				agentzv1alpha1.TenantNameLabel: tenant,
+				agentzv1alpha1.AgentLabel:      agent,
+				agentzv1alpha1.StepRunUIDLabel: string(run.UID),
 			},
 			Annotations: annotations,
 			// Not blocking owner deletion: the gateway may not update StepRun finalizers.
@@ -480,6 +481,7 @@ func Compile(run *agentzv1alpha1.StepRun, tenant string, batch Batch, kinds *wfv
 			}},
 		},
 		Spec: wfv1.WorkflowSpec{
+			Suspend:    new(true),
 			Entrypoint: entrypoint,
 			// Step containers get no Kubernetes credential. Only Argo's
 			// executor containers get the executor's narrow token, and only
@@ -528,45 +530,90 @@ func stepID(wf *wfv1.Workflow, task string) string {
 }
 
 // OverQuota explains why Kueue could never admit a step of the batch, because
-// its kind's pod in kinds requests more than the Organisation's whole quota.
-// Like Kueue, it takes the larger of the script's and each init container's
-// request. It is empty when every step fits.
+// its kind's pod in kinds requests more than the Organisation's whole quota. It
+// is empty when every step fits.
 func OverQuota(batch Batch, kinds *wfv1.WorkflowTemplate, queue *kueue.ClusterQueue) string {
 	for _, step := range batch.Steps {
 		template := kinds.GetTemplateByName(string(step.Kind))
-		requests := corev1.ResourceList{corev1.ResourcePods: resource.MustParse("1")}
-		maps.Copy(requests, template.Script.Resources.Requests)
+		pod := &corev1.Pod{
+			Spec: corev1.PodSpec{Containers: []corev1.Container{template.Script.Container}},
+		}
 		for _, init := range template.InitContainers {
-			for name, request := range init.Resources.Requests {
-				if current := requests[name]; request.Cmp(current) > 0 {
-					requests[name] = request
-				}
-			}
+			pod.Spec.InitContainers = append(pod.Spec.InitContainers, init.Container)
 		}
-		flavors := []kueue.ResourceFlavorReference{
-			agentzv1alpha1.StepComputeFlavor,
-			kueue.ResourceFlavorReference(agentzv1alpha1.StepFlavorPrefix + string(step.Kind)),
-		}
-		for _, name := range slices.Sorted(maps.Keys(requests)) {
-			request := requests[name]
-			var capacity resource.Quantity
-			for _, group := range queue.Spec.ResourceGroups {
-				for _, flavor := range group.Flavors {
-					if !slices.Contains(flavors, flavor.Name) {
-						continue
-					}
-					for _, quota := range flavor.Resources {
-						if quota.Name == name && quota.NominalQuota.Cmp(capacity) > 0 {
-							capacity = quota.NominalQuota
-						}
-					}
-				}
-			}
-			if request.Cmp(capacity) > 0 {
-				return fmt.Sprintf("%s steps need %s %s each, but this Organisation's whole step quota allows %s. Ask an administrator to raise it",
-					step.Kind, request.String(), name, capacity.String())
-			}
+		cause := overQuota(fmt.Sprintf("step %q", step.Name), string(step.Kind), podRequests(pod), queue)
+		if cause != "" {
+			return cause
 		}
 	}
 	return ""
 }
+
+const thisStep = "this step"
+
+// Inadmissible explains why Kueue can never admit a step's pod.
+func Inadmissible(pod *corev1.Pod, queue *kueue.ClusterQueue) string {
+	requests := podRequests(pod)
+	cause := overQuota(thisStep, pod.Labels[agentzv1alpha1.StepKindTaintKey], requests, queue)
+	if cause != "" {
+		return cause
+	}
+	return fmt.Sprintf("The organization's step limits do not allow this step. Requested %s and %s. Ask an administrator to check them.",
+		resources.Amount(corev1.ResourceCPU, requests), resources.Amount(corev1.ResourceMemory, requests))
+}
+
+// Unschedulable explains why no node takes a step's pod, or returns "" when the
+// scheduler has not said so.
+func Unschedulable(pod *corev1.Pod) string {
+	return resources.Unschedulable(thisStep, pod, podRequests(pod))
+}
+
+func podRequests(pod *corev1.Pod) corev1.ResourceList {
+	return resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{})
+}
+
+func overQuota(subject, kind string, requests corev1.ResourceList, queue *kueue.ClusterQueue) string {
+	quota := func(name corev1.ResourceName) (total resource.Quantity) {
+		for _, group := range queue.Spec.ResourceGroups {
+			for _, flavor := range group.Flavors {
+				if flavor.Name != agentzv1alpha1.StepComputeFlavor && string(flavor.Name) != agentzv1alpha1.StepFlavorPrefix+kind {
+					continue
+				}
+				for _, limit := range flavor.Resources {
+					if limit.Name == name && limit.NominalQuota.Cmp(total) > 0 {
+						total = limit.NominalQuota
+					}
+				}
+			}
+		}
+		return total
+	}
+	if pods := quota(corev1.ResourcePods); pods.IsZero() {
+		if kind == string(agentzv1alpha1.StepKindSubagent) {
+			kind = "sub-agent"
+		}
+		return fmt.Sprintf("This organization does not allow %s steps. Ask an administrator to raise the limit.", kind)
+	}
+	limits := corev1.ResourceList{}
+	var short []corev1.ResourceName
+	var amounts []string
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		limits[name] = quota(name)
+		if request := requests[name]; request.Cmp(limits[name]) > 0 {
+			short = append(short, name)
+			amounts = append(amounts, resources.Amount(name, limits))
+		}
+	}
+	if len(short) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s All steps together can use %s. Ask an administrator to raise the limit.",
+		resources.Insufficient(subject, requests, short...), strings.Join(amounts, " and "))
+}
+
+// Worker chat batches retain their dispatch and participant after the turn advances.
+const (
+	InputAnnotation    = "agentz.accuknox.com/step-input"
+	AuthorAnnotation   = "agentz.accuknox.com/step-author"
+	DispatchAnnotation = "agentz.accuknox.com/step-dispatch"
+)

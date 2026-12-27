@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -14,7 +15,9 @@ import (
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/singleflight"
 	"k8s.io/utils/lru"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/custody"
 	"github.com/accuknox/agentz/internal/oauth"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -31,13 +34,13 @@ const (
 // SubscriptionRecord is the complete credential record retained only in
 // OpenBao for a subscription-backed inference provider.
 type SubscriptionRecord struct {
-	Kind         agentzv1alpha1.InferenceProviderKind `json:"kind"`
-	AccountID    string                               `json:"accountId,omitempty"`
-	ClientID     string                               `json:"clientId,omitempty"`
-	Token        *oauth2.Token                        `json:"token"`
-	Scopes       []string                             `json:"scopes,omitempty"`
-	RefreshAfter time.Time                            `json:"refreshAfter,omitzero"`
-	UpdatedAt    time.Time                            `json:"updatedAt"`
+	Kind      agentzv1alpha1.InferenceProviderKind `json:"kind"`
+	AccountID string                               `json:"accountId,omitempty"`
+	ClientID  string                               `json:"clientId,omitempty"`
+	Token     *oauth2.Token                        `json:"token"`
+	Scopes    []string                             `json:"scopes,omitempty"`
+	Renewal   *oauth.Renewal                       `json:"renewal,omitempty"`
+	UpdatedAt time.Time                            `json:"updatedAt"`
 }
 
 // SubscriptionRecordData encodes a typed subscription record for OpenBao.
@@ -55,7 +58,9 @@ func SubscriptionRecordData(record SubscriptionRecord) (map[string]any, error) {
 
 // DecodeSubscriptionRecord decodes one controlled OpenBao record strictly.
 func DecodeSubscriptionRecord(data map[string]any) (SubscriptionRecord, error) {
-	payload, err := json.Marshal(data)
+	fields := maps.Clone(data)
+	delete(fields, custody.ReceiptField)
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return SubscriptionRecord{}, fmt.Errorf("marshal inference subscription record: %w", err)
 	}
@@ -80,14 +85,14 @@ func refreshSubscription(ctx context.Context, client *http.Client, record Subscr
 		ctx,
 		client,
 		oauth.AuthConfig{
-			TokenEndpoint:           OpenAICodexTokenEndpoint,
-			TokenEndpointAuthMethod: "none",
+			TokenEndpoint: OpenAICodexTokenEndpoint,
 		},
 		oauth.Record{
-			ClientID:  record.ClientID,
-			Token:     record.Token,
-			Scopes:    record.Scopes,
-			UpdatedAt: record.UpdatedAt,
+			ClientID:   record.ClientID,
+			AuthMethod: "none",
+			Token:      record.Token,
+			Scopes:     record.Scopes,
+			UpdatedAt:  record.UpdatedAt,
 		},
 	)
 	if err != nil {
@@ -127,6 +132,10 @@ func (r SubscriptionRecord) clone() SubscriptionRecord {
 		r.Token = &token
 	}
 	r.Scopes = slices.Clone(r.Scopes)
+	if r.Renewal != nil {
+		renewal := *r.Renewal
+		r.Renewal = &renewal
+	}
 	return r
 }
 
@@ -136,13 +145,38 @@ func cachedSubscription(key subscriptionKey) (SubscriptionRecord, bool) {
 		return SubscriptionRecord{}, false
 	}
 	record := value.(SubscriptionRecord)
+	record.Renewal = nil
 	return record, oauth.TokenUsable(record.Token, time.Now())
 }
 
-// ResolveSubscription reads a usable credential and persists rotated tokens.
-// Claude refresh claims use OpenBao CAS before the exchange, preventing the UI
-// and extAuth processes from consuming the same single-use refresh token.
-func ResolveSubscription(ctx context.Context, client *http.Client, kv *baoapi.KVv2, provider *agentzv1alpha1.InferenceProvider) (SubscriptionRecord, bool, error) {
+// ResolveSubscription reads a usable credential, renewing it first if needed.
+func ResolveSubscription(ctx context.Context, reader client.Reader, httpClient *http.Client, kv *baoapi.KVv2, provider *agentzv1alpha1.InferenceProvider) (SubscriptionRecord, bool, error) {
+	if provider.Spec.Kind != agentzv1alpha1.InferenceProviderKindClaudeSubscription {
+		return resolveSubscription(ctx, httpClient, kv, provider)
+	}
+	if err := AuthorizeClaudeSubscription(ctx, reader, provider.Namespace); err != nil {
+		return SubscriptionRecord{}, false, err
+	}
+	record, refreshed, err := resolveSubscription(ctx, httpClient, kv, provider)
+	if err != nil || !refreshed {
+		return record, refreshed, err
+	}
+	// Keep a rotated token even if consent changed during the exchange, but
+	// never release it to a caller that is no longer authorized.
+	if err := AuthorizeClaudeSubscription(ctx, reader, provider.Namespace); err != nil {
+		return SubscriptionRecord{}, true, err
+	}
+	var current agentzv1alpha1.InferenceProvider
+	if err := reader.Get(ctx, client.ObjectKeyFromObject(provider), &current); err != nil {
+		return SubscriptionRecord{}, true, err
+	}
+	if current.UID != provider.UID || current.Generation != provider.Generation || current.Spec.CredentialRevision != provider.Spec.CredentialRevision || !current.DeletionTimestamp.IsZero() {
+		return SubscriptionRecord{}, true, oauth.ErrWithdrawn
+	}
+	return record, true, nil
+}
+
+func resolveSubscription(ctx context.Context, client *http.Client, kv *baoapi.KVv2, provider *agentzv1alpha1.InferenceProvider) (SubscriptionRecord, bool, error) {
 	kind := provider.Spec.Kind
 	path := CredentialPath(provider.Namespace, provider.Name, kind, provider.Spec.CredentialRevision)
 	if err := ctx.Err(); err != nil {
@@ -158,7 +192,7 @@ func ResolveSubscription(ctx context.Context, client *http.Client, kv *baoapi.KV
 			return subscriptionResult{record: record}, nil
 		}
 		subscriptions.Remove(key)
-		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 		defer cancel()
 		record, refreshed, err := loadSubscription(refreshCtx, client, kv, path, kind)
 		if err == nil && oauth.TokenUsable(record.Token, time.Now()) {
@@ -176,89 +210,24 @@ func ResolveSubscription(ctx context.Context, client *http.Client, kv *baoapi.KV
 }
 
 func loadSubscription(ctx context.Context, client *http.Client, kv *baoapi.KVv2, path string, kind agentzv1alpha1.InferenceProviderKind) (SubscriptionRecord, bool, error) {
-	read := func(ctx context.Context) (SubscriptionRecord, int, error) {
-		secret, err := kv.Get(ctx, path)
-		if err != nil {
-			return SubscriptionRecord{}, 0, fmt.Errorf("read inference credentials: %w", err)
-		}
-		record, err := DecodeSubscriptionRecord(secret.Data)
-		if err != nil {
-			return SubscriptionRecord{}, 0, err
-		}
-		if record.Kind != kind {
-			return SubscriptionRecord{}, 0, errors.New("inference credentials do not match provider")
-		}
-		var version int
-		if secret.VersionMetadata != nil {
-			version = secret.VersionMetadata.Version
-		}
-		return record, version, nil
+	stored := oauth.Stored[SubscriptionRecord]{
+		Decode: func(data map[string]any) (SubscriptionRecord, error) {
+			record, err := DecodeSubscriptionRecord(data)
+			if err == nil && record.Token != nil && record.Kind != kind {
+				err = errors.New("inference credentials do not match provider")
+			}
+			return record, err
+		},
+		Encode:  SubscriptionRecordData,
+		Token:   func(record SubscriptionRecord) *oauth2.Token { return record.Token },
+		Renewal: func(record *SubscriptionRecord) **oauth.Renewal { return &record.Renewal },
+		Exchange: func(ctx context.Context, record SubscriptionRecord) (SubscriptionRecord, error) {
+			return refreshSubscription(ctx, client, record)
+		},
 	}
-
-	record, version, err := read(ctx)
-	if err != nil {
-		return SubscriptionRecord{}, false, err
+	record, refreshed, err := stored.Renew(ctx, kv, path)
+	if err != nil && refreshed {
+		err = fmt.Errorf("%w: %w", ErrSubscriptionRefresh, err)
 	}
-	if oauth.TokenUsable(record.Token, time.Now()) {
-		return record, false, nil
-	}
-	if version == 0 {
-		return SubscriptionRecord{}, true, errors.New("inference credential version is missing")
-	}
-	if record.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		if record.RefreshAfter.After(time.Now()) {
-			return SubscriptionRecord{}, true, errors.New("subscription refresh is in progress or cooling down, retry shortly")
-		}
-		// Keep an ambiguous exchange from immediately replaying a token that
-		// Anthropic may already have consumed. Success clears this cooldown.
-		record.RefreshAfter = time.Now().UTC().Add(5 * time.Minute)
-		data, err := SubscriptionRecordData(record)
-		if err != nil {
-			return SubscriptionRecord{}, true, err
-		}
-		claim, err := kv.Put(ctx, path, data, baoapi.WithCheckAndSet(version))
-		if err != nil {
-			return SubscriptionRecord{}, true, fmt.Errorf("claim subscription refresh: %w", err)
-		}
-		if claim.VersionMetadata == nil {
-			return SubscriptionRecord{}, true, errors.New("subscription refresh claim has no version")
-		}
-		version = claim.VersionMetadata.Version
-	}
-	// Let the exchange finish within the client's own timeout so a disconnect
-	// cannot interrupt reading a refresh token the provider already rotated.
-	record, err = refreshSubscription(context.WithoutCancel(ctx), client, record)
-	if err != nil {
-		return SubscriptionRecord{}, true, fmt.Errorf("%w: %w", ErrSubscriptionRefresh, err)
-	}
-	record.RefreshAfter = time.Time{}
-	data, err := SubscriptionRecordData(record)
-	if err != nil {
-		return SubscriptionRecord{}, true, err
-	}
-	// Persist the rotated token even if the request has gone away.
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	cas := baoapi.WithCheckAndSet(version)
-	var writeErr error
-	for range 2 {
-		_, writeErr = kv.Put(saveCtx, path, data, cas)
-		if writeErr == nil {
-			return record, true, nil
-		}
-		latest, latestVersion, readErr := read(saveCtx)
-		if readErr != nil {
-			return SubscriptionRecord{}, true, errors.Join(writeErr, readErr)
-		}
-		// Retry the save while our expected version is still current. The OAuth
-		// exchange may have already consumed the previous refresh token.
-		if latestVersion == version {
-			continue
-		}
-		if latestVersion > version && oauth.TokenUsable(latest.Token, time.Now()) {
-			return latest, true, nil
-		}
-		break
-	}
-	return SubscriptionRecord{}, true, writeErr
+	return record, refreshed, err
 }

@@ -24,6 +24,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"time"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	appsv1 "k8s.io/api/apps/v1"
@@ -35,10 +36,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -110,6 +113,15 @@ func RemoveFinalizer(ctx context.Context, c client.Writer, obj client.Object, fi
 	return nil
 }
 
+// CollectStage deletes a staged obj once no write can still be waiting for it.
+// Activation competes on resourceVersion, so a live object is never deleted.
+func CollectStage(ctx context.Context, c client.Writer, obj client.Object) (reconcile.Result, error) {
+	if wait := time.Until(obj.GetCreationTimestamp().Add(10 * time.Minute)); wait > 0 {
+		return reconcile.Result{RequeueAfter: wait}, nil
+	}
+	return reconcile.Result{}, configuration.Delete(ctx, c, obj)
+}
+
 // RestrictedContainer never runs a container as root, lets it escalate
 // privilege or leaves it a capability. uid and gid, when set, pin its user and
 // group.
@@ -126,7 +138,9 @@ func RestrictedContainer(readOnlyRootFilesystem *bool, uid, gid *int64) *corev1.
 
 // ProviderSandboxes lists the Sandboxes with a model from provider.
 func ProviderSandboxes(ctx context.Context, c client.Reader, provider *agentzv1alpha1.InferenceProvider) ([]agentzv1alpha1.Sandbox, error) {
-	return sandboxesWith(ctx, c, inference.SandboxByProviderIndex, provider.Name, func(sandbox *agentzv1alpha1.Sandbox) bool {
+	var resolutionErr error
+	c = scope.Snapshot(c)
+	matches, err := sandboxesWith(ctx, c, inference.SandboxByProviderIndex, provider.Name, func(sandbox *agentzv1alpha1.Sandbox) bool {
 		return slices.ContainsFunc(sandbox.Spec.Inference.Models, func(model agentzv1alpha1.InferenceModelRef) bool {
 			if model.Provider != provider.Name {
 				return false
@@ -136,9 +150,13 @@ func ProviderSandboxes(ctx context.Context, c client.Reader, provider *agentzv1a
 				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
 				Name:  model.Provider,
 			})
+			if err != nil && !errors.Is(err, scope.ErrNotSelected) && !errors.Is(err, scope.ErrInvalidScope) {
+				resolutionErr = err
+			}
 			return err == nil && ns == provider.Namespace
 		})
 	})
+	return matches, errors.Join(err, resolutionErr)
 }
 
 // PoolSandboxes lists the Sandboxes with pool as a model.
@@ -148,8 +166,7 @@ func PoolSandboxes(ctx context.Context, c client.Reader, pool *agentzv1alpha1.In
 			if model.Provider != agentzv1alpha1.InferencePoolProvider || model.Model != pool.Name {
 				return false
 			}
-			ns, err := scope.Namespace(ctx, c, sandbox.Namespace, model.Scope)
-			return err == nil && ns == pool.Namespace
+			return model.Scope == agentzv1alpha1.ResourceScopeWorkspace && sandbox.Namespace == pool.Namespace
 		})
 	})
 }
@@ -181,7 +198,7 @@ func sandboxesWith(ctx context.Context, c client.Reader, index, name string, use
 		return nil, err
 	}
 	return slices.DeleteFunc(sandboxes.Items, func(sandbox agentzv1alpha1.Sandbox) bool {
-		return !uses(&sandbox)
+		return configuration.Staged(&sandbox) || !uses(&sandbox)
 	}), nil
 }
 
@@ -221,6 +238,21 @@ func Condition(generation int64, kind string, status metav1.ConditionStatus, rea
 		Reason:             reason,
 		Message:            message,
 	}
+}
+
+// SetGatewayEnv keeps the existing order. Sandbox and delegation reconcile
+// different variables on the same proxy, and reordering them rolls its pods.
+func SetGatewayEnv(parameters *agw.AgentgatewayParameters, variable corev1.EnvVar) {
+	env := parameters.Spec.Env
+	matches := func(v corev1.EnvVar) bool { return v.Name == variable.Name }
+	i := slices.IndexFunc(env, matches)
+	if i < 0 {
+		parameters.Spec.Env = append(env, variable)
+		return
+	}
+	env[i] = variable
+	tail := slices.DeleteFunc(env[i+1:], matches)
+	parameters.Spec.Env = env[:i+1+len(tail)]
 }
 
 // GatewayTarget selects a local gateway, optionally restricted to one listener port.

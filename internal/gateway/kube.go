@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
@@ -9,7 +10,7 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	esv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
@@ -22,6 +23,7 @@ import (
 	visibilityclient "sigs.k8s.io/kueue/client-go/clientset/versioned/typed/visibility/v1beta2"
 
 	"github.com/accuknox/agentz/internal/inference"
+	workerruntime "github.com/accuknox/agentz/internal/runtime"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -34,21 +36,12 @@ type kubeClients struct {
 	resolver  *resolver
 }
 
-const activeChatIndex = "activeStepChats"
-
-func activeStepChats(obj ctrlclient.Object) []string {
-	run := obj.(*agentzv1alpha1.StepRun)
-	owner := metav1.GetControllerOf(run)
-	chatStep := owner != nil && owner.Kind == "Agent"
-	if !run.Status.Active || !chatStep || !run.DeletionTimestamp.IsZero() {
-		return nil
-	}
-	return []string{"*", run.Spec.AgentName + "/" + run.Spec.SessionID}
-}
-
 func (k kubeClients) chatStepsActive(ctx context.Context, namespace, agent, session string) (bool, error) {
 	var runs agentzv1alpha1.StepRunList
-	err := k.cache.List(ctx, &runs, ctrlclient.InNamespace(namespace), ctrlclient.MatchingFields{activeChatIndex: agent + "/" + session})
+	err := k.cache.List(
+		ctx, &runs, ctrlclient.InNamespace(namespace),
+		ctrlclient.MatchingFields{workerruntime.ActiveChatIndex: agent + "/" + session},
+	)
 	return len(runs.Items) != 0, err
 }
 
@@ -60,17 +53,8 @@ func newKubeClients(ctx context.Context, target string) (kubeClients, ctrlcache.
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		return kubeClients{}, nil, fmt.Errorf("add agentz scheme: %w", err)
 	}
-	if err := agw.Install(scheme); err != nil {
-		return kubeClients{}, nil, fmt.Errorf("add agentgateway scheme: %w", err)
-	}
-	if err := gwv1.Install(scheme); err != nil {
-		return kubeClients{}, nil, fmt.Errorf("add gateway API scheme: %w", err)
-	}
-	if err := esv1.AddToScheme(scheme); err != nil {
-		return kubeClients{}, nil, fmt.Errorf("add external secrets scheme: %w", err)
-	}
-	if err := ciliumv2.AddToScheme(scheme); err != nil {
-		return kubeClients{}, nil, fmt.Errorf("add Cilium scheme: %w", err)
+	if err := AddDelegationTypes(scheme); err != nil {
+		return kubeClients{}, nil, err
 	}
 	if err := wfv1.AddToScheme(scheme); err != nil {
 		return kubeClients{}, nil, fmt.Errorf("add Argo Workflows scheme: %w", err)
@@ -106,7 +90,7 @@ func newKubeClients(ctx context.Context, target string) (kubeClients, ctrlcache.
 	if err != nil {
 		return kubeClients{}, nil, err
 	}
-	err = kubeCache.IndexField(ctx, &agentzv1alpha1.StepRun{}, activeChatIndex, activeStepChats)
+	err = kubeCache.IndexField(ctx, &agentzv1alpha1.StepRun{}, workerruntime.ActiveChatIndex, workerruntime.ActiveStepChats)
 	if err != nil {
 		return kubeClients{}, nil, fmt.Errorf("index active chat steps: %w", err)
 	}
@@ -172,4 +156,9 @@ func (k *kubeClients) authorityReader() ctrlclient.Reader {
 		return k.live
 	}
 	return k.client
+}
+
+// AddDelegationTypes registers the routes and policies projected for external clients.
+func AddDelegationTypes(scheme *runtime.Scheme) error {
+	return errors.Join(agw.Install(scheme), gwv1.Install(scheme), esv1.AddToScheme(scheme), ciliumv2.AddToScheme(scheme))
 }

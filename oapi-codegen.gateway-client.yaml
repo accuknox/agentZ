@@ -25,6 +25,7 @@ output-options:
   - session.form.list
   - session.generate
   - session.get
+  - session.inbox.list
   - session.interrupt
   - session.list
   - session.message.get

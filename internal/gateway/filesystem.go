@@ -21,87 +21,91 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
-	"net/http/httputil"
 	"net/url"
 	"path"
 	"strings"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/link"
+	"github.com/accuknox/agentz/internal/runtime"
+	pb "github.com/accuknox/agentz/internal/runtime/runtimepb"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const (
-	filesystemPort           = 4097
 	filesystemProxyBodyLimit = 8 << 20
 	attachmentsDirectory     = ".agentz/attachments"
 )
 
 // CreateAgentDirectory handles POST /api/agent/{agentName}/fs/directory.
 func (s *Service) CreateAgentDirectory(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	s.proxyFilesystem(w, r, agentName, "/directory")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_CREATE_DIRECTORY)
 }
 
 // DeleteAgentEntry handles DELETE /api/agent/{agentName}/fs/entry.
 func (s *Service) DeleteAgentEntry(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.DeleteAgentEntryParams) {
-	s.proxyFilesystem(w, r, agentName, "/entry")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_DELETE)
 }
 
 // ReadAgentFile handles GET /api/agent/{agentName}/fs/file.
 func (s *Service) ReadAgentFile(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.ReadAgentFileParams) {
-	s.proxyFilesystem(w, r, agentName, "/file")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_READ_TEXT)
 }
 
 // CreateAgentFile handles POST /api/agent/{agentName}/fs/file.
 func (s *Service) CreateAgentFile(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	s.proxyFilesystem(w, r, agentName, "/file")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_CREATE)
 }
 
 // WriteAgentFile handles PUT /api/agent/{agentName}/fs/file.
 func (s *Service) WriteAgentFile(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	s.proxyFilesystem(w, r, agentName, "/file")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_WRITE_TEXT)
 }
 
 // ReadAgentFileRaw handles GET /api/agent/{agentName}/fs/raw.
 func (s *Service) ReadAgentFileRaw(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.ReadAgentFileRawParams) {
-	s.proxyFilesystem(w, r, agentName, "/raw")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_READ)
 }
 
 // WriteAgentFileRaw handles PUT /api/agent/{agentName}/fs/raw.
 func (s *Service) WriteAgentFileRaw(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.WriteAgentFileRawParams) {
-	s.proxyFilesystem(w, r, agentName, "/raw")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_WRITE)
 }
 
 // RenameAgentEntry handles POST /api/agent/{agentName}/fs/rename.
 func (s *Service) RenameAgentEntry(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	s.proxyFilesystem(w, r, agentName, "/rename")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_RENAME)
 }
 
 // StatAgentFile handles GET /api/agent/{agentName}/fs/stat.
 func (s *Service) StatAgentFile(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.StatAgentFileParams) {
-	s.proxyFilesystem(w, r, agentName, "/stat")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_STAT)
 }
 
 // ListAgentMutableSkills handles GET /api/agent/{agentName}/skill.
 func (s *Service) ListAgentMutableSkills(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.ListAgentMutableSkillsParams) {
-	s.proxyFilesystem(w, r, agentName, "/skill")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_LIST_SKILLS)
 }
 
 // DeleteAgentMutableSkills handles DELETE /api/agent/{agentName}/skill.
 func (s *Service) DeleteAgentMutableSkills(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.DeleteAgentMutableSkillsParams) {
-	s.proxyFilesystem(w, r, agentName, "/skill")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_DELETE_SKILLS)
 }
 
 // ExportAgentMutableSkills handles POST /api/agent/{agentName}/skill/export.
 func (s *Service) ExportAgentMutableSkills(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, _ gatewayapi.ExportAgentMutableSkillsParams) {
-	s.proxyFilesystem(w, r, agentName, "/skill/export")
+	s.serveAgentFile(w, r, agentName, pb.AgentFileOperation_AGENT_FILE_OPERATION_EXPORT_SKILLS)
 }
 
-func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAgentName, upstreamPath string) {
+func (s *Service) serveAgentFile(w http.ResponseWriter, r *http.Request, rawAgentName string, operation pb.AgentFileOperation) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
@@ -112,7 +116,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	skillRequest := strings.HasPrefix(upstreamPath, "/skill")
+	skillRequest := operation >= pb.AgentFileOperation_AGENT_FILE_OPERATION_LIST_SKILLS
 
 	auth, _ := requestAuthState(r.Context())
 	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && !skillRequest {
@@ -122,26 +126,26 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 			return
 		}
 		paths := []string{r.URL.Query().Get("path")}
-		if upstreamPath != "/raw" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if operation != pb.AgentFileOperation_AGENT_FILE_OPERATION_WRITE && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
 			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit))
 			if err != nil {
 				apiutil.WriteError(w, r, apiutil.BadRequest("Invalid file request", err))
 				return
 			}
-			switch {
-			case upstreamPath == "/directory":
+			switch operation {
+			case pb.AgentFileOperation_AGENT_FILE_OPERATION_CREATE_DIRECTORY:
 				var body gatewayapi.CreateAgentDirectoryRequest
 				err = json.Unmarshal(raw, &body)
 				paths = []string{body.Path}
-			case upstreamPath == "/rename":
+			case pb.AgentFileOperation_AGENT_FILE_OPERATION_RENAME:
 				var body gatewayapi.RenameAgentEntryRequest
 				err = json.Unmarshal(raw, &body)
 				paths = []string{body.Path, body.Target}
-			case r.Method == http.MethodPost:
+			case pb.AgentFileOperation_AGENT_FILE_OPERATION_CREATE:
 				var body gatewayapi.CreateAgentFileRequest
 				err = json.Unmarshal(raw, &body)
 				paths = []string{body.Path}
-			case r.Method == http.MethodPut:
+			case pb.AgentFileOperation_AGENT_FILE_OPERATION_WRITE_TEXT:
 				var body gatewayapi.WriteAgentFileRequest
 				err = json.Unmarshal(raw, &body)
 				paths = []string{body.Path}
@@ -177,64 +181,104 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		}
 	}
 
-	if r.Method != http.MethodGet {
-		if err := s.wakeAgent(r.Context(), ns, agentName); err != nil {
-			apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
-			return
-		}
-	}
-	resolved, err := s.kube.resolver.resolveAgent(r.Context(), ns, agentName)
-	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
+	if r.ContentLength > filesystemProxyBodyLimit {
+		apiutil.WriteError(w, r, agentFileError(&http.MaxBytesError{Limit: filesystemProxyBodyLimit}))
 		return
 	}
-	target, err := s.filesystemTarget(resolved)
-	if err != nil {
-		if skillRequest {
-			apiErr := apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", err)
+	access := resourceAccess{namespace: ns}
+	if auth.installationID != "" {
+		access, apiErr = s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
+		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
 		}
-		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
+	}
+	ctx, cancel := s.whileAuthorized(r.Context(), func(ctx context.Context) *apiutil.APIError {
+		_, apiErr := s.resolveAgentAccess(ctx, agentName, authorization.OperationUseSharedAgent)
+		return apiErr
+	})
+	defer cancel()
+
+	query := r.URL.Query()
+	req := &pb.AgentFileRequest{
+		Operation: operation,
+		Path:      query.Get("path"),
+		Conditions: &pb.ReadConditions{
+			Range:       r.Header.Get("Range"),
+			IfRange:     r.Header.Get("If-Range"),
+			IfMatch:     r.Header.Get("If-Match"),
+			IfNoneMatch: r.Header.Get("If-None-Match"),
+		},
+		Page: &pb.SkillPage{
+			Limit:     query.Get("limit"),
+			PageToken: query.Get("page_token"),
+			SortBy:    query.Get("sort_by"),
+			SortOrder: query.Get("sort_order"),
+		},
+	}
+	if r.ContentLength >= 0 {
+		req.ContentLength = &r.ContentLength
+	}
+	resp, err := s.doAgentFile(ctx, access, agentName, req, http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit))
+	if err != nil {
+		apiutil.WriteError(w, r, agentFileError(err))
 		return
 	}
+	writeContent(ctx, w, resp)
+}
 
-	if r.ContentLength > filesystemProxyBodyLimit {
+// doAgentFile runs req on the cluster that runs the agent.
+func (s *Service) doAgentFile(ctx context.Context, access resourceAccess, agent string, req *pb.AgentFileRequest, body io.Reader) (*http.Response, error) {
+	if access.installationID == "" {
+		agt, err := s.kube.resolver.getAgent(ctx, access.namespace, agent)
+		if err != nil {
+			return nil, err
+		}
+		return s.localFiles().Do(ctx, agt, req, body)
+	}
+	conn, err := s.clusterConn(access.installationID)
+	if err != nil {
+		return nil, err
+	}
+	ref, apiErr := s.agentRef(ctx, access, agent)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	req.Agent = ref
+	return runtime.RemoteFiles{Conn: conn}.Do(ctx, req, body)
+}
+
+func (s *Service) localFiles() runtime.LocalFiles {
+	return runtime.LocalFiles{
+		Execution:      s.execution(),
+		Transport:      s.agents.http.Transport,
+		TargetOverride: s.cfg.FilesystemTargetOverride,
+	}
+}
+
+func agentFileError(err error) *apiutil.APIError {
+	if apiErr, ok := errors.AsType[*apiutil.APIError](err); ok {
+		return apiErr
+	}
+	if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 		message := "request body exceeds the maximum allowed size"
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, nil))
-		return
+		return apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, err)
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit)
-
-	proxy := &httputil.ReverseProxy{
-		Transport: s.agents.http.Transport,
-		Rewrite: func(preq *httputil.ProxyRequest) {
-			preq.Out.URL.Scheme = target.Scheme
-			preq.Out.URL.Host = target.Host
-			preq.Out.URL.Path = upstreamPath
-			preq.Out.URL.RawPath = ""
-			preq.Out.Host = target.Host
-			preq.Out.Header.Del("Authorization")
-			preq.Out.Header.Del("Proxy-Authorization")
-			preq.Out.Header.Del("Cookie")
-			preq.Out.Header.Set("X-Request-ID", requestID(preq.In))
-			preq.SetXForwarded()
-		},
-		ModifyResponse: func(resp *http.Response) error {
-			stripOpenCodeCORSHeaders(resp)
-			return nil
-		},
-		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
-			if _, ok := errors.AsType[*http.MaxBytesError](proxyErr); ok {
-				message := "request body exceeds the maximum allowed size"
-				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", message, proxyErr))
-				return
-			}
-			apiErr := apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", proxyErr)
-			apiutil.WriteError(rw, req, apiErr)
-		},
+	if errors.Is(err, errAgentNotFound) {
+		return mapGatewayStoreError("get agent", err)
 	}
-	proxy.ServeHTTP(w, r)
+	if link.Undelivered(err) {
+		return apiutil.NewError(http.StatusServiceUnavailable, "cluster_unavailable", status.Convert(err).Message(), err)
+	}
+	switch status.Code(err) {
+	case codes.NotFound:
+		return apiutil.NotFound(status.Convert(err).Message(), err)
+	case codes.FailedPrecondition:
+		return agentNotReadyError()
+	case codes.PermissionDenied:
+		return resourceForbidden(err)
+	}
+	return apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", err)
 }
 
 // deleteChatAttachments removes the files uploaded to a chat from its Agent.
@@ -243,44 +287,9 @@ func (s *Service) deleteChatAttachments(ctx context.Context, namespace, agent, s
 	if err != nil {
 		return err
 	}
-	target, err := s.filesystemTarget(resolved)
-	if err != nil {
-		return err
-	}
-	endpoint := target.JoinPath("entry")
-	endpoint.RawQuery = url.Values{"path": {path.Join(attachmentsDirectory, sessionID)}}.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, endpoint.String(), nil)
-	if err != nil {
-		return err
-	}
-	resp, err := s.agents.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("delete chat attachments: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent && resp.StatusCode != http.StatusNotFound {
-		return fmt.Errorf("delete chat attachments: %s", resp.Status)
-	}
-	return nil
+	return s.localFiles().DeleteChatAttachments(ctx, resolved.Agent, sessionID)
 }
 
 func (s *Service) filesystemTarget(resolved *resolvedAgent) (*url.URL, error) {
-	address := strings.TrimSpace(s.cfg.FilesystemTargetOverride)
-	if address == "" {
-		serviceName := strings.TrimSpace(resolved.Agent.Status.ServiceName)
-		if serviceName == "" {
-			serviceName = resolved.Agent.Name
-		}
-		address = fmt.Sprintf("%s.%s.svc.cluster.local:%d", serviceName, resolved.Agent.Namespace, filesystemPort)
-	}
-	address = strings.TrimPrefix(address, "https://")
-	address = strings.TrimPrefix(address, "http://")
-	target, err := url.Parse("http://" + address)
-	if err != nil {
-		return nil, fmt.Errorf("parse filesystem target: %w", err)
-	}
-	if target.Host == "" {
-		return nil, errors.New("filesystem target is empty")
-	}
-	return target, nil
+	return runtime.FilesystemURL(resolved.Agent, s.cfg.FilesystemTargetOverride)
 }

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,14 +18,16 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
+	kruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/runtime"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -41,88 +44,11 @@ type proxyCredentialCase struct {
 	upstream   bool
 }
 
-// chatQueries records chat inputs persisted by the queue.
-type chatQueries struct {
-	gatewaydb.Querier
-	saved       []gatewaydb.ChatInput
-	unprocessed []string
-}
-
-// GatewayUnprocessedSteps returns the configured unprocessed step IDs.
-func (q *chatQueries) GatewayUnprocessedSteps(context.Context, uuid.UUID) ([]string, error) {
-	return q.unprocessed, nil
-}
+type chatQueries struct{ gatewaydb.Querier }
 
 // GatewayGetChatSession reports that no chat session is stored.
 func (q *chatQueries) GatewayGetChatSession(context.Context, gatewaydb.GatewayGetChatSessionParams) (gatewaydb.ChatSession, error) {
 	return gatewaydb.ChatSession{}, pgx.ErrNoRows
-}
-
-// GatewayUpdateChatInput records the saved input and bumps its revision.
-func (q *chatQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.GatewayUpdateChatInputRow, error) {
-	row := gatewaydb.ChatInput{
-		ID:        arg.ID,
-		Content:   arg.Content,
-		Delivery:  arg.Delivery,
-		Revision:  arg.Revision + 1,
-		State:     arg.State,
-		Error:     arg.Error,
-		MessageID: arg.MessageID,
-		Resume:    arg.Resume,
-	}
-	q.saved = append(q.saved, row)
-	return gatewaydb.GatewayUpdateChatInputRow(row), nil
-}
-
-// GatewayNotifyChatInputs accepts notifications without a listener.
-func (*chatQueries) GatewayNotifyChatInputs(context.Context, gatewaydb.GatewayNotifyChatInputsParams) error {
-	return nil
-}
-
-// v2Agent behaves like an OpenCode v2 server: a repeated message id returns
-// the first admission instead of adding a message. lose drops the next response
-// after the server has already admitted the message.
-type v2Agent struct {
-	gatewayapi.ClientWithResponsesInterface
-	messages  map[string]string
-	prompts   []gatewayapi.SessionPromptJSONRequestBody
-	synthetic []gatewayapi.SessionSyntheticJSONRequestBody
-	status    int
-	lose      bool
-}
-
-func (a *v2Agent) admit(id *string, text string) (*http.Response, error) {
-	if a.status != 0 {
-		return &http.Response{StatusCode: a.status}, nil
-	}
-	if _, ok := a.messages[*id]; !ok {
-		a.messages[*id] = text
-	}
-	if a.lose {
-		a.lose = false
-		return nil, errors.New("connection reset")
-	}
-	return &http.Response{StatusCode: http.StatusOK}, nil
-}
-
-// SessionPromptWithResponse records and admits a prompt.
-func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, _ gatewayapi.OpencodeSessionID, body gatewayapi.SessionPromptJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionPromptResp, error) {
-	a.prompts = append(a.prompts, body)
-	response, err := a.admit(body.Id, body.Text)
-	if err != nil {
-		return nil, err
-	}
-	return &gatewayapi.SessionPromptResp{HTTPResponse: response}, nil
-}
-
-// SessionSyntheticWithResponse records and admits a synthetic message.
-func (a *v2Agent) SessionSyntheticWithResponse(_ context.Context, _ string, _ gatewayapi.OpencodeSessionID, body gatewayapi.SessionSyntheticJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionSyntheticResp, error) {
-	a.synthetic = append(a.synthetic, body)
-	response, err := a.admit(body.Id, body.Text)
-	if err != nil {
-		return nil, err
-	}
-	return &gatewayapi.SessionSyntheticResp{HTTPResponse: response}, nil
 }
 
 // TestPTYWebSocketAuthentication keeps browser bearers out of upstream protocols.
@@ -315,7 +241,7 @@ func TestProxyRereadsRotatedPassword(t *testing.T) {
 
 func proxyTestService(t *testing.T, target, controller string) *Service {
 	t.Helper()
-	scheme := runtime.NewScheme()
+	scheme := kruntime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -328,10 +254,12 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 			Namespace: testWorkspaceNS,
 			UID:       "agent-uid",
 		},
-		Status: agentzv1alpha1.AgentStatus{Conditions: []metav1.Condition{{
-			Type:   agentzv1alpha1.ConditionTypeReady.String(),
-			Status: metav1.ConditionTrue,
-		}}},
+		Status: agentzv1alpha1.AgentStatus{
+			Conditions: []metav1.Condition{{
+				Type:   agentzv1alpha1.ConditionTypeReady.String(),
+				Status: metav1.ConditionTrue,
+			}},
+		},
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -354,7 +282,7 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 			client:   k8sClient,
 			resolver: &resolver{targetOverride: target, cache: k8sClient},
 		},
-		agents: agentConnections{http: &http.Client{Transport: agentTransport()}},
+		agents: agentConnections{http: &http.Client{Transport: runtime.NewAgentTransport()}},
 	}
 }
 
@@ -396,7 +324,10 @@ func TestPromptAttribution(t *testing.T) {
 }
 
 func TestChatSkillScope(t *testing.T) {
-	input := gatewayapi.ChatInputContent{Text: "Use $workflow-creator", Skills: &[]string{"workflow-creator"}}
+	input := gatewayapi.ChatInputContent{
+		Text:   "Use $workflow-creator",
+		Skills: &[]string{"workflow-creator"},
+	}
 	if err := validateChatInput(input, false); err != nil {
 		t.Fatal(err)
 	}
@@ -405,60 +336,121 @@ func TestChatSkillScope(t *testing.T) {
 	}
 }
 
-// TestChatInputRecoveryKeepsMessageID resends a lost admission under the same
-// message id, so the agent holds one message attributed to its author.
+func TestChatInputViewDelayedDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		row := chatInputRow(t, gatewaydb.ChatInputOriginUser)
+		row.CreatedAt = time.Now().Add(-time.Hour)
+		row.UpdatedAt = time.Now()
+		view := func() gatewayapi.ChatInput {
+			t.Helper()
+			item, err := chatInputView(row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return item
+		}
+		if view().Error != "" {
+			t.Fatal("time in the queue counted as a delivery delay")
+		}
+		time.Sleep(chatDeliveryTimeout)
+		item := view()
+		unexpected := !strings.Contains(item.Error, "Delivery is still unconfirmed") || item.State != gatewayapi.ChatInputStateSending ||
+			item.MessageId == nil || *item.MessageId != row.MessageID || item.Revision != row.Revision
+		if unexpected {
+			t.Fatalf("delayed delivery = %+v", item)
+		}
+		row.Error = "Specific delivery problem"
+		if view().Error != row.Error {
+			t.Fatal("delay notice hid the original error")
+		}
+		row.State, row.Error = "delivered", ""
+		if view().Error != "" {
+			t.Fatal("delivery notice survived confirmation")
+		}
+	})
+}
+
 func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
-	queries := &chatQueries{unprocessed: []string{"batch.extract"}}
-	service := &Service{db: database{queries: queries}}
-	agent := &v2Agent{messages: map[string]string{}, lose: true}
+	agent := newReadinessUpstream(t)
+	agent.lose.Store(true)
+	service, q, _ := readinessService(t, agent, readinessAgent(agentzv1alpha1.ConditionTypeReady))
 	row := chatInputRow(t, gatewaydb.ChatInputOriginUser)
 	row.Content = []byte(`{
-		"text":"Use $review then $release",
-		"skills":["review","release"],
-		"attachments":[],
-		"model":{"modelID":"test","providerID":"local"}
-	}`)
-	skills := []gatewayapi.OpencodePromptInputSkillAttachment{{Id: "review"}, {Id: "release"}}
-
-	row, err := service.admitChatInput(t.Context(), agent, row, true)
-	if err == nil {
+ "text":"Use $review then $release",
+ "skills":["review","release"],"unprocessed_steps":["batch.extract"],
+ "attachments":[],"model":{"modelID":"test","providerID":"local"}
+ }`)
+	q.input = row
+	if _, err := service.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, row, false); err == nil {
 		t.Fatal("a lost response was treated as confirmed admission")
 	}
-	if row.MessageID != "msg_test" || row.State != string(gatewayapi.ChatInputStateSending) {
-		t.Fatalf("lost admission changed the input: %+v", row)
+	if q.input.MessageID != "msg_test" || q.input.State != "sending" {
+		t.Fatalf("lost admission changed the input: %+v", q.input)
 	}
-	row, err = service.admitChatInput(t.Context(), agent, row, true)
+	restarted, queries, _ := readinessService(t, agent, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	restarted.kube.clientset = service.kube.clientset
+	queries.input = q.input
+	row, err := restarted.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, queries.input, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	if row.State != string(gatewayapi.ChatInputStateDelivered) || len(agent.messages) != 1 {
-		t.Fatalf("state = %s, messages = %v", row.State, agent.messages)
+	if row.State != "delivered" || agent.sends.Load() != 1 {
+		t.Fatalf("state = %s, sends = %d", row.State, agent.sends.Load())
 	}
-	for _, prompt := range agent.prompts {
-		if prompt.Skills == nil || !slices.Equal(*prompt.Skills, skills) {
-			t.Fatalf("resend lost native skills: %v", prompt.Skills)
-		}
-		metadata := *prompt.Metadata
-		if !slices.Equal(metadata[unprocessedStepsKey].([]string), queries.unprocessed) {
-			t.Fatalf("missing unprocessed attempts: %v", metadata)
-		}
-		if *prompt.Id != "msg_test" || metadata[opencodeInputMetadataKey] != row.ID.String() {
-			t.Fatalf("resend used id %s, metadata %v", *prompt.Id, metadata)
-		}
-		actor := messageActor(t, metadata)
-		if actor.Id != "author" || actor.Type != requestActorUser {
-			t.Fatalf("message actor = %+v", actor)
-		}
+	var prompt gatewayapi.SessionPromptJSONRequestBody
+	if err := json.Unmarshal([]byte(*agent.prompt.Load()), &prompt); err != nil {
+		t.Fatal(err)
+	}
+	skills := []gatewayapi.OpencodePromptInputSkillAttachment{{Id: "review"}, {Id: "release"}}
+	if prompt.Skills == nil || !slices.Equal(*prompt.Skills, skills) {
+		t.Fatalf("lost native skills: %v", prompt.Skills)
+	}
+	metadata := *prompt.Metadata
+	if got := metadata[unprocessedStepsKey].([]any); len(got) != 1 || got[0] != "batch.extract" {
+		t.Fatalf("missing unprocessed attempts: %v", metadata)
+	}
+	if *prompt.Id != "msg_test" || metadata[opencodeInputMetadataKey] != row.ID.String() {
+		t.Fatalf("used id %s, metadata %v", *prompt.Id, metadata)
+	}
+	actor := messageActor(t, metadata)
+	if actor.Id != "author" || actor.Type != requestActorUser {
+		t.Fatalf("message actor = %+v", actor)
+	}
+}
+
+func TestChatInputReplicasShareReceipt(t *testing.T) {
+	agent := newReadinessUpstream(t)
+	first, q, _ := readinessService(t, agent, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	second, _, _ := readinessService(t, agent, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	second.db.queries, second.kube.clientset = q, first.kube.clientset
+	access := resourceAccess{namespace: testWorkspaceNS}
+	// Both workers observed the same sending revision before either saved its receipt.
+	input := chatInputRow(t, gatewaydb.ChatInputOriginUser)
+	q.input = input
+	if _, err := first.admitChatInput(t.Context(), access, input, false); err != nil {
+		t.Fatal(err)
+	}
+	row, err := second.admitChatInput(t.Context(), access, input, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.State == "delivered" || q.input.State != "delivered" || q.input.Revision != input.Revision+1 || agent.sends.Load() != 1 {
+		t.Fatalf("second receipt = %q, saved = %q revision %d, sends = %d", row.State, q.input.State, q.input.Revision, agent.sends.Load())
+	}
+	q.input.DispatchID++
+	if _, err := second.admitChatInput(t.Context(), access, input, false); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("different dispatch returned %v", err)
 	}
 }
 
 // TestRejectedInputReleasesMessageID lets a retry use a new id only when the
 // agent refused the original one.
 func TestRejectedInputReleasesMessageID(t *testing.T) {
-	service := &Service{db: database{queries: &chatQueries{}}}
-	agent := &v2Agent{messages: map[string]string{}, status: http.StatusBadRequest}
-	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginUser), true)
+	agent := newReadinessUpstream(t)
+	agent.reject.Store(true)
+	service, q, _ := readinessService(t, agent, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	q.input = chatInputRow(t, gatewaydb.ChatInputOriginUser)
+	row, err := service.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, q.input, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,17 +461,8 @@ func TestRejectedInputReleasesMessageID(t *testing.T) {
 
 // TestWorkflowResultIsSynthetic delivers background results as AgentZ input.
 func TestWorkflowResultIsSynthetic(t *testing.T) {
-	service := &Service{db: database{queries: &chatQueries{}}}
-	agent := &v2Agent{messages: map[string]string{}}
-	row := chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult)
-	row, err := service.admitChatInput(t.Context(), agent, row, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(agent.prompts) != 0 || len(agent.synthetic) != 1 || row.State != string(gatewayapi.ChatInputStateDelivered) {
-		t.Fatalf("prompts = %d, synthetic = %d, state = %s", len(agent.prompts), len(agent.synthetic), row.State)
-	}
-	result := agent.synthetic[0]
+	result := deliverSynthetic(t, chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult))
+
 	if !strings.Contains(result.Text, quietWorkflowReply) {
 		t.Fatalf("workflow prompt missing the quiet reply %q", quietWorkflowReply)
 	}
@@ -495,6 +478,25 @@ func TestWorkflowResultIsSynthetic(t *testing.T) {
 	}
 }
 
+func deliverSynthetic(t *testing.T, input gatewaydb.ChatInput) gatewayapi.SessionSyntheticJSONRequestBody {
+	t.Helper()
+	agent := newReadinessUpstream(t)
+	service, q, _ := readinessService(t, agent, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	q.input = input
+	row, err := service.admitChatInput(t.Context(), resourceAccess{namespace: testWorkspaceNS}, input, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if agent.sends.Load() != 1 || agent.synthetic.Load() == nil || row.State != "delivered" {
+		t.Fatalf("sends = %d, state = %s", agent.sends.Load(), row.State)
+	}
+	var result gatewayapi.SessionSyntheticJSONRequestBody
+	if err := json.Unmarshal([]byte(*agent.synthetic.Load()), &result); err != nil {
+		t.Fatal(err)
+	}
+	return result
+}
+
 func chatInputRow(t *testing.T, origin gatewaydb.ChatInputOrigin) gatewaydb.ChatInput {
 	t.Helper()
 	content, err := json.Marshal(gatewayapi.ChatInputContent{
@@ -505,16 +507,19 @@ func chatInputRow(t *testing.T, origin gatewaydb.ChatInputOrigin) gatewaydb.Chat
 		t.Fatal(err)
 	}
 	return gatewaydb.ChatInput{
-		ID:         uuid.New(),
-		AgentName:  "coder",
-		SessionID:  "ses_test",
-		AuthorID:   "author",
-		AuthorName: "Author",
-		Content:    content,
-		Delivery:   "queue",
-		State:      string(gatewayapi.ChatInputStateSending),
-		MessageID:  "msg_test",
-		Origin:     origin,
+		ID:          uuid.New(),
+		AgentName:   readinessAgentName,
+		AgentUid:    readinessAgentUID,
+		WorkspaceID: testWorkspaceID,
+		DispatchID:  1,
+		SessionID:   "ses_test",
+		AuthorID:    "author",
+		AuthorName:  "Author",
+		Content:     content,
+		Delivery:    "queue",
+		State:       string(gatewayapi.ChatInputStateSending),
+		MessageID:   "msg_test",
+		Origin:      origin,
 	}
 }
 
@@ -572,7 +577,7 @@ func TestSessionGetAndUnchangedListReuseMetadata(t *testing.T) {
 			Request:    &http.Request{URL: target},
 			Body:       io.NopCloser(strings.NewReader(body)),
 		}
-		err := s.openCodeModifyResponse(t.Context(), route, target, requestAuth{}, "ws", "agent")(resp)
+		err := s.openCodeModifyResponse(t.Context(), route, &nativeEndpoint{s: s, URL: *target}, requestAuth{}, "ws", "agent")(resp)
 		if err == nil {
 			got, readErr := io.ReadAll(resp.Body)
 			if readErr != nil || string(got) != body {
@@ -605,16 +610,20 @@ type pendingChats struct {
 	started chan string
 }
 
+func (q *pendingChats) GatewayChatInputTargets(context.Context) ([]gatewaydb.GatewayChatInputTargetsRow, error) {
+	return []gatewaydb.GatewayChatInputTargetsRow{{WorkspaceIds: []string{"ws"}}}, nil
+}
+
 // GatewayPendingChatInputs returns a slow input, and a fast one from the second pass.
-func (q *pendingChats) GatewayPendingChatInputs(context.Context, gatewaydb.GatewayPendingChatInputsParams) ([]gatewaydb.ChatInput, error) {
+func (q *pendingChats) GatewayPendingChatInputs(context.Context, gatewaydb.GatewayPendingChatInputsParams) ([]gatewaydb.GatewayPendingChatInputsRow, error) {
 	q.pass++
-	rows := []gatewaydb.ChatInput{{
+	rows := []gatewaydb.GatewayPendingChatInputsRow{{
 		SessionID: "slow",
 		AgentName: "slow",
 		Origin:    gatewaydb.ChatInputOriginWorkflowResult,
 	}}
 	if q.pass > 1 {
-		rows = append(rows, gatewaydb.ChatInput{
+		rows = append(rows, gatewaydb.GatewayPendingChatInputsRow{
 			SessionID: "fast",
 			AgentName: "fast",
 			Origin:    gatewaydb.ChatInputOriginWorkflowResult,
@@ -661,6 +670,101 @@ func TestChatWorkerContinuesPastBusySession(t *testing.T) {
 	})
 }
 
+type pendingTargets struct {
+	*pendingChats
+	mu      sync.Mutex
+	targets []gatewaydb.GatewayChatInputTargetsRow
+}
+
+func (q *pendingTargets) GatewayChatInputTargets(context.Context) ([]gatewaydb.GatewayChatInputTargetsRow, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return slices.Clone(q.targets), nil
+}
+
+func (q *pendingTargets) GatewayPendingChatInputs(_ context.Context, args gatewaydb.GatewayPendingChatInputsParams) ([]gatewaydb.GatewayPendingChatInputsRow, error) {
+	ws := args.WorkspaceIds[0]
+	var rows []gatewaydb.GatewayPendingChatInputsRow
+	for i := range 9 {
+		rows = append(rows, gatewaydb.GatewayPendingChatInputsRow{
+			WorkspaceID: ws,
+			AgentName:   ws,
+			SessionID:   string(rune('a' + i)),
+			Origin:      gatewaydb.ChatInputOriginWorkflowResult,
+			State:       "queued",
+		})
+	}
+	return rows, nil
+}
+
+func TestChatWorkerIsolatesInstallations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := &pendingTargets{pendingChats: &pendingChats{started: make(chan string, 60)}}
+		s := &Service{
+			db:   database{queries: q},
+			chat: chatWorkers{inputWake: make(chan struct{}, 1)},
+		}
+		go s.runChatInputs(ctx)
+		for _, ws := range []string{"one", "two", "three", "four", "five"} {
+			q.targets = append(q.targets, gatewaydb.GatewayChatInputTargetsRow{
+				InstallationID: pgtype.UUID{Bytes: uuid.New(), Valid: true},
+				WorkspaceIds:   []string{ws},
+			})
+			nudge(s.chat.inputWake)
+			synctest.Wait()
+			if len(q.started) == 0 {
+				t.Fatalf("%s blocked by earlier installations", ws)
+			}
+			for len(q.started) > 0 {
+				if got := <-q.started; got != ws {
+					t.Fatalf("unexpected extra delivery to %s", got)
+				}
+			}
+		}
+		q.targets = append(q.targets, gatewaydb.GatewayChatInputTargetsRow{WorkspaceIds: []string{"hosted"}})
+		nudge(s.chat.inputWake)
+		synctest.Wait()
+		if len(q.started) != 8 {
+			t.Fatalf("only %d Hosted deliveries started with remote workers stalled", len(q.started))
+		}
+	})
+}
+
+func TestChatWorkerWakesAfterReconnect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		q := &pendingTargets{
+			pendingChats: &pendingChats{started: make(chan string, 10)},
+			targets: []gatewaydb.GatewayChatInputTargetsRow{{
+				InstallationID: pgtype.UUID{Bytes: uuid.New(), Valid: true},
+				WorkspaceIds:   []string{"offline"},
+				Offline:        true,
+			}},
+		}
+		s := &Service{
+			db:   database{queries: q},
+			chat: chatWorkers{inputWake: make(chan struct{}, 1)},
+		}
+		go s.runChatInputs(ctx)
+		time.Sleep(2 * time.Second)
+		synctest.Wait()
+		if len(q.started) > 0 {
+			t.Fatal("tried to deliver a workflow result offline")
+		}
+		q.mu.Lock()
+		q.targets[0].Offline = false
+		q.mu.Unlock()
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(q.started) != 8 {
+			t.Fatalf("started %d deliveries after reconnect, want 8", len(q.started))
+		}
+	})
+}
+
 type pipedEvents struct{ body io.ReadCloser }
 
 func (p pipedEvents) RoundTrip(*http.Request) (*http.Response, error) {
@@ -672,14 +776,19 @@ func (p pipedEvents) RoundTrip(*http.Request) (*http.Response, error) {
 func TestOpenCodeEventsKeepIdleClientsConnected(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		body, events := io.Pipe()
-		s := &Service{agents: agentConnections{http: &http.Client{Transport: pipedEvents{body}}}}
+		s := &Service{
+			agents: agentConnections{http: &http.Client{Transport: pipedEvents{body}}},
+		}
 		ctx, cancel := context.WithCancel(t.Context())
 		request := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/event", nil)
 		response := httptest.NewRecorder()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			s.streamOpenCodeEvents(response, request, &url.URL{Scheme: "http", Host: "agent"}, resourceAccess{}, "test")
+			s.streamOpenCodeEvents(
+				response, request, &nativeEndpoint{s: s, URL: url.URL{Scheme: "http", Host: "agent"}},
+				resourceAccess{}, "test",
+			)
 		}()
 		if _, err := io.WriteString(events, "data: {\"type\":\"server.connected\"}\n\n"); err != nil {
 			t.Fatal(err)
@@ -700,14 +809,20 @@ func TestOpenCodeEventsKeepIdleClientsConnected(t *testing.T) {
 func TestOpenCodeEventsStopReaderOnReturn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		body, events := io.Pipe()
-		s := &Service{agents: agentConnections{http: &http.Client{Transport: pipedEvents{body}}}}
+		s := &Service{
+			agents: agentConnections{http: &http.Client{Transport: pipedEvents{body}}},
+		}
 		request := httptest.NewRequest(http.MethodGet, "/api/event", nil)
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
-			s.streamOpenCodeEvents(httptest.NewRecorder(), request, &url.URL{Scheme: "http", Host: "agent"}, resourceAccess{}, "test")
+			s.streamOpenCodeEvents(
+				httptest.NewRecorder(), request, &nativeEndpoint{s: s, URL: url.URL{Scheme: "http", Host: "agent"}},
+				resourceAccess{}, "test",
+			)
 		}()
-		if _, err := io.WriteString(events, "data: not json\n\ndata: {\"type\":\"server.connected\"}\n\n"); err != nil {
+		_, err := io.WriteString(events, "data: not json\n\ndata: {\"type\":\"server.connected\"}\n\n")
+		if err != nil {
 			t.Fatal(err)
 		}
 		<-done

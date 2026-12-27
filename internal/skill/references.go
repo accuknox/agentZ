@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -84,6 +85,8 @@ func ValidateReferences(ctx context.Context, reader client.Reader, namespace str
 			fields = append(fields, field.NotFound(path.Child("name"), ref.Name))
 		case err != nil:
 			fields = append(fields, field.InternalError(path.Child("name"), err))
+		case configuration.Staged(&skill):
+			fields = append(fields, field.NotFound(path.Child("name"), ref.Name))
 		case !skill.DeletionTimestamp.IsZero():
 			fields = append(fields, field.Forbidden(
 				path.Child("name"), fmt.Sprintf("skill %q is being deleted", ref.Name),

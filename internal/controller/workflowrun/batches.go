@@ -18,8 +18,10 @@ package workflowrun
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -35,6 +37,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
+	"github.com/accuknox/agentz/internal/agentexec"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -43,16 +47,20 @@ const (
 	// cleanupPoll paces a cancelled batch's cleanup, because pods leave without
 	// events this controller watches.
 	cleanupPoll = 2 * time.Second
-	// admissionPoll paces the search for steps Kueue can never admit.
+	// admissionPoll paces the search for steps that can never start.
 	admissionPoll = 15 * time.Second
+	// registrationGrace is how long a held batch may wait for its submission
+	// to register it. Submitting again creates no new batch after that.
+	registrationGrace = 2 * time.Minute
 )
 
-// BatchReconciler cancels the step batches of WorkflowRuns that ended,
-// confirms each cancellation once nothing of the batch is left, and fails the
-// steps Kueue can never admit.
+// BatchReconciler finishes the release of registered step batches, cancels
+// those of WorkflowRuns that ended, confirms each cancellation once nothing of
+// the batch is left, and fails the steps that can never start.
 type BatchReconciler struct {
 	client.Client
-	// APIReader lists step pods without caching every pod in the cluster.
+	// APIReader lists step pods without caching every pod in the cluster, and
+	// reads registrations past the cache.
 	APIReader client.Reader
 }
 
@@ -60,6 +68,7 @@ type BatchReconciler struct {
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;delete
 // +kubebuilder:rbac:groups="",resources=pods/status,verbs=patch
 // +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=workloads,verbs=get;list;watch
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get
 
 // Reconcile moves one batch toward its run's intent.
 func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -75,35 +84,45 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 		if err != nil {
 			return ctrl.Result{}, err
 		}
+		if !ended && steps.Held(wf) {
+			return r.release(ctx, wf)
+		}
 		if !ended {
-			// Anyone may delete a running step's pod, and its start with it.
-			if steps.StartsUnrecorded(wf) {
-				if _, err := r.recordTimes(ctx, wf); err != nil {
+			workloads, err := workloadsOf(ctx, r, wf)
+			if err != nil {
+				return ctrl.Result{}, err
+			}
+			// Anyone may delete a step's pod, and its times with it.
+			if steps.TimesUnrecorded(wf, workloads) {
+				if _, err := r.recordTimes(ctx, wf, workloads); err != nil {
 					return ctrl.Result{}, err
 				}
 			}
-			return ctrl.Result{RequeueAfter: admissionPoll}, r.failInadmissible(ctx, wf)
+			return ctrl.Result{RequeueAfter: admissionPoll}, r.failUnstartable(ctx, wf, workloads)
 		}
 		if err := steps.Cancel(ctx, r.Client, wf); err != nil {
 			return ctrl.Result{}, fmt.Errorf("cancel batch %s: %w", wf.Name, err)
 		}
+		if steps.Settled(wf) {
+			return ctrl.Result{}, nil
+		}
 	}
 
-	pods, err := r.recordTimes(ctx, wf)
+	workloads, err := workloadsOf(ctx, r, wf)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	pods, err := r.recordTimes(ctx, wf, workloads)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	for i := range pods.Items {
-		if pods.Items[i].DeletionTimestamp != nil {
+		if pods.Items[i].DeletionTimestamp != nil || steps.ResultPending(wf, &pods.Items[i]) {
 			continue
 		}
 		if err := r.Delete(ctx, &pods.Items[i]); client.IgnoreNotFound(err) != nil {
 			return ctrl.Result{}, fmt.Errorf("delete pod %s: %w", pods.Items[i].Name, err)
 		}
-	}
-	workloads, err := r.workloads(ctx, wf)
-	if err != nil {
-		return ctrl.Result{}, err
 	}
 	// A Workflow Argo has not finished yet may still create pods.
 	if len(pods.Items) > 0 || len(workloads) > 0 || !wf.Status.Phase.Completed() {
@@ -112,16 +131,56 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	return ctrl.Result{}, steps.ConfirmCanceled(ctx, r.Client, wf)
 }
 
-// recordTimes keeps on the batch when the commands of its pods started and
-// finished, and returns those pods.
-func (r *BatchReconciler) recordTimes(ctx context.Context, wf *wfv1.Workflow) (*corev1.PodList, error) {
+// release finishes a submission that registered its batch but was cut short
+// before releasing it. It never registers a batch itself.
+func (r *BatchReconciler) release(ctx context.Context, wf *wfv1.Workflow) (ctrl.Result, error) {
+	registered, err := r.registered(ctx, wf)
+	switch {
+	case errors.Is(err, agentexec.ErrClosed):
+	case err != nil:
+		return ctrl.Result{}, fmt.Errorf("read registration of batch %s: %w", wf.Name, err)
+	case registered:
+		if err := steps.Release(ctx, r.Client, wf); err != nil && !errors.Is(err, steps.ErrCanceled) {
+			return ctrl.Result{}, fmt.Errorf("release batch %s: %w", wf.Name, err)
+		}
+		return ctrl.Result{}, nil
+	case time.Since(wf.CreationTimestamp.Time) < registrationGrace:
+		return ctrl.Result{RequeueAfter: admissionPoll}, nil
+	}
+	if err := steps.Cancel(ctx, r.Client, wf); err != nil {
+		return ctrl.Result{}, fmt.Errorf("cancel batch %s: %w", wf.Name, err)
+	}
+	return ctrl.Result{}, nil
+}
+
+func (r *BatchReconciler) registered(ctx context.Context, wf *wfv1.Workflow) (bool, error) {
+	var stepRun agentzv1alpha1.StepRun
+	key := client.ObjectKey{Namespace: wf.Namespace, Name: metav1.GetControllerOf(wf).Name}
+	if err := r.APIReader.Get(ctx, key, &stepRun); err != nil {
+		return false, err
+	}
+	parent := metav1.GetControllerOf(&stepRun)
+	if parent.Kind == "Agent" {
+		return agentexec.Registered(ctx, r.APIReader, &stepRun, wf)
+	}
+	var run agentzv1alpha1.WorkflowRun
+	key.Name = parent.Name
+	if err := r.APIReader.Get(ctx, key, &run); err != nil {
+		return false, err
+	}
+	return run.UID == parent.UID && slices.Contains(run.Status.Batches, wf.UID), nil
+}
+
+// recordTimes keeps on the batch when its pods got capacity and when their
+// commands started and finished, and returns those pods.
+func (r *BatchReconciler) recordTimes(ctx context.Context, wf *wfv1.Workflow, workloads []kueue.Workload) (*corev1.PodList, error) {
 	pods := &corev1.PodList{}
 	selector := client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name}
 	err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), selector)
 	if err != nil {
 		return nil, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
 	}
-	if err := steps.RecordTimes(ctx, r.Client, wf, pods.Items); err != nil {
+	if err := steps.RecordTimes(ctx, r.Client, wf, pods.Items, workloads); err != nil {
 		return nil, fmt.Errorf("record step times of batch %s: %w", wf.Name, err)
 	}
 	return pods, nil
@@ -178,30 +237,29 @@ func WorkloadBatch(obj client.Object) []string {
 	return nil
 }
 
-// workloads lists the Kueue workloads that a pod of the batch controls.
-func (r *BatchReconciler) workloads(ctx context.Context, wf *wfv1.Workflow) ([]kueue.Workload, error) {
+// workloadsOf lists the Kueue workloads that a pod of the batch controls.
+func workloadsOf(ctx context.Context, c client.Reader, wf *wfv1.Workflow) ([]kueue.Workload, error) {
 	list := &kueue.WorkloadList{}
-	err := r.List(ctx, list, client.InNamespace(wf.Namespace), client.MatchingFields{WorkloadByBatchIndex: wf.Name})
+	err := c.List(ctx, list, client.InNamespace(wf.Namespace), client.MatchingFields{WorkloadByBatchIndex: wf.Name})
 	if err != nil {
 		return nil, fmt.Errorf("list workloads of batch %s: %w", wf.Name, err)
 	}
 	return list.Items, nil
 }
 
-// failInadmissible fails each gated step whose workload Kueue can never
-// admit. Failing the pod records the reason on the Argo node. Deleting a pod
-// that is still pending would only make Argo create it again.
-func (r *BatchReconciler) failInadmissible(ctx context.Context, wf *wfv1.Workflow) error {
-	workloads, err := r.workloads(ctx, wf)
-	if err != nil {
-		return err
-	}
+// failUnstartable fails each step that Kueue can never admit or that no node
+// took in time, which returns its capacity. Failing the pod records the cause on
+// the Argo node. Deleting a pod that is still pending would only make Argo create
+// it again.
+func (r *BatchReconciler) failUnstartable(ctx context.Context, wf *wfv1.Workflow, workloads []kueue.Workload) error {
 	for i := range workloads {
-		reason, never := inadmissible(&workloads[i])
-		if !never {
+		owner := metav1.GetControllerOf(&workloads[i])
+		cause, never := inadmissible(&workloads[i])
+		admitted, ok := steps.AdmittedAt(&workloads[i])
+		late := ok && time.Since(admitted) >= resources.UnschedulableLimit && steps.Unstarted(wf, owner.UID)
+		if !never && !late {
 			continue
 		}
-		owner := metav1.GetControllerOf(&workloads[i])
 		pod := &corev1.Pod{}
 		err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: wf.Namespace, Name: owner.Name}, pod)
 		if apierrors.IsNotFound(err) {
@@ -213,22 +271,39 @@ func (r *BatchReconciler) failInadmissible(ctx context.Context, wf *wfv1.Workflo
 		if pod.UID != owner.UID || pod.Status.Phase != corev1.PodPending {
 			continue
 		}
-		patch := client.MergeFrom(pod.DeepCopy())
-		pod.Status.Phase = corev1.PodFailed
-		pod.Status.Reason = steps.InadmissibleReason
-		pod.Status.Message = "this step can never be admitted: " + reason
-		if err := r.Status().Patch(ctx, pod, patch); client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("fail inadmissible pod %s: %w", pod.Name, err)
+		failed := pod.DeepCopy()
+		failed.Status.Phase = corev1.PodFailed
+		if never {
+			queue := &kueue.ClusterQueue{}
+			err := r.Get(ctx, client.ObjectKey{Name: pod.Labels[agentzv1alpha1.TenantNameLabel]}, queue)
+			if client.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("get step quota: %w", err)
+			}
+			failed.Status.Reason = steps.InadmissibleReason
+			failed.Status.Message = steps.Inadmissible(pod, queue)
+		} else {
+			failed.Status.Reason = steps.UnschedulableReason
+			failed.Status.Message = steps.Unschedulable(pod)
+			cause = failed.Status.Message
+			if cause == "" {
+				continue
+			}
 		}
+		// The scheduler may bind the pod meanwhile.
+		patch := client.MergeFromWithOptions(pod, client.MergeFromWithOptimisticLock{})
+		if err := r.Status().Patch(ctx, failed, patch); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("fail pod %s: %w", pod.Name, err)
+		}
+		slog.WarnContext(ctx, "step cannot start", "namespace", pod.Namespace, "pod", pod.Name, "cause", cause)
 	}
 	return nil
 }
 
-// inadmissible explains why Kueue will never admit a workload: it was
-// deactivated, or it needs more than the whole quota or a flavor it lacks.
+// inadmissible explains to operators why Kueue will never admit a workload: it
+// was deactivated, or it needs more than the whole quota or a flavor it lacks.
 func inadmissible(workload *kueue.Workload) (string, bool) {
 	if workload.Spec.Active != nil && !*workload.Spec.Active {
-		return "Kueue deactivated it", true
+		return "Kueue deactivated its workload", true
 	}
 	reserved := apimeta.FindStatusCondition(workload.Status.Conditions, kueue.WorkloadQuotaReserved)
 	if reserved == nil || reserved.Status != metav1.ConditionFalse {

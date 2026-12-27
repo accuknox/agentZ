@@ -79,8 +79,20 @@ const (
 	StepComputeFlavor = StepFlavorPrefix + "step"
 )
 
+// TenantExperiments controls opt-in features for one organization.
+type TenantExperiments struct {
+	// BYOC allows new cluster registrations and self-hosted General workspaces.
+	// Turning it off preserves access to existing clusters and workspaces.
+	// +optional
+	BYOC bool `json:"byoc,omitempty"`
+}
+
 // TenantSpec defines the desired state of Tenant.
 type TenantSpec struct {
+	// Experimental enables features that are disabled by default.
+	// +optional
+	Experimental TenantExperiments `json:"experimental,omitzero"`
+
 	// AllowClaudeSubscription permits subscription inference through external Claude Code and Desktop agents.
 	// Disabled by default. Revocation applies to existing grants.
 	// +optional

@@ -217,13 +217,15 @@ ORDER BY ordinal ASC, id ASC;
 INSERT INTO workflow_run_evaluations (id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, request, result)
 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
 WHERE EXISTS (
-  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.deleting_at IS NULL
+  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.kubernetes_uid=$10 AND a.deleting_at IS NULL
   FOR KEY SHARE
 )
 ON CONFLICT (id) DO NOTHING RETURNING *;
 
 -- name: RunEvaluationGet :one
-SELECT * FROM workflow_run_evaluations WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND NOT delete_requested;
+SELECT e.*, a.kubernetes_uid AS agent_uid
+FROM workflow_run_evaluations e JOIN agents a USING (tenant_namespace, agent_name)
+WHERE e.id=$1 AND e.tenant_namespace=$2 AND e.agent_name=$3 AND e.workflow_name=$4 AND NOT e.delete_requested;
 
 -- name: RunEvaluationView :one
 SELECT state,
@@ -255,16 +257,30 @@ WHERE id=(
     )
     AND e.delete_requested=sqlc.arg(cleanup)::boolean
   ORDER BY e.lease_until FOR UPDATE SKIP LOCKED LIMIT 1
-) RETURNING *;
+) RETURNING sqlc.embed(workflow_run_evaluations), (
+  SELECT a.kubernetes_uid FROM agents a
+  WHERE a.tenant_namespace=workflow_run_evaluations.tenant_namespace AND a.agent_name=workflow_run_evaluations.agent_name
+)::text AS agent_uid;
 
 -- name: RunEvaluationSave :execrows
 UPDATE workflow_run_evaluations SET
   result=sqlc.arg(result),
+  run_uids=sqlc.arg(run_uids),
+  cancel_requested=sqlc.arg(cancel_requested),
   state=sqlc.arg(state),
   updated_at=now(),
   lease_until=now()+interval '5 seconds',
   lease_token=''
-WHERE id=sqlc.arg(id) AND lease_token=sqlc.arg(lease_token);
+WHERE id=sqlc.arg(id) AND lease_token=sqlc.arg(lease_token) AND NOT delete_requested;
+
+-- name: RunEvaluationIssue :execrows
+UPDATE workflow_run_evaluations SET issued=array_append(issued, @effect::text)
+WHERE id = @id AND lease_token = @lease_token AND lease_until > now()
+  AND NOT delete_requested AND NOT cancel_requested AND NOT @effect::text = ANY(issued);
+
+-- name: RunEvaluationUndelivered :exec
+UPDATE workflow_run_evaluations SET issued=array_remove(issued, @effect::text)
+WHERE id = @id AND lease_token = @lease_token;
 
 -- name: RunEvaluationRequestDeletion :exec
 UPDATE workflow_run_evaluations SET delete_requested=true, updated_at=now()
@@ -281,7 +297,7 @@ SET lease_token='', lease_until=now()+interval '5 seconds'
 WHERE id=$1 AND lease_token=$2;
 
 -- name: RunEvaluationRetryJudge :execrows
-UPDATE workflow_run_evaluations SET result=$5, state='queued', judge_key=gen_random_uuid(), lease_until=now(), updated_at=now()
+UPDATE workflow_run_evaluations SET result=$5, state='queued', judge_key=gen_random_uuid(), issued='{}', lease_until=now(), updated_at=now()
 WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND state='completed' AND updated_at=$6 AND NOT delete_requested;
 
 -- name: WorkflowClearNodes :exec

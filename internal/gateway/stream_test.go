@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -256,6 +258,188 @@ func TestStreamAuthorization(t *testing.T) {
 						t.Fatal("admitted a request authorized before revocation")
 					}
 				}
+			})
+		})
+	}
+}
+
+// watchFixture is what a test and the stream it watches share. The fake clock
+// orders their accesses but does not synchronize them.
+type watchFixture struct {
+	sandboxQueries
+	*httptest.ResponseRecorder
+	mu sync.Mutex
+}
+
+func (f *watchFixture) set(change func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change()
+}
+
+func (f *watchFixture) GatewayResolvePermissions(ctx context.Context, arg gatewaydb.GatewayResolvePermissionsParams) ([]gatewaydb.GatewayResolvePermissionsRow, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sandboxQueries.GatewayResolvePermissions(ctx, arg)
+}
+
+func (f *watchFixture) GatewayGetWorkspace(ctx context.Context, arg gatewaydb.GatewayGetWorkspaceParams) (gatewaydb.Workspace, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.sandboxQueries.GatewayGetWorkspace(ctx, arg)
+}
+
+func (f *watchFixture) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.ResponseRecorder.Write(p)
+}
+
+type silentWatchCase struct {
+	name, method, path string
+	placed             bool
+}
+
+// TestWatchWithoutNotification loses notifications. A watch of a workspace on a
+// customer cluster repeats itself once it has been idle for long enough, and
+// closes without another event once access is withdrawn. Others stay quiet.
+func TestWatchWithoutNotification(t *testing.T) {
+	const chat, external, coding = "/api/chat-session/watch", "/api/external-agent/watch", "/api/coding/watch"
+	tests := []silentWatchCase{
+		{"placed chat", http.MethodGet, chat, true},
+		{"placed external agents", http.MethodPost, external, true},
+		{"hosted chat", http.MethodGet, chat, false},
+		{"hosted external agents", http.MethodPost, external, false},
+		{"coding", http.MethodGet, coding, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				q := &watchFixture{
+					ResponseRecorder: httptest.NewRecorder(),
+					sandboxQueries: sandboxQueries{
+						workspace: gatewaydb.Workspace{
+							ID:             testWorkspaceID,
+							OrganizationID: testOrganizationID,
+							Namespace:      testWorkspaceNS,
+							State:          gatewaydb.WorkspaceStateReady,
+							Type:           gatewaydb.WorkspaceTypeCoding,
+						},
+					},
+				}
+				if tt.placed {
+					q.workspace.Type = gatewaydb.WorkspaceTypeGeneral
+					q.workspace.InstallationID = pgtype.UUID{Bytes: [16]byte{1}, Valid: true}
+					q.workspace.WorkerUid = pgtype.Text{String: "worker", Valid: true}
+				}
+				granted := []gatewaydb.GatewayResolvePermissionsRow{{
+					Active:      true,
+					WorkspaceID: pgtype.Text{String: testWorkspaceID, Valid: true},
+					Resource: gatewaydb.NullPermissionResource{
+						PermissionResource: gatewaydb.PermissionResourceInferenceProvider,
+						Valid:              true,
+					},
+					Action: gatewaydb.NullPermissionAction{
+						PermissionAction: gatewaydb.PermissionActionDelegate,
+						Valid:            true,
+					},
+				}}
+				s := sandboxTestService(t, q)
+				s.ctx = t.Context()
+				s.kube.resolver = &resolver{cache: s.kube.client}
+				s.streams.resetAuthority(t.Context())
+				router := gatewayapi.Handler(s)
+				handler := sandboxTestAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					auth, _ := requestAuthState(r.Context())
+					auth.authority = s.streams.authority.Load()
+					router.ServeHTTP(w, r.WithContext(placedAgents(context.WithValue(r.Context(), authContextKey{}, auth))))
+				}))
+				events := func(wait time.Duration) (n int) {
+					time.Sleep(wait)
+					synctest.Wait()
+					q.set(func() {
+						n = strings.Count(q.Body.String(), "data: ")
+						q.Body.Reset()
+					})
+					return n
+				}
+				open := func() (done chan struct{}, stop func()) {
+					q.set(func() { q.permissions = granted })
+					ctx, cancel := context.WithCancel(t.Context())
+					req := httptest.NewRequestWithContext(ctx, tt.method, tt.path, nil)
+					req.Header.Set("X-AgentZ-Workspace-ID", testWorkspaceID)
+					done = make(chan struct{})
+					go func() { defer close(done); handler.ServeHTTP(q, req) }()
+					if n := events(0); q.Code != http.StatusOK || n != 1 {
+						t.Fatalf("opened with %d and %d events", q.Code, n)
+					}
+					return done, cancel
+				}
+				closed := func(done chan struct{}) {
+					t.Helper()
+					select {
+					case <-done:
+					default:
+						t.Fatal("the watch outlived its access")
+					}
+				}
+
+				change := func() {
+					s.streams.chat.publish(testWorkspaceID)
+					s.streams.externalAgents.publish(testWorkspaceID)
+					s.streams.coding.publish(testWorkspaceID)
+				}
+				quiet := func(wait time.Duration) {
+					t.Helper()
+					if n := events(wait); n != 0 {
+						t.Fatalf("an idle watch sent %d events within %s", n, wait)
+					}
+				}
+
+				done, stop := open()
+				// A change postpones the repeat.
+				quiet(idleRepair - time.Second)
+				change()
+				if n := events(0); n != 1 {
+					t.Fatalf("a change sent %d events", n)
+				}
+				if !tt.placed {
+					quiet(time.Hour)
+					stop()
+					<-done
+					return
+				}
+				for range 2 {
+					quiet(idleRepair - time.Minute)
+					if n := events(2 * time.Minute); n != 1 {
+						t.Fatalf("an idle watch repeated itself %d times", n)
+					}
+				}
+
+				// Placement is read again on every check.
+				placement := q.workspace.InstallationID
+				q.set(func() { q.workspace.InstallationID = pgtype.UUID{} })
+				change()
+				if n := events(0); n != 1 {
+					t.Fatalf("a change sent %d events", n)
+				}
+				quiet(time.Hour)
+				q.set(func() { q.workspace.InstallationID = placement })
+
+				q.set(func() { q.permissions = nil })
+				if n := events(15 * time.Second); n != 0 {
+					t.Fatalf("sent %d events after access was withdrawn", n)
+				}
+				closed(done)
+
+				done, stop = open()
+				defer stop()
+				q.set(func() { q.permissions = nil })
+				change()
+				if n := events(0); n != 0 {
+					t.Fatalf("a change after access was withdrawn sent %d events", n)
+				}
+				closed(done)
 			})
 		})
 	}

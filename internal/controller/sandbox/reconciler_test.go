@@ -315,10 +315,12 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				},
 				&agentzv1alpha1.Agent{
 					ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: workspaceNamespace},
-					Spec: agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
-						Scope: agentzv1alpha1.ResourceScopeWorkspace,
-						Name:  "debug",
-					}},
+					Spec: agentzv1alpha1.AgentSpec{
+						SandboxRef: agentzv1alpha1.ResourceReference{
+							Scope: agentzv1alpha1.ResourceScopeWorkspace,
+							Name:  "debug",
+						},
+					},
 				},
 			}
 			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
@@ -717,9 +719,18 @@ func newEnvironmentTest(t *testing.T) *environmentTest {
 			},
 		}).
 		Build()
-	environments, err := environment.New(t.Context(), k8sClient, k8sClient, environment.Config{
+	e := &environmentTest{t: t, client: k8sClient, repo: repo}
+	e.start()
+	return e
+}
+
+// start replaces the reconciler, as a restarted manager would. Only the
+// cluster and the registry carry over.
+func (e *environmentTest) start() {
+	e.t.Helper()
+	environments, err := environment.New(e.t.Context(), e.client, e.client, environment.Config{
 		Namespace:             environmentNamespace,
-		Repository:            repo.String(),
+		Repository:            e.repo.String(),
 		Insecure:              true,
 		BuilderImage:          builderImage,
 		BuilderServiceAccount: "builder",
@@ -727,17 +738,12 @@ func newEnvironmentTest(t *testing.T) *environmentTest {
 		DefaultPackages:       DefaultPackages,
 	})
 	if err != nil {
-		t.Fatalf("environment.New() error = %v", err)
+		e.t.Fatalf("environment.New() error = %v", err)
 	}
-	return &environmentTest{
-		t:      t,
-		client: k8sClient,
-		repo:   repo,
-		r: &Reconciler{
-			Client:       k8sClient,
-			Scheme:       scheme,
-			Environments: environments,
-		},
+	e.r = &Reconciler{
+		Client:       e.client,
+		Scheme:       e.client.Scheme(),
+		Environments: environments,
 	}
 }
 
@@ -1045,6 +1051,38 @@ func TestEnvironmentBuildsQueue(t *testing.T) {
 	}
 }
 
+// TestEnvironmentBuildSurvivesRestart picks up running builds after the manager
+// restarts. It neither repeats them nor starts queued builds beside them.
+func TestEnvironmentBuildSurvivesRestart(t *testing.T) {
+	t.Parallel()
+	e := newEnvironmentTest(t)
+
+	building := e.sandbox("tenant-a", "ripgrep")
+	queued := e.sandbox("tenant-b", "fd")
+	before := e.jobs()
+
+	e.start()
+	building = e.reconcile(building)
+	e.reconcile(queued)
+
+	if after := e.jobs(); !reflect.DeepEqual(after, before) {
+		t.Fatalf("build Jobs after restart = %v, want %v", after, before)
+	}
+	ready := apimeta.FindStatusCondition(building.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	if ready == nil || ready.Reason != agentzv1alpha1.SandboxReasonEnvironmentBuilding {
+		t.Fatalf("EnvironmentReady after restart = %v, want Building", ready)
+	}
+
+	hash := building.Status.Environment.Hash
+	e.finish("env-"+hash+"-amd64", batchv1.JobComplete)
+	e.finish("env-"+hash+"-arm64", batchv1.JobComplete)
+	building = e.reconcile(building)
+	ready = apimeta.FindStatusCondition(building.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	if ready == nil || ready.Status != metav1.ConditionTrue || building.Status.Environment.Image == "" {
+		t.Fatalf("EnvironmentReady = %v with image %q, want True", ready, building.Status.Environment.Image)
+	}
+}
+
 // TestEnvironmentBuildFailure reports the build error from the termination
 // message of the build pod.
 func TestEnvironmentBuildFailure(t *testing.T) {
@@ -1063,10 +1101,12 @@ func TestEnvironmentBuildFailure(t *testing.T) {
 		Status: corev1.PodStatus{
 			ContainerStatuses: []corev1.ContainerStatus{{
 				Name: "build",
-				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
-					ExitCode: 1,
-					Message:  message + "\n",
-				}},
+				State: corev1.ContainerState{
+					Terminated: &corev1.ContainerStateTerminated{
+						ExitCode: 1,
+						Message:  message + "\n",
+					},
+				},
 			}},
 		},
 	}
@@ -1094,7 +1134,7 @@ func TestEnsureAgentgatewayParametersPlacesProxies(t *testing.T) {
 	t.Parallel()
 
 	namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "a")
-	delegationEnv := []corev1.EnvVar{{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"}}
+	delegationEnv := corev1.EnvVar{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"}
 	placement := agentzv1alpha1.Placement{
 		NodeSelector: map[string]string{"pool": "acme"},
 		Tolerations:  []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
@@ -1107,17 +1147,23 @@ func TestEnsureAgentgatewayParametersPlacesProxies(t *testing.T) {
 		},
 	}
 	scheme := newScheme()
-	orgNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-		Name:   namespace,
-		Labels: map[string]string{agentzv1alpha1.TenantNameLabel: namespace},
-	}}
+	orgNamespace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   namespace,
+			Labels: map[string]string{agentzv1alpha1.TenantNameLabel: namespace},
+		},
+	}
 	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(orgNamespace, tenant).Build()
 	r := &Reconciler{Client: k8sClient}
 	ctx := t.Context()
 	existing := &agentgatewayv1alpha1.AgentgatewayParameters{
 		ObjectMeta: metav1.ObjectMeta{Name: mcp.AgentgatewayParametersName, Namespace: namespace},
 	}
-	existing.Spec.Env = delegationEnv
+	existing.Spec.Env = []corev1.EnvVar{
+		{Name: "ADMIN_ADDR", Value: "on"},
+		delegationEnv,
+		{Name: "ADMIN_ADDR", Value: "on"},
+	}
 	if err := r.Create(ctx, existing); err != nil {
 		t.Fatal(err)
 	}
@@ -1157,7 +1203,7 @@ func TestEnsureAgentgatewayParametersPlacesProxies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantEnv := []corev1.EnvVar{delegationEnv[0], {Name: "ADMIN_ADDR", Value: "off"}}
+	wantEnv := []corev1.EnvVar{{Name: "ADMIN_ADDR", Value: "off"}, delegationEnv}
 	if !reflect.DeepEqual(got.Spec.Env, wantEnv) {
 		t.Fatalf("delegation env = %+v, want %+v", got.Spec.Env, wantEnv)
 	}

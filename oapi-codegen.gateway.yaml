@@ -12,6 +12,7 @@ output-options:
   - coding
   - agents
   - tenants
+  - clusters
   - workspaces
   - event-trail
   - lens
@@ -20,6 +21,7 @@ output-options:
   - inference
   - skills
   - mcp-connections
+  - authorizations
   - workflows
   - workflow-schedules
   - workflow-runs

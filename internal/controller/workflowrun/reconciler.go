@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"time"
 
@@ -36,13 +37,16 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/agentexec"
 	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/environment"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gwreq"
+	"github.com/accuknox/agentz/internal/runtime/configuration"
 	"github.com/accuknox/agentz/internal/steps"
 	"github.com/accuknox/agentz/internal/workflow"
+	"github.com/accuknox/agentz/internal/workflow/results"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -60,10 +64,12 @@ var errAgentNotReady = errors.New("agent is not ready")
 
 // Reconciler reconciles a WorkflowRun object.
 type Reconciler struct {
+	Results *results.Store
 	client.Client
 	// APIReader reads step batches and pods past the cache.
 	APIReader       client.Reader
 	GatewayClient   gatewayapi.ClientWithResponsesInterface
+	Agents          agentexec.Local
 	Environments    *environment.Environments
 	OrphanRetention time.Duration
 	TokenPath       string
@@ -102,7 +108,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, err
 		}
 	}
-	if run.Spec.Delivery != nil {
+	if run.Spec.Delivery != nil && r.Results == nil {
 		return r.reconcileDelivery(ctx, run)
 	}
 	return r.reconcileSpec(ctx, run)
@@ -120,6 +126,12 @@ func skipMessage(run *agentzv1alpha1.WorkflowRun) string {
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
+	// Schedule retention and cascading deletion can win the race with terminal reconciliation.
+	if run.Status.Phase.Terminal() {
+		if err := r.saveResult(ctx, run); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	// The batch controller cancels every batch of a deleted run. Keep the
 	// run until they are cleaned up.
 	settled, err := r.batchesSettled(ctx, run)
@@ -134,6 +146,48 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, run *agentzv1alpha1.Wo
 		return ctrl.Result{}, fmt.Errorf("finalize workflow run: %w", err)
 	}
 	return ctrl.Result{}, nil
+}
+
+func (r *Reconciler) checkWorkerDestination(ctx context.Context, run *agentzv1alpha1.WorkflowRun, ws *agentzv1alpha1.Workspace) error {
+	d := run.Spec.Delivery
+	var agent agentzv1alpha1.Agent
+	if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}, &agent); err != nil {
+		if apierrors.IsNotFound(err) {
+			return agentexec.ErrConflict
+		}
+		return err
+	}
+	stale := d.ActorID == "" || d.WorkspaceUID != string(ws.UID) || d.AgentUID != string(agent.UID) ||
+		!agent.DeletionTimestamp.IsZero() || !ws.DeletionTimestamp.IsZero()
+	if stale {
+		return agentexec.ErrConflict
+	}
+	closed, _, _, err := r.Agents.Disposition(ctx, agentexec.Target{
+		Namespace:   run.Namespace,
+		WorkspaceID: ws.Spec.WorkspaceID,
+		Agent:       run.Spec.AgentName,
+		AgentUID:    d.AgentUID,
+		Session:     d.SessionID,
+		Generation:  d.Generation,
+	})
+	if closed == math.MaxInt64 {
+		return agentexec.ErrConflict
+	}
+	return err
+}
+
+func (r *Reconciler) saveResult(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
+	if r.Results == nil || run.Spec.Delivery == nil || apimeta.IsStatusConditionTrue(run.Status.Conditions, results.Saved) {
+		return nil
+	}
+	if err := r.Results.Save(ctx, run); err != nil {
+		return fmt.Errorf("persist workflow result: %w", err)
+	}
+	return r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.SetCondition(
+			ctrlutil.Condition(run.Generation, results.Saved, metav1.ConditionTrue, results.Saved, "Workflow result saved for delivery"),
+		)
+	})
 }
 
 func (r *Reconciler) reconcileDelivery(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
@@ -172,11 +226,11 @@ func (r *Reconciler) reconcileDelivery(ctx context.Context, run *agentzv1alpha1.
 		}
 	}
 	if deliveryErr != nil {
-		if message := timedOut(run); message != "" {
-			failErr := r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonTimedOut, message)
-			return ctrl.Result{}, errors.Join(deliveryErr, failErr)
+		message, err := r.timedOut(ctx, run)
+		if message != "" {
+			err = r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonTimedOut, message)
 		}
-		return ctrl.Result{}, deliveryErr
+		return ctrl.Result{}, errors.Join(deliveryErr, err)
 	}
 	// Re-read status after delivery before deciding execution or cleanup.
 	if err := r.Get(ctx, client.ObjectKeyFromObject(run), run); err != nil {
@@ -196,12 +250,9 @@ func (r *Reconciler) waitForSession(ctx context.Context, run *agentzv1alpha1.Wor
 	ready := apimeta.FindStatusCondition(agent.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
 	asleep := ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking)
 	if asleep {
-		resp, err := r.GatewayClient.WakeAgentWithResponse(ctx, run.Spec.AgentName, gwreq.RequestEditor(r.TokenPath, run.Namespace))
-		if err != nil {
+		err := r.Agents.Wake(ctx, run.Namespace, run.Spec.AgentName, true)
+		if err != nil && !errors.Is(err, agentexec.ErrAsleep) {
 			return ctrl.Result{}, fmt.Errorf("wake agent: %w", err)
-		}
-		if resp.StatusCode() != http.StatusNoContent {
-			return ctrl.Result{}, fmt.Errorf("wake agent returned status %d", resp.StatusCode())
 		}
 		return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
 	}
@@ -223,6 +274,17 @@ func (r *Reconciler) reconcileSpec(ctx context.Context, run *agentzv1alpha1.Work
 	err := r.Get(ctx, client.ObjectKey{Name: run.Namespace}, &workspace)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("get workflow Workspace: %w", err)
+	}
+	if r.Results != nil && run.Spec.Delivery != nil && !run.Status.Phase.Terminal() {
+		if err := r.checkWorkerDestination(ctx, run, &workspace); err != nil {
+			if errors.Is(err, agentexec.ErrConflict) {
+				return ctrl.Result{}, r.failRun(
+					ctx, run, agentzv1alpha1.WorkflowRunReasonGatewayError,
+					"Conversation destination is no longer available",
+				)
+			}
+			return ctrl.Result{}, err
+		}
 	}
 	if workspace.Spec.Type == agentzv1alpha1.WorkspaceTypeCoding {
 		// Admission rejects these resources. Never execute them if admission was bypassed.
@@ -246,6 +308,17 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, run *agentzv1alpha1.Wo
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("sync terminal workflow run status: %w", err)
 		}
+		if r.Results != nil && run.Spec.Delivery != nil && !apimeta.IsStatusConditionTrue(run.Status.Conditions, results.Saved) {
+			if run.Status.SessionID != "" {
+				result, err := r.waitForSession(ctx, run)
+				if err != nil || !result.IsZero() {
+					return result, err
+				}
+			}
+			if err := r.saveResult(ctx, run); err != nil {
+				return ctrl.Result{}, err
+			}
+		}
 		err = r.pruneOrphanRuns(ctx, run)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("prune orphan workflow runs: %w", err)
@@ -260,7 +333,11 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, run *agentzv1alpha1.Wo
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 
-	if message := timedOut(run); message != "" {
+	message, err := r.timedOut(ctx, run)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if message != "" {
 		reason := agentzv1alpha1.WorkflowRunReasonTimedOut
 		// A stalled controller can first see a failed session after the
 		// deadline. The session's failure is the real cause.
@@ -271,7 +348,6 @@ func (r *Reconciler) reconcileStatus(ctx context.Context, run *agentzv1alpha1.Wo
 	}
 
 	var result ctrl.Result
-	var err error
 	switch run.Status.Phase {
 	case agentzv1alpha1.WorkflowRunPhasePending:
 		// Session and prompt ids make it safe to retry a start that failed
@@ -331,8 +407,7 @@ func (r *Reconciler) pruneOrphanRuns(ctx context.Context, run *agentzv1alpha1.Wo
 			continue
 		}
 
-		err = r.Delete(ctx, current)
-		if err != nil && !apierrors.IsNotFound(err) {
+		if err := configuration.Delete(ctx, r.Client, current); err != nil {
 			return fmt.Errorf("delete workflow run %q: %w", current.Name, err)
 		}
 	}
@@ -366,12 +441,20 @@ func (r *Reconciler) updateFinalizer(ctx context.Context, run *agentzv1alpha1.Wo
 			}
 			return err
 		}
+		if current.UID != run.UID {
+			return errors.New("workflow run was replaced")
+		}
 		const finalizer = agentzv1alpha1.WorkflowRunSessionFinalizer
 		if add {
 			if !controllerutil.AddFinalizer(current, finalizer) {
 				return nil
 			}
 			return r.Update(ctx, current)
+		}
+		unsaved := r.Results != nil && current.Spec.Delivery != nil && current.Status.Phase.Terminal() &&
+			!apimeta.IsStatusConditionTrue(current.Status.Conditions, results.Saved)
+		if unsaved {
+			return errors.New("terminal workflow result has not been persisted")
 		}
 		if !controllerutil.RemoveFinalizer(current, finalizer) {
 			return nil
@@ -451,9 +534,6 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.trackQueue(ctx, run, status.Steps); err != nil {
-		return ctrl.Result{}, fmt.Errorf("track queued steps: %w", err)
-	}
 	outstanding, err := r.notify(ctx, run, status.Steps, done)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -491,6 +571,9 @@ func (r *Reconciler) patchStatus(ctx context.Context, run *agentzv1alpha1.Workfl
 		err := r.Get(ctx, client.ObjectKeyFromObject(run), current)
 		if err != nil {
 			return err
+		}
+		if current.UID != run.UID {
+			return errors.New("workflow run was replaced")
 		}
 		previous := current.DeepCopy()
 		mutate(&current.Status)

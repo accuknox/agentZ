@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	_ "embed"
@@ -227,35 +228,26 @@ func (s *Service) reconcileDelegations(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	projected, err := s.listProjected(ctx, grants)
-	if err != nil {
-		return err
-	}
-	for _, grant := range grants {
-		current := projected[grant.DelegationGrant.ID]
-		if err := s.reconcileGrant(ctx, grant, current); err != nil {
-			slog.ErrorContext(ctx, "project delegation", slog.String("grant", grant.DelegationGrant.ID), slog.Any("error", err))
-		}
-	}
+	projectionErr := s.projectGrants(ctx, grants)
 	if err := s.db.queries.GatewayPruneDelegationSessions(ctx); err != nil {
 		return err
 	}
-	return s.db.queries.GatewayPruneDelegationTransactions(ctx)
+	return errors.Join(projectionErr, s.db.queries.GatewayPruneDelegationTransactions(ctx))
 }
 
-func (s *Service) reconcileGrant(ctx context.Context, grant gatewaydb.GatewayListDelegationGrantsRow, current map[projectedKey]ctrlclient.Object) error {
+func (s *Service) reconcileGrant(ctx context.Context, grant projectedGrant, current map[projectedKey]ctrlclient.Object) error {
 	var selection gatewayapi.DelegationCatalog
-	if err := json.Unmarshal(grant.DelegationGrant.Selection, &selection); err != nil {
+	if err := json.Unmarshal(grant.row.DelegationGrant.Selection, &selection); err != nil {
 		return errors.Join(err, s.deleteProjected(ctx, current))
 	}
-	resources, err := s.resolveDelegation(ctx, grant.DelegationGrant, selection)
+	resources, err := s.grantedResources(ctx, grant.access, selection)
 	if err != nil {
 		if delegationUnavailable(err) {
 			return err
 		}
 		return s.deleteProjected(ctx, current)
 	}
-	return s.projectDelegation(ctx, grant, selection, resources, current)
+	return s.projectDelegation(ctx, grant.row, selection, resources, current)
 }
 
 func (s *Service) deleteProjection(ctx context.Context, obj ctrlclient.Object) error {
@@ -273,13 +265,10 @@ func (s *Service) deleteProjected(ctx context.Context, objects map[projectedKey]
 	return nil
 }
 
-// listProjected deletes objects of inactive grants and returns the rest by
-// grant ID.
-func (s *Service) listProjected(ctx context.Context, grants []gatewaydb.GatewayListDelegationGrantsRow) (map[string]map[projectedKey]ctrlclient.Object, error) {
-	projected := make(map[string]map[projectedKey]ctrlclient.Object, len(grants))
-	for _, grant := range grants {
-		projected[grant.DelegationGrant.ID] = map[projectedKey]ctrlclient.Object{}
-	}
+type grantObjects map[string]map[projectedKey]ctrlclient.Object
+
+func (s *Service) listProjected(ctx context.Context) (grantObjects, error) {
+	projected := grantObjects{}
 	// Grant routes are written by the gateway, never by external applications.
 	lists := []ctrlclient.ObjectList{
 		&gwv1.HTTPRouteList{},
@@ -298,14 +287,14 @@ func (s *Service) listProjected(ctx context.Context, grants []gatewaydb.GatewayL
 		}
 		for _, item := range objects {
 			object := item.(ctrlclient.Object)
-			current, active := projected[object.GetLabels()[authorization.DelegationLabel]]
-			if active {
-				current[projectedKeyOf(object)] = object
+			id := object.GetLabels()[authorization.DelegationLabel]
+			if id == "" || (object.GetName() != "d-"+id && !strings.HasPrefix(object.GetName(), "d-"+id+"-")) {
 				continue
 			}
-			if err := s.deleteProjection(ctx, object); err != nil {
-				return nil, err
+			if projected[id] == nil {
+				projected[id] = map[projectedKey]ctrlclient.Object{}
 			}
+			projected[id][projectedKeyOf(object)] = object
 		}
 	}
 	return projected, nil
@@ -318,11 +307,18 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 	var objects []ctrlclient.Object
 	ownerEgress := make(map[ctrlclient.ObjectKey][]networkpolicy.Target)
 	var aggregationEgress []ciliumapi.EgressRule
+	policies, err := delegationPolicies(resources.access)
+	if err != nil {
+		return err
+	}
 	for index, selected := range selection.Models {
 		provider := resources.providers[selected.Id]
 		owner := ctrlclient.ObjectKey{Namespace: provider.Namespace, Name: inference.GatewayName}
 
-		bundle, err := s.resolveClientGuardrails(ctx, resources.reader, grant.OrganizationID.String, selected.WorkspaceId, grant.ClientID)
+		bundle, err := clientGuardrails(
+			ctx, resources.reader, grant.OrganizationID.String, selected.WorkspaceId, policies,
+			resources.access.Application,
+		)
 		if err != nil {
 			if delegationUnavailable(err) {
 				return err
@@ -330,7 +326,9 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			return errors.Join(err, s.deleteProjected(ctx, current))
 		}
 		bundle.Rebind(provider.Namespace)
-		guardrailTargets, err := bundle.ProjectConnections(ctx, s.kube.client, provider.Namespace, "agentz-inference")
+		guardrailTargets, err := bundle.ProjectConnections(
+			ctx, s.kube.client, provider.Namespace, cmp.Or(s.delegation.secretStore, "agentz-inference"),
+		)
 		if err != nil {
 			return err
 		}
@@ -526,7 +524,10 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 				ciliumlabels.NewLabel("io.kubernetes.pod.namespace", s.cfg.DelegationNamespace, ciliumlabels.LabelSourceK8s),
 			)
 		}
-		egress := networkpolicy.TenantEgress(targets)
+		egress, err := s.delegation.destinations.Egress(ctx, s.kube.authorityReader(), targets)
+		if err != nil {
+			return err
+		}
 		egress = append(egress, networkpolicy.ServiceEgress(owner.Namespace, mcp.ExtAuthServiceName, 18084)...)
 		egress = append(egress, networkpolicy.ServiceEgress("agentgateway-system", "agentgateway", 9978)...)
 		objects = append(objects, &ciliumv2.CiliumNetworkPolicy{
@@ -535,7 +536,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			Spec: &ciliumapi.Rule{
 				EndpointSelector: networkpolicy.GatewayPods(owner.Name),
 				Egress:           egress,
-				EgressDeny:       networkpolicy.MetadataEgressDeny(),
+				EgressDeny:       s.delegation.destinations.EgressDeny(),
 				Ingress:          []ciliumapi.IngressRule{networkpolicy.TCPIngress([]ciliumapi.EndpointSelector{source}, "8080")},
 			},
 		})
@@ -765,6 +766,7 @@ func (s *Service) runCopilotStudioRuntime(ctx context.Context) {
 }
 
 func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
+	const notApplied = "Policies could not be applied. Contact your administrator."
 	ctx, queries, release, err := gatewayLocks(ctx, s.db.locks)
 	if err != nil {
 		return err
@@ -778,7 +780,8 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	active := make(map[string]bool)
+	applied := make(map[string]error)
+	incomplete := false
 	messages := make(map[string]string)
 	for _, subject := range subjects {
 		if _, exists := messages[subject.ID]; !exists {
@@ -792,21 +795,23 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 		}
 		if resolveErr != nil {
 			messages[subject.ID] = resolveErr.Error()
+			if delegationUnavailable(resolveErr) {
+				messages[subject.ID] = notApplied
+				incomplete = true
+			}
 			continue
 		}
 		if len(bundle.Checks) == 0 {
 			continue
 		}
 		name := "guard-" + bundle.Revision[:24]
-		if active[name] {
-			continue
+		if _, done := applied[name]; !done {
+			applied[name] = s.projectGuardrailEvaluation(ctx, bundle, name)
 		}
-		if err = s.projectGuardrailEvaluation(ctx, bundle, name); err != nil {
-			messages[subject.ID] = "Policies could not be applied. Contact your administrator."
+		if err := applied[name]; err != nil {
+			messages[subject.ID] = notApplied
 			slog.ErrorContext(ctx, "project Copilot Studio guardrails", "integration", subject.ID, "error", err)
-			continue
 		}
-		active[name] = true
 	}
 	for id, message := range messages {
 		err = s.db.queries.GatewayUpdateCopilotStudioRuntime(ctx, gatewaydb.GatewayUpdateCopilotStudioRuntimeParams{
@@ -816,6 +821,10 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+	}
+	// Policies that could not be resolved now may still be in use.
+	if incomplete {
+		return nil
 	}
 	lists := []ctrlclient.ObjectList{
 		&gwv1.HTTPRouteList{},
@@ -839,7 +848,7 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 		}
 		for _, object := range objects {
 			resource := object.(ctrlclient.Object)
-			if active[resource.GetName()] {
+			if _, used := applied[resource.GetName()]; used {
 				continue
 			}
 			if err = ctrlclient.IgnoreNotFound(s.kube.client.Delete(ctx, resource)); err != nil {

@@ -26,7 +26,10 @@ WHERE id=(
     )
     AND e.delete_requested=$2::boolean
   ORDER BY e.lease_until FOR UPDATE SKIP LOCKED LIMIT 1
-) RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at
+) RETURNING workflow_run_evaluations.id, workflow_run_evaluations.tenant_namespace, workflow_run_evaluations.workspace_id, workflow_run_evaluations.organization_id, workflow_run_evaluations.owner_id, workflow_run_evaluations.agent_name, workflow_run_evaluations.workflow_name, workflow_run_evaluations.state, workflow_run_evaluations.request, workflow_run_evaluations.result, workflow_run_evaluations.delete_requested, workflow_run_evaluations.run_uids, workflow_run_evaluations.issued, workflow_run_evaluations.cancel_requested, workflow_run_evaluations.judge_key, workflow_run_evaluations.lease_token, workflow_run_evaluations.lease_until, workflow_run_evaluations.created_at, workflow_run_evaluations.updated_at, (
+  SELECT a.kubernetes_uid FROM agents a
+  WHERE a.tenant_namespace=workflow_run_evaluations.tenant_namespace AND a.agent_name=workflow_run_evaluations.agent_name
+)::text AS agent_uid
 `
 
 type RunEvaluationClaimParams struct {
@@ -34,26 +37,35 @@ type RunEvaluationClaimParams struct {
 	Cleanup    bool   `json:"cleanup"`
 }
 
-func (q *Queries) RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaimParams) (WorkflowRunEvaluation, error) {
+type RunEvaluationClaimRow struct {
+	WorkflowRunEvaluation WorkflowRunEvaluation `json:"workflow_run_evaluation"`
+	AgentUid              string                `json:"agent_uid"`
+}
+
+func (q *Queries) RunEvaluationClaim(ctx context.Context, arg RunEvaluationClaimParams) (RunEvaluationClaimRow, error) {
 	row := q.db.QueryRow(ctx, runEvaluationClaim, arg.LeaseToken, arg.Cleanup)
-	var i WorkflowRunEvaluation
+	var i RunEvaluationClaimRow
 	err := row.Scan(
-		&i.ID,
-		&i.TenantNamespace,
-		&i.WorkspaceID,
-		&i.OrganizationID,
-		&i.OwnerID,
-		&i.AgentName,
-		&i.WorkflowName,
-		&i.State,
-		&i.Request,
-		&i.Result,
-		&i.DeleteRequested,
-		&i.JudgeKey,
-		&i.LeaseToken,
-		&i.LeaseUntil,
-		&i.CreatedAt,
-		&i.UpdatedAt,
+		&i.WorkflowRunEvaluation.ID,
+		&i.WorkflowRunEvaluation.TenantNamespace,
+		&i.WorkflowRunEvaluation.WorkspaceID,
+		&i.WorkflowRunEvaluation.OrganizationID,
+		&i.WorkflowRunEvaluation.OwnerID,
+		&i.WorkflowRunEvaluation.AgentName,
+		&i.WorkflowRunEvaluation.WorkflowName,
+		&i.WorkflowRunEvaluation.State,
+		&i.WorkflowRunEvaluation.Request,
+		&i.WorkflowRunEvaluation.Result,
+		&i.WorkflowRunEvaluation.DeleteRequested,
+		&i.WorkflowRunEvaluation.RunUids,
+		&i.WorkflowRunEvaluation.Issued,
+		&i.WorkflowRunEvaluation.CancelRequested,
+		&i.WorkflowRunEvaluation.JudgeKey,
+		&i.WorkflowRunEvaluation.LeaseToken,
+		&i.WorkflowRunEvaluation.LeaseUntil,
+		&i.WorkflowRunEvaluation.CreatedAt,
+		&i.WorkflowRunEvaluation.UpdatedAt,
+		&i.AgentUid,
 	)
 	return i, err
 }
@@ -62,10 +74,10 @@ const runEvaluationCreate = `-- name: RunEvaluationCreate :one
 INSERT INTO workflow_run_evaluations (id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, request, result)
 SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
 WHERE EXISTS (
-  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.deleting_at IS NULL
+  SELECT FROM agents a WHERE a.tenant_namespace=$2 AND a.agent_name=$6 AND a.kubernetes_uid=$10 AND a.deleting_at IS NULL
   FOR KEY SHARE
 )
-ON CONFLICT (id) DO NOTHING RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at
+ON CONFLICT (id) DO NOTHING RETURNING id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, run_uids, issued, cancel_requested, judge_key, lease_token, lease_until, created_at, updated_at
 `
 
 type RunEvaluationCreateParams struct {
@@ -78,6 +90,7 @@ type RunEvaluationCreateParams struct {
 	WorkflowName    string    `json:"workflow_name"`
 	Request         []byte    `json:"request"`
 	Result          []byte    `json:"result"`
+	KubernetesUid   string    `json:"kubernetes_uid"`
 }
 
 func (q *Queries) RunEvaluationCreate(ctx context.Context, arg RunEvaluationCreateParams) (WorkflowRunEvaluation, error) {
@@ -91,6 +104,7 @@ func (q *Queries) RunEvaluationCreate(ctx context.Context, arg RunEvaluationCrea
 		arg.WorkflowName,
 		arg.Request,
 		arg.Result,
+		arg.KubernetesUid,
 	)
 	var i WorkflowRunEvaluation
 	err := row.Scan(
@@ -105,6 +119,9 @@ func (q *Queries) RunEvaluationCreate(ctx context.Context, arg RunEvaluationCrea
 		&i.Request,
 		&i.Result,
 		&i.DeleteRequested,
+		&i.RunUids,
+		&i.Issued,
+		&i.CancelRequested,
 		&i.JudgeKey,
 		&i.LeaseToken,
 		&i.LeaseUntil,
@@ -133,7 +150,9 @@ func (q *Queries) RunEvaluationDelete(ctx context.Context, arg RunEvaluationDele
 }
 
 const runEvaluationGet = `-- name: RunEvaluationGet :one
-SELECT id, tenant_namespace, workspace_id, organization_id, owner_id, agent_name, workflow_name, state, request, result, delete_requested, judge_key, lease_token, lease_until, created_at, updated_at FROM workflow_run_evaluations WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND NOT delete_requested
+SELECT e.id, e.tenant_namespace, e.workspace_id, e.organization_id, e.owner_id, e.agent_name, e.workflow_name, e.state, e.request, e.result, e.delete_requested, e.run_uids, e.issued, e.cancel_requested, e.judge_key, e.lease_token, e.lease_until, e.created_at, e.updated_at, a.kubernetes_uid AS agent_uid
+FROM workflow_run_evaluations e JOIN agents a USING (tenant_namespace, agent_name)
+WHERE e.id=$1 AND e.tenant_namespace=$2 AND e.agent_name=$3 AND e.workflow_name=$4 AND NOT e.delete_requested
 `
 
 type RunEvaluationGetParams struct {
@@ -143,14 +162,37 @@ type RunEvaluationGetParams struct {
 	WorkflowName    string    `json:"workflow_name"`
 }
 
-func (q *Queries) RunEvaluationGet(ctx context.Context, arg RunEvaluationGetParams) (WorkflowRunEvaluation, error) {
+type RunEvaluationGetRow struct {
+	ID              uuid.UUID `json:"id"`
+	TenantNamespace string    `json:"tenant_namespace"`
+	WorkspaceID     string    `json:"workspace_id"`
+	OrganizationID  string    `json:"organization_id"`
+	OwnerID         string    `json:"owner_id"`
+	AgentName       string    `json:"agent_name"`
+	WorkflowName    string    `json:"workflow_name"`
+	State           string    `json:"state"`
+	Request         []byte    `json:"request"`
+	Result          []byte    `json:"result"`
+	DeleteRequested bool      `json:"delete_requested"`
+	RunUids         []byte    `json:"run_uids"`
+	Issued          []string  `json:"issued"`
+	CancelRequested bool      `json:"cancel_requested"`
+	JudgeKey        uuid.UUID `json:"judge_key"`
+	LeaseToken      string    `json:"lease_token"`
+	LeaseUntil      time.Time `json:"lease_until"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+	AgentUid        string    `json:"agent_uid"`
+}
+
+func (q *Queries) RunEvaluationGet(ctx context.Context, arg RunEvaluationGetParams) (RunEvaluationGetRow, error) {
 	row := q.db.QueryRow(ctx, runEvaluationGet,
 		arg.ID,
 		arg.TenantNamespace,
 		arg.AgentName,
 		arg.WorkflowName,
 	)
-	var i WorkflowRunEvaluation
+	var i RunEvaluationGetRow
 	err := row.Scan(
 		&i.ID,
 		&i.TenantNamespace,
@@ -163,13 +205,37 @@ func (q *Queries) RunEvaluationGet(ctx context.Context, arg RunEvaluationGetPara
 		&i.Request,
 		&i.Result,
 		&i.DeleteRequested,
+		&i.RunUids,
+		&i.Issued,
+		&i.CancelRequested,
 		&i.JudgeKey,
 		&i.LeaseToken,
 		&i.LeaseUntil,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AgentUid,
 	)
 	return i, err
+}
+
+const runEvaluationIssue = `-- name: RunEvaluationIssue :execrows
+UPDATE workflow_run_evaluations SET issued=array_append(issued, $1::text)
+WHERE id = $2 AND lease_token = $3 AND lease_until > now()
+  AND NOT delete_requested AND NOT cancel_requested AND NOT $1::text = ANY(issued)
+`
+
+type RunEvaluationIssueParams struct {
+	Effect     string    `json:"effect"`
+	ID         uuid.UUID `json:"id"`
+	LeaseToken string    `json:"lease_token"`
+}
+
+func (q *Queries) RunEvaluationIssue(ctx context.Context, arg RunEvaluationIssueParams) (int64, error) {
+	result, err := q.db.Exec(ctx, runEvaluationIssue, arg.Effect, arg.ID, arg.LeaseToken)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const runEvaluationList = `-- name: RunEvaluationList :many
@@ -245,7 +311,7 @@ func (q *Queries) RunEvaluationRequestDeletion(ctx context.Context, arg RunEvalu
 }
 
 const runEvaluationRetryJudge = `-- name: RunEvaluationRetryJudge :execrows
-UPDATE workflow_run_evaluations SET result=$5, state='queued', judge_key=gen_random_uuid(), lease_until=now(), updated_at=now()
+UPDATE workflow_run_evaluations SET result=$5, state='queued', judge_key=gen_random_uuid(), issued='{}', lease_until=now(), updated_at=now()
 WHERE id=$1 AND tenant_namespace=$2 AND agent_name=$3 AND workflow_name=$4 AND state='completed' AND updated_at=$6 AND NOT delete_requested
 `
 
@@ -276,23 +342,29 @@ func (q *Queries) RunEvaluationRetryJudge(ctx context.Context, arg RunEvaluation
 const runEvaluationSave = `-- name: RunEvaluationSave :execrows
 UPDATE workflow_run_evaluations SET
   result=$1,
-  state=$2,
+  run_uids=$2,
+  cancel_requested=$3,
+  state=$4,
   updated_at=now(),
   lease_until=now()+interval '5 seconds',
   lease_token=''
-WHERE id=$3 AND lease_token=$4
+WHERE id=$5 AND lease_token=$6 AND NOT delete_requested
 `
 
 type RunEvaluationSaveParams struct {
-	Result     []byte    `json:"result"`
-	State      string    `json:"state"`
-	ID         uuid.UUID `json:"id"`
-	LeaseToken string    `json:"lease_token"`
+	Result          []byte    `json:"result"`
+	RunUids         []byte    `json:"run_uids"`
+	CancelRequested bool      `json:"cancel_requested"`
+	State           string    `json:"state"`
+	ID              uuid.UUID `json:"id"`
+	LeaseToken      string    `json:"lease_token"`
 }
 
 func (q *Queries) RunEvaluationSave(ctx context.Context, arg RunEvaluationSaveParams) (int64, error) {
 	result, err := q.db.Exec(ctx, runEvaluationSave,
 		arg.Result,
+		arg.RunUids,
+		arg.CancelRequested,
 		arg.State,
 		arg.ID,
 		arg.LeaseToken,
@@ -301,6 +373,22 @@ func (q *Queries) RunEvaluationSave(ctx context.Context, arg RunEvaluationSavePa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const runEvaluationUndelivered = `-- name: RunEvaluationUndelivered :exec
+UPDATE workflow_run_evaluations SET issued=array_remove(issued, $1::text)
+WHERE id = $2 AND lease_token = $3
+`
+
+type RunEvaluationUndeliveredParams struct {
+	Effect     string    `json:"effect"`
+	ID         uuid.UUID `json:"id"`
+	LeaseToken string    `json:"lease_token"`
+}
+
+func (q *Queries) RunEvaluationUndelivered(ctx context.Context, arg RunEvaluationUndeliveredParams) error {
+	_, err := q.db.Exec(ctx, runEvaluationUndelivered, arg.Effect, arg.ID, arg.LeaseToken)
+	return err
 }
 
 const runEvaluationView = `-- name: RunEvaluationView :one

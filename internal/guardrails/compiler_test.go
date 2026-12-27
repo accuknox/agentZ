@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -242,11 +243,11 @@ func TestGuardrailCredentialRevision(t *testing.T) {
 		Provider:    "OpenAI",
 		SecretName:  "secret",
 	}
-	if err := ValidateConnection(spec); err == nil {
+	if err := ValidateConnection(spec, networkpolicy.Destinations{}); err == nil {
 		t.Fatal("accepted a credential without a revision")
 	}
 	spec.CredentialRevision = "09560aad-dad7-4316-ad4a-9f537a94a161"
-	if err := ValidateConnection(spec); err != nil {
+	if err := ValidateConnection(spec, networkpolicy.Destinations{}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -373,18 +374,22 @@ func TestMandatoryChecksPrecedeOptionalMutations(t *testing.T) {
 // runs, but leaves streams unmasked, so a streamed match is blocked rather
 // than delivered.
 func TestOutputMaskBlocksUnmaskedStreams(t *testing.T) {
-	bundle := &Bundle{Checks: []ResolvedCheck{{Check: api.GuardrailCheck{
-		ID:     "mask",
-		Name:   "Mask",
-		Phase:  "output",
-		Mode:   "enforce",
-		Action: "mask",
-		Scopes: []string{"conversation"},
-		Regex: &api.GuardrailRegex{
-			Patterns: []string{"ZEBRA[0-9]{3}"},
-			Builtins: []string{"Email"},
-		},
-	}}}}
+	bundle := &Bundle{
+		Checks: []ResolvedCheck{{
+			Check: api.GuardrailCheck{
+				ID:     "mask",
+				Name:   "Mask",
+				Phase:  "output",
+				Mode:   "enforce",
+				Action: "mask",
+				Scopes: []string{"conversation"},
+				Regex: &api.GuardrailRegex{
+					Patterns: []string{"ZEBRA[0-9]{3}"},
+					Builtins: []string{"Email"},
+				},
+			},
+		}},
+	}
 	if err := bundle.compile("namespace"); err != nil {
 		t.Fatal(err)
 	}

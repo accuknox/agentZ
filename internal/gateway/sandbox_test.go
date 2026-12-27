@@ -26,6 +26,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	corev1 "k8s.io/api/core/v1"
@@ -38,6 +39,7 @@ import (
 	"github.com/accuknox/agentz/internal/authorization"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -90,7 +92,10 @@ func (q *sandboxQueries) GatewayResolvePermissions(context.Context, gatewaydb.Ga
 }
 
 // GatewayGetWorkspace returns the fixture workspace only within its organization.
-func (q *sandboxQueries) GatewayGetWorkspace(_ context.Context, arg gatewaydb.GatewayGetWorkspaceParams) (gatewaydb.Workspace, error) {
+func (q *sandboxQueries) GatewayGetWorkspace(ctx context.Context, arg gatewaydb.GatewayGetWorkspaceParams) (gatewaydb.Workspace, error) {
+	if q.workspace.ID == "" && q.Querier != nil {
+		return q.Querier.GatewayGetWorkspace(ctx, arg)
+	}
 	if arg.ID == q.workspace.ID && arg.OrganizationID == q.workspace.OrganizationID {
 		return q.workspace, nil
 	}
@@ -177,6 +182,9 @@ func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 			}
 			if len(body.Sandboxes) != 1 || body.Sandboxes[0].Name != tt.wantSandbox {
 				t.Fatalf("sandboxes = %#v, want only %q", body.Sandboxes, tt.wantSandbox)
+			}
+			if !strings.Contains(res.Body.String(), `"revision":"`) {
+				t.Fatal("live sandbox is missing its edit precondition")
 			}
 			got := body.Sandboxes[0].Metadata.ReferencedByAgent
 			want := tt.workspaceID == ""
@@ -330,11 +338,11 @@ func TestSandboxMutationAuthorizationIncludesCreatorPrivilege(t *testing.T) {
 			if !ok {
 				t.Fatalf("operation %q is not mapped", tt.operation)
 			}
-			// resolveScopedAccess reads the scope the generated router stores under
+			// sandboxAccess reads the scope the generated router stores under
 			// its untyped string key, so a direct call must store it the same way.
 			ctx = context.WithValue(ctx, gatewayapi.GatewayBearerScopes, []string{scope}) //nolint:staticcheck
 
-			_, apiErr := svc.resolveScopedAccess(ctx, "", "organization-sandbox", tt.operation)
+			_, apiErr := svc.sandboxAccess(ctx, "", "organization-sandbox", tt.operation, false)
 			if tt.wantStatus == 0 && apiErr != nil {
 				t.Fatalf("error = %#v, want authorized", apiErr)
 			}
@@ -590,6 +598,11 @@ func TestUpdateSecretSandboxHostsRejectsMetadata(t *testing.T) {
 
 func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 	t.Helper()
+	return sandboxTestServiceForWorkspace(t, queries, testWorkspaceID, testWorkspaceNS)
+}
+
+func sandboxTestServiceForWorkspace(t *testing.T, queries gatewaydb.Querier, workspaceID, namespace string) *Service {
+	t.Helper()
 
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -613,9 +626,9 @@ func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 		},
 		&corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: testWorkspaceNS,
+				Name: namespace,
 				Labels: map[string]string{
-					agentzv1alpha1.WorkspaceNameLabel:        testWorkspaceNS,
+					agentzv1alpha1.WorkspaceNameLabel:        namespace,
 					agentzv1alpha1.TenantOrganizationIDLabel: organizationNamespace,
 				},
 			},
@@ -633,7 +646,7 @@ func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 			},
 		},
 		&agentzv1alpha1.Sandbox{
-			ObjectMeta: metav1.ObjectMeta{Name: "workspace-sandbox", Namespace: testWorkspaceNS},
+			ObjectMeta: metav1.ObjectMeta{Name: "workspace-sandbox", Namespace: namespace},
 			Spec: agentzv1alpha1.SandboxSpec{
 				ResourceAudit: agentzv1alpha1.ResourceAudit{
 					CreatedByUserID:      testUserID,
@@ -642,15 +655,15 @@ func sandboxTestService(t *testing.T, queries gatewaydb.Querier) *Service {
 			},
 		},
 		&agentzv1alpha1.Workspace{
-			ObjectMeta: metav1.ObjectMeta{Name: testWorkspaceNS},
+			ObjectMeta: metav1.ObjectMeta{Name: namespace},
 			Spec: agentzv1alpha1.WorkspaceSpec{
-				WorkspaceID:    testWorkspaceID,
+				WorkspaceID:    workspaceID,
 				OrganizationID: testOrganizationID,
 				SelectedOrganizationResources: agentzv1alpha1.SelectedOrganizationResources{
 					InferenceProviders: []string{"provider"},
 				},
 			},
-			Status: agentzv1alpha1.WorkspaceStatus{Namespace: testWorkspaceNS},
+			Status: agentzv1alpha1.WorkspaceStatus{Namespace: namespace},
 		},
 		&agentzv1alpha1.InferenceProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: organizationNamespace},
@@ -715,7 +728,7 @@ func TestSandboxPackageNames(t *testing.T) {
 }
 
 func TestSandboxAllowedHostsReportsEveryInvalidEntryByName(t *testing.T) {
-	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 10.0.0.0/8 "})
+	_, apiErr := sandboxAllowedHosts([]string{"localhost", "api.example.com", " 10.0.0.0/8 "}, networkpolicy.Destinations{})
 	if apiErr == nil {
 		t.Fatal("sandboxAllowedHosts() error = nil")
 	}
@@ -728,4 +741,11 @@ func TestSandboxAllowedHostsReportsEveryInvalidEntryByName(t *testing.T) {
 			t.Errorf("field %d = %q, want it to name %q", i, apiErr.Fields[i].Message, entry)
 		}
 	}
+}
+
+// GatewayGetClusterRoute supplies a ready report. Live calls still go through the worker.
+func (q *sandboxQueries) GatewayGetClusterRoute(context.Context, uuid.UUID) (gatewaydb.GatewayGetClusterRouteRow, error) {
+	return gatewaydb.GatewayGetClusterRouteRow{
+		Status: []byte(`{"checks":[{"name":"manager","ready":true}]}`),
+	}, nil
 }

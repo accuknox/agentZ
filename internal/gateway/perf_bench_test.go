@@ -36,6 +36,7 @@ import (
 
 	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
 
+	"github.com/accuknox/agentz/internal/agentexec"
 	"github.com/accuknox/agentz/internal/authorization"
 	db "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -77,18 +78,6 @@ func (q *benchmarkQueries) GatewayGetDelegationAPIKeyGrant(ctx context.Context, 
 func (q *benchmarkQueries) GatewayGetDelegationGrant(ctx context.Context, arg db.GatewayGetDelegationGrantParams) (db.GatewayGetDelegationGrantRow, error) {
 	q.calls.Add(1)
 	return q.delegationQueries.GatewayGetDelegationGrant(ctx, arg)
-}
-
-// GatewayGetDelegationAgent counts a read of the delegation fixture.
-func (q *benchmarkQueries) GatewayGetDelegationAgent(ctx context.Context, id string) (db.GatewayGetDelegationAgentRow, error) {
-	q.calls.Add(1)
-	return q.delegationQueries.GatewayGetDelegationAgent(ctx, id)
-}
-
-// GatewayGetClientGuardrails counts a read of the delegation fixture.
-func (q *benchmarkQueries) GatewayGetClientGuardrails(ctx context.Context, arg db.GatewayGetClientGuardrailsParams) (db.GatewayGetClientGuardrailsRow, error) {
-	q.calls.Add(1)
-	return q.delegationQueries.GatewayGetClientGuardrails(ctx, arg)
 }
 
 // GatewayResolvePermissions counts a read of the delegation fixture.
@@ -385,7 +374,7 @@ func (g *benchmarkGateway) seedDelegation(b *testing.B, inherited, guarded bool)
 	var revision string
 	if guarded {
 		reader := g.Service.kube.client
-		bundle, err := g.resolveClientGuardrails(b.Context(), reader, testOrganizationID, testWorkspaceID, grant.ClientID)
+		bundle, err := clientGuardrails(b.Context(), reader, testOrganizationID, testWorkspaceID, nil, false)
 		if err != nil || bundle.Guard == nil || bundle.Revision == "" {
 			b.Fatalf("expected compiled guardrails, err = %v", err)
 		}
@@ -551,16 +540,16 @@ func BenchmarkOpenCodeEventAuth(b *testing.B) {
 
 type benchmarkWatchWriter struct {
 	*httptest.ResponseRecorder
-	ready chan struct{}
+	events chan int
 }
 
-// Flush signals ready once the stream has written its first event.
+// Flush reports each event without retaining the stream for the whole benchmark.
 func (w *benchmarkWatchWriter) Flush() {
 	w.ResponseRecorder.Flush()
-	if w.ready != nil && w.Body.Len() > 0 {
-		close(w.ready)
-		w.ready = nil
+	if bytes.Contains(w.Body.Bytes(), []byte("data: ")) {
+		w.events <- w.Body.Len()
 	}
+	w.Body.Reset()
 }
 
 func BenchmarkAgentWatchFanout(b *testing.B) {
@@ -580,30 +569,61 @@ func BenchmarkAgentWatchFanout(b *testing.B) {
 	auth := requestAuth{claims: &claims, authority: g.streams.authority.Load()}
 	ctx, stop := context.WithCancel(context.WithValue(b.Context(), authContextKey{}, auth))
 	var wg sync.WaitGroup
-	for range streams {
-		ready := make(chan struct{})
-		w := &benchmarkWatchWriter{ResponseRecorder: httptest.NewRecorder(), ready: ready}
+	defer func() { stop(); wg.Wait() }()
+	var events [streams]chan int
+	for i := range events {
+		events[i] = make(chan int, 1)
+		w := &benchmarkWatchWriter{
+			ResponseRecorder: httptest.NewRecorder(),
+			events:           events[i],
+		}
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/agent/watch", nil)
 		wg.Go(func() {
+			defer close(w.events)
 			g.WatchAgents(w, req)
-			if w.ready != nil {
-				b.Errorf("watch ended before initial snapshot: %d %s", w.Code, w.Body)
-				close(w.ready)
-			}
 		})
-		<-ready
 	}
-	other := &api.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "coder", Namespace: "other-workspace"},
+	timeout := time.NewTimer(time.Second)
+	defer timeout.Stop()
+	wait := func(b *testing.B) int {
+		timeout.Reset(5 * time.Second)
+		var size int
+		for _, stream := range events {
+			select {
+			case n, ok := <-stream:
+				if !ok {
+					b.Fatal("watch ended early")
+				}
+				size += n
+			case <-timeout.C:
+				b.Fatal("missing watch event")
+			}
+		}
+		return size
 	}
-	g.reset(b)
-	for b.Loop() {
-		g.Service.kube.resolver.agents.publish(other, false)
-	}
-	b.StopTimer()
-	stop()
-	wg.Wait()
-	g.report(b)
+	wait(b)
+	b.Run("OtherWorkspace", func(b *testing.B) {
+		other := &api.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "coder", Namespace: "other-workspace"},
+		}
+		g.reset(b)
+		for b.Loop() {
+			g.Service.kube.resolver.agents.publish(other, false)
+		}
+		g.report(b)
+	})
+	b.Run("MatchingWorkspace", func(b *testing.B) {
+		var total int
+		g.reset(b)
+		for b.Loop() {
+			g.Service.kube.resolver.agents.publish(agent, true)
+			total += wait(b)
+			g.Service.kube.resolver.agents.publish(agent, false)
+			total += wait(b)
+		}
+		g.report(b)
+		b.ReportMetric(float64(total)/float64(b.N), "SSE-B/op")
+	})
 }
 
 func BenchmarkAgentSharesList(b *testing.B) {
@@ -744,7 +764,7 @@ func BenchmarkChatInputDelivery(b *testing.B) {
 	}
 	ctx := b.Context()
 	for b.Loop() {
-		ready, err := s.chatInputReady(ctx, client, row)
+		ready, err := agentexec.Ready(ctx, client, row.AgentName, row.SessionID, true, true)
 		if err != nil || !ready {
 			b.Fatalf("preflight: %v, %v", ready, err)
 		}

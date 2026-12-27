@@ -14,6 +14,7 @@ import (
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	externalsecretsv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -562,4 +563,20 @@ func headerLocation(name, prefix string) *agentgatewayv1alpha1.AuthorizationLoca
 		location.Header.Prefix = &prefix
 	}
 	return location
+}
+
+// ExternalSecretReady checks synchronization of the current credential projection.
+func ExternalSecretReady(secret *externalsecretsv1.ExternalSecret) bool {
+	// Ready can describe the previous spec while ESO reconciles a rotation.
+	// ESO prefixes its synchronization token with the observed generation.
+	generation, _, ok := strings.Cut(secret.Status.SyncedResourceVersion, "-")
+	if !ok || generation != strconv.FormatInt(secret.Generation, 10) {
+		return false
+	}
+	for _, condition := range secret.Status.Conditions {
+		if condition.Type == externalsecretsv1.ExternalSecretReady {
+			return condition.Status == corev1.ConditionTrue
+		}
+	}
+	return false
 }

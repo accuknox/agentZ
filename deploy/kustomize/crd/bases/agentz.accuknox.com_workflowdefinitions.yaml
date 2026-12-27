@@ -1,0 +1,99 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: workflowdefinitions.agentz.accuknox.com
+spec:
+  group: agentz.accuknox.com
+  names:
+    kind: WorkflowDefinition
+    listKind: WorkflowDefinitionList
+    plural: workflowdefinitions
+    shortNames:
+    - wfd
+    singular: workflowdefinition
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - description: Target agent
+      jsonPath: .spec.agentName
+      name: Agent
+      type: string
+    - description: Workflow name
+      jsonPath: .spec.workflowName
+      name: Workflow
+      type: string
+    - description: Active revision
+      jsonPath: .spec.revision
+      name: Revision
+      type: string
+    - description: Age of the WorkflowDefinition
+      jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          WorkflowDefinition holds the active revision of a workflow on a customer
+          cluster, where the control plane that authored it may be unreachable.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec is the active revision.
+            properties:
+              agentName:
+                description: AgentName identifies the Agent that runs the workflow.
+                maxLength: 32
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: agentName is immutable
+                  rule: self == oldSelf
+              definition:
+                description: Definition is the workflow graph and input contract new runs freeze.
+                x-kubernetes-preserve-unknown-fields: true
+              revision:
+                description: Revision identifies the publication that produced Definition.
+                maxLength: 64
+                minLength: 1
+                type: string
+              workflowName:
+                description: WorkflowName identifies the workflow of the Agent.
+                maxLength: 32
+                minLength: 1
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+                x-kubernetes-validations:
+                - message: workflowName is immutable
+                  rule: self == oldSelf
+            required:
+            - agentName
+            - definition
+            - revision
+            - workflowName
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources: {}

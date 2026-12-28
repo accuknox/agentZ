@@ -169,8 +169,8 @@ kubectl rollout status deployment/manager -n agentz-system --timeout=300s
 helm test agentz --namespace agentz-system --logs --timeout 20m
 ```
 
-Don't add `--wait`. The connector becomes ready only while it is connected to AgentZ, and local work
-doesn't depend on it.
+The worker is ready when it can serve local tools. It can continue local work while disconnected
+from AgentZ.
 
 ## Approve the cluster
 
@@ -244,15 +244,15 @@ unset CANARY_PASSWORD
 ## Rejoin AgentZ
 
 An invitation works once and expires after one hour. You need a new one if a superadmin disconnected
-the cluster, if the cluster was offline for more than three days, or if the connector's volume was
-lost. If the cluster still shows as joined, a superadmin must disconnect it first.
+the cluster, if the cluster was offline for more than three days, or if the worker's identity volume
+was lost. If the cluster still shows as joined, a superadmin must disconnect it first.
 
 Save the new invitation as `invitation`, then:
 
 ```bash
 kubectl create secret generic agentz-invitation -n agentz-system --from-file=invitation \
   --dry-run=client -o yaml | kubectl apply -f -
-kubectl rollout restart deployment/agentz-connector -n agentz-system
+kubectl rollout restart deployment/agentz-worker -n agentz-system
 ```
 
 The cluster keeps its installation and workspaces. A cluster can never move to another installation.
@@ -388,14 +388,14 @@ An abandoned cluster can't register again.
 If preflight never starts, check the pod events with `kubectl describe pods -n agentz-system`. If
 `FailedMount` says `agentz-invitation` is missing, [create the invitation Secret](#create-secrets).
 
-If the Kubernetes API server's endpoint IPs change, restart the worker runtime and let the manager
-reconcile the affected `extauth` deployments. The runtime reads the addresses at startup. An
-endpoint change alone doesn't trigger an `extauth` update.
+If the Kubernetes API server's endpoint IPs change, restart the worker and let the manager reconcile
+the affected `extauth` deployments. The worker reads the addresses at startup. An endpoint change
+alone doesn't trigger an `extauth` update.
 
 | Check                    | Likely cause                                                                                                                                                                                      |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Network policy`         | If DNS lookups time out, run `sysctl net.ipv4.conf.all.src_valid_mark` on the node. Cilium's DNS proxy needs `0`. If a denied address was reached, look for a cluster-wide policy that allows it. |
-| `AgentZ components`      | Run `kubectl logs` on the named Deployment. The runtime exits if its OpenBao role is missing.                                                                                                     |
+| `AgentZ components`      | Run `kubectl logs` on the named Deployment. The worker exits if its OpenBao role is missing.                                                                                                      |
 | `Workflow steps`         | Argo runs with another instance ID, or Kueue doesn't manage pods in Workspace namespaces or has no `admissionFairSharing`.                                                                        |
 | `Environment builds`     | Build pods can't reach the registry or `nixCacheEndpoint`, or nodes can't pull from the registry.                                                                                                 |
 | `Observer volume`        | The StorageClass is missing or doesn't support `ReadWriteOncePod`. Set `observer.volume.storageClassName`.                                                                                        |
@@ -408,7 +408,7 @@ endpoint change alone doesn't trigger an `extauth` update.
 After installation:
 
 - If the cluster stays **Not connected**, run
-  `kubectl logs deployment/agentz-connector -n agentz-system --all-containers`. If the logs say the
+  `kubectl logs deployment/agentz-worker -n agentz-system --all-containers`. If the logs say the
   invitation was used but **Clusters** still shows a pending join, select **Replace invitation**.
   [Apply the new invitation](#rejoin-agentz) to the same installation. You can also do this if the
   invitation expired.

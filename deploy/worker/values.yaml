@@ -15,7 +15,7 @@ global:
 
 controlPlane:
   # Secret in the release namespace that holds the invitation from AgentZ under
-  # the key invitation. To rejoin, replace it and restart the connector.
+  # the key invitation. To rejoin, replace it and restart the worker.
   invitationSecretName: agentz-invitation
   # HTTP proxy that accepts CONNECT, for example http://proxy.example.com:3128.
   proxyURL: ""
@@ -115,15 +115,30 @@ updates:
       memory: 512Mi
 
 # Runs the operations that AgentZ requests on this cluster.
-runtime:
+worker:
   # OpenBao role with the policy in openbao/runtime.hcl.
   openBaoK8sAuthRole: agentz-runtime
   resources:
     requests:
-      cpu: 10m
-      memory: 128Mi
+      cpu: 20m
+      memory: 192Mi
     limits:
-      memory: 512Mi
+      memory: 768Mi
+  # Holds the cluster's identity. Losing it requires a new invitation.
+  identityVolume:
+    storageClassName: ""
+    size: 100Mi
+  spireAgent:
+    image:
+      repository: ghcr.io/spiffe/spire-agent
+      tag: 1.17.0
+      pullPolicy: IfNotPresent
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi
 
 # Records what agents do. Captured prompts, results and evidence stay on its
 # volume, and only their searchable index is sent to AgentZ.
@@ -143,30 +158,6 @@ observer:
       memory: 256Mi
     limits:
       memory: 1Gi
-
-# Maintains the outbound connection to AgentZ.
-connector:
-  resources:
-    requests:
-      cpu: 10m
-      memory: 64Mi
-    limits:
-      memory: 256Mi
-  # Holds the cluster's identity. Losing it requires a new invitation.
-  identityVolume:
-    storageClassName: ""
-    size: 100Mi
-  spireAgent:
-    image:
-      repository: ghcr.io/spiffe/spire-agent
-      tag: 1.17.0
-      pullPolicy: IfNotPresent
-    resources:
-      requests:
-        cpu: 10m
-        memory: 32Mi
-      limits:
-        memory: 128Mi
 
 # Run with helm test. Probes use their own namespace, which this release owns.
 preflight:

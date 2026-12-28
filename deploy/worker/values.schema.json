@@ -125,7 +125,7 @@
         }
       }
     },
-    "runtime": {
+    "worker": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -137,41 +137,6 @@
           "type": "string",
           "minLength": 1
         },
-        "resources": {
-          "type": "object"
-        }
-      }
-    },
-    "observer": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "volume": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "storageClassName": {
-              "type": "string"
-            },
-            "size": {
-              "type": "string",
-              "minLength": 1
-            }
-          }
-        },
-        "retention": {
-          "type": "string",
-          "pattern": "^([0-9]+(h|m|s))+$"
-        },
-        "resources": {
-          "type": "object"
-        }
-      }
-    },
-    "connector": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
         "resources": {
           "type": "object"
         },
@@ -198,6 +163,32 @@
               "type": "object"
             }
           }
+        }
+      }
+    },
+    "observer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "volume": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "storageClassName": {
+              "type": "string"
+            },
+            "size": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "retention": {
+          "type": "string",
+          "pattern": "^([0-9]+(h|m|s))+$"
+        },
+        "resources": {
+          "type": "object"
         }
       }
     }

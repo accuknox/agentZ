@@ -102,8 +102,6 @@ func newCluster(t *testing.T) *cluster {
 				},
 			},
 			deployment("manager", "manager", 1),
-			// Offline is no reason to call the worker broken.
-			deployment("agentz-connector", "connector", 0),
 		).Build(),
 		secrets: clientset.NewClientset(),
 		kube:    &kubeClient{PrintingKubeClient: kubefake.PrintingKubeClient{Out: io.Discard}},
@@ -411,8 +409,8 @@ func TestFailureWaitsForAdministrator(t *testing.T) {
 func TestReportsReleaseThatDoesNotStart(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t)
-	runtimeDeployment := deployment("agentz-runtime", "runtime", 0)
-	c.create(runtimeDeployment)
+	workerDeployment := deployment("agentz-worker", "worker", 0)
+	c.create(workerDeployment)
 	authorized := c.publish("1.1.0", anyOlder)
 	if err := c.updater(authorized, "a").Run(t.Context()); err == nil {
 		t.Fatal("a release that does not start reported success")
@@ -423,8 +421,8 @@ func TestReportsReleaseThatDoesNotStart(t *testing.T) {
 	}
 	c.assert(agentzv1alpha1.InstallationReasonUpdateActionRequired, 2, "1.1.0")
 
-	runtimeDeployment.Status.AvailableReplicas = 1
-	if err := c.client.Status().Update(t.Context(), runtimeDeployment); err != nil {
+	workerDeployment.Status.AvailableReplicas = 1
+	if err := c.client.Status().Update(t.Context(), workerDeployment); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.updater(authorized, "c").Run(t.Context()); err != nil {

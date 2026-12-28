@@ -10,20 +10,8 @@ import (
 	"net/http"
 	"net/url"
 
-	"golang.org/x/net/http/httpproxy"
 	"google.golang.org/grpc"
 )
-
-// proxyFor returns the address of the plain HTTP proxy that the environment
-// names for server. Any other proxy is left to grpc-go, which reads the same
-// environment and does not connect directly when a proxy applies.
-func proxyFor(server string) string {
-	proxy, err := httpproxy.FromEnvironment().ProxyFunc()(&url.URL{Scheme: "https", Host: server})
-	if err != nil || proxy == nil || proxy.Scheme != "http" || proxy.User != nil {
-		return ""
-	}
-	return proxy.Host
-}
 
 // connectThrough returns a dialer that takes a proxy's address and tunnels to
 // server. grpc-go's own waits for the proxy's answer without a limit, and keeps

@@ -41,6 +41,7 @@ DELEGATION_NAMESPACE ?= agentz-delegations
 DELEGATION_GATEWAY_URL ?= http://localhost:8080
 INFERENCE_TARGET_OVERRIDE ?= localhost:8081
 DELEGATION_GATEWAY_IMAGE_TAG ?=
+GATEWAY_BIN ?= $(HOME)/.local/bin/agentz-gateway
 GATEWAY_FLAGS ?=
 
 KUBECTL ?= kubectl
@@ -150,10 +151,12 @@ build:
 .PHONY: run-gateway
 run-gateway:
 	umask 077; \
+		mkdir -p "$$(dirname "$(GATEWAY_BIN)")"; \
+		go build -o "$(GATEWAY_BIN)" ./cmd/agentz; \
 		$(KUBECTL) -n $(K8S_NAMESPACE) create token default --duration=24h > "$(OPENBAO_TOKEN_PATH)"
 	@AGENTZ_SKILLS_S3_ACCESS_KEY_ID=$(SKILLS_S3_ACCESS_KEY_ID) \
 	AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY=$(SKILLS_S3_SECRET_ACCESS_KEY) \
-		go run ./cmd/agentz gateway serve \
+		"$(GATEWAY_BIN)" gateway serve \
 		--gateway-service-account-name=default \
 		--gateway-service-account-namespace=$(K8S_NAMESPACE) \
 		--coding-github-client-id=$(CODING_GITHUB_CLIENT_ID) \

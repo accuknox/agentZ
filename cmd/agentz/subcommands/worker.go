@@ -19,7 +19,7 @@ import (
 var WorkerCmd = &cli.Command{
 	Name:     "worker",
 	Usage:    "Customer cluster worker",
-	Commands: []*cli.Command{workerEnrollCmd, workerConnectCmd, workerServeCmd, workerObserveCmd, workerUpdateCmd},
+	Commands: []*cli.Command{workerEnrollCmd, workerRunCmd, workerObserveCmd, workerUpdateCmd},
 }
 
 var workerEnrollCmd = &cli.Command{

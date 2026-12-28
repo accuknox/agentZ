@@ -65,9 +65,9 @@ and administrators can still manage and remove them.
 3. The [gateway replica](../internal/link/gateway.go) that accepts the session records its route in
    PostgreSQL. A request landing on another replica can reach the owner through an authenticated
    relay. The owner checks the generation so an old route cannot select a replacement session.
-4. The worker checks the requested method and scope before calling the local runtime. The handshake
-   negotiates the link protocol. Each operation also needs a compatible contract. An incompatible
-   feature can be unavailable on an otherwise connected cluster.
+4. The worker checks the requested method and scope before calling the local runtime in the same
+   process. The handshake negotiates the link protocol. Each operation also needs a compatible
+   contract. An incompatible feature can be unavailable on an otherwise connected cluster.
 
 Before its certificate expires, the connector starts the next set of handshakes while the current
 session still serves calls. It then closes the current session and joins with a new generation. A

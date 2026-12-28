@@ -52,7 +52,7 @@ type WorkerConfig struct {
 	// Cached and Live read the cluster that is observed.
 	Cached client.Reader
 	Live   client.Reader
-	// Server answers the connector and the runtime on Listener.
+	// Server answers the worker on Listener.
 	Server   *grpc.Server
 	Listener net.Listener
 }

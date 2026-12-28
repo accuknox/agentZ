@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,8 +20,8 @@ const (
 	authorTimeout      = 45 * time.Second
 	authorSlots        = 4
 	authorRequestLimit = 2 << 20
-	// The runtime's local gRPC channel also has a 4 MiB per-message limit.
-	AuthorReplyLimit = 4<<20 - 1024
+	// AuthorReplyLimit bounds the assembled tool response.
+	AuthorReplyLimit = 4 << 20
 )
 
 // AuthorHandler executes a reviewed tool operation for the installation and
@@ -32,20 +31,19 @@ type AuthorHandler func(ctx context.Context, installation, enrollment uuid.UUID,
 // Authoring connects the worker's authenticated tools to its connector. Calls
 // are never queued for replay across a session change.
 type Authoring struct {
-	pb.UnimplementedAuthoringServer
-	done  <-chan struct{}
 	calls chan authorAttempt
 }
 
 type authorAttempt struct {
-	ctx     context.Context
-	request *pb.AuthorRequest
-	reply   chan *pb.AuthorReply
+	ctx   context.Context
+	call  *pb.AuthorCall
+	body  []byte
+	reply chan *pb.AuthorReply
 }
 
-// NewAuthoring accepts tool calls until the connector context ends.
-func NewAuthoring(ctx context.Context) *Authoring {
-	return &Authoring{done: ctx.Done(), calls: make(chan authorAttempt)}
+// NewAuthoring creates an unbuffered handoff to the current session.
+func NewAuthoring() *Authoring {
+	return &Authoring{calls: make(chan authorAttempt)}
 }
 
 // Call distinguishes a missing connector from a lost response after handoff.
@@ -60,9 +58,10 @@ func (a *Authoring) Call(ctx context.Context, call *pb.AuthorCall, body []byte) 
 	ctx, cancel := context.WithTimeout(ctx, authorTimeout)
 	defer cancel()
 	attempt := authorAttempt{
-		ctx:     ctx,
-		request: &pb.AuthorRequest{Call: call, Body: body, Last: true},
-		reply:   make(chan *pb.AuthorReply, 1),
+		ctx:   ctx,
+		call:  call,
+		body:  body,
+		reply: make(chan *pb.AuthorReply, 1),
 	}
 	select {
 	case a.calls <- attempt:
@@ -82,95 +81,38 @@ func (a *Authoring) Call(ctx context.Context, call *pb.AuthorCall, body []byte) 
 	}
 }
 
-// Take serves one connector offer. Closing the stream cancels the CP call.
-func (a *Authoring) Take(stream grpc.BidiStreamingServer[pb.AuthorReply, pb.AuthorRequest]) error {
-	var attempt authorAttempt
-	select {
-	case <-a.done:
-		return nil
-	case <-stream.Context().Done():
-		return stream.Context().Err()
-	case <-time.After(time.Minute):
-		// Renew idle offers before a new call could outlive its stream.
-		return nil
-	case attempt = <-a.calls:
-	}
-	var reply *pb.AuthorReply
-	defer func() { attempt.reply <- reply }()
-	received := make(chan *pb.AuthorReply, 1)
-	go func() {
-		if stream.Send(attempt.request) != nil {
-			received <- nil
-			return
-		}
-		result, _ := stream.Recv()
-		received <- result
-	}()
-	select {
-	case reply = <-received:
-		return nil
-	case <-a.done:
-		return nil
-	case <-attempt.ctx.Done():
-		return attempt.ctx.Err()
-	case <-stream.Context().Done():
-		return stream.Context().Err()
-	}
-}
-
 func (s *workerSession) authoring() error {
-	local := pb.NewAuthoringClient(s.connector.Runtime)
-	for s.ctx.Err() == nil {
-		if err := s.takeAuthoring(local); err != nil {
-			select {
-			case <-s.ctx.Done():
-				return nil
-			case <-time.After(time.Second):
-			}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return nil
+		case attempt := <-s.connector.Authoring.calls:
+			attempt.reply <- s.author(attempt)
 		}
 	}
-	return nil
 }
 
-func (s *workerSession) takeAuthoring(local pb.AuthoringClient) error {
-	ctx, cancel := context.WithTimeout(s.ctx, 2*time.Minute)
+func (s *workerSession) author(attempt authorAttempt) *pb.AuthorReply {
+	ctx, cancel := context.WithCancel(attempt.ctx)
 	defer cancel()
-	offer, err := local.Take(ctx)
-	if err != nil {
-		return err
-	}
-	req, err := offer.Recv()
-	if errors.Is(err, io.EOF) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if req.Call == nil || len(req.Body) > authorRequestLimit || proto.Size(req.Call) > maxHeaders {
-		return errLost
-	}
-	// The runtime can cancel while the connector waits for the control plane.
-	go func() { _, _ = offer.Recv(); cancel() }()
-	ctx, stop := context.WithTimeout(ctx, authorTimeout)
-	defer stop()
-	req.Call.Generation = s.generation
+	defer context.AfterFunc(s.ctx, cancel)()
+	attempt.call.Generation = s.generation
 	remote, err := s.lanes[pb.Lane_LANE_BULK].client.Author(ctx)
 	if err != nil {
-		return err
+		return nil
 	}
-	err = remote.Send(&pb.AuthorRequest{Call: req.Call, Last: len(req.Body) == 0})
-	for chunk := range slices.Chunk(req.Body, MaxMessage) {
-		if err != nil {
-			break
-		}
-		req.Body = req.Body[len(chunk):]
-		err = remote.Send(&pb.AuthorRequest{Body: chunk, Last: len(req.Body) == 0})
+	err = remote.Send(&pb.AuthorRequest{Call: attempt.call, Last: len(attempt.body) == 0})
+	for len(attempt.body) > 0 && err == nil {
+		n := min(len(attempt.body), MaxMessage)
+		chunk := attempt.body[:n]
+		attempt.body = attempt.body[n:]
+		err = remote.Send(&pb.AuthorRequest{Body: chunk, Last: len(attempt.body) == 0})
 	}
 	if err != nil && !errors.Is(err, io.EOF) {
-		return err
+		return nil
 	}
-	if err = remote.CloseSend(); err != nil {
-		return err
+	if err := remote.CloseSend(); err != nil {
+		return nil
 	}
 	response := new(pb.AuthorReply)
 	for {
@@ -179,10 +121,10 @@ func (s *workerSession) takeAuthoring(local pb.AuthoringClient) error {
 			if status.Code(err) == codes.Unimplemented {
 				break
 			}
-			return err
+			return nil
 		}
 		if len(response.Body)+len(frame.Body) > AuthorReplyLimit {
-			return errLost
+			return nil
 		}
 		response.Body = append(response.Body, frame.Body...)
 		if frame.Last {
@@ -191,12 +133,7 @@ func (s *workerSession) takeAuthoring(local pb.AuthoringClient) error {
 			break
 		}
 	}
-	if err := offer.Send(response); err != nil {
-		return err
-	}
-	// Let the runtime receive the reply before closing our side.
-	<-ctx.Done()
-	return nil
+	return response
 }
 
 // Author accepts one bounded call on the bulk lane. Even when a load balancer

@@ -206,45 +206,33 @@ func (r *memoryRoute) GatewayGetClusterRoute(context.Context, uuid.UUID) (gatewa
 	}, nil
 }
 
-// echoRuntime answers every stream with the messages it receives.
-type echoRuntime struct{ idleRuntime }
+type echoFiles struct {
+	runtimepb.UnimplementedAgentFilesServer
+}
 
-func (echoRuntime) Invoke(_ context.Context, _ string, _, reply any, _ ...grpc.CallOption) error {
-	current := reply.(*runtimepb.Status)
+func (echoFiles) Transfer(stream runtimepb.AgentFiles_TransferServer) error {
+	for {
+		input, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		out := &runtimepb.Content{Kind: &runtimepb.Content_Data{Data: input.GetData()}}
+		if err := stream.Send(out); err != nil {
+			return err
+		}
+	}
+}
+
+func healthy(context.Context) *runtimepb.Status {
+	current := &runtimepb.Status{ObservedAt: timestamppb.Now()}
 	current.Checks = []*runtimepb.Check{{Name: "runtime", Ready: true}}
-	current.ObservedAt = timestamppb.Now()
 	for name, contract := range runtimepb.Contracts() {
 		current.Features = append(current.Features, &runtimepb.Feature{Name: name, Contract: contract})
 	}
-	return nil
-}
-
-func (echoRuntime) NewStream(ctx context.Context, _ *grpc.StreamDesc, _ string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
-	return echoStream{ctx: ctx, messages: make(chan rawMessage, 1)}, nil
-}
-
-type echoStream struct {
-	grpc.ClientStream
-	ctx      context.Context
-	messages chan rawMessage
-}
-
-func (s echoStream) SendMsg(m any) error {
-	select {
-	case s.messages <- m.(rawMessage):
-		return nil
-	case <-s.ctx.Done():
-		return io.EOF
-	}
-}
-
-func (s echoStream) RecvMsg(m any) error {
-	select {
-	case *m.(*rawMessage) = <-s.messages:
-		return nil
-	case <-s.ctx.Done():
-		return status.FromContextError(s.ctx.Err()).Err()
-	}
+	return current
 }
 
 // lostConn passes nothing once lost, but stays open, like a stalled proxy tunnel.
@@ -273,6 +261,7 @@ type lostLanes struct {
 	*Gateway
 	installation uuid.UUID
 	current      [len(laneLimits)]atomic.Pointer[atomic.Bool]
+	stopWorker   context.CancelFunc
 	ended        chan error
 }
 
@@ -304,8 +293,9 @@ func startLanes(t *testing.T, installation uuid.UUID, self *identity, route *mem
 		Server:   "passthrough:///gateway",
 		ServerID: enrollment.GatewayID(ca.domain),
 		Identity: self,
-		Runtime:  echoRuntime{},
+		Status:   healthy,
 	}
+	runtimepb.RegisterAgentFilesServer(c, echoFiles{})
 	conns := make([]*connection, len(laneLimits))
 	for kind := range conns {
 		c.dialer = func(ctx context.Context, _ string) (net.Conn, error) {
@@ -319,8 +309,10 @@ func startLanes(t *testing.T, installation uuid.UUID, self *identity, route *mem
 			t.Fatal(err)
 		}
 	}
+	worker, stopWorker := context.WithCancel(ctx)
+	l.stopWorker = stopWorker
 	running.Go(func() {
-		next, err := c.session(ctx, uuid.New(), conns)
+		next, err := c.session(worker, uuid.New(), conns)
 		closeAll(next)
 		l.ended <- err
 	})
@@ -347,6 +339,56 @@ func (l *lostLanes) transfer(t *testing.T, pause time.Duration) error {
 		time.Sleep(pause)
 	}
 	return nil
+}
+
+func (l *lostLanes) beginTransfer(t *testing.T) runtimepb.AgentFiles_TransferClient {
+	t.Helper()
+	stream, err := runtimepb.NewAgentFilesClient(l.Conn(l.installation)).Transfer(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := &runtimepb.AgentFileInput{Kind: &runtimepb.AgentFileInput_Data{Data: []byte("part")}}
+	if err := stream.Send(part); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stream.Recv(); err != nil {
+		t.Fatal(err)
+	}
+	return stream
+}
+
+func TestShutdownDrainsActiveTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := startLostLanes(t)
+		stream := l.beginTransfer(t)
+		l.stopWorker()
+		time.Sleep(time.Second)
+		if err := stream.CloseSend(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := stream.Recv(); !errors.Is(err, io.EOF) {
+			t.Fatalf("shutdown interrupted the transfer: %v", err)
+		}
+		<-l.ended
+	})
+}
+
+func TestShutdownCancelsStalledTransfer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := startLostLanes(t)
+		stream := l.beginTransfer(t)
+		start := time.Now()
+		l.stopWorker()
+		<-l.ended
+		if elapsed := time.Since(start); elapsed != 10*time.Second {
+			t.Errorf("stalled transfer kept worker alive for %s", elapsed)
+		}
+		_, err := stream.Recv()
+		code := status.Code(err)
+		if (code != codes.Unavailable && code != codes.Canceled) || Undelivered(err) {
+			t.Errorf("expected an unresolved transfer, got %v", err)
+		}
+	})
 }
 
 func TestLostBulkConnectionIsReplaced(t *testing.T) {
@@ -445,14 +487,10 @@ func (l *reportLink) Report(ctx context.Context, _ *linkpb.ReportRequest, _ ...g
 	return nil, status.FromContextError(ctx.Err()).Err()
 }
 
-type idleRuntime struct{ grpc.ClientConnInterface }
-
-func (idleRuntime) Invoke(context.Context, string, any, any, ...grpc.CallOption) error { return nil }
-
 func TestUnansweredReportsEndTheSession(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		link := &reportLink{until: time.Now().Add(10 * time.Minute)}
-		worker := &workerSession{ctx: t.Context(), connector: &Connector{Runtime: idleRuntime{}}}
+		worker := &workerSession{ctx: t.Context(), connector: &Connector{Status: healthy}}
 		worker.lanes[linkpb.Lane_LANE_CONTROL].client = link
 		err := worker.report()
 		silent := time.Since(link.until)
@@ -470,7 +508,7 @@ func TestConnectorRejectsChangedContractBeforeDispatch(t *testing.T) {
 		t.Fatal("missing readiness contract")
 	}
 	for _, contract := range []uint32{operation.Contract - 1, operation.Contract + 1} {
-		_, err := c.forward(t.Context(), &linkpb.Call{Method: method, Contract: contract})
+		err := c.dispatch(nil, &linkpb.Call{Method: method, Contract: contract})
 		if whyUndelivered(err) != incompatible || status.Code(err) != codes.FailedPrecondition {
 			t.Errorf("contract %d returned %v", contract, err)
 		}

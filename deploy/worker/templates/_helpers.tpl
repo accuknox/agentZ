@@ -25,8 +25,8 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
-{{- define "worker.connectorName" -}}
-{{- printf "%s-connector" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- define "worker.name" -}}
+{{- printf "%s-worker" .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- /* The manager sends telemetry to this name unless told otherwise. */ -}}

@@ -13,9 +13,6 @@ import (
 )
 
 const (
-	// observations is the runtime service that the observer serves.
-	observations = "Observations"
-
 	observeTimeout = 30 * time.Second
 	// observeLimit is how many clusters a replica stores reports for at once.
 	observeLimit = 4
@@ -73,7 +70,7 @@ func (s *workerSession) observing() error {
 func (s *workerSession) relayObservations() (progressed bool, err error) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
-	local, err := pb.NewObservationReportsClient(s.connector.Observer).Drain(ctx)
+	local, err := s.connector.Observer.Drain(ctx)
 	if err != nil {
 		return false, err
 	}

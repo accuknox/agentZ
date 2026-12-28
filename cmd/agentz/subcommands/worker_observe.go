@@ -22,7 +22,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/observer"
-	workerruntime "github.com/accuknox/agentz/internal/runtime"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -47,7 +46,7 @@ var workerObserveCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:  "addr",
-			Usage: "Listen address for the connector and runtime",
+			Usage: "Listen address for the worker",
 			Value: ":8092",
 		},
 		&cli.StringFlag{
@@ -58,10 +57,10 @@ var workerObserveCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:  "caller-audience",
-			Usage: "Audience required on callers' tokens",
-			Value: "agentz-runtime",
+			Usage: "Audience required on the worker token",
+			Value: "agentz-observer",
 		},
-		&cli.StringSliceFlag{
+		&cli.StringFlag{
 			Name:     "caller-service-account",
 			Usage:    "ServiceAccount in the release namespace that may call",
 			Required: true,
@@ -129,16 +128,13 @@ var workerObserveCmd = &cli.Command{
 		}
 
 		namespace := c.String("namespace")
-		var callers []string
-		for _, name := range c.StringSlice("caller-service-account") {
-			callers = append(callers, "system:serviceaccount:"+namespace+":"+name)
-		}
-		server := grpc.NewServer(workerruntime.AdmitCallers(kube, c.String("caller-audience"), callers...)...)
+		caller := "system:serviceaccount:" + namespace + ":" + c.String("caller-service-account")
+		server := grpc.NewServer(observer.AdmitWorker(kube, c.String("caller-audience"), caller)...)
 		healthpb.RegisterHealthServer(server, health.NewServer())
 		var listen net.ListenConfig
 		listener, err := listen.Listen(ctx, "tcp", c.String("addr"))
 		if err != nil {
-			return fmt.Errorf("listen for the connector: %w", err)
+			return fmt.Errorf("listen for the worker: %w", err)
 		}
 		err = observer.ServeWorker(ctx, observer.WorkerConfig{
 			Config: observer.Config{

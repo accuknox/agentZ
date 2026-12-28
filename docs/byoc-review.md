@@ -57,8 +57,8 @@ bun hack/opencode/restart.mjs
       after handoff, and how [Stop](../internal/gateway/conversation_stop.go) fences a late result.
 - [ ] Inspect the [manager role](../deploy/kustomize/rbac/role.yaml) against the rendered manager
       permissions in both charts. The worker needs EndpointSlice reads for its local checks. Review
-      the connector, runtime, observer and optional updater service accounts separately. Check that
-      a native agent cannot mount the identity volume, workload socket or provider secrets.
+      the worker, observer and optional updater service accounts separately. Check that a native
+      agent cannot mount the identity volume, workload socket or provider secrets.
 
 ## Exercise the release
 

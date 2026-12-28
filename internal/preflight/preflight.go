@@ -132,8 +132,6 @@ type Monitoring struct {
 
 // Installed names the AgentZ resources of this release.
 type Installed struct {
-	// Deployments run local work. The connector is absent because local work
-	// continues without it.
 	Deployments []string `json:"deployments"`
 	SecretStore string   `json:"secretStore"`
 }

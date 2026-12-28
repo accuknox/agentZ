@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -13,12 +12,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/accuknox/agentz/internal/compute"
-	"github.com/accuknox/agentz/internal/gateway"
-	"github.com/accuknox/agentz/internal/skill"
-	"github.com/accuknox/agentz/internal/workflow/results"
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	"github.com/urfave/cli/v3"
 	"golang.org/x/sync/errgroup"
 	appsv1 "k8s.io/api/apps/v1"
@@ -33,26 +29,32 @@ import (
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	visibility "sigs.k8s.io/kueue/client-go/clientset/versioned/typed/visibility/v1beta2"
 
+	"github.com/accuknox/agentz/internal/compute"
+	"github.com/accuknox/agentz/internal/enrollment"
+	"github.com/accuknox/agentz/internal/gateway"
 	"github.com/accuknox/agentz/internal/link"
 	"github.com/accuknox/agentz/internal/link/linkpb"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/observer"
 	"github.com/accuknox/agentz/internal/openbao"
 	workerruntime "github.com/accuknox/agentz/internal/runtime"
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
+	"github.com/accuknox/agentz/internal/skill"
+	"github.com/accuknox/agentz/internal/workflow/results"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-var workerServeCmd = &cli.Command{
-	Name:  "serve",
-	Usage: "Serve the operations AgentZ runs in this cluster",
+var workerRunCmd = &cli.Command{
+	Name:  "run",
+	Usage: "Connect to AgentZ and run operations in this cluster",
 	Flags: []cli.Flag{
 		&cli.StringFlag{
 			Name:  "delegation-namespace",
 			Usage: "Namespace of the private delegations gateway",
 		},
 		&cli.StringFlag{
-			Name:  "runtime-service-account",
-			Usage: "Runtime ServiceAccount in the release namespace",
+			Name:  "service-account",
+			Usage: "Worker ServiceAccount in the release namespace",
 		},
 		&cli.StringFlag{
 			Name:  "inference-secret-store-name",
@@ -93,25 +95,29 @@ var workerServeCmd = &cli.Command{
 			Usage: "Object store endpoint that browsers can reach. Setting it sends step file downloads there with short-lived URLs instead of through AgentZ",
 		},
 		&cli.StringFlag{
-			Name:  "addr",
-			Usage: "Listen address",
-			Value: ":8090",
-		},
-		&cli.StringFlag{
 			Name:     "namespace",
 			Usage:    "Namespace of the AgentZ release",
 			Required: true,
 			Sources:  cli.EnvVars("POD_NAMESPACE"),
 		},
 		&cli.StringFlag{
-			Name:  "caller-audience",
-			Usage: "Audience required on the connector's token",
-			Value: "agentz-runtime",
+			Name:  "connection-file",
+			Usage: "Connection settings written by worker enroll",
+			Value: "/run/agentz/enrollment/connection.json",
 		},
 		&cli.StringFlag{
-			Name:     "caller-service-account",
-			Usage:    "Connector ServiceAccount in the release namespace",
+			Name:  "spiffe-workload-api",
+			Usage: "SPIFFE Workload API address",
+			Value: "unix:///run/spire/sockets/agent.sock",
+		},
+		&cli.StringFlag{
+			Name:     "worker-version",
+			Usage:    "Installed AgentZ worker release, shown to administrators",
 			Required: true,
+		},
+		&cli.StringFlag{
+			Name:  "gateway-proxy",
+			Usage: "HTTP CONNECT proxy host and port for the AgentZ link",
 		},
 		&cli.StringFlag{
 			Name:     "observer-addr",
@@ -160,8 +166,12 @@ var workerServeCmd = &cli.Command{
 	Action: func(ctx context.Context, c *cli.Command) error {
 		ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		connection, err := enrollment.ReadConnection(c.String("connection-file"))
+		if err != nil {
+			return err
+		}
 		scheme := runtime.NewScheme()
-		err := errors.Join(
+		err = errors.Join(
 			gateway.AddDelegationTypes(scheme), clientgoscheme.AddToScheme(scheme), agentzv1alpha1.AddToScheme(scheme),
 			kueue.AddToScheme(scheme), wfv1.AddToScheme(scheme),
 		)
@@ -221,11 +231,12 @@ var workerServeCmd = &cli.Command{
 		if err != nil {
 			return err
 		}
-		if err := local.GetCache().IndexField(ctx, &agentzv1alpha1.StepRun{}, workerruntime.ActiveChatIndex, workerruntime.ActiveStepChats); err != nil {
+		err = local.GetCache().IndexField(ctx, &agentzv1alpha1.StepRun{}, workerruntime.ActiveChatIndex, workerruntime.ActiveStepChats)
+		if err != nil {
 			return err
 		}
 		group, ctx := errgroup.WithContext(ctx)
-		authoring := link.NewAuthoring(ctx)
+		authoring := link.NewAuthoring()
 		handler, err := gateway.NewWorkerHandler(ctx, gateway.WorkerConfig{
 			Authoring:  authoring,
 			StepRuns:   local.GetCache(),
@@ -258,15 +269,24 @@ var workerServeCmd = &cli.Command{
 		if err != nil {
 			return err
 		}
-		observer, err := workerruntime.Dial(c.String("observer-addr"), c.String("observer-token-file"))
+		reports, err := observer.Dial(c.String("observer-addr"), c.String("observer-token-file"))
 		if err != nil {
 			return fmt.Errorf("create worker observer client: %w", err)
 		}
-		defer observer.Close()
-		server := workerruntime.NewServer(ctx, workerruntime.Config{
-			Observations: runtimepb.NewObservationsClient(observer),
+		defer reports.Close()
+		connector := &link.Connector{
+			Server:     connection.GatewayAddress,
+			ServerID:   connection.GatewayID,
+			ClusterUID: connection.ClusterUID,
+			Version:    c.String("worker-version"),
+			Proxy:      c.String("gateway-proxy"),
+			Authoring:  authoring,
+			Observer:   linkpb.NewObservationReportsClient(reports),
+		}
+		connector.Status = workerruntime.Register(ctx, connector, workerruntime.Config{
+			Observations: runtimepb.NewObservationsClient(reports),
 			Delegations: gateway.NewWorkerDelegations(
-				ctx, direct, namespace, c.String("runtime-service-account"), c.String("delegation-namespace"),
+				ctx, direct, namespace, c.String("service-account"), c.String("delegation-namespace"),
 				c.String("inference-secret-store-name"),
 			),
 			Compute:         metrics,
@@ -291,17 +311,8 @@ var workerServeCmd = &cli.Command{
 				ProtectedAddrs:      protected,
 			},
 			Namespace: namespace,
-			Audience:  c.String("caller-audience"),
 			Updates:   c.Bool("automatic-updates"),
-			Caller:    "system:serviceaccount:" + namespace + ":" + c.String("caller-service-account"),
 		})
-
-		linkpb.RegisterAuthoringServer(server, authoring)
-		var listen net.ListenConfig
-		listener, err := listen.Listen(ctx, "tcp", c.String("addr"))
-		if err != nil {
-			return fmt.Errorf("listen for the connector: %w", err)
-		}
 		group.Go(func() error { return workflowResults.Monitor(ctx) })
 		group.Go(func() error { return local.Start(ctx) })
 		tools := &http.Server{
@@ -319,13 +330,22 @@ var workerServeCmd = &cli.Command{
 			return nil
 		})
 		group.Go(func() error {
-			slog.InfoContext(ctx, "serving cluster operations", slog.String("addr", listener.Addr().String()))
-			return server.Serve(listener)
+			// Local tools stay available while SPIRE waits for the control plane.
+			identity, err := workloadapi.NewX509Source(ctx, workloadapi.WithClientOptions(workloadapi.WithAddr(c.String("spiffe-workload-api"))))
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return err
+			}
+			defer identity.Close()
+			connector.Identity = identity
+			connector.Run(ctx)
+			return nil
 		})
 		group.Go(func() error {
 			<-ctx.Done()
 			_ = tools.Close()
-			workerruntime.Drain(server)
 			return nil
 		})
 		return group.Wait()

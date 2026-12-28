@@ -122,11 +122,9 @@ spec:
       toPorts:
         - ports: [{port: "4318", protocol: TCP}]
     - fromEndpoints:
-        {{- range $caller := list "connector" "runtime" }}
         - matchLabels:
-            app.kubernetes.io/name: {{ $caller }}
-            app.kubernetes.io/instance: {{ $.Release.Name }}
-        {{- end }}
+            app.kubernetes.io/name: worker
+            app.kubernetes.io/instance: {{ .Release.Name }}
       toPorts:
         - ports: [{port: "8092", protocol: TCP}]
     - fromEntities: [host]
@@ -182,7 +180,6 @@ spec:
             - observe
             - --capacity={{ .Values.observer.volume.size }}
             - --retention={{ .Values.observer.retention }}
-            - --caller-service-account={{ include "worker.connectorName" . }}
             - --caller-service-account={{ include "worker.runtimeName" . }}
             - --otlp-app-grpc-addr=:4318
             {{- with .Values.preflight.monitoring.kubeArmorRelay }}

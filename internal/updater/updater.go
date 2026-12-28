@@ -282,8 +282,6 @@ func (u *Updater) upgrade(ctx context.Context, chart *chartv2.Chart, revision in
 	upgrade.Namespace = u.Namespace
 	upgrade.ResetThenReuseValues = true
 	upgrade.MaxHistory = maxHistory
-	// The connector is ready only while AgentZ is reachable, so rollout waits
-	// for the rest.
 	upgrade.WaitStrategy = kube.HookOnlyStrategy
 	upgrade.Timeout = u.RolloutTimeout
 	upgrade.Labels = map[string]string{attemptLabel: u.attempt(revision + 1)}
@@ -450,7 +448,7 @@ func (u *Updater) rollout(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("list worker Deployments: %w", err)
 	}
 	for _, dep := range deployments.Items {
-		if dep.Labels["app.kubernetes.io/name"] == "connector" || dep.Spec.Replicas == nil {
+		if dep.Spec.Replicas == nil {
 			continue
 		}
 		want, status := *dep.Spec.Replicas, dep.Status

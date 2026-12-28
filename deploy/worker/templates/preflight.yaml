@@ -37,7 +37,7 @@
   "monitoring" .Values.preflight.monitoring
 }}
 {{- if $manager.enabled }}
-{{- $_ := set $config "installed" (dict "deployments" (list (include "manager.fullname" .Subcharts.manager) (include "worker.runtimeName" .) (include "worker.observerName" .)) "secretStore" $store) }}
+{{- $_ := set $config "installed" (dict "deployments" (list (include "manager.fullname" .Subcharts.manager) (include "worker.name" .) (include "worker.observerName" .)) "secretStore" $store) }}
 {{- end }}
 apiVersion: v1
 kind: Namespace

@@ -3,12 +3,6 @@ syntax = "proto3";
 package agentz.link.v1;
 option go_package = "github.com/accuknox/agentz/internal/link/linkpb";
 
-// The connector offers one call to its runtime. The runtime never has
-// access to the connector's identity or to a control plane address.
-service Authoring {
-  rpc Take(stream AuthorReply) returns (stream AuthorRequest);
-}
-
 enum Operation {
   OPERATION_UNSPECIFIED = 0;
   LIST_DASHBOARDS = 1;

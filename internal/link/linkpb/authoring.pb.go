@@ -7,11 +7,12 @@
 package linkpb
 
 import (
-	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
-	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 	reflect "reflect"
 	sync "sync"
 	unsafe "unsafe"
+
+	protoreflect "google.golang.org/protobuf/reflect/protoreflect"
+	protoimpl "google.golang.org/protobuf/runtime/protoimpl"
 )
 
 const (
@@ -461,9 +462,7 @@ const file_internal_link_linkpb_authoring_proto_rawDesc = "" +
 	"\x12\x13\n" +
 	"\x0fCREATE_SCHEDULE\x10\v\x12\x13\n" +
 	"\x0fUPDATE_SCHEDULE\x10\f\x12\x13\n" +
-	"\x0fDELETE_SCHEDULE\x10\r2S\n" +
-	"\tAuthoring\x12F\n" +
-	"\x04Take\x12\x1b.agentz.link.v1.AuthorReply\x1a\x1d.agentz.link.v1.AuthorRequest(\x010\x01B1Z/github.com/accuknox/agentz/internal/link/linkpbb\x06proto3"
+	"\x0fDELETE_SCHEDULE\x10\rB1Z/github.com/accuknox/agentz/internal/link/linkpbb\x06proto3"
 
 var (
 	file_internal_link_linkpb_authoring_proto_rawDescOnce sync.Once
@@ -488,10 +487,8 @@ var file_internal_link_linkpb_authoring_proto_goTypes = []any{
 var file_internal_link_linkpb_authoring_proto_depIdxs = []int32{
 	0, // 0: agentz.link.v1.AuthorCall.operation:type_name -> agentz.link.v1.Operation
 	1, // 1: agentz.link.v1.AuthorRequest.call:type_name -> agentz.link.v1.AuthorCall
-	3, // 2: agentz.link.v1.Authoring.Take:input_type -> agentz.link.v1.AuthorReply
-	2, // 3: agentz.link.v1.Authoring.Take:output_type -> agentz.link.v1.AuthorRequest
-	3, // [3:4] is the sub-list for method output_type
-	2, // [2:3] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for method output_type
+	2, // [2:2] is the sub-list for method input_type
 	2, // [2:2] is the sub-list for extension type_name
 	2, // [2:2] is the sub-list for extension extendee
 	0, // [0:2] is the sub-list for field type_name
@@ -510,7 +507,7 @@ func file_internal_link_linkpb_authoring_proto_init() {
 			NumEnums:      1,
 			NumMessages:   3,
 			NumExtensions: 0,
-			NumServices:   1,
+			NumServices:   0,
 		},
 		GoTypes:           file_internal_link_linkpb_authoring_proto_goTypes,
 		DependencyIndexes: file_internal_link_linkpb_authoring_proto_depIdxs,

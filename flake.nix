@@ -418,6 +418,7 @@
               yaml-language-server
               helm-ls
               opencode
+              spire
             ]);
           };
         });

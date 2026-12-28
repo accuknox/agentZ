@@ -9,7 +9,6 @@ import (
 	"math"
 	"math/rand/v2"
 	"net"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,12 +21,9 @@ import (
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/connectivity"
-	"google.golang.org/grpc/encoding"
 	"google.golang.org/grpc/keepalive"
-	"google.golang.org/grpc/mem"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/accuknox/agentz/internal/link/linkpb"
 	"github.com/accuknox/agentz/internal/runtime/runtimepb"
@@ -48,8 +44,7 @@ var reconnectBackoff = backoff.Config{
 	MaxDelay:   15 * time.Second,
 }
 
-// Connector keeps a worker connected to the control plane. It forwards the
-// runtime operations it was compiled with and holds no authority of its own.
+// Connector serves registered operations over an outbound control plane session.
 type Connector struct {
 	// Server is the host and port of the control plane.
 	Server     string
@@ -57,17 +52,15 @@ type Connector struct {
 	Identity   Identity
 	ClusterUID uuid.UUID
 	Version    string
-	Runtime    grpc.ClientConnInterface
-	// Observer serves captured detail and the reports that index it.
-	Observer grpc.ClientConnInterface
+	Proxy      string
+	Status     func(context.Context) *runtimepb.Status
+	Authoring  *Authoring
+	Observer   linkpb.ObservationReportsClient
 
+	handlers map[string]func(grpc.ServerStream) error
 	// dialer replaces the network in tests, including any proxy.
-	dialer    func(context.Context, string) (net.Conn, error)
-	connected atomic.Bool
+	dialer func(context.Context, string) (net.Conn, error)
 }
-
-// Connected reports whether a session has been accepted and is still open.
-func (c *Connector) Connected() bool { return c.connected.Load() }
 
 // Run keeps one session open until ctx ends.
 func (c *Connector) Run(ctx context.Context) {
@@ -146,7 +139,7 @@ func (c *Connector) dial() (*connection, error) {
 		},
 	}))
 	server, options := c.Server, []grpc.DialOption{grpc.WithContextDialer(c.dialer)}
-	if proxy := proxyFor(c.Server); proxy != "" && c.dialer == nil {
+	if proxy := c.Proxy; proxy != "" {
 		// gRPC resolves and connects to the proxy, which resolves the gateway.
 		server = "dns:///" + proxy
 		options = []grpc.DialOption{grpc.WithContextDialer(connectThrough(c.Server)), grpc.WithAuthority(c.Server)}
@@ -154,6 +147,7 @@ func (c *Connector) dial() (*connection, error) {
 	var err error
 	conn.ClientConn, err = grpc.NewClient(server, append(options,
 		grpc.WithTransportCredentials(creds),
+		grpc.WithNoProxy(),
 		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(maxFrame)),
 		grpc.WithConnectParams(grpc.ConnectParams{
 			Backoff:           reconnectBackoff,
@@ -224,7 +218,7 @@ func (c *Connector) prepare(ctx context.Context, limit time.Duration) []*connect
 		return conns
 	}
 	// A check that ran out of time says nothing about the runtime.
-	if current := c.check(ctx, nil); ctx.Err() == nil && len(current.Features) > 0 {
+	if current := c.check(ctx); ctx.Err() == nil && len(current.Features) > 0 {
 		// The old session may still report newer capacity before it closes.
 		current.Capacity = nil
 		interactive.status = current
@@ -234,7 +228,7 @@ func (c *Connector) prepare(ctx context.Context, limit time.Duration) []*connect
 
 // session serves one generation. It closes the connections it is given and
 // dials the missing ones. With errRenewing it returns the next session's.
-func (c *Connector) session(ctx context.Context, id uuid.UUID, prepared []*connection) ([]*connection, error) {
+func (c *Connector) session(parent context.Context, id uuid.UUID, prepared []*connection) ([]*connection, error) {
 	conns := make([]*connection, len(laneLimits))
 	copy(conns, prepared)
 	defer closeAll(conns)
@@ -242,9 +236,19 @@ func (c *Connector) session(ctx context.Context, id uuid.UUID, prepared []*conne
 		return nil, err
 	}
 
-	group, ctx := errgroup.WithContext(ctx)
+	group, ctx := errgroup.WithContext(context.WithoutCancel(parent))
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
+	s := &workerSession{connector: c, ctx: ctx, group: group}
+	// Keep the link alive for admitted calls during process shutdown. A lost
+	// session still cancels every call immediately.
+	stopDrain := context.AfterFunc(parent, func() {
+		s.close()
+		defer time.AfterFunc(10*time.Second, func() { cancel(parent.Err()) }).Stop()
+		s.active.Wait()
+		cancel(parent.Err())
+	})
+	defer stopDrain()
 	opening := time.AfterFunc(handshakeTimeout, func() {
 		cancel(status.Error(codes.DeadlineExceeded, "The control plane did not accept the session in time"))
 	})
@@ -288,13 +292,7 @@ func (c *Connector) session(ctx context.Context, id uuid.UUID, prepared []*conne
 	// while the current certificate can still be exchanged for a newer one.
 	life := sessionLife(conns[linkpb.Lane_LANE_INTERACTIVE], conns[linkpb.Lane_LANE_CONTROL])
 
-	s := &workerSession{
-		connector:  c,
-		generation: welcome.Generation,
-		control:    control,
-		ctx:        ctx,
-		group:      group,
-	}
+	s.generation, s.control = welcome.Generation, control
 	// A replacement takes one round trip to arrive. Keep half of each
 	// latency-sensitive lane ready while the other half handles calls.
 	for kind, conn := range conns {
@@ -304,16 +302,15 @@ func (c *Connector) session(ctx context.Context, id uuid.UUID, prepared []*conne
 		}
 	}
 	slog.InfoContext(ctx, "connected to the control plane", slog.Int64("generation", s.generation))
-	c.connected.Store(true)
-	defer c.connected.Store(false)
-
 	s.demand(linkpb.Lane_LANE_INTERACTIVE, 0)
 	s.demand(linkpb.Lane_LANE_CONTROL, 0)
 	group.Go(s.beat)
 	group.Go(s.listen)
 	group.Go(s.report)
-	for range authorSlots {
-		group.Go(s.authoring)
+	if c.Authoring != nil {
+		for range authorSlots {
+			group.Go(s.authoring)
+		}
 	}
 	if c.Observer != nil {
 		group.Go(s.observing)
@@ -368,6 +365,7 @@ type workerSession struct {
 
 	mu     sync.Mutex
 	closed bool
+	active sync.WaitGroup
 	lanes  [len(laneLimits)]workerLane
 }
 
@@ -444,12 +442,16 @@ func (s *workerSession) fill(kind linkpb.Lane) {
 }
 
 // admit reports whether a command that arrived on an idle exchange may run.
-func (s *workerSession) admit(kind linkpb.Lane) bool {
+func (s *workerSession) admit(kind linkpb.Lane, call *linkpb.Call) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lanes[kind].idle--
 	s.fill(kind)
-	return !s.closed
+	if s.closed || call == nil {
+		return false
+	}
+	s.active.Add(1)
+	return true
 }
 
 func (s *workerSession) exchange(kind linkpb.Lane) error {
@@ -489,85 +491,14 @@ func (s *workerSession) exchange(kind linkpb.Lane) error {
 	}
 	// A caller can release a taken exchange before sending its command.
 	// Clean EOF consumes that offer without ending the session.
-	if !s.admit(kind) || errors.Is(err, io.EOF) {
+	call := first.GetCall()
+	if !s.admit(kind, call) {
 		return nil
 	}
+	defer s.active.Done()
 	x := &exchange{frames: stream, release: cancel}
-	s.connector.serve(ctx, x, first.GetCall())
+	s.connector.serve(ctx, x, call)
 	return nil
-}
-
-// serve forwards one call to the runtime and returns its outcome.
-func (c *Connector) serve(ctx context.Context, x *exchange, call *linkpb.Call) {
-	callCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	if call.GetTimeout() != nil {
-		callCtx, cancel = context.WithTimeout(callCtx, call.Timeout.AsDuration())
-		defer cancel()
-	}
-	upstream, err := c.forward(callCtx, call)
-	received := make(chan struct{})
-	go func() {
-		defer close(received)
-		// The control plane ends the stream to cancel the call.
-		defer cancel()
-		for {
-			frame, err := x.Recv()
-			if err != nil {
-				return
-			}
-			if upstream == nil {
-				continue
-			}
-			switch kind := frame.Kind.(type) {
-			case *linkpb.Frame_Message:
-				stalled := time.AfterFunc(stallLimit, cancel)
-				// The response side reports why a send failed.
-				_ = upstream.SendMsg(rawMessage(kind.Message))
-				stalled.Stop()
-			case *linkpb.Frame_HalfClose:
-				_ = upstream.CloseSend()
-			}
-		}
-	}()
-	for err == nil {
-		var message rawMessage
-		if err = upstream.RecvMsg(&message); err != nil {
-			break
-		}
-		if x.send(&linkpb.Frame{Kind: &linkpb.Frame_Message{Message: message}}) != nil {
-			return
-		}
-	}
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-	if x.send(endFrame(err)) != nil {
-		return
-	}
-	// Leaving first would reset the stream and could drop the end frame.
-	defer time.AfterFunc(stallLimit, x.release).Stop()
-	<-received
-}
-
-func (c *Connector) forward(ctx context.Context, call *linkpb.Call) (grpc.ClientStream, error) {
-	method := call.GetMethod()
-	operation, ok := runtimepb.Lookup(method)
-	if !ok {
-		return nil, undelivered(codes.FailedPrecondition, incompatible, upgradeGuidance("this feature", true))
-	}
-	if operation.Contract != call.Contract {
-		return nil, undelivered(
-			codes.FailedPrecondition, incompatible,
-			upgradeGuidance(runtimepb.Label(operation.Service), operation.Contract < call.Contract),
-		)
-	}
-	target := c.Runtime
-	if operation.Service == observations && c.Observer != nil {
-		target = c.Observer
-	}
-	desc := &grpc.StreamDesc{ServerStreams: true, ClientStreams: true}
-	return target.NewStream(ctx, desc, method, grpc.ForceCodecV2(rawCodec{}), grpc.MaxCallRecvMsgSize(MaxMessage))
 }
 
 // report sends the runtime's status when it changes, and often enough to keep
@@ -578,7 +509,7 @@ func (s *workerSession) report() error {
 	answered := time.Now()
 	// The status in a Hello takes sequence 1.
 	for sequence := int64(2); ; {
-		current := s.connector.check(s.ctx, sent)
+		current := s.connector.check(s.ctx)
 		wait := checkInterval
 		if time.Since(sentAt) >= reportMaxAge || !sameStatus(current, sent) {
 			ctx, cancel := context.WithTimeout(s.ctx, handshakeTimeout)
@@ -611,32 +542,10 @@ func (s *workerSession) report() error {
 	}
 }
 
-// check asks the runtime for its status. An unreachable runtime keeps the
-// features it last reported, since a restart does not change its contracts.
-func (c *Connector) check(ctx context.Context, last *runtimepb.Status) *runtimepb.Status {
+func (c *Connector) check(ctx context.Context) *runtimepb.Status {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	current, err := runtimepb.NewReadinessClient(c.Runtime).Check(ctx, &runtimepb.CheckRequest{})
-	if err == nil {
-		// The connector and runtime can roll out at different times.
-		contracts := runtimepb.Contracts()
-		current.Features = slices.DeleteFunc(current.Features, func(f *runtimepb.Feature) bool {
-			return contracts[f.Name] != f.Contract
-		})
-		if c.Observer != nil {
-			current.Features = append(current.Features, &runtimepb.Feature{Name: observations, Contract: contracts[observations]})
-		}
-		return current
-	}
-	slog.WarnContext(ctx, "check worker runtime", slog.Any("err", err))
-	return &runtimepb.Status{
-		Checks: []*runtimepb.Check{{
-			Name:    "runtime",
-			Message: "The worker runtime is not responding. Ask the cluster's administrator to check the installation.",
-		}},
-		Features:   last.GetFeatures(),
-		ObservedAt: timestamppb.Now(),
-	}
+	return c.Status(ctx)
 }
 
 func sameStatus(a, b *runtimepb.Status) bool {
@@ -652,24 +561,3 @@ func sameStatus(a, b *runtimepb.Status) bool {
 	}
 	return proto.Equal(a, b)
 }
-
-// rawMessage is an encoded protobuf message that the connector does not read.
-type rawMessage []byte
-
-type rawCodec struct{}
-
-// Marshal passes an encoded message through.
-func (rawCodec) Marshal(v any) (mem.BufferSlice, error) {
-	return mem.BufferSlice{mem.SliceBuffer(v.(rawMessage))}, nil
-}
-
-// Unmarshal copies an encoded message out of the transport's buffers.
-func (rawCodec) Unmarshal(data mem.BufferSlice, v any) error {
-	*v.(*rawMessage) = data.Materialize()
-	return nil
-}
-
-// Name keeps the content type of an ordinary protobuf call.
-func (rawCodec) Name() string { return "proto" }
-
-var _ encoding.CodecV2 = rawCodec{}

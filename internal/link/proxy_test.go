@@ -93,29 +93,3 @@ func TestProxyFailureClosesTheConnection(t *testing.T) {
 		})
 	}
 }
-
-type proxyChoice struct{ https, no, server, want string }
-
-func TestProxyFor(t *testing.T) {
-	cases := map[string]proxyChoice{
-		"none": {server: "gateway.test:443"},
-		"proxy": {
-			https:  "http://proxy.test:3128",
-			server: "gateway.test:443",
-			want:   "proxy.test:3128",
-		},
-		"excluded": {https: "http://proxy.test:3128", no: ".test", server: "gateway.test:443"},
-		"loopback": {https: "http://proxy.test:3128", server: "127.0.0.1:443"},
-		"password": {https: "http://user:private@proxy.test:3128", server: "gateway.test:443"},
-		"TLS":      {https: "https://proxy.test:3128", server: "gateway.test:443"},
-	}
-	for name, tt := range cases {
-		t.Run(name, func(t *testing.T) {
-			t.Setenv("HTTPS_PROXY", tt.https)
-			t.Setenv("NO_PROXY", tt.no)
-			if got := proxyFor(tt.server); got != tt.want {
-				t.Errorf("the proxy is %q, want %q", got, tt.want)
-			}
-		})
-	}
-}

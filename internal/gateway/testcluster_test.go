@@ -3,8 +3,6 @@ package gateway
 import (
 	"context"
 	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -12,14 +10,13 @@ import (
 	baoapi "github.com/openbao/openbao/api/v2"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
-	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	kruntime "k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -133,26 +130,13 @@ func newTestClusterWithConfig(t *testing.T, organizationID string, installation 
 			},
 		},
 	})...).Build()
-	reviews := kubefake.NewClientset()
-	reviews.PrependReactor("create", "tokenreviews", func(k8stesting.Action) (bool, kruntime.Object, error) {
-		return true, &authenticationv1.TokenReview{
-			Status: authenticationv1.TokenReviewStatus{
-				Authenticated: true,
-				Audiences:     []string{"runtime"},
-				User:          authenticationv1.UserInfo{Username: "connector"},
-			},
-		}, nil
-	})
-	cfg.Client, cfg.APIReader, cfg.Kube, cfg.Audience, cfg.Caller = kube, kube, reviews, "runtime", "connector"
-	server := workerruntime.NewServer(t.Context(), cfg)
+	cfg.Client, cfg.APIReader, cfg.Kube = kube, kube, kubefake.NewClientset()
+	server := grpc.NewServer()
+	workerruntime.Register(t.Context(), server, cfg)
 	listener := bufconn.Listen(1 << 20)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte("token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	conn, err := workerruntime.Dial("passthrough:///runtime", token,
+	conn, err := grpc.NewClient("passthrough:///runtime", grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
 	if err != nil {
 		t.Fatal(err)

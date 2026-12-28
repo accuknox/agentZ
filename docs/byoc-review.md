@@ -65,6 +65,10 @@ bun hack/opencode/restart.mjs
 - [ ] **Registration**. Follow the [worker installation guide](self-hosting-guide/worker.md).
       Compare the encryption key before approval. Try the invitation again. Only the intended
       installation joins. A used invitation cannot enroll a second worker.
+- [ ] **SPIRE rotation**. On a disposable control plane, compare the SPIRE X.509 bundle with the
+      public certificate in `spire-server-ca-keys`. Use `spire-server localauthority x509 prepare`
+      and `activate` to rotate the intermediate. Confirm the root stays the same, the existing
+      worker reconnects, and a second worker enrolls under the new intermediate.
 - [ ] **Placement**. Run the [canary](self-hosting-guide/worker.md#run-a-canary). Try to place a
       Coding workspace on the worker. Disable the Tenant flag after setup. Coding stays Hosted. New
       cluster setup disappears. Existing management and cleanup still work.

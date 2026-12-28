@@ -1,0 +1,42 @@
+global:
+  spire:
+    clusterName: agentz
+    caSubject:
+      country: ZZ
+      organization: AgentZ
+      commonName: AgentZ BYOC CA
+spire-server:
+  # Must not be older than the SPIRE Agent in customer clusters.
+  image:
+    tag: 1.17.0
+  upstreamAuthority:
+    certManager:
+      enabled: true
+      ca:
+        create: true
+        duration: 87600h
+        privateKey:
+          # Renew the root certificate without changing the key workers trust.
+          rotationPolicy: Never
+  caTTL: 504h
+  # An agent whose identity expires while offline needs a new invitation.
+  agentTTL: 72h
+  defaultX509SvidTTL: 1h
+  nodeAttestor:
+    joinToken:
+      enabled: true
+  dataStore:
+    sql:
+      databaseType: postgres
+      host: agentz-rw.cnpg-system.svc.cluster.local
+      options:
+        - sslmode: require
+      externalSecret:
+        enabled: true
+        name: spire-db
+        key: password
+spire-agent:
+  image:
+    tag: 1.17.0
+spiffe-oidc-discovery-provider:
+  enabled: false

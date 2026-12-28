@@ -795,46 +795,23 @@ YAML
 
 3. Install SPIRE. You cannot change the trust domain after a customer cluster joins.
 
-```bash
-cat > spire-values.yaml <<YAML
-global:
-  spire:
-    clusterName: agentz
-    trustDomain: ${AGENTZ_HOST}
-spire-server:
-  # Must not be older than the SPIRE Agent in customer clusters.
-  image:
-    tag: 1.17.0
-  caTTL: 504h
-  # A customer cluster that is offline for longer needs a new invitation.
-  agentTTL: 72h
-  defaultX509SvidTTL: 1h
-  nodeAttestor:
-    joinToken:
-      enabled: true
-  dataStore:
-    sql:
-      databaseType: postgres
-      host: agentz-rw.cnpg-system.svc.cluster.local
-      options:
-      - sslmode: require
-      externalSecret:
-        enabled: true
-        name: spire-db
-        key: password
-spire-agent:
-  image:
-    tag: 1.17.0
-spiffe-oidc-discovery-provider:
-  enabled: false
-YAML
+The [SPIRE Helm values](../../deploy/helm/spire-values.yaml) create a dedicated root CA in the
+`spire` namespace. cert-manager renews its ten-year certificate using the same key. SPIRE requests
+a 21-day intermediate CA from cert-manager and uses it to sign gateway and worker identities.
+Workers keep trusting the same root when SPIRE rotates the intermediate.
 
+```bash
 helm upgrade --install spire-crds spire-crds --namespace spire --version 0.6.1 \
   --repo https://spiffe.github.io/helm-charts-hardened/
 helm upgrade --install spire spire --namespace spire --version 0.31.2 \
   --repo https://spiffe.github.io/helm-charts-hardened/ \
-  -f spire-values.yaml --wait --timeout 10m
+  -f deploy/helm/spire-values.yaml --set-string global.spire.trustDomain="$AGENTZ_HOST" \
+  --wait --timeout 10m
+kubectl wait -n spire --for=condition=Ready certificate/spire-server issuer/spire-server-ca --timeout=180s
 ```
+
+Back up the `spire-server-ca-keys` Secret securely alongside the SPIRE database. Losing the root
+key can require re-enrolling every customer cluster.
 
 4. In `agentz-values.yaml`, add the following under `gateway` and rerun the
    [AgentZ Helm command](#install-agentz):

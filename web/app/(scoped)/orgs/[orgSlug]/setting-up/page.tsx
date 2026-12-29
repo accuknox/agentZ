@@ -17,7 +17,9 @@ type Props = PageProps<"/orgs/[orgSlug]/setting-up">
 export default function OrganizationProvisioningPage({ params }: Props) {
   return (
     <FlowPage>
-      <Suspense fallback={<Shimmer className="mt-10">Checking organization provisioning...</Shimmer>}>
+      <Suspense
+        fallback={<Shimmer className="mt-10">Checking organization provisioning...</Shimmer>}
+      >
         <OrganizationProvisioning params={params} />
       </Suspense>
     </FlowPage>

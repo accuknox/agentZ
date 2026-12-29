@@ -211,7 +211,7 @@ kubectl create -f - <<EOF
 apiVersion: v1
 kind: Secret
 metadata:
-  name: agentz
+  name: credentials
   namespace: agentz-system
 type: Opaque
 stringData:

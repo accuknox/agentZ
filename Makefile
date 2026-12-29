@@ -261,8 +261,8 @@ install-delegations-gateway:
 		--set-string delegationOnly.imageTag="$(DELEGATION_GATEWAY_IMAGE_TAG)" \
 		--set-string delegationOnly.xdsServiceIP="$$xds_service_ip" \
 		--show-only templates/delegation.yaml | $(KUBECTL) apply -f -
-	$(KUBECTL) -n "$(DELEGATION_NAMESPACE)" wait gateway/delegations --for=condition=Programmed --timeout=120s
-	$(KUBECTL) -n "$(DELEGATION_NAMESPACE)" rollout status deployment/delegations --timeout=120s
+	$(KUBECTL) -n "$(DELEGATION_NAMESPACE)" wait gateway/proxy --for=condition=Programmed --timeout=120s
+	$(KUBECTL) -n "$(DELEGATION_NAMESPACE)" rollout status deployment/proxy --timeout=120s
 
 # Run once per development cluster before enabling browser use, unless Helm installed it.
 .PHONY: install-browser-seccomp

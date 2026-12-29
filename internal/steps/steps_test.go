@@ -517,7 +517,7 @@ func TestCompile(t *testing.T) {
 	}
 	spec := wf.Spec
 	automount := spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken
-	executor := spec.Executor != nil && spec.Executor.ServiceAccountName == "agentz-step-executor"
+	executor := spec.Executor != nil && spec.Executor.ServiceAccountName == "step-executor"
 	if spec.ServiceAccountName != "helper.worker" || automount || !executor {
 		t.Fatalf("pod identity = %q automount=%v executor=%v", spec.ServiceAccountName, spec.AutomountServiceAccountToken, spec.Executor)
 	}

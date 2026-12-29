@@ -386,7 +386,7 @@ func TCPIngress(from []ciliumapi.EndpointSelector, port string, more ...string) 
 func SandboxIngress(agent *agentzv1alpha1.Agent, routes ciliumapi.PortRulesHTTP, workerSuffixes ...string) ciliumapi.IngressRule {
 	sources := make([]ciliumapi.EndpointSelector, 1, 1+len(workerSuffixes))
 	sources[0] = ciliumapi.NewESFromLabels(
-		PodLabel("io.kubernetes.pod.namespace", agent.Namespace), PodLabel("app.kubernetes.io/name", "agentz-agent"),
+		PodLabel("io.kubernetes.pod.namespace", agent.Namespace), PodLabel("app.kubernetes.io/name", agentzv1alpha1.AgentAppName),
 		PodLabel("app.kubernetes.io/instance", agent.Name), PodLabel(agentzv1alpha1.AgentLabel, agent.Name),
 		PodLabel("agentz.accuknox.com/managed", "true"),
 	)

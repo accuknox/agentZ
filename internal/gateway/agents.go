@@ -1479,7 +1479,7 @@ func validateCreateAgentRequest(req gatewayapi.CreateAgentRequest) (string, []ga
 	if errs := validation.IsDNS1123Label(name); name != "" && len(errs) > 0 {
 		fields = append(fields, gatewayapi.FieldError{Field: "name", Message: "must be a valid DNS label"})
 	}
-	if name == agentzv1alpha1.AgentNameMCPConnection {
+	if agentzv1alpha1.IsReservedAgentName(name) {
 		fields = append(fields, gatewayapi.FieldError{Field: "name", Message: "reserved agent name"})
 	}
 

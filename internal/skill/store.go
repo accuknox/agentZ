@@ -27,7 +27,7 @@ import (
 
 const (
 	// BucketSecretName is the tenant namespace Secret mounted by Agent init containers.
-	BucketSecretName = "agentz-immutable-skills-bucket"
+	BucketSecretName = "immutable-skills-bucket"
 
 	// BucketSecretEndpointKey stores the S3-compatible endpoint URL.
 	BucketSecretEndpointKey = "endpoint"

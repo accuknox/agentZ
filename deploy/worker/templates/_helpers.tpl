@@ -1,5 +1,5 @@
 {{- define "worker.preflightName" -}}
-{{- printf "%s-preflight" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- printf "%spreflight" (include "worker.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "worker.preflightLabels" -}}
@@ -22,14 +22,20 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{- define "worker.name" -}}
-{{- printf "%s-worker" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- printf "%sworker" (include "worker.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- /* The manager sends telemetry to this name unless told otherwise. */ -}}
 {{- define "worker.observerName" -}}
-{{- printf "%sobserver" (include "manager.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" -}}
+{{- printf "%sobserver" (include "worker.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "worker.runtimeName" -}}
-{{- printf "%s-runtime" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- printf "%sruntime" (include "worker.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "worker.namespacedPrefix" -}}
+{{- if not (and (eq .Name "agentz") (hasPrefix "agentz-" .Namespace)) -}}
+{{- printf "%s-" .Name -}}
+{{- end -}}
 {{- end -}}

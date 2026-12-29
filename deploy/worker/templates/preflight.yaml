@@ -1,5 +1,7 @@
 {{- $name := include "worker.preflightName" . }}
+{{- $clusterName := printf "%s-preflight" .Release.Name }}
 {{- $namespace := .Values.preflight.namespace }}
+{{- $probeRole := printf "%spreflight" (include "worker.namespacedPrefix" (dict "Name" .Release.Name "Namespace" $namespace)) }}
 {{- $manager := .Values.manager }}
 {{- $registry := $manager.environments.registry }}
 {{- $pullSecrets := list }}
@@ -92,7 +94,7 @@ spec:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ $name }}
+  name: {{ $clusterName }}
   labels:
     {{- include "worker.preflightLabels" . | nindent 4 }}
 rules:
@@ -121,13 +123,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $name }}
+  name: {{ $clusterName }}
   labels:
     {{- include "worker.preflightLabels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ $name }}
+  name: {{ $clusterName }}
 subjects:
   - kind: ServiceAccount
     name: {{ $name }}
@@ -170,7 +172,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ $name }}
+  name: {{ $probeRole }}
   namespace: {{ $namespace }}
   labels:
     {{- include "worker.preflightLabels" . | nindent 4 }}
@@ -213,14 +215,14 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ $name }}
+  name: {{ $probeRole }}
   namespace: {{ $namespace }}
   labels:
     {{- include "worker.preflightLabels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ $name }}
+  name: {{ $probeRole }}
 subjects:
   - kind: ServiceAccount
     name: {{ $name }}
@@ -255,7 +257,7 @@ data:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: agentz-step-executor
+  name: step-executor
   namespace: {{ $namespace }}
   labels:
     {{- include "worker.preflightLabels" . | nindent 4 }}
@@ -263,18 +265,18 @@ metadata:
 apiVersion: v1
 kind: Secret
 metadata:
-  name: agentz-step-executor.service-account-token
+  name: step-executor.service-account-token
   namespace: {{ $namespace }}
   labels:
     {{- include "worker.preflightLabels" . | nindent 4 }}
   annotations:
-    kubernetes.io/service-account.name: agentz-step-executor
+    kubernetes.io/service-account.name: step-executor
 type: kubernetes.io/service-account-token
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: agentz-step-executor
+  name: step-executor
   namespace: {{ $namespace }}
   labels:
     {{- include "worker.preflightLabels" . | nindent 4 }}
@@ -286,15 +288,15 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: agentz-step-executor
+  name: step-executor
   namespace: {{ $namespace }}
   labels:
     {{- include "worker.preflightLabels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: agentz-step-executor
+  name: step-executor
 subjects:
   - kind: ServiceAccount
-    name: agentz-step-executor
+    name: step-executor
     namespace: {{ $namespace }}

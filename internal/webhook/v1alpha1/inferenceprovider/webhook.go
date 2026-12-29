@@ -30,6 +30,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -55,10 +56,14 @@ func RegisterWithManager(mgr ctrl.Manager, destinations networkpolicy.Destinatio
 // reserved forbids the names AgentZ gives its own Secrets and pools, because
 // a provider's credential Secret takes the provider's name.
 func reserved(name string) field.ErrorList {
-	if !strings.HasPrefix(name, "agentz-") {
-		return nil
+	switch name {
+	case skill.BucketSecretName, agentzv1alpha1.WorkspaceRegistryPullSecretName, agentzv1alpha1.StepExecutorTokenSecret:
+		return field.ErrorList{field.Forbidden(field.NewPath("metadata", "name"), "reserved platform Secret name")}
 	}
-	return field.ErrorList{field.Forbidden(field.NewPath("metadata", "name"), "the agentz- prefix is reserved")}
+	if strings.HasPrefix(name, "agentz-") {
+		return field.ErrorList{field.Forbidden(field.NewPath("metadata", "name"), "the agentz- prefix is reserved")}
+	}
+	return nil
 }
 
 // ValidateCreate validates provider creation.

@@ -1,5 +1,6 @@
 {{- if .Values.manager.enabled }}
 {{- $name := include "worker.runtimeName" . }}
+{{- $clusterName := printf "%s-runtime" .Release.Name }}
 {{- $delegations := include "manager.delegationNamespace" .Subcharts.manager }}
 {{- $image := include "worker.image" (dict "image" .Values.manager.image "chart" .Chart) }}
 {{- $agent := .Values.worker.spireAgent }}
@@ -7,7 +8,7 @@
 {{- /* SPIRE issues the cluster's identity only to this user. Nothing else in the pod may use it. */}}
 {{- $workerUser := 10001 }}
 {{- $agentUser := 10002 }}
-{{- $identity := printf "%s-connector" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $identity := printf "%sconnector" (include "worker.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -20,7 +21,7 @@ automountServiceAccountToken: false
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ $name }}
+  name: {{ $clusterName }}
   labels:
     {{- include "worker.labels" . | nindent 4 }}
 rules:
@@ -97,13 +98,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $name }}
+  name: {{ $clusterName }}
   labels:
     {{- include "worker.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ $name }}
+  name: {{ $clusterName }}
 subjects:
   - kind: ServiceAccount
     name: {{ $name }}
@@ -141,7 +142,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ $name }}
+  name: {{ $clusterName }}
   namespace: default
   labels:
     {{- include "worker.labels" . | nindent 4 }}
@@ -157,14 +158,14 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ $name }}
+  name: {{ $clusterName }}
   namespace: default
   labels:
     {{- include "worker.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: {{ $name }}
+  name: {{ $clusterName }}
 subjects:
   - kind: ServiceAccount
     name: {{ $name }}

@@ -3,7 +3,7 @@ global:
     delegationEnabled: true
     copilotStudioEnabled: false
   # Operator-managed application credentials in the release namespace.
-  secretName: agentz
+  secretName: credentials
 
 enabled: true
 

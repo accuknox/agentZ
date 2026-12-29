@@ -135,7 +135,7 @@ func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, a
 
 	_, err := controllerutil.CreateOrPatch(ctx, r.Client, current, func() error {
 		current.Labels = map[string]string{
-			"app.kubernetes.io/name":      "agentz-immutable-skills",
+			"app.kubernetes.io/name":      "immutable-skills",
 			"agentz.accuknox.com/managed": "true",
 		}
 		current.Type = corev1.SecretTypeOpaque

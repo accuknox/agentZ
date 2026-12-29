@@ -38,6 +38,12 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+const delegationGatewayName = "proxy"
+
+func delegationGatewayHost(namespace string) string {
+	return delegationGatewayName + "." + namespace + ".svc.cluster.local:8080"
+}
+
 const delegationMCPAllowlist = `has(mcp.%[1]s) && mcp.%[1]s.target == %[2]q && mcp.%[1]s.name in [%[3]s]`
 
 //go:embed guardrail_evaluation_response.cel
@@ -505,7 +511,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 				},
 			})
 		}
-		route := delegationRoute(s.cfg.DelegationNamespace, "delegations", name, "/delegations/"+grant.ID+"/mcp", gwv1.PathMatchExact)
+		route := delegationRoute(s.cfg.DelegationNamespace, delegationGatewayName, name, "/delegations/"+grant.ID+"/mcp", gwv1.PathMatchExact)
 		objects = append(objects, outer, route)
 	}
 	if len(aggregationEgress) > 0 {
@@ -513,7 +519,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 			TypeMeta:   metav1.TypeMeta{APIVersion: "cilium.io/v2", Kind: "CiliumNetworkPolicy"},
 			ObjectMeta: metav1.ObjectMeta{Name: "d-" + grant.ID, Namespace: s.cfg.DelegationNamespace},
 			Spec: &ciliumapi.Rule{
-				EndpointSelector: networkpolicy.GatewayPods("delegations"),
+				EndpointSelector: networkpolicy.GatewayPods(delegationGatewayName),
 				Egress:           aggregationEgress,
 			},
 		})
@@ -527,11 +533,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 		)
 		if owner.Name == mcp.GatewayName {
 			name += "-mcp"
-			source = ciliumapi.NewESFromLabels(
-				ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", "delegations", ciliumlabels.LabelSourceK8s),
-				ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", "delegations", ciliumlabels.LabelSourceK8s),
-				ciliumlabels.NewLabel("io.kubernetes.pod.namespace", s.cfg.DelegationNamespace, ciliumlabels.LabelSourceK8s),
-			)
+			source = networkpolicy.NamespacedGateway(s.cfg.DelegationNamespace, delegationGatewayName)
 		}
 		egress, err := s.delegation.destinations.Egress(ctx, s.kube.authorityReader(), targets)
 		if err != nil {
@@ -904,7 +906,7 @@ func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardr
 			},
 		},
 	}
-	route := delegationRoute(namespace, "delegations", name, "/"+name+"/v1", gwv1.PathMatchPathPrefix)
+	route := delegationRoute(namespace, delegationGatewayName, name, "/"+name+"/v1", gwv1.PathMatchPathPrefix)
 	policy := &agw.AgentgatewayPolicy{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: agw.GroupVersion.String(),
@@ -930,7 +932,7 @@ func (s *Service) projectGuardrailEvaluation(ctx context.Context, bundle *guardr
 		TypeMeta:   metav1.TypeMeta{APIVersion: "cilium.io/v2", Kind: "CiliumNetworkPolicy"},
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
 		Spec: &ciliumapi.Rule{
-			EndpointSelector: networkpolicy.GatewayPods("delegations"),
+			EndpointSelector: networkpolicy.GatewayPods(delegationGatewayName),
 			Egress:           egress,
 			EgressDeny:       networkpolicy.MetadataEgressDeny(),
 		},

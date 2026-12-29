@@ -52,9 +52,11 @@ const (
 	EnvironmentVolume = "environment"
 	// StepExecutorServiceAccount is the only identity Argo's executor
 	// containers receive in a Workspace namespace.
-	StepExecutorServiceAccount = "agentz-step-executor"
+	StepExecutorServiceAccount = "step-executor"
+	// Argo looks up the executor's token Secret by this name.
+	StepExecutorTokenSecret = StepExecutorServiceAccount + ".service-account-token"
 	// StepPolicyName is the Workspace network policy for step pods.
-	StepPolicyName = "agentz-steps"
+	StepPolicyName = "steps"
 	// StepWorkerSuffix names the ServiceAccount saved workflow steps run as:
 	// <agent>.worker. It holds no Agent verbs, so the gateway token mounted
 	// into a step's artifact plugin cannot act as the Agent. Agent names are

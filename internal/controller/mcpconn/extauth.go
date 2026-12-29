@@ -41,7 +41,6 @@ import (
 )
 
 const (
-	extAuthLabelName       = "agentz-extauth"
 	extAuthTokenPath       = "/var/run/secrets/kubernetes.io/serviceaccount/token"
 	extAuthReplicas  int32 = 2
 )
@@ -205,6 +204,14 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	return ctrl.Result{}, r.reconcileSpec(ctx, ns, tier.Placement)
 }
 
+func extAuthLabels() map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":       mcp.ExtAuthServiceName,
+		"app.kubernetes.io/managed-by": "extauth-controller",
+		"agentz.accuknox.com/managed":  "true",
+	}
+}
+
 func (r *ExtAuthRuntimeReconciler) reconcileSpec(ctx context.Context, ns *corev1.Namespace, placement agentzv1alpha1.Placement) error {
 	if r.ControllerImage == "" {
 		return errors.New("controller image is required for ext auth runtime")
@@ -212,11 +219,6 @@ func (r *ExtAuthRuntimeReconciler) reconcileSpec(ctx context.Context, ns *corev1
 	owner := metav1.NewControllerRef(ns, corev1.SchemeGroupVersion.WithKind("Namespace"))
 	ownerRefs := []metav1.OwnerReference{*owner}
 
-	labels := map[string]string{
-		"app.kubernetes.io/name":       extAuthLabelName,
-		"app.kubernetes.io/managed-by": "agentz-extauth-controller",
-		"agentz.accuknox.com/managed":  "true",
-	}
 	workspaces, err := r.workspaceAccess(ctx, ns)
 	if err != nil {
 		return err
@@ -224,7 +226,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileSpec(ctx context.Context, ns *corev1
 	scope := extAuthScope{
 		namespace:  ns.Name,
 		workspaces: workspaces,
-		labels:     labels,
+		labels:     extAuthLabels(),
 		ownerRefs:  ownerRefs,
 		placement:  placement,
 	}
@@ -340,7 +342,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 					Weight: 100,
 					PodAffinityTerm: corev1.PodAffinityTerm{
 						LabelSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{"app.kubernetes.io/name": extAuthLabelName},
+							MatchLabels: maps.Clone(labels),
 						},
 						TopologyKey: corev1.LabelHostname,
 					},
@@ -478,7 +480,10 @@ func extAuthPolicySpec(ns string, workspaces []workspaceAccess) *ciliumapi.Rule 
 		}
 	}
 	return &ciliumapi.Rule{
-		EndpointSelector: ciliumapi.NewESFromLabels(networkpolicy.PodLabel("app.kubernetes.io/name", extAuthLabelName)),
+		EndpointSelector: ciliumapi.NewESFromLabels(
+			networkpolicy.PodLabel("app.kubernetes.io/name", mcp.ExtAuthServiceName),
+			networkpolicy.PodLabel("agentz.accuknox.com/managed", "true"),
+		),
 		Ingress: []ciliumapi.IngressRule{
 			networkpolicy.TCPIngress(mcpGateways, "18081", "18082"),
 			networkpolicy.TCPIngress(inferenceGateways, "18081"),
@@ -587,9 +592,7 @@ func (r *ExtAuthRuntimeReconciler) deleteExtAuthRuntime(ctx context.Context, ns 
 
 	accessName := mcp.ExtAuthOpenBaoName(ns)
 	accessNames := []string{accessName, accessName + "-scope-reader-guardrails"}
-	managed := client.MatchingLabels{
-		"app.kubernetes.io/managed-by": "agentz-extauth-controller",
-	}
+	managed := client.MatchingLabels(extAuthLabels())
 	grants := &gwv1.ReferenceGrantList{}
 	if err := r.List(ctx, grants, client.InNamespace(ns), managed); err != nil {
 		return fmt.Errorf("list workspace ext auth grants: %w", err)

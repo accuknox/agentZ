@@ -30,7 +30,7 @@ type workerOnlyCase struct {
 }
 
 func TestOnlyTheWorkerMayCallTheObserver(t *testing.T) {
-	const worker = "system:serviceaccount:agentz-system:agentz-runtime"
+	const worker = "system:serviceaccount:agentz-system:runtime"
 	users := map[string]string{
 		"worker": worker,
 		"agent":  "system:serviceaccount:ws-1:agent",

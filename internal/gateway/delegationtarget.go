@@ -135,7 +135,7 @@ func NewWorkerDelegations(ctx context.Context, c client.Client, namespace, accou
 	}
 	proxy := newDelegationProxy(&url.URL{
 		Scheme: "http",
-		Host:   "delegations." + delegations + ".svc.cluster.local:8080",
+		Host:   delegationGatewayHost(delegations),
 	})
 	proxy.secretStore = store
 	proxy.destinations = networkpolicy.Destinations{

@@ -292,7 +292,7 @@ func (s *agents) Stage(ctx context.Context, req *pb.AgentWrite) (*pb.AgentRecord
 		return nil, err
 	}
 	meta.Name = change.Name
-	meta.Labels = map[string]string{"app.kubernetes.io/managed-by": "agentz-agent-gateway"}
+	meta.Labels = map[string]string{"app.kubernetes.io/managed-by": "agent-gateway"}
 	agt := &api.Agent{
 		ObjectMeta: meta,
 		Spec:       api.AgentSpec{Telemetry: api.TelemetryConfig{Enabled: true}},

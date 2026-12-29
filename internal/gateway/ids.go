@@ -65,7 +65,7 @@ func requestID(r *http.Request) string {
 }
 
 func validAgentName(name, field string) (string, *apiutil.APIError) {
-	reserved := name == agentzv1alpha1.AgentNameMCPConnection
+	reserved := agentzv1alpha1.IsReservedAgentName(name)
 	allowed := name != "" && !reserved && len(name) <= 32
 	if allowed && len(validation.IsDNS1123Label(name)) == 0 {
 		return name, nil

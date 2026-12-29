@@ -15,7 +15,7 @@ func TestDelegationGatewayOwnership(t *testing.T) {
 		},
 	}
 	var gateway gwv1.Gateway
-	gateway.Name = "delegations"
+	gateway.Name = "proxy"
 	gateway.Namespace = "agentz-gateway-delegations"
 	if r.ownsGateway(&gateway, nil) {
 		t.Fatal("accepted an unowned gateway with the expected name")

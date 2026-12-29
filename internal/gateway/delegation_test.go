@@ -889,7 +889,7 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 		Status: gwv1.HTTPRouteStatus{
 			RouteStatus: gwv1.RouteStatus{
 				Parents: []gwv1.RouteParentStatus{{
-					ParentRef:      gwv1.ParentReference{Name: "delegations"},
+					ParentRef:      gwv1.ParentReference{Name: "proxy"},
 					ControllerName: "agentgateway.dev/agentgateway",
 					Conditions: []metav1.Condition{
 						{
@@ -923,7 +923,7 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	err := service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	err := service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "proxy", route.Name, "")
 	if err == nil {
 		t.Fatal("stale backend status was accepted")
 	}
@@ -931,12 +931,12 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 	if err := service.kube.client.Update(ctx, backend); err != nil {
 		t.Fatal(err)
 	}
-	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "proxy", route.Name, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	grant.Selection = []byte(`{"models":[{}],"mcp":[]}`)
-	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "proxy", route.Name, "")
 	if err == nil {
 		t.Fatal("different selection was accepted")
 	}
@@ -2528,7 +2528,7 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 			Status: gwv1.HTTPRouteStatus{
 				RouteStatus: gwv1.RouteStatus{
 					Parents: []gwv1.RouteParentStatus{{
-						ParentRef:      gwv1.ParentReference{Name: "delegations"},
+						ParentRef:      gwv1.ParentReference{Name: "proxy"},
 						ControllerName: "agentgateway.dev/agentgateway",
 						Conditions:     conditions,
 					}},

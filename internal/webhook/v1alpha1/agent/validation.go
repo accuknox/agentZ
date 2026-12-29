@@ -152,7 +152,7 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 	for _, msg := range validation.IsDNS1123Label(agt.Name) {
 		allErrs = append(allErrs, field.Invalid(namePath, agt.Name, msg))
 	}
-	if agt.Name == agentzv1alpha1.AgentNameMCPConnection {
+	if agentzv1alpha1.IsReservedAgentName(agt.Name) {
 		allErrs = append(allErrs, field.Invalid(namePath, agt.Name, "reserved agent name"))
 	}
 

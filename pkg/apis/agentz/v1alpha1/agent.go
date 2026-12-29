@@ -46,9 +46,15 @@ const (
 	ConditionTypeDegraded ConditionType = "Degraded"
 )
 
+// IsReservedAgentName protects tenant MCP credentials and the step executor's ServiceAccount.
+func IsReservedAgentName(name string) bool {
+	return name == "mcp-connection" || name == StepExecutorServiceAccount
+}
+
 const (
-	// AgentNameMCPConnection is reserved for tenant-scoped MCP credentials.
-	AgentNameMCPConnection = "mcp-connection"
+	AgentAppName     = "agent"
+	SinjectorAppName = "sinjector"
+
 	// AgentSkillsJobLabel selects immutable skill sync Jobs and their Pods.
 	AgentSkillsJobLabel = "agentz.accuknox.com/agent-skills-job"
 	// AgentHomeSuffix names the claim that holds an Agent's home.

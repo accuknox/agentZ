@@ -55,11 +55,13 @@ const wakePoll = 15 * time.Second
 // PodLabels selects the pods of every Agent and sinjector, the only pods the
 // Agent controller watches.
 var PodLabels = func() labels.Selector {
-	name, err := labels.NewRequirement("app.kubernetes.io/name", selection.In, []string{agentPodName, sinjectorPodName})
+	name, err := labels.NewRequirement("app.kubernetes.io/name", selection.In, []string{
+		agentzv1alpha1.AgentAppName, agentzv1alpha1.SinjectorAppName,
+	})
 	if err != nil {
 		panic(err)
 	}
-	return labels.NewSelector().Add(*name)
+	return labels.SelectorFromSet(labels.Set{"agentz.accuknox.com/managed": "true"}).Add(*name)
 }()
 
 // reconcileActivity creates the Agent's activity Lease and decides how many

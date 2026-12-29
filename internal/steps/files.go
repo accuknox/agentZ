@@ -263,7 +263,7 @@ func plugin(file File) *wfv1.PluginArtifact {
 // runs the plugin in. A step without inputs has no input plugin container,
 // and patching one in would add a container without an image.
 func tokenPatch(audience string, inputs bool) string {
-	const volume = "agentz-gateway-token"
+	const volume = "gateway-token"
 	mounts := []corev1.VolumeMount{{Name: volume, MountPath: path.Dir(TokenPath), ReadOnly: true}}
 	token := &corev1.ServiceAccountTokenProjection{
 		Audience:          audience,

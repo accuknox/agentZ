@@ -2,7 +2,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "manager.clusterFullname" . }}-manager-role
+  name: {{ include "manager.clusterFullname" . }}
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 rules:
@@ -177,13 +177,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "manager.clusterFullname" . }}-manager-rolebinding
+  name: {{ include "manager.clusterFullname" . }}
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "manager.clusterFullname" . }}-manager-role
+  name: {{ include "manager.clusterFullname" . }}
 subjects:
   - kind: ServiceAccount
     name: {{ include "manager.serviceAccountName" . }}

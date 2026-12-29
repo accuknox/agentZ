@@ -2,7 +2,7 @@
 # its supported options. Shared settings apply to all bundled charts.
 global:
   # Operator-managed application credentials in the release namespace.
-  secretName: agentz
+  secretName: credentials
   agentz:
     # Use the bundled services for cluster-local connections by default.
     umbrella: true

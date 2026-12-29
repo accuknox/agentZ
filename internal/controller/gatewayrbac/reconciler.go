@@ -32,7 +32,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const accessName = "agentz-gateway"
+const accessName = "gateway"
 
 // Config identifies one namespace and the gateway ServiceAccount allowed to
 // manage its API resources.

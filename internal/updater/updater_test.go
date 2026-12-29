@@ -429,7 +429,7 @@ func TestFailureWaitsForAdministrator(t *testing.T) {
 func TestReportsReleaseThatDoesNotStart(t *testing.T) {
 	t.Parallel()
 	c := newCluster(t)
-	workerDeployment := deployment("agentz-worker", "worker", 0)
+	workerDeployment := deployment("worker", "worker", 0)
 	c.create(workerDeployment)
 	authorized := c.publish("1.1.0", anyOlder)
 	if err := c.updater(authorized, "a").Run(t.Context()); err == nil {

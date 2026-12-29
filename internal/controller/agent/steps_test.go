@@ -157,7 +157,7 @@ func TestBucketEgress(t *testing.T) {
 	}
 	for _, tc := range cases {
 		config := RuntimeConfig{
-			GatewayURL: "http://agentz-gateway.agentz-system.svc.cluster.local:8090",
+			GatewayURL: "http://gateway.agentz-system.svc.cluster.local:8090",
 			SkillStore: skill.Config{Endpoint: tc.endpoint},
 		}
 		r := &Reconciler{Config: config}

@@ -2,7 +2,7 @@
 global:
   # Object storage credentials in the release namespace, under the keys
   # AGENTZ_SKILLS_S3_ACCESS_KEY_ID and AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY.
-  secretName: agentz
+  secretName: credentials
   agentz:
     umbrella: true
     delegationEnabled: true
@@ -16,7 +16,7 @@ global:
 controlPlane:
   # Secret in the release namespace that holds the invitation token from AgentZ under
   # the key invitation. To rejoin, put a new token in it and restart the worker.
-  invitationSecretName: agentz-invitation
+  invitationSecretName: invitation
   # HTTP proxy that accepts CONNECT, for example http://proxy.example.com:3128.
   proxyURL: ""
 
@@ -93,7 +93,7 @@ manager:
     openBaoAddr: http://openbao.openbao.svc.cluster.local:8200
     tenantSinjectorClusterIssuerName: selfsigned
 
-# Installs a release after you authorize it in the ConfigMap agentz-update. It
+# Installs a release after you authorize it in the ConfigMap update. It
 # waits until every agent is asleep, and never rolls back. Its service account is
 # a cluster administrator, as you are when you upgrade by hand. AgentZ cannot
 # start an update, choose a release or use this account.

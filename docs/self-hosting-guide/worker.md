@@ -26,7 +26,7 @@ bao policy write agentz-runtime - < deploy/worker/openbao/runtime.hcl
 bao policy write agentz-worker-manager - < deploy/worker/openbao/manager.hcl
 
 bao write auth/kubernetes/role/agentz-runtime \
-  bound_service_account_names=agentz-runtime \
+  bound_service_account_names=runtime \
   bound_service_account_namespaces=agentz-system \
   token_policies=agentz-runtime token_type=service token_period=1h
 
@@ -42,8 +42,8 @@ bao write auth/kubernetes/role/manager \
 Save the invitation token to a file named `invitation`, then create the secrets.
 
 ```bash
-kubectl create secret generic agentz-invitation -n agentz-system --from-file=invitation
-kubectl create secret generic agentz -n agentz-system \
+kubectl create secret generic invitation -n agentz-system --from-file=invitation
+kubectl create secret generic credentials -n agentz-system \
   --from-literal=AGENTZ_SKILLS_S3_ACCESS_KEY_ID="$RUSTFS_ACCESS_KEY" \
   --from-literal=AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY="$RUSTFS_SECRET_KEY"
 

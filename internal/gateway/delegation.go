@@ -1319,7 +1319,7 @@ func (s *Service) invokeDelegated(r *http.Request, cancel context.CancelFunc, ca
 		var checks errgroup.Group
 		checks.SetLimit(4)
 		checks.Go(func() error {
-			return s.delegationReady(r.Context(), selectionHash, s.cfg.DelegationNamespace, "delegations", "d-"+a.GrantId+"-mcp", "")
+			return s.delegationReady(r.Context(), selectionHash, s.cfg.DelegationNamespace, delegationGatewayName, "d-"+a.GrantId+"-mcp", "")
 		})
 		for index, selected := range selection.Mcp {
 			name := fmt.Sprintf("d-%s-mcp-%d", a.GrantId, index)

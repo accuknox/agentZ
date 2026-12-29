@@ -267,7 +267,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	if cfg.DelegationNamespace != "" {
 		if cfg.DelegationGatewayURL == "" {
-			cfg.DelegationGatewayURL = "http://delegations." + cfg.DelegationNamespace + ".svc.cluster.local:8080"
+			cfg.DelegationGatewayURL = "http://" + delegationGatewayHost(cfg.DelegationNamespace)
 		}
 		target, err := url.Parse(cfg.DelegationGatewayURL)
 		internalOrigin := err == nil && target.Scheme == "http" && target.Hostname() != "" && target.User == nil

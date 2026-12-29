@@ -16,7 +16,11 @@
 {{- fail (printf "Remove %s to use automatic updates. It would keep the image of another release." $path) }}
 {{- end }}
 {{- end }}
-{{- $name := printf "%s-updater" (.Release.Name | trunc 44 | trimSuffix "-") }}
+{{- $prefix := include "worker.namespacedPrefix" .Release }}
+{{- $name := "updater" }}
+{{- if $prefix }}
+{{- $name = printf "%s-updater" (.Release.Name | trunc 44 | trimSuffix "-") }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -31,7 +35,7 @@ automountServiceAccountToken: false
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $name }}
+  name: {{ .Release.Name }}-updater
   labels:
     {{- include "worker.labels" . | nindent 4 }}
 roleRef:
@@ -106,7 +110,7 @@ spec:
                 - name: AGENTZ_AUTHORIZED_RELEASE
                   valueFrom:
                     configMapKeyRef:
-                      name: agentz-update
+                      name: {{ $prefix }}update
                       key: release
                       optional: true
                 - name: POD_NAMESPACE

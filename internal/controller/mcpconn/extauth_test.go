@@ -79,15 +79,11 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 		t.Fatalf("workspaceAccess() = %#v, want only %q", access, allowed.Name)
 	}
 
-	labels := map[string]string{
-		"app.kubernetes.io/name":       extAuthLabelName,
-		"app.kubernetes.io/managed-by": "agentz-extauth-controller",
-	}
 	ownerRefs := []metav1.OwnerReference{{APIVersion: "v1", Kind: "Namespace", Name: org}}
 	scope := extAuthScope{
 		namespace:  org,
 		workspaces: access,
-		labels:     labels,
+		labels:     extAuthLabels(),
 		ownerRefs:  ownerRefs,
 	}
 	if err := r.reconcileExtAuthScopeReader(t.Context(), scope); err != nil {
@@ -314,8 +310,8 @@ func TestExtAuthCallerIdentities(t *testing.T) {
 		{
 			name:      "aggregator",
 			namespace: "private",
-			account:   "delegations",
-			gateway:   "delegations",
+			account:   "proxy",
+			gateway:   "proxy",
 		},
 	}
 	for _, test := range cases {
@@ -674,10 +670,7 @@ func TestReconcileExtAuthDeploymentAvailabilityAndRollout(t *testing.T) {
 	}
 	scope := extAuthScope{
 		namespace: "org-a",
-		labels: map[string]string{
-			"app.kubernetes.io/name":       extAuthLabelName,
-			"app.kubernetes.io/managed-by": "agentz-extauth-controller",
-		},
+		labels:    extAuthLabels(),
 	}
 	if err := r.reconcileExtAuthDeployment(t.Context(), scope); err != nil {
 		t.Fatal(err)

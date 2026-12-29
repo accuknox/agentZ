@@ -19,7 +19,7 @@ ZOT_PULL_PASSWORD=$(openssl rand -hex 32)
 # Control plane
 ARTIFACT_GATEWAY_URL=http://gateway.agentz-system.svc.cluster.local:8090
 # Worker cluster
-# ARTIFACT_GATEWAY_URL=http://agentz-runtime.agentz-system.svc.cluster.local:8091
+# ARTIFACT_GATEWAY_URL=http://runtime.agentz-system.svc.cluster.local:8091
 ```
 
 ## Install Kubernetes

@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -35,6 +36,20 @@ const (
 	// machine.
 	requeueSlack = 10 * time.Second
 )
+
+func TestPodLabels(t *testing.T) {
+	t.Parallel()
+	agent := &agentzv1alpha1.Agent{}
+	for _, pod := range []labels.Set{selectorLabels(agent), sinjectorSelectorLabels(agent)} {
+		if !PodLabels.Matches(pod) {
+			t.Errorf("missing managed pod %v", pod)
+		}
+		delete(pod, "agentz.accuknox.com/managed")
+		if PodLabels.Matches(pod) {
+			t.Errorf("watching unmanaged pod %v", pod)
+		}
+	}
+}
 
 type fakeBao struct {
 	provisions atomic.Int32

@@ -121,6 +121,9 @@
     "sharp",
     "unrs-resolver",
   ],
+  "patchedDependencies": {
+    "@better-auth/oauth-provider@1.7.16": "patches/@better-auth%2Foauth-provider@1.7.16.patch",
+  },
   "overrides": {
     "esbuild": "0.28.2",
     "js-yaml": "4.3.2",

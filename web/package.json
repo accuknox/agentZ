@@ -140,6 +140,6 @@
     "js-yaml": "4.3.2"
   },
   "patchedDependencies": {
-    "@better-auth/oauth-provider@1.7.7": "patches/@better-auth%2Foauth-provider@1.7.7.patch"
+    "@better-auth/oauth-provider@1.7.16": "patches/@better-auth%2Foauth-provider@1.7.16.patch"
   }
 }

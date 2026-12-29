@@ -49,8 +49,9 @@ func (g *Gateway) Observe(ctx context.Context, reports *linkpb.ObservationBatch)
 // session lasts. The observer keeps them, so nothing here has to survive.
 func (s *workerSession) observing() error {
 	retry := time.Second
+	sender := observationSender{client: s.lanes[linkpb.Lane_LANE_BULK].client}
 	for {
-		progressed, err := s.relayObservations()
+		progressed, err := s.relayObservations(&sender)
 		if s.ctx.Err() != nil {
 			return nil
 		}
@@ -67,7 +68,7 @@ func (s *workerSession) observing() error {
 	}
 }
 
-func (s *workerSession) relayObservations() (progressed bool, err error) {
+func (s *workerSession) relayObservations(sender *observationSender) (progressed bool, err error) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	local, err := s.connector.Observer.Drain(ctx)
@@ -80,9 +81,7 @@ func (s *workerSession) relayObservations() (progressed bool, err error) {
 			return progressed, err
 		}
 		reports.Generation = s.generation
-		call, stop := context.WithTimeout(ctx, observeTimeout)
-		receipt, err := s.lanes[linkpb.Lane_LANE_BULK].client.Observe(call, reports)
-		stop()
+		receipt, err := sender.send(ctx, reports)
 		if err != nil {
 			return progressed, err
 		}
@@ -91,4 +90,30 @@ func (s *workerSession) relayObservations() (progressed bool, err error) {
 		}
 		progressed = true
 	}
+}
+
+type observationSender struct {
+	client linkpb.LinkClient
+	limit  int
+}
+
+func (s *observationSender) send(ctx context.Context, batch *linkpb.ObservationBatch) (*linkpb.ObservationReceipt, error) {
+	// Retry the same prefix once, then halve it on further timeouts.
+	// The observer keeps everything beyond the receipt's checkpoint.
+	if s.limit > 0 && len(batch.Reports) > s.limit {
+		batch.Reports = batch.Reports[:s.limit]
+	}
+	call, cancel := context.WithTimeout(ctx, observeTimeout)
+	defer cancel()
+	receipt, err := s.client.Observe(call, batch)
+	if err == nil {
+		s.limit = 0
+	} else if status.Code(err) == codes.DeadlineExceeded || call.Err() == context.DeadlineExceeded {
+		if s.limit == 0 {
+			s.limit = len(batch.Reports)
+		} else {
+			s.limit = max(1, len(batch.Reports)/2)
+		}
+	}
+	return receipt, err
 }

@@ -51,6 +51,7 @@ func (s *sink) run(ctx context.Context) {
 
 	var b batch
 	var pending []batch
+	var timedOut bool
 	writeCtx := context.WithoutCancel(ctx)
 	var stop context.CancelFunc
 	flush := func() {
@@ -88,6 +89,8 @@ func (s *sink) run(ctx context.Context) {
 			}
 			before := b.count()
 			err := s.store.insertBatch(attempt, &b)
+			previousTimeout := timedOut
+			timedOut = b.count() > 0 && errors.Is(err, context.DeadlineExceeded)
 			if filtered := before - b.count(); filtered > 0 {
 				atomic.AddUint64(&s.stats.filtered, uint64(filtered))
 			}
@@ -110,6 +113,14 @@ func (s *sink) run(ctx context.Context) {
 				case "22P05", "22021", "22P02", "22003", "22001", "22007", "22008", "23502", "23503", "23514":
 					permanent = true
 				}
+			}
+			if timedOut && previousTimeout && b.count() > 1 {
+				var tail batch
+				b, tail = b.split(b.count() / 2)
+				pending = append(pending, tail)
+				timedOut = false
+				slog.WarnContext(attempt, "split observer batch after repeated timeouts", "rows", b.count()+tail.count())
+				return
 			}
 			if !permanent {
 				if pg != nil {
@@ -261,7 +272,7 @@ func (s *sink) run(ctx context.Context) {
 		}
 		// Backpressure bounds a retained failed batch until the next attempt.
 		events := s.events
-		if closed || len(pending) > 0 || b.count() >= s.cfg.BatchSize {
+		if closed || timedOut || len(pending) > 0 || b.count() >= s.cfg.BatchSize {
 			events = nil
 		}
 		select {
